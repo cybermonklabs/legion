@@ -36,8 +36,8 @@
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
 #     listed but also read, since `type=local,src=…` is a local tree.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
-#     may be a step's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:` is the
-#     recipe hash its row step computes — and the file that computes it decides the bytes the
+#     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
+#     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
 #     build pushes while no `COPY` names it and no key of the step holds its path. Such a file
 #     is listed by (workflow, job, path, the argument for it) and then read like a file of the
 #     context: the trigger owes it coverage, and the reverse check below does not call it a
@@ -488,12 +488,12 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     (
         ".github/workflows/ci-image-build.yaml",
         "build",
-        "steps.decide.outputs.publish == 'true'",
-        "that job's decide step reads the image at the digest .github/ci-images.yaml's row "
+        "needs.prepare.outputs.publish == 'true'",
+        "the prepare job reads the amd64 config at the digest .github/ci-images.yaml's row "
         "for the called Dockerfile pins and compares the label .github/scripts/ci_images.py's "
         "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory and "
-        ".github/workflows/ci-image-build.yaml itself, hashed by "
+        "tree holds it — the Dockerfile's path, every file of its build context directory, "
+        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
         ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
         "two are equal, that is, only where the package already serves, under the digest every "
         "consumer pins, an image built from this very recipe. Every path a caller's filter "
@@ -511,11 +511,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "to a build input produces the image the row pins, is therefore already true wherever "
         "the build is skipped, and this gate cannot hide a changed input, because the hash of "
         "every input is the thing it reads. The other half of the argument is rule 10 of "
-        ".github/scripts/check-ci-images.sh: it refuses a `built:` row whose published image "
-        "carries any other sha256 than the tree's recipe, so a head whose recipe moved while "
-        "its build was skipped — a read of the registry that answered wrongly, say — is "
-        "refused by that gate rather than merging quietly. Any failure of that read leaves "
-        "the term true and the build runs.",
+        ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
+        "platform is missing or carries any other sha256 than the tree's recipe. A head "
+        "whose recipe moved while its build was skipped is refused rather than merging quietly. "
+        "Any failure of the prepare job's registry read leaves the term true and the build runs.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -534,15 +533,9 @@ COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
         ".github/workflows/ci-image-build.yaml",
         "build",
         ".github/scripts/ci_images.py",
-        "that job's build step writes one label, "
-        "<the row step's `label` output>=<the row step's `source` output>, and the row step "
-        "computes both outputs with this file's BUILT_IMAGES and recipe_sha256, so this file's "
-        "bytes decide a label of the image the build pushes as surely as a `RUN` line does. They "
-        "decide the publish gate too: the decide step compares that same hash with the label "
-        "the package serves. A change here that no build followed would leave the published "
-        "image carrying a hash this file no longer computes, which rule 10 of "
-        ".github/scripts/check-ci-images.sh refuses, so the build this trigger starts is the "
-        "only way the row can move onto an image that gate admits.",
+        "the prepare job runs this file to choose the matrix platforms and compute the "
+        "label name and recipe hash every leg writes. The platform list is also part "
+        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
     ),
     (
         ".github/workflows/worker-image.yaml",

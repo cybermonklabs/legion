@@ -976,23 +976,12 @@ Every file the browser image's build reads, for the browser-image job
 (.github/workflows/ci-image-build.yaml, which the build reads too): that build's
 context is .github/docker, so every file under it reaches the build, and the
 Dockerfile it builds is the only file there today.
-.github/ci-images.yaml is deliberately not named. The build does read that file:
-its `row` step reads the registry and the digest of the row built from that
-Dockerfile out of it at run time, and its publish decision is that digest and the
-label the image at it carries. But .github/scripts/check-image-trigger-paths.sh
-reads what a build reads from its context and its Dockerfile alone, and it
-refuses a path matched by a filter that decides nothing but an image build and
-that no build reads by that reading: "browser_image matches
-.github/ci-images.yaml, which no image build reads, so a pull request touching
-only that builds an image for nothing; narrow the filter". The worker_image filter
-leaves .github/scripts/repo-paths.sh out for that same reason, though its build
-job runs that script. That refusal does not reach this filter today: the steps of
-ci-image-build.yaml's build job are in no BUILD_PLUMBING_STEPS entry of that check
-and its `attest` job is in none either, so the check reads the browser-image job
-as doing more than build an image and leaves this filter's breadth unjudged
-("not checked for files no image build reads"). The file stays out all the same:
-the argument below is why, and a filter narrowed by hand needs no refusal to
-keep it narrow.
+.github/ci-images.yaml is deliberately not named.
+The `prepare` job reads the registry and the row's digest to decide whether it must build.
+That file does not supply build inputs.
+.github/scripts/check-image-trigger-paths.sh checks that the filter covers the inputs of
+every build leg. It does not check the filter for extra paths because the called workflow
+also has a `prepare` job that does not run a build.
 Nothing is lost by leaving it out. A change to the row alone builds nothing, and
 the digest a row names is one the package already holds: the ci-images job, whose
 filter does name that file, is what reads whether it does
@@ -2306,7 +2295,7 @@ Two workflows make it:
     a time tests a head, unless GitHub refuses `lead`'s read, and later approvals of it, a third
     as much as a second, conclude as that run does. Two runs at once would meet in ci.yaml's
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
-    ci-image-build.yaml's build group of each image, keyed the same way: GitHub keeps one running
+    ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
     and one pending run per group, and a third arrival cancels the pending one, whatever
     cancel-in-progress says, which would leave a failed ci-ok with nothing failed. A second call
     that does start, after a refused read, lists no job while it waits in that group, so its own
@@ -3962,36 +3951,43 @@ merged head's `container:` jobs pin — the shard and alone jobs of
 
 ## Why the browser-image job grants every scope the called workflow declares
 
-GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
-whatever their `if:`: its workflow-level block (the build's packages: write, and the
-actions: read and checks: write of its ci-ok-report step) and its `attest` job's id-token
-and attestations: write. That `attest` job runs whenever the build pushed, whatever the
-event, a pull request's run included, because the two-push order .github/ci-images.yaml's
-header describes has a pull request's run push the image the rows then pin
-(`.github/workflows/ci-image-build.yaml#attest` job says why).
+GitHub refuses a run whose calling job grants less than the called workflow declares,
+even if a job that needs the scope would skip.
+The browser-image and pgvector-textsearch-image callers grant `contents: read` for checkout
+and `packages: write` for the build and publish jobs.
+The report job needs `actions: read` and `checks: write` for its ci-ok report.
+The `attest` job needs `id-token: write` and `attestations: write`.
+It runs after a successful publish even on a pull request, because a later push pins the digest
+from that run in .github/ci-images.yaml.
 
 ## Why the pgvector-textsearch image build has its own filter
 
 .github/ci-gates/pgvector-textsearch-image.py selects this build on pull requests and merge
 groups. Its context is separate from .github/docker so its files do not change the browser
 image's recipe hash. The filter covers the context, the workflow, the router, the filter
-itself and .github/scripts/ci_images.py, which computes the label the build writes.
-The build reads .github/ci-images.yaml for its current digest but a row-only change does not
-change the image. The ci-images job checks that the row's digest already exists and carries
-the correct recipe hash. On the first push there is no row, so the build publishes the
-image and prints the digest and tag for the next push.
+itself and .github/scripts/ci_images.py, which supplies the registered platforms and the recipe
+hash every build leg writes as a label.
+The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
+A row-only change does not prompt a build. The ci-images job checks that the row's digest
+exists and that each registered platform carries the correct recipe hash.
 
 Both image jobs call the same workflow to stay inside the reusable-workflow limit.
 Each call passes its own Dockerfile, context and job ID. The concurrency key includes
-the Dockerfile so one image's build cannot cancel the other.
+the Dockerfile so one call cannot cancel the other.
 
-## Why the pgvector-textsearch image job grants every scope
+## Why the CI images build on native runners
 
-The caller grants `packages: write` to publish the image, `actions: read` and `checks: write`
-to report ci-ok, and `contents: read` to check out the tree. Only the attestation job uses
-`id-token: write` and `attestations: write`, and it runs only after a successful publish.
+Each pgvector-textsearch build leg uses a runner of its own architecture: `ubuntu-24.04` for
+`linux/amd64` and `ubuntu-24.04-arm` for `linux/arm64`.
+Each leg pushes its manifest by digest and uploads the digest as an artifact.
+The publish job reads both artifacts and creates one index. It reads the index digest from
+Buildx's metadata, not from the mutable staging tag. It gives that digest the row's tag and
+reports it for the next push to record. The attestation covers that index digest.
 
-The build uses a standard GitHub-hosted runner, which is not billed for this public repository.
+The browser build still uses one amd64 runner. Its row keeps the manifest digest, with no
+index. Jobs that run the browser image all use amd64 today, while some jobs that run the
+pgvector-textsearch service use arm64.
+Standard hosted runners are not billed for this public repository.
 
 ## The merge window worker's image is built on every change to what it builds from
 

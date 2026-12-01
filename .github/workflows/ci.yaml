@@ -1027,7 +1027,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.pgvector_textsearch_image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/ci-image-build.yaml
-    # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-job-grants-every-scope
+    # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
       contents: read
       packages: write

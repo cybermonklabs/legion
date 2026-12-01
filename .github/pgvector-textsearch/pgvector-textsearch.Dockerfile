@@ -1,11 +1,16 @@
-# The pinned pgvector image with pg_textsearch 1.3.1 preloaded. CI services and test
-# containers will use it after their pins move. The pgvector-textsearch-image job in
-# ci.yaml calls ci-image-build.yaml to publish it. Its first build prints the digest
-# for the `built:` row that will name this Dockerfile in .github/ci-images.yaml.
+# The pinned pgvector image with pg_textsearch 1.3.1 preloaded: the Postgres of every CI service
+# and test container (.github/ci-images.yaml's pgvector-textsearch row). The
+# pgvector-textsearch-image job in ci.yaml calls ci-image-build.yaml to publish it, for linux/amd64
+# and linux/arm64, since CI's jobs run on runners of both. The base is a multi-platform index,
+# so each FROM below resolves to the base of the platform the leg builds.
 #
 # The builder contains the toolchain. The final image keeps only the base, the extension
-# files and the preload setting. initdb copies postgresql.conf.sample into each new cluster.
-# A server that overrides shared_preload_libraries with `-c` must include pg_textsearch.
+# files, their license and the preload setting. initdb copies postgresql.conf.sample into each
+# new cluster. A server that overrides shared_preload_libraries with `-c` must include
+# pg_textsearch.
+#
+# The commit below is packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied
+# across, as .github/docker/browser.Dockerfile holds it too.
 
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 AS builder
 
@@ -26,6 +31,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb
 
 COPY --from=builder /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=builder /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
+# The PostgreSQL License asks that its notice go with every copy; this image is public.
+COPY --from=builder /src/pg_textsearch/LICENSE /usr/share/doc/pg_textsearch/copyright
 
 # initdb copies this sample into each new cluster. Appending follows the base image's symlink.
 RUN <<'SH'

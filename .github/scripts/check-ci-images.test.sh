@@ -65,7 +65,8 @@ REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # names, and the image at a digest LABELS pairs a sha256 with carries that sha256 in the label
 # the check asks for, which is what rule 10 holds a built row's build recipe to. LABELS is
 # `<digest>:<label>=<sha256>`, space separated, or `<digest>=<sha256>` for the browser image's
-# label; a digest and label it does not name is answered with the status alone, which is an
+# label. `<digest>:<label>:<platform>=<sha256>` answers for just one platform. A digest and
+# label it does not name is answered with the status alone, which is an
 # answer for the manifest and not for a label, and which rule 10 refuses for a `built` row
 # rather than passing it over — so every case below whose package holds a built row names that
 # row's label.
@@ -80,6 +81,7 @@ label=
 for pair in ${LABELS:-}; do
   case "$pair" in
     "$1:${2-}"=*) label=" ${pair#*=}" ;;
+    "$1:${2-}:${3-}"=*) label=" ${pair#*=}" ;;
     "$1="*) if [ "${2-}" = legion.browser-image.source-sha256 ]; then label=" ${pair#*=}"; fi ;;
   esac
 done
@@ -473,8 +475,11 @@ root=$(fixture pgvector-textsearch)
 browser_row "$root"
 outputs=$(cd "$root" && python3 .github/scripts/ci_images.py "$PGVECTOR_DOCKERFILE" "${PGVECTOR_DOCKERFILE%/*}")
 check "the first push has no pgvector-textsearch row" "$(contains "$outputs" '^digest=$')"
-check "the workflow selects the requested Dockerfile" "$(contains "$outputs" "^dockerfile=$PGVECTOR_DOCKERFILE$")"
+check "the workflow selects the requested Dockerfile's image key" "$(contains "$outputs" '^image-key=pgvector-textsearch$')"
 check "the workflow reads the selected Dockerfile's label" "$(contains "$outputs" "^label=$PGVECTOR_LABEL$")"
+check "pgvector-textsearch builds on amd64 and arm64" "$(contains "$outputs" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
+browser_outputs=$(cd "$root" && python3 .github/scripts/ci_images.py .github/docker/browser.Dockerfile .github/docker)
+check "the browser still builds on amd64 alone" "$(contains "$browser_outputs" '^platforms=\["linux/amd64"\]$')"
 cat >> "$root/.github/ci-images.yaml" <<YAML
   - built: ./$PGVECTOR_DOCKERFILE
     tag: pgvector-textsearch-718293a4
@@ -563,6 +568,25 @@ LABELS="$BROWSER=$published" run_check package "$root"
 check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 
+echo "case: rule 10 — a built index must carry the recipe on both platforms"
+root=$(fixture built-index)
+cat >> "$root/.github/ci-images.yaml" <<YAML
+  - built: $PGVECTOR_DOCKERFILE
+    tag: pgvector-textsearch-718293a4
+    digest: $PGVECTOR_TEXTSEARCH
+YAML
+published=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+amd64="$PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/amd64"
+arm64="$PGVECTOR_TEXTSEARCH:$PGVECTOR_LABEL:linux/arm64"
+LABELS="$amd64=$published $arm64=$published" run_check package "$root"
+check "passes when both platforms carry the recipe" "$(is "$status" 0)"
+LABELS="$amd64=$published" run_check package "$root"
+check "refuses a missing arm64 child" "$(is "$status" 1)"
+check "names the missing arm64 read" "$(contains "$out" "no $PGVECTOR_LABEL label after it for linux/arm64")"
+LABELS="$amd64=$published $arm64=${UNKNOWN#sha256:}" run_check package "$root"
+check "refuses an old arm64 child even when amd64 matches" "$(is "$status" 1)"
+check "names the stale arm64 label" "$(contains "$out" "carries sha256 ${UNKNOWN#sha256:} in its $PGVECTOR_LABEL label for linux/arm64")"
+
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
 # The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
 # still names a digest the package holds, so rule 9 passes and the tag rule passes, and every
@@ -638,7 +662,7 @@ rm "$root/$BUILT_WORKFLOW"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names the workflow that is gone" \
-  "$(contains "$out" "this tree holds no $BUILT_WORKFLOW, and that workflow's own text is half of the build recipe")"
+  "$(contains "$out" "this tree holds no $BUILT_WORKFLOW, and that workflow's own text is part of the build recipe")"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: rule 10 — a stand-in that answers for the manifest and not for the label"
@@ -985,13 +1009,14 @@ echo "case: the repository's own tree, in the package mode"
 repository=$(cd "$script_dir/../.." && pwd)
 built_labels=$(cd "$repository" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
 from pathlib import Path
+
 import yaml
-from ci_images import BUILT, BUILT_IMAGES, BUILT_WORKFLOW, recipe_sha256, row_kind
+from ci_images import BUILT, BUILT_WORKFLOW, built_image, recipe_sha256, row_kind
 
 for row in yaml.safe_load(Path(".github/ci-images.yaml").read_text())["images"]:
     kind, source = row_kind(row)
     if kind == BUILT:
-        label = BUILT_IMAGES[Path(source).as_posix()]
+        label = built_image(source).label
         digest = row["digest"]
         print(f"{digest}:{label}={recipe_sha256(source, BUILT_WORKFLOW)}")
 ')

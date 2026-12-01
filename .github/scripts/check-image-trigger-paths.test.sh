@@ -1315,8 +1315,8 @@ check "a call-mode term in the build step's own if: is refused" "$(is "$status" 
 check "  and quotes the term" "$(contains "$out" "step 'Build image' builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
 
 echo "case: one gate is admitted as data, for one workflow and one job and no other"
-# The live shape: the browser image's build step is skipped where the published image was
-# already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
+# The live shape: the CI image's matrix job is skipped where the published image already
+# carries the tree's recipe, which no path filter can say. The hatch is an entry
 # in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
 #
 # pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
@@ -1401,9 +1401,9 @@ check "the filter beside an excused term still decides" "$(is "$status" 1)"
 check "  and names the input that filter drops" "$(contains "$out" 'does not cover package.json')"
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: ci-image-build.yaml's build step writes a `labels:` whose value is the recipe
-# hash its row step computes with .github/scripts/ci_images.py, so that file decides the bytes
-# the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
+# The live shape: ci-image-build.yaml's build leg writes `labels:` using the recipe hash
+# its prepare job computes with .github/scripts/ci_images.py. That file also selects the
+# platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
 # computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a

@@ -17,9 +17,11 @@ upstream tag it has not got. The build and the gate read BUILT_IMAGES here for t
 """
 
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 # ---------------------------------------------------------------- reference grammar
 HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?")
@@ -77,12 +79,25 @@ def upstream_parts(upstream: str) -> tuple[str, str, str, str]:
 UPSTREAM = "upstream"
 BUILT = "built"
 
-# Each registered Dockerfile and the image config label holding its recipe hash.
+class BuiltImage(NamedTuple):
+    label: str
+    platforms: tuple[str, ...]
+
+
+# Each registered Dockerfile, its recipe label and the platforms the row must run on.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
-    ".github/docker/browser.Dockerfile": "legion.browser-image.source-sha256",
-    ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": "legion.pgvector-textsearch-image.source-sha256",
+    ".github/docker/browser.Dockerfile": BuiltImage(
+        "legion.browser-image.source-sha256", ("linux/amd64",)
+    ),
+    ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
+        "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
 }
+
+
+def built_image(source: str) -> BuiltImage | None:
+    return BUILT_IMAGES.get(Path(source).as_posix())
 
 
 def row_kind(row: object) -> tuple[str, str] | None:
@@ -135,8 +150,8 @@ def row_tag(kind: str, source: str, digest: str) -> str:
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, and the workflow file that runs the build. Both paths are relative to the repository
-    root, which is where every reader of this runs.
+    in, the workflow file that runs the build, and the registered platform list if any.
+    Both paths are relative to the repository root, which is where every reader runs.
 
     Each file is folded in as its path and the sha256 of its bytes, in the order those paths
     sort, so a byte changed in any of them moves the hash, and so do a file added to the
@@ -152,7 +167,7 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     refusal that never came. The build is told which file to build (the build step's `file:`),
     so that name is as much of the recipe as the bytes it names.
 
-    All three are in it because all three decide the bytes that get pushed. The Dockerfile and
+    Each of these decides the bytes that get pushed. The Dockerfile and
     every other file of the context, because the build reads them: a `COPY` takes a context
     file into the image, and a context file no `COPY` names today is one the next edit of the
     Dockerfile can name. The workflow, because the build is more than its Dockerfile: its
@@ -185,6 +200,11 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
+    image = built_image(dockerfile)
+    if image is not None:
+        # A table-only change to the platform list must not reuse the old published digest.
+        folded.update(json.dumps(image.platforms).encode())
+        folded.update(b"\0")
     for path in (*context, Path(workflow)):
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
@@ -200,8 +220,8 @@ def build_outputs(dockerfile: str, context: str) -> None:
     """Write the build's row and recipe metadata as GitHub Actions step outputs."""
     import yaml
 
-    label = BUILT_IMAGES.get(dockerfile)
-    if label is None:
+    image = BUILT_IMAGES.get(dockerfile)
+    if image is None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
     if context != Path(dockerfile).parent.as_posix():
         raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
@@ -216,8 +236,9 @@ def build_outputs(dockerfile: str, context: str) -> None:
     # The first push publishes without a row. A later push records the digest it printed.
     print(f"registry={document['registry']}")
     print(f"digest={rows[0]['digest'] if rows else ''}")
-    print(f"dockerfile={dockerfile}")
-    print(f"label={label}")
+    print(f"label={image.label}")
+    print(f"platforms={json.dumps(image.platforms)}")
+    print(f"image-key={Path(dockerfile).stem}")
     print(f"source={recipe_sha256(dockerfile, BUILT_WORKFLOW)}")
 
 

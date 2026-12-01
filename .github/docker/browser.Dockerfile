@@ -69,7 +69,8 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-# v1.3.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
+# v1.3.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
+# the commit, not a movable tag, and skip PGXS's LLVM bitcode.
 RUN git init \
     && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git 578ff529894992fb9e67cae4c69424e65c84868e \
     && git checkout --detach FETCH_HEAD \

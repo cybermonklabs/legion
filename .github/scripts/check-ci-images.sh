@@ -101,13 +101,13 @@
 #      a later push.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in, and
-#      .github/workflows/ci-image-build.yaml itself. One function hashes it,
+#      path, every file of the build context directory that Dockerfile sits in,
+#      .github/workflows/ci-image-build.yaml, and the registered platforms. One function hashes it,
 #      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
 #      holds and why each part of it is in there are written; that workflow stamps the hash
 #      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
-#      this rule reads that label back out of the image at the row's own digest and holds it
-#      equal to the hash of the recipe this tree holds.
+#      this rule reads that label back out of every registered platform at the row's digest
+#      and holds it equal to the hash of the recipe this tree holds.
 #      Without it an edit to the recipe merges green and changes nothing CI runs: the row still
 #      names a digest the package holds, so rule 9 passes, the tag still matches that digest,
 #      so rule 2 passes, and every `shard` and `alone` leg keeps running the image built before
@@ -169,25 +169,22 @@
 # CHECKS 9 AND 10 AND THE NETWORK. The package mode's read of the package is one anonymous token
 # request (`GET https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull&service=ghcr.io`)
 # and one `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row, with an
-# `Accept` naming the four index and manifest media types. Rule 10 adds, for each `built` row
-# the package holds, one `crane config --platform linux/amd64
+# `Accept` naming the four index and manifest media types. Rule 10 adds, for each platform of
+# each `built` row the package holds, `crane config --platform <platform>
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
-# in. That is the read .github/scripts/mirror-ci-images.sh already makes for a row's Go
+# in. That is the form of read .github/scripts/mirror-ci-images.sh makes for a row's Go
 # version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
 # job, before this mode runs there; one reader of an image config, so the two cannot disagree
-# about which bytes of an index they read. The platform is named because the build pushes
-# linux/amd64 alone, and a read that answered for whatever entry an index happened to carry
-# would hold a row to the label of an image this repository never built. A read that fails for
+# about which bytes of an index they read. Rule 10 selects each registered platform rather than
+# accepting whichever entry an index serves first. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
-# CI_IMAGES_MANIFEST_HEAD is the seam both reads hang on: when it is set, this check runs
-# `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per row, with the row's registered label name
-# after the digest for a `built` row, instead of reaching ghcr.io or running crane, and reads
-# what the command prints on stdout — the HTTP status code of the HEAD (200 = the package holds
-# the digest, 404 = it does not), and after it the value of that label. A stand-in that prints a status alone answers for
-# the manifest and not for a label, and rule 10 refuses a `built` row answered that way rather
-# than passing it over: a seam that could turn a rule off is a seam that hides what the rule
-# would have said. check-ci-images.test.sh sets the seam to a small script of its own, which
+# CI_IMAGES_MANIFEST_HEAD stands in for both reads. The check runs it with `<digest>` for a
+# copied row, or with `<digest> <label> <platform>` for each platform of a built row. It
+# reads the HTTP status on stdout (200 = the package holds the digest, 404 = it does not).
+# A 200 for a built row must also give the recipe label for the requested platform.
+# Rule 10 refuses a status without a label, rather than passing over that platform.
+# check-ci-images.test.sh sets the seam to a small script of its own, which
 # prints the label its rule 10 cases drive the comparison with, and mirror-ci-images.test.sh
 # drives rule 9 with it over the repository's own rows, so no case of either test reaches the
 # network.
@@ -233,6 +230,7 @@ from ci_images import (
     BUILT_WORKFLOW,
     DIGEST,
     UPSTREAM,
+    built_image,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -293,10 +291,9 @@ MIRROR_JOB = "ci.yaml's ci-images job"
 # out of the image the row's digest names, and so is the only half of this check that can tell
 # an edited recipe from the bytes the package serves.
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
-# and the platform is named because this repository's build pushes linux/amd64 alone.
+# naming the platform selects the child config when the row names an index.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
 # puts crane on PATH in MIRROR_JOB, which runs the copy and then this mode.
-CRANE_CONFIG = ("crane", "config", "--platform", "linux/amd64")
 CRANE_ACTION = ".github/actions/install-crane"
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -618,30 +615,22 @@ def verdict(what: str, summary: str) -> None:
 
 # ---------------------------------------------------------------- rules 9 and 10: the package
 class PackageRead(NamedTuple):
-    """What this mode read about one row's digest. `status` is the HTTP status of the manifest
-    HEAD rule 9 reads. `label` is the recipe hash label the image at that digest carries, which rule
-    10 holds the row's build recipe to, and `trouble` says why a read that was made gave no
-    label. For a `built` row the package holds, one of the two is always set: a read that gave
-    no label is a read rule 10 refuses on, never one it passes over."""
+    """The manifest HEAD status, the recipe label per registered platform of a built row,
+    and the reason a read could not supply a label, if any."""
 
     status: str
-    label: str
+    labels: dict[str, str]
     trouble: str
 
 
-def source_label(digest: str, name: str) -> tuple[str, str]:
-    """The named label the image at one digest carries, and, where it gives none, the clause
-    that says why. An image's labels are written in its config, and `crane config` is what
-    answers one: the read MIRROR_SCRIPT already makes for a row's Go version, under the crane
-    CRANE_ACTION puts on PATH in the job that runs both. The platform is named because an
-    index names one manifest per platform and this repository's build pushes linux/amd64
-    alone, so reading whatever entry an index happens to carry would hold a row to the label
-    of an image no build of this repository pushed."""
+def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
+    """Read a recipe label from the requested platform's config."""
     reference = f"{REGISTRY}@{digest}"
-    call = " ".join((*CRANE_CONFIG, reference))
+    args = ["crane", "config", "--platform", platform, reference]
+    call = " ".join(args)
     try:
         done = subprocess.run(
-            [*CRANE_CONFIG, reference], capture_output=True, text=True, check=False, timeout=120
+            args, capture_output=True, text=True, check=False, timeout=120
         )
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         return "", (
@@ -657,10 +646,15 @@ def source_label(digest: str, name: str) -> tuple[str, str]:
         config = json.loads(done.stdout)
     except ValueError as error:
         return "", f"`{call}` answered what is not an image config ({one_line(error)})"
-    labels = (config.get("config") or {}).get("Labels") if isinstance(config, dict) else None
+    actual = f"{config.get('os')}/{config.get('architecture')}" if isinstance(config, dict) else ""
+    # The --platform flag selects a child from an index. Check the config too: a direct
+    # manifest has no children to select and cannot stand in for both platforms.
+    if actual != platform:
+        return "", f"`{call}` returned platform {actual or 'unknown'}, not {platform}"
+    labels = (config.get("config") or {}).get("Labels")
     carried = (labels or {}).get(name, "")
     if not carried:
-        return "", f"the image at that digest carries no {name} label"
+        return "", f"the image at that digest on {platform} carries no {name} label"
     return one_line(carried), ""
 
 
@@ -671,31 +665,28 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     if command:
         out = {}
         for row in rows:
-            name = BUILT_IMAGES.get(Path(row.source).as_posix(), "") if row.kind == BUILT else ""
-            args = [command, row.digest, name] if name else [command, row.digest]
-            done = subprocess.run(
-                args, capture_output=True, text=True, check=False
-            )
-            # The stand-in prints the status, and after it the label the image at that digest
-            # carries. A stand-in that prints a status alone has answered for the manifest and
-            # not for the label, and that is trouble rather than silence: this seam stands in
-            # for the whole of the package read, so a half-answer it passed over would turn
-            # rule 10 off and no run would say so.
-            words = done.stdout.split()
-            label = words[1] if len(words) > 1 else ""
-            out[row.digest] = PackageRead(
-                words[0] if words else "no status",
-                label,
-                ""
-                if label or not name
-                else (
-                    f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
-                    f"status and no {name} label after it, so it answered for the "
-                    f"manifest and not for the image's label. Have it print that label after "
-                    f"the status, or unset CI_IMAGES_MANIFEST_HEAD and let this check read the "
-                    f"package itself"
-                ),
-            )
+            image = built_image(row.source) if row.kind == BUILT else None
+            reads = {}
+            trouble = ""
+            for platform in image.platforms if image else ("",):
+                args = [command, row.digest, image.label, platform] if image else [command, row.digest]
+                done = subprocess.run(args, capture_output=True, text=True, check=False)
+                # The stand-in covers both reads. A status alone cannot pass rule 10.
+                words = done.stdout.split()
+                status = words[0] if words else "no status"
+                if status != "200" or image is None:
+                    break
+                if len(words) < 2:
+                    trouble = (
+                        f"the CI_IMAGES_MANIFEST_HEAD stand-in {one_line(command)} printed a "
+                        f"status and no {image.label} label after it for {platform}, so it "
+                        f"answered for the manifest and not for the image's label. Have it print "
+                        f"that label after the status, or unset CI_IMAGES_MANIFEST_HEAD and let "
+                        f"this check read the package itself"
+                    )
+                    break
+                reads[platform] = words[1]
+            out[row.digest] = PackageRead(status, reads, trouble)
         return out
     try:
         with urllib.request.urlopen(
@@ -727,11 +718,16 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
         # The label is read for a `built` row alone, and only where the package holds the
         # digest: rule 9 already names a digest the package lacks, and an image that is not
         # there has no config to read.
-        label, trouble = "", ""
-        name = BUILT_IMAGES.get(Path(row.source).as_posix()) if row.kind == BUILT else None
-        if name and status == "200":
-            label, trouble = source_label(row.digest, name)
-        out[row.digest] = PackageRead(status, label, trouble)
+        labels = {}
+        trouble = ""
+        image = built_image(row.source) if row.kind == BUILT else None
+        if image and status == "200":
+            for platform in image.platforms:
+                label, trouble = source_label(row.digest, image.label, platform)
+                if trouble:
+                    break
+                labels[platform] = label
+        out[row.digest] = PackageRead(status, labels, trouble)
     return out
 
 
@@ -748,8 +744,7 @@ if MODE == PACKAGE:
         for line, kind, source, tag, digest in readable:
             # The label the build writes for this row's Dockerfile; rule 8 refuses a `built`
             # row BUILT_IMAGES does not register, and rule 10 below refuses it here too.
-            label_name = BUILT_IMAGES.get(Path(source).as_posix()) if kind == BUILT else None
-            workflow = BUILT_WORKFLOW
+            image = built_image(source) if kind == BUILT else None
             read = reads.get(digest)
             if read is None:
                 continue
@@ -768,7 +763,7 @@ if MODE == PACKAGE:
                 # there; nothing copies it, so the remedy names the build and not the mirror.
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
-                    f"{workflow} builds from {one_line(source)}) is not in the package: a "
+                    f"{BUILT_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
                     f"manifest HEAD answered {read.status}. That build runs in the push that "
                     f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
                     f"in a later push, so let that build run, or re-run it, before a job pins "
@@ -780,40 +775,47 @@ if MODE == PACKAGE:
             # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
             if kind != BUILT or read.status != "200":
                 continue
-            if label_name is None:
+            if image is None:
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is built from "
                     f"{one_line(source)}, for which .github/scripts/ci_images.py's BUILT_IMAGES "
-                    f"registers no label, so no build of {workflow} ever stamped this recipe's "
+                    f"registers no label, so no build of {BUILT_WORKFLOW} stamped this recipe's "
                     f"hash into an image and there is nothing to compare. Name a registered "
                     f"Dockerfile, or register this one."
                 )
                 continue
-            # Half of that recipe is the build workflow's own text, so a tree without it is a
-            # tree this rule cannot hash a row against, and saying so beats a traceback.
-            if not Path(workflow).is_file():
+            label_name = image.label
+            # A tree without the workflow cannot hash a row against it.
+            if not Path(BUILT_WORKFLOW).is_file():
                 problems.append(
-                    f"{CI_IMAGES}:{line}: this tree holds no {workflow}, and that "
-                    f"workflow's own text is half of the build recipe this row's published "
+                    f"{CI_IMAGES}:{line}: this tree holds no {BUILT_WORKFLOW}, and that "
+                    f"workflow's own text is part of the build recipe this row's published "
                     f"image is held to, so there is nothing to compare its {label_name} "
                     f"label with. Restore that workflow, or delete the row nothing builds."
                 )
                 continue
             recipe = Path(source).parent.as_posix()
-            tree_sha256 = recipe_sha256(source, workflow)
-            if read.label == tree_sha256:
+            tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
+            carried = read.trouble
+            if not carried:
+                for platform in image.platforms:
+                    label = read.labels[platform]
+                    if label != tree_sha256:
+                        carried = (
+                            f"the image at that digest carries sha256 {label} in its {label_name} "
+                            f"label for {platform}"
+                        )
+                        break
+            if not carried:
                 compared += 1
                 continue
-            carried = read.trouble or (
-                f"the image at that digest carries sha256 {read.label} in its {label_name} "
-                f"label"
-            )
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
                 f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
-                f"{workflow} hash to sha256 {tree_sha256} as this tree holds them, and "
+                f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
+                f"with platforms {', '.join(image.platforms)}, and "
                 f"{carried}. "
-                f"{workflow} writes that recipe's own sha256 into the image it pushes, "
+                f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
                 f"as that label, so the two differ when a file of the recipe changed and no "
                 f"build pushed the change: every job pinning this row would keep running the "
                 f"image built before it. Let that build push the image this recipe makes, then "
@@ -877,7 +879,7 @@ for row in readable:
 # rather than in the one job that reads the package. The path is compared as a path, which is
 # how the build reads the same key when it looks its own row up.
 for row in readable:
-    if row.kind == BUILT and Path(row.source).as_posix() not in BUILT_IMAGES:
+    if row.kind == BUILT and built_image(row.source) is None:
         problems.append(
             f"{CI_IMAGES}:{row.line}: this row is built from {one_line(row.source)}, and "
             f"{BUILT_WORKFLOW} builds only the Dockerfiles .github/scripts/ci_images.py's "
