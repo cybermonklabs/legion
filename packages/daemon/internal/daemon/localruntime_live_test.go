@@ -34,7 +34,7 @@
 //     runtime.WriteSystemPrompt under the claim's name, and that path as the one `--append-system-prompt` value.
 //   - No GitHub credential is minted and no `gh` bundle is written: the pane of this proof pushes
 //     nothing, so its spec carries no repository and PaneInputs names no owners directory, which
-//     is the same pane a runtime with no GitHubCredential function opens.
+//     is the same pane a runtime with no GitHubBundles source opens.
 //   - ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
 //     repository on its host; this runtime makes the claim's working directory itself.
 //   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
@@ -735,8 +735,14 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 
 // AdoptWorkingCopy is nothing to do: this proof's workers commit nothing, and their working
 // directory is no jj workspace.
-func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity) error {
+func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity, string) error {
 	return nil
+}
+
+// StartAtBranch is nothing to do, for the reason AdoptWorkingCopy is: this proof's working
+// directory is no jj workspace, and no next change of its issue is started.
+func (r *localRuntime) StartAtBranch(context.Context, runtime.Locator, runtime.StartAt) (runtime.StartedAt, error) {
+	return runtime.StartedAt{}, nil
 }
 
 // ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no

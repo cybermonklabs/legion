@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -17,13 +20,14 @@ import (
 // goroutine of its own (answer), the context every such command runs on, which the shim ends at
 // its own end and waits out before Run returns (endCommands, drainCommands), and the start of
 // every command that runs in the role's workspace (openWorkspace). The workspace read is a
-// command of this kind too and lives in workspace_work.go.
+// command of this kind too and lives in workspace_work.go, and so is the start of a next change's
+// working copy at its branch, in start_at_branch.go.
 
-// answer runs one frame's answer — the adoption, the workspace read — in a goroutine of its own,
-// so the connection's reader never waits on the git and jj it starts, and counts it so that Run
-// waits for it before it returns (drainCommands). Every one of them is dispatched from
-// fromDaemon, which the reader calls one frame at a time, so a command is counted before the
-// frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
+// answer runs one frame's answer — the adoption, the workspace read, the start at the branch — in
+// a goroutine of its own, so the connection's reader never waits on the git and jj it starts, and
+// counts it so that Run waits for it before it returns (drainCommands). Every one of them is
+// dispatched from fromDaemon, which the reader calls one frame at a time, so a command is counted
+// before the frame after it is read. Two counts are kept: commandRuns, which the drain waits on, and
 // commandsInFlight, which says whether there is anything to wait for at all. The second is
 // lowered first, so a count of 0 means every command has returned and nothing but the
 // goroutines' own last line is left.
@@ -124,17 +128,18 @@ type openedWorkspace struct {
 }
 
 // openWorkspace is the one start of every request a shim answers in its role's workspace: the
-// read (readWorkspaceWork) and the adoption (runAdoption). The workspace is the one the shim's
-// environment names in LEGION_WORKSPACE, which the runtime sets on every role, and the jj is the
-// one of PATH, which the pane's or pod's own shell runs, since no runtime pins it on a pane or a
-// pod. env is the environment the request's commands run with: the shim's own (s.cfg.Env) for the
-// read, and for the adoption that environment with the requested identity added (JJ_USER,
-// JJ_EMAIL). The budget is a bound on the shim's command context (s.commands) rather than a
-// context of its own, so the shim's own end ends the request's commands at once and a command that
-// outlives the budget is still reported as a timeout. The caller calls done once its commands have
-// run. verb is what the caller does to the workspace ("read", "adopt"), which both refusals name:
-// "no workspace to <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the
-// workspace with" for a PATH with no jj.
+// read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
+// (runStartAtBranch). The workspace is the one the shim's environment names in LEGION_WORKSPACE,
+// which the runtime sets on every role, and the jj is the one of PATH, which the pane's or pod's
+// own shell runs, since no runtime pins it on a pane or a pod. env is the environment the
+// request's commands run with: the shim's own (s.cfg.Env) for the read and the start, and for the
+// adoption that environment with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a
+// bound on the shim's command context (s.commands) rather than a context of its own, so the shim's
+// own end ends the request's commands at once and a command that outlives the budget is still
+// reported as a timeout. The caller calls done once its commands have run. verb is what the caller
+// does to the workspace ("read", "adopt", "start"), which both refusals name: "no workspace to
+// <verb>" for a shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH
+// with no jj.
 func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	dir := envValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
@@ -199,7 +204,8 @@ func describedArgs(jj, dir string) []string {
 // (workspace.RunCommand). A failure is answered in workspace.RunCommand's words, which name the
 // command and its exit or its timeout, with jj's standard error: the daemon decides what a failed
 // adoption means. A shim without LEGION_WORKSPACE was not started by a runtime, and refuses; a
-// PATH without jj refuses naming jj and the PATH searched (openWorkspace).
+// PATH without jj refuses naming jj and the PATH searched (openWorkspace). A frame that names a
+// branch other than the issue's own is refused before any command runs (adoptsBranch).
 func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	env := append(slices.Clone(s.cfg.Env), "JJ_USER="+request.JJUser, "JJ_EMAIL="+request.JJEmail)
 	opened, done, err := s.openWorkspace("adopt", env, time.Duration(request.TimeoutMs)*time.Millisecond)
@@ -208,6 +214,9 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	defer done()
 	dir, jj, run := opened.dir, opened.jj, opened.run
+	if err := adoptsBranch("adopt", dir, request.Branch); err != nil {
+		return err
+	}
 	described, err := run(nil, describedArgs(jj, dir)...)
 	if err != nil {
 		return err
@@ -218,4 +227,26 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	_, err = run(nil, change...)
 	return err
+}
+
+// adoptsBranch is the one rule of which branch the working copy the shim's LEGION_WORKSPACE names,
+// dir, may take, for both requests that name one: the adoption (runAdoption) and the start at the
+// branch (runStartAtBranch), each of which asks it before any command runs. This shim works in that
+// working copy and no other. An adoption with no branch, which every daemon before the adoption's
+// key sends and this release's daemon sends always, and the issue's own branch, legion/<KEY>, are
+// that working copy's; a start always names its branch (shimwire.StartAtBranch.Validate).
+// A branch of a task of the issue's plan is refused, since this release makes no working copy of a
+// task, and so is a branch of another issue: an adoption for such a branch would author that task's
+// or that issue's commits in the issue's working copy, and a start at it would put the issue's
+// working copy on that branch. A task's branch is adopted from a later release on. The issue's key
+// is read from dir, which workspace.Location names for the key lower-cased. verb is what the request
+// would do to the branch ("adopt", "start the working copy at"), which the refusal names.
+func adoptsBranch(verb, dir, branch string) error {
+	if branch == "" {
+		return nil
+	}
+	if issue, ok := claim.BranchIssue(branch); ok && strings.ToLower(issue) == filepath.Base(dir) {
+		return nil
+	}
+	return fmt.Errorf("worker-shim: refusing to %s branch %s: this shim adopts only its issue's own branch, in the working copy %s; a task's branch is adopted from a later release on", verb, branch, dir)
 }

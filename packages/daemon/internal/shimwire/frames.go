@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -68,6 +69,11 @@ const (
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
+	// The start of a next change's working copy: the daemon asking a role's shim to start its
+	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
+	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
+	TypeStartAtBranch       = "start-at-branch"
+	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -917,13 +923,20 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption in its own workspace under the
-// given jj identity. The daemon names the identity and the budget, never a command or a path.
+// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
+// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
+// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
+// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
+// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
+// working copy of a task, whose branch is adopted from a later release on (internal/shim's
+// adoptsBranch). This release's daemon sends no branch.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
 	JJEmail   string `json:"jjEmail"`
 	TimeoutMs int    `json:"timeoutMs"`
+	Branch    string `json:"branch,omitempty"`
 }
 
 // AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
@@ -964,6 +977,40 @@ type WorkspaceWorkResult struct {
 	Changed bool     `json:"changed"`
 	Commits []string `json:"commits,omitempty"`
 	Count   int      `json:"count"`
+}
+
+// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
+// the issue's branch, for the issue's next change. Base is the branch the issue's last pull request
+// merged into, and MergedHead is the pull request's final head, not the merge or squash commit
+// GitHub writes on the base; it is required, the commit the start subtracts, without which the
+// start cannot tell that pull request's commits from work only the workspace holds (Validate,
+// workspace.StartAtBranch).
+// The daemon names the two branches, the merged head and the budget, never a command or a path: the
+// shim works in the one workspace its environment names, with the jj and the git credential its
+// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
+// own branch, as it refuses such a branch of an adoption (internal/shim's adoptsBranch).
+type StartAtBranch struct {
+	ID         string `json:"id"`
+	Bookmark   string `json:"bookmark"`
+	Base       string `json:"base"`
+	MergedHead string `json:"mergedHead"`
+	TimeoutMs  int    `json:"timeoutMs"`
+}
+
+// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
+// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
+// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
+// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
+// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
+// new local bookmark tracked at origin's commit.
+type StartAtBranchResult struct {
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
+	Moved      bool   `json:"moved"`
+	From       string `json:"from,omitempty"`
+	At         string `json:"at,omitempty"`
+	BehindBase bool   `json:"behindBase"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
@@ -1065,6 +1112,8 @@ func (LauncherStop) FrameType() string                 { return TypeLauncherStop
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
+func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
+func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
@@ -1218,6 +1267,16 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
+func (f StartAtBranch) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranch
+	return marshalFrame(TypeStartAtBranch, plain(f))
+}
+
+func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
+	type plain StartAtBranchResult
+	return marshalFrame(TypeStartAtBranchResult, plain(f))
+}
+
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
@@ -1260,7 +1319,8 @@ func (f Hello) Validate() error {
 
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180).
+// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
+// since the shim decides from it which working copy the adoption is of.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1269,6 +1329,11 @@ func (f AdoptWorkingCopy) Validate() error {
 		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	if f.Branch != "" {
+		if _, _, ok := claim.BranchTask(f.Branch); !ok {
+			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
 	}
 	return nil
 }
@@ -1340,6 +1405,44 @@ func (f WorkspaceWorkResult) Validate() error {
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
+// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
+// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
+// leftBehindRevset).
+func (f StartAtBranch) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
+	case f.Bookmark == "" || f.Base == "":
+		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
+	case f.MergedHead == "":
+		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
+	case !commitIDShape.MatchString(f.MergedHead):
+		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
+	case f.TimeoutMs <= 0:
+		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
+	}
+	return nil
+}
+
+// Validate refuses a start's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, and a start whose commit before or after is not a commit id. The two
+// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
+// (commitIDShape, runtime.StartedAt).
+func (f StartAtBranchResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
+	case f.OK && !commitIDShape.MatchString(f.From):
+		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
+	case f.OK && !commitIDShape.MatchString(f.At):
+		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
+	}
+	return nil
+}
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.
@@ -1734,6 +1837,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
+	case TypeStartAtBranch:
+		return decodeInto[StartAtBranch](trimmed)
+	case TypeStartAtBranchResult:
+		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:
