@@ -452,7 +452,8 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 }
 
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
-// leave it anywhere else.
+// leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
+// which a reader tells that fault from the decision's own answer.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
@@ -464,8 +465,8 @@ func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	}}
 
 	err := h.handle(RequestSpawn{Claim: testToken})
-	if err == nil || !strings.Contains(err.Error(), "a rogue row") {
-		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v", err)
+	if !errors.Is(err, errOutsideRow) || !strings.Contains(err.Error(), "a rogue row") {
+		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v, want errOutsideRow naming the row", err)
 	}
 }
 
