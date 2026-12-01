@@ -135,6 +135,7 @@ packages/daemon:
       - internal/supervise/supervisetest
       - internal/testbinary
       - internal/testbuild
+      - internal/testdoc
       - internal/testlog
       - internal/testnkeys
       - internal/testtypes
@@ -145,6 +146,8 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
@@ -344,6 +347,7 @@ packages/envoy:
       - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
       - internal/dispatch/docs/docstest
+      - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
@@ -467,7 +471,7 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
-      - internal/modelreplay
+      - modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
@@ -555,10 +559,11 @@ packages/envoy:
     internal/dispatch/specgraph: envoy-go-build
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
+    cmd/ci-report: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     # The formal-models lane runs the fixture replay with its pinned Quint.
-    internal/modelreplay/fixturelock: formal-models
+    modelreplay/fixturelock: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

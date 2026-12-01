@@ -24,14 +24,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testSigningKeyValue is the one key of testSigningKey, the set the package's session cookies are
@@ -61,12 +65,20 @@ func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 	t.Cleanup(func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
 	options.Docs = documents
 	return options
+}
+
+// cleanupRouterBackground waits for the router's background work after the test's lifetime ends.
+func cleanupRouterBackground(t testing.TB, background api.Background) {
+	t.Helper()
+	t.Cleanup(func() {
+		testwait.Returns(t, "the router's background work to finish after its lifetime ends", background.Wait)
+	})
 }
 
 type memorySessionStore struct {
@@ -101,8 +113,8 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 // memoryPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
 // holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
-// each sign-in and confirmation, and Membership answers a confirmation's age by it; nil is
-// time.Now.
+// each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
+// clock provided, confirmations stay at one fixed moment.
 type memoryPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]memoryPerson
@@ -126,7 +138,7 @@ func newMemoryPeople() *memoryPeopleStore {
 
 func (s *memoryPeopleStore) clock() time.Time {
 	if s.now == nil {
-		return time.Now()
+		return time.Unix(0, 0)
 	}
 	return s.now()
 }
@@ -246,8 +258,7 @@ type signInRig struct {
 	// (process) to be built from too.
 	options    AppContextOptions
 	membership *identity.Membership
-	mu         sync.Mutex
-	now        time.Time
+	clock      *clocktest.Fake
 }
 
 // newSignInRig is a router signing the members of rigGroup in through a fake Cognito sign-in pool.
@@ -274,9 +285,13 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
 	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain)
-	rig := &signInRig{issuer: issuer, people: newMemoryPeople(), sessions: &memorySessionStore{generations: map[string]int64{}}, now: time.Now()}
+	rig := &signInRig{
+		issuer: issuer, people: newMemoryPeople(),
+		sessions: &memorySessionStore{generations: map[string]int64{}},
+		clock:    clocktest.New(time.Unix(0, 0)),
+	}
 	rig.people.sessions = rig.sessions
-	rig.people.now = rig.clock
+	rig.people.now = rig.clock.Now
 	rig.membership = &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: rule}
 	rig.options = AppContextOptions{
 		SigningKey: testSigningKey,
@@ -295,7 +310,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	standInEventLog(rig.ctx, 0)
 	handler, background := New(rig.ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	rig.handler = handler
 	return rig
 }
@@ -313,20 +328,8 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 		t.Fatalf("build another process's context: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler
-}
-
-func (r *signInRig) clock() time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.now
-}
-
-func (r *signInRig) advance(d time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.now = r.now.Add(d)
 }
 
 // personClaims is a sign-in pool ID token's claims for a person the Google provider federated:
@@ -353,6 +356,8 @@ func (r *signInRig) start(t *testing.T, target string) (*url.URL, *http.Cookie) 
 func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.SigningKeys, target string) (*url.URL, *http.Cookie) {
 	t.Helper()
 	response := httptest.NewRecorder()
+	// Read the state as of the start request, before the router signs it.
+	started := time.Now()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
 	if response.Code != http.StatusFound {
 		t.Fatalf("start status: got %d body=%s, want %d", response.Code, response.Body.String(), http.StatusFound)
@@ -369,7 +374,7 @@ func (r *signInRig) startOn(t *testing.T, handler http.Handler, keys auth.Signin
 	if cookie.Name != oauthStateCookie || cookie.Path != "/" || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != oauthStateMaxAge {
 		t.Fatalf("sign-in state cookie = %#v, want HttpOnly SameSite=Lax short-lived state at /", cookie)
 	}
-	signed, ok := verifyOAuthState(keys, cookie.Value, time.Now())
+	signed, ok := verifyOAuthState(keys, cookie.Value, started)
 	if !strings.HasPrefix(cookie.Value, oauthStateFormat+".") || !ok {
 		t.Fatalf("sign-in state cookie value %q is not a state signed under the process's keys", cookie.Value)
 	}
@@ -500,7 +505,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
 	undiscovered, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
 	undiscovered.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/start", nil))
@@ -597,11 +602,11 @@ func TestSessionRenewsItsMembershipHourly(t *testing.T) {
 	t.Parallel()
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
-	rig.advance(59 * time.Minute)
+	rig.clock.Advance(59 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 0 {
 		t.Fatalf("within the hour: status %d refreshes %d, want 200 and none", response.Code, rig.issuer.Refreshes())
 	}
-	rig.advance(2 * time.Minute)
+	rig.clock.Advance(2 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 1 {
 		t.Fatalf("after the hour: status %d refreshes %d, want 200 and one refresh", response.Code, rig.issuer.Refreshes())
 	}
@@ -612,7 +617,7 @@ func TestSessionEndsWhenTheRefreshFails(t *testing.T) {
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
 	rig.issuer.RevokeGrants()
-	rig.advance(2 * time.Hour)
+	rig.clock.Advance(2 * time.Hour)
 	if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("whoami after the pool refused the refresh: status %d body %s, want 401", response.Code, response.Body.String())
 	}
@@ -626,7 +631,7 @@ func TestSessionEndsWhenThePersonLeavesTheGroup(t *testing.T) {
 	rig := newSignInRig(t, "")
 	cookie := sessionCookie(rig.signIn(t, personClaims(rigGroup)))
 	rig.issuer.UpdateGrants(func(claims map[string]any) { claims["cognito:groups"] = []string{"other-group"} })
-	rig.advance(2 * time.Hour)
+	rig.clock.Advance(2 * time.Hour)
 	if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("whoami after leaving the group: status %d body %s, want 401", response.Code, response.Body.String())
 	}
@@ -737,7 +742,7 @@ func TestDomainSessionRenewsHourlyAndEndsWhenTheAccountNoLongerQualifies(t *test
 	t.Parallel()
 	rig := newDomainSignInRig(t)
 	cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject-1")))
-	rig.advance(61 * time.Minute)
+	rig.clock.Advance(61 * time.Minute)
 	if response := rig.whoami(cookie); response.Code != http.StatusOK || rig.issuer.Refreshes() != 1 {
 		t.Fatalf("after the hour: status %d refreshes %d, want 200 and one refresh", response.Code, rig.issuer.Refreshes())
 	}
@@ -757,7 +762,7 @@ func TestDomainSessionRenewsHourlyAndEndsWhenTheAccountNoLongerQualifies(t *test
 			rig := newDomainSignInRig(t)
 			cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject-1")))
 			end(rig.issuer)
-			rig.advance(2 * time.Hour)
+			rig.clock.Advance(2 * time.Hour)
 			if response := rig.whoami(cookie); response.Code != http.StatusUnauthorized {
 				t.Fatalf("whoami: status %d body %s, want 401", response.Code, response.Body.String())
 			}
@@ -926,14 +931,14 @@ func TestAuthStartWithoutSignInIsUnavailable(t *testing.T) {
 }
 
 // newTestRouter injects header identity without configuring sign-in.
-func newTestRouter(t *testing.T) (http.Handler, *AppContext) {
+func newTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	t.Helper()
 	return newTestRouterWith(t, func(*AppContextOptions) {})
 }
 
 // newTestRouterWith is newTestRouter with configure applied to its options before the router is
 // built.
-func newTestRouterWith(t *testing.T, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
+func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.Handler, *AppContext) {
 	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{
@@ -949,7 +954,7 @@ func newTestRouterWith(t *testing.T, configure func(*AppContextOptions)) (http.H
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
 
@@ -1133,9 +1138,10 @@ func TestOAuthCallbackRefusesAnExpiredStateCookie(t *testing.T) {
 	t.Parallel()
 	rig := newSignInRig(t, "")
 	rig.issuer.SignInAs(personClaims(rigGroup))
+	started := time.Now()
 	authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 	code, state := rig.issuer.Authorize(t, authURL.String())
-	signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, time.Now())
+	signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, started)
 	if !ok {
 		t.Fatalf("the start's state cookie %q does not verify", stateCookie.Value)
 	}
@@ -1175,7 +1181,9 @@ func TestOAuthCallbackRefusesAValueSignedForAnotherPurpose(t *testing.T) {
 			return session.Value
 		}},
 		{name: "state signed with the signing key itself", value: func(t *testing.T, state string) string {
-			body, err := json.Marshal(oauthState{State: state, Nonce: "nonce", Next: "/", Exp: time.Now().Add(time.Minute).Unix()})
+			// Expiry must not mask a verifier accepting a MAC for the wrong purpose.
+			expires := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+			body, err := json.Marshal(oauthState{State: state, Nonce: "nonce", Next: "/", Exp: expires.Unix()})
 			if err != nil {
 				t.Fatalf("encode state payload: %v", err)
 			}
@@ -1681,7 +1689,11 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 		t.Fatalf("revalidating this build's page: status %d Cache-Control %q, want 304 and %q", same.Code, same.Header().Get("Cache-Control"), pageCacheControl)
 	}
 
-	later := time.Now().Add(24 * time.Hour).UTC().Format(http.TimeFormat)
+	page, err := os.Stat(filepath.Join(webDist, "index.html"))
+	if err != nil {
+		t.Fatalf("stat dashboard index: %v", err)
+	}
+	later := page.ModTime().Add(time.Second).UTC().Format(http.TimeFormat)
 	for name, header := range map[string]http.Header{
 		"another build's page":            {"If-None-Match": {`"another-build"`}, "If-Modified-Since": {later}},
 		"a page cached by its time alone": {"If-Modified-Since": {later}},
@@ -2028,7 +2040,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 		t.Fatalf("parse session cookie: %v", err)
 	}
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
 
@@ -2105,13 +2117,14 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(audience, oidc.NewKeysAt(keys.URL()+"/keys")),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},
@@ -2124,8 +2137,8 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 	standInEventLog(ctx, 0)
 	handler, background := New(ctx)
-	t.Cleanup(background.Wait)
-	now := time.Now()
+	cleanupRouterBackground(t, background)
+	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{
 		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "sami@d.example", "hd": "d.example", "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
@@ -2143,6 +2156,10 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	}
 	if response := logout("https://dispatch.example"); response.Code != http.StatusOK {
 		t.Errorf("a member's write from Dispatch's origin: %d %s, want 200", response.Code, response.Body.String())
+	}
+	fake.Advance(9*time.Minute + oidc.IAPClockSkew + time.Second)
+	if response := logout("https://dispatch.example"); response.Code != http.StatusUnauthorized {
+		t.Errorf("a same-origin write with an expired assertion: %d %s, want 401", response.Code, response.Body.String())
 	}
 }
 

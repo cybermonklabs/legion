@@ -704,8 +704,8 @@ class ChangedSinceTest(unittest.TestCase):
         data = json.loads((models.ROOT / models.MANIFEST).read_text())
         self.catalog = {m['id']: m for m in data['models']}
         compiled = {
-            './internal/modelreplay/fixturelock': {'packages/envoy/internal/modelreplay',
-                                                   'packages/envoy/internal/modelreplay/fixturelock'},
+            './modelreplay/fixturelock': {'packages/envoy/modelreplay',
+                                          'packages/envoy/modelreplay/fixturelock'},
             './checks': {'products/app/checks', 'products/app/library'},
         }
         mock = patch.object(models, 'go_test_dirs', side_effect=lambda root, test: compiled[test['package']])
