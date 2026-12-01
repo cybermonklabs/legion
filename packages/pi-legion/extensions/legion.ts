@@ -1143,8 +1143,9 @@ export default function legionExtension(pi: PiApi): void {
     return settleTurn(event.last_assistant_message, context);
   });
 
-  // If the host ends the run without starting the reminder's continuation, no second stop
-  // pass will arm a wake. Arm it here and report it, without counting another turn outcome.
+  // If the host ends the run without starting the reminder's continuation (a route that refuses
+  // continuations, or a taken one whose hidden turn starts no run), no second stop pass will arm
+  // a wake. Arm it here and report it, without counting another turn outcome.
   pi.on("agent_end", async (event, context) => {
     if (event.willContinue || subagentEvent(context) || !remindedSession(context)) return;
     if (phaseReminder.continuationDropped()) await reportActivity(context, { turnEnd: true });

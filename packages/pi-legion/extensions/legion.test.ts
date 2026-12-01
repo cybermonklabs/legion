@@ -2457,6 +2457,44 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(turnOutcomes(worker)).toHaveLength(1);
     });
 
+    // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
+    // `session/agent-session.ts:886-897` at the pinned tag), the host runs the stop pass, takes
+    // no continuation (`:7401-7404`) and publishes the run's end once, with no `willContinue`.
+    test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+      await worker.starts();
+      const text = "I called yield.";
+      const messages = [settlingOn(text).last_assistant_message];
+      const settledAt = Date.UTC(2026, 11, 1, 2);
+      setSystemTime(new Date(settledAt));
+      try {
+        expect(await worker.settles(text)).toEqual(followUp(STALL_REMINDER));
+        expect(activityReports(worker)).toHaveLength(1);
+        expect(activityReports(worker).at(-1)).toMatchObject({
+          activity: { phase: { nextReminderAt: null } },
+        });
+
+        await worker.ends({ messages });
+      } finally {
+        setSystemTime();
+      }
+
+      expect(activityReports(worker)).toHaveLength(2);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: {
+          phase: {
+            nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+          },
+        },
+      });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+    });
+
     test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
