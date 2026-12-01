@@ -204,14 +204,13 @@ test("a correction that lands after a live update took away the control the read
 });
 
 // Safari focuses no button a pointer press lands on: the press takes the focus out of the Title
-// box to the first element above the button that takes a mouse focus, the page's main element or
-// a closer one with a `tabindex`, so the focus is outside the form as it closes under a press of
-// Cancel, or of Save whose correction then lands. Either press is still the reader's own act,
-// and the form hands the focus back to Correct title as it closes, as it does for a keyboard
-// press, in every engine. Playwright's WebKit on Linux focuses the button pressed, so each press
-// is made as Safari makes it (`safariPress`). `@webkit` for Safari's press, which the `webkit`
-// project lists: the press is the row's own, so the row fails in every engine where the form
-// hands on only a focus inside it.
+// box to the nearest element above the button with a `tabindex`, such as the page's main element,
+// so the focus is outside the form as it closes under a press of Cancel, or of Save whose
+// correction then lands. Either press is still the reader's own act, and the form hands the focus
+// back to Correct title as it closes, as it does for a keyboard press, in every engine.
+// Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari makes
+// it (`safariPress`). `@webkit` for Safari's press, which the `webkit` project lists: the press is
+// the row's own, so the row fails in every engine where the form hands on only a focus inside it.
 // SLOW(>=2s): the document's editor mounted on the live document, then two pressed rounds of the
 // title form, one of them a correction written and read back.
 test("a pointer press of the title form's Cancel, then of its Save, as Safari makes it, hands the focus back to Correct title @webkit", async ({

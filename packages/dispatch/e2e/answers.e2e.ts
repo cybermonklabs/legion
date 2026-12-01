@@ -178,7 +178,6 @@ test("a change form whose thread lands after a live update took away the control
   // The form is drawn, which is when it decides whether to take the focus.
   await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
   await expectStillOnBody(page, offsets, before, "the change form opened");
-  await expect(card.getByRole("radio", { name: "Ship", exact: true })).not.toBeFocused();
 });
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same

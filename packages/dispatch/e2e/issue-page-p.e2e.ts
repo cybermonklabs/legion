@@ -3847,14 +3847,14 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
 });
 
 // The reader's own copy keeps its hand-back in every browser. Safari focuses no button a pointer
-// press lands on: its press of Copy issue key walks up to the first element above it that takes a
-// mouse focus, the page's main element or a closer one with a `tabindex`, and focuses that. Where
-// the clipboard then refuses, `copyText`'s fallback box takes the focus from that element, which
-// holds Copy issue key, and leaves the page. The reader has not moved since the press, so the loss
-// is the copy's own, and the copy gives the focus to Copy issue key, as it does after a keyboard
-// press. Each press is made as Safari makes it (`safariPress`), since Playwright's WebKit on Linux
-// focuses a pressed button; the row above is the case the reader moved the focus and a live
-// update took it away, where the body keeps it.
+// press lands on: its press of Copy issue key walks up to the nearest element above it with a
+// `tabindex`, such as the page's main element, and focuses that. Where the clipboard then
+// refuses, `copyText`'s fallback box takes the focus from that element, which holds Copy issue
+// key, and leaves the page. The reader has not moved since the press, so the loss is the copy's
+// own, and the copy gives the focus to Copy issue key, as it does after a keyboard press. Each
+// press is made as Safari makes it (`safariPress`), since Playwright's WebKit on Linux focuses a
+// pressed button; the row above is the case the reader moved the focus and a live update took it
+// away, where the body keeps it.
 // SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
 // refused, with the fallback box's focus read.
 test("a pointer press of Copy issue key, as Safari makes it, whose clipboard refuses gives the focus back to Copy issue key @webkit", async ({
