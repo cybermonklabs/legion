@@ -55,6 +55,15 @@
 // projects default to with the App's installations, and names at WARN each one the App is missing
 // from (checkApp).
 //
+// After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
+// repository a project defaults to, it lists the runs of the two CI-results workflows
+// (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
+// which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
+// each listing moves on past the runs it finished, or once a day from those 7 days again
+// (CIResultsSweepInterval), and reads each completed run whose latest attempt no read is recorded
+// of with the reader of CI-results runs (delivery.CIResults), at most CIResultsReadsPerPass of them,
+// under the same bound, pace and limits.
+//
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
 // ends before the pass after it is due and always logs its one line. The pass is a read of
 // Postgres, the CI bucket and GitHub, and a write of the CI bucket and of the heads it stamps; it
@@ -70,10 +79,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -167,6 +178,14 @@ type Reconciler struct {
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
 	VerifyLeases duty.Leases
+	// CIResults is the reader of CI-results runs a pass reads each run an event missed with
+	// (readCIResultsRuns), on GitHub, this Reconciler's own client. Nil reads no run, which is a
+	// test's Reconciler that is not about those runs.
+	CIResults *delivery.CIResults
+	// Renames is the rename pairs the process read at boot: a pass lists the runs of a project's
+	// default repository under the name the repository has now, and asks which projects default to
+	// it under the same pairs (specresults.DefaultRepositoryProjects).
+	Renames refs.Renames
 	// now is the clock the verify loop's backoffs are timed by, and time.Now when it is nil, which
 	// is every Reconciler but a test's.
 	now func() time.Time
@@ -191,6 +210,11 @@ type Reconciler struct {
 	// them.
 	githubNames  map[string]string
 	appCheckedAt time.Time
+	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
+	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
+	// CIResultsRetention ago, and when a listing last swept the whole CIResultsRetention. It is in
+	// memory alone, so a process's first pass sweeps once. Only Pass touches it.
+	ciRuns map[ciRunsKey]ciRunsListing
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
 	// Only Verify touches it.
 	readsListedAt time.Time
