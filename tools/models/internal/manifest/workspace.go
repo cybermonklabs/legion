@@ -26,7 +26,7 @@ type GoWorkspace struct {
 	Inputs       []string
 	Go           string
 	members      map[string]bool // the directories the workspace uses
-	replacements []goReplacement // from the go.mod files of the closure
+	replacements []goReplacement // from the go.mod files of the members
 	workReplaces []goReplacement // from the root go.work, which Go applies over those
 	modulePaths  map[string]string
 	links        map[string]string
@@ -44,7 +44,6 @@ type goReplacement struct {
 	path, version string     // the module replaced; an empty version replaces every version
 	directory     string     // the repository-local directory it is replaced by, if any
 	module        modVersion // the module version it is replaced by, when not local
-	from          string     // the directory whose go.mod declares it; "" for the go.work
 }
 
 func (r goReplacement) key() string { return r.path + "\x00" + r.version }
@@ -77,7 +76,9 @@ func goJSON(ctx context.Context, dir string, args []string, value any) error {
 }
 
 // Workspace reads Go's own JSON, not a second parser for go.mod or go.work.
-// Every local replacement is checked, including unused and transitive replaces.
+// Every local replacement Go applies is checked, the go.work's and the
+// members', including unused ones; a replacement in the go.mod of a module Go
+// reached through one is not, since Go reads none there.
 func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace, error) {
 	return workspace(ctx, root, "", nil, nil, modules...)
 }
@@ -344,8 +345,8 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		used[mod.Module.Path] = true
 	}
-	seen := map[string]bool{}
-	var visit func(string) (string, error)
+	seen, followed := map[string]bool{}, map[string]bool{}
+	var visit func(directory string, member bool) (string, error)
 	// replaced reads the directory a replacement names, from the directory of
 	// the file that declares it, and records the declared path as an input.
 	replaced := func(from, path string) (string, error) {
@@ -359,9 +360,13 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		}
 		declared, _ := filepath.Rel(root, target)
 		result.Inputs = append(result.Inputs, declared)
-		return visit(target)
+		return visit(target, false)
 	}
-	visit = func(directory string) (string, error) {
+	// visit reads the module at directory. Go applies the replacements of a
+	// member's go.mod and reads none in the go.mod of a module it reached
+	// through a replacement, so the walk follows a module's replacements only
+	// when it is a member.
+	visit = func(directory string, member bool) (string, error) {
 		full := directory
 		if !filepath.IsAbs(full) {
 			full = filepath.Join(root, full)
@@ -374,25 +379,28 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		if err != nil {
 			return "", err
 		}
-		if seen[local] {
-			return local, nil
-		}
-		seen[local] = true
-		if fill != nil && !slices.Contains(reached, local) {
-			// The tree holds at most part of this directory, copied for
-			// another reason, but not the module the patch now names.
-			if err := result.fillFrom(local); err != nil {
+		if !seen[local] {
+			seen[local] = true
+			if fill != nil && !slices.Contains(reached, local) {
+				// The tree holds at most part of this directory, copied for
+				// another reason, but not the module the patch now names.
+				if err := result.fillFrom(local); err != nil {
+					return "", err
+				}
+			}
+			mod, err := readMod(resolved)
+			if err != nil {
 				return "", err
 			}
+			newest(mod.Go)
+			result.Directories = append(result.Directories, local)
+			result.modulePaths[local] = mod.Module.Path
 		}
-		mod, err := readMod(resolved)
-		if err != nil {
-			return "", err
+		if !member || followed[local] {
+			return local, nil
 		}
-		newest(mod.Go)
-		result.Directories = append(result.Directories, local)
-		result.modulePaths[local] = mod.Module.Path
-		for _, replace := range mod.Replace {
+		followed[local], result.members[local] = true, true
+		for _, replace := range mods[resolved].Replace {
 			if replace.New.Version != "" || overridden(replace.Old.Path, replace.Old.Version) || used[replace.Old.Path] {
 				continue
 			}
@@ -400,25 +408,21 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			if err != nil {
 				return "", err
 			}
-			result.replacements = append(result.replacements, goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory, from: local})
+			result.replacements = append(result.replacements, goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: directory})
 		}
 		return local, nil
 	}
 	for _, module := range modules {
-		local, err := visit(module)
-		if err != nil {
+		if _, err := visit(module, true); err != nil {
 			return result, err
 		}
-		result.members[local] = true
 	}
 	// The root workspace's own modules come after the requested ones, so
 	// Directories[0] stays the module the caller named.
 	for _, use := range work.Use {
-		local, err := visit(use.DiskPath)
-		if err != nil {
+		if _, err := visit(use.DiskPath, true); err != nil {
 			return result, err
 		}
-		result.members[local] = true
 	}
 	for _, replace := range work.Replace {
 		entry := goReplacement{path: replace.Old.Path, version: replace.Old.Version, module: replace.New}
@@ -472,9 +476,8 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 // that reads the repository in place, such as the Go package listing. It uses
 // the members alone, and reaches every other module through a replace line,
 // as Go does: two replacement targets that declare one module path, for two
-// versions, would make a workspace Go refuses if both were members. Only the
-// go.work's and the members' replacements apply; Go reads no replacement in
-// the go.mod of a module it reached through one.
+// versions, would make a workspace Go refuses if both were members. The walk
+// recorded only the go.work's and the members' replacements, which Go applies.
 func (w GoWorkspace) Write(tree, base string) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "go %s\n\nuse (\n", w.Go)
@@ -487,9 +490,6 @@ func (w GoWorkspace) Write(tree, base string) error {
 	replaced := map[string]string{}
 	write := func(replacements []goReplacement) error {
 		for _, replace := range replacements {
-			if replace.from != "" && !w.members[replace.from] {
-				continue
-			}
 			if replace.directory != "" && w.members[replace.directory] && w.modulePaths[replace.directory] == replace.path {
 				continue // Workspace membership already resolves this identity locally.
 			}

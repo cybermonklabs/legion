@@ -41,8 +41,10 @@ func TestWorkspaceBoundaryAndClosureControls(t *testing.T) {
 	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.24\nreplace example.com/dep => ../dep\n")
 	put(t, root, "dep/go.mod", "module example.com/dep\ngo 1.23\nreplace example.com/app => ../app\n")
 	put(t, root, "go.work", "go 1.23\n")
+	// lib is reached through app's replacement, so Go reads no replacement in
+	// lib's go.mod, and dep is not in the closure.
 	w, err := Workspace(t.Context(), root, "app")
-	if err != nil || len(w.Directories) != 3 || w.Go != "1.24" {
+	if err != nil || !slices.Equal(w.Directories, []string{"app", "lib"}) || w.Go != "1.24" {
 		t.Fatalf("closure/version control: %+v %v", w, err)
 	}
 	outside := t.TempDir()
@@ -139,12 +141,13 @@ func TestGoWorkReplacementStandsOverTheGoModReplacementsGoSkips(t *testing.T) {
 }
 
 // goTestValue runs app's TestLib under the workspace at work ("" for the one Go
-// finds above app) and returns the value it logs, or Go's error.
-func goTestValue(t *testing.T, root, work string) string {
+// finds above app), with env over the environment, and returns the value it
+// logs, or Go's error.
+func goTestValue(t *testing.T, root, work string, env ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", "test", "-v", "-count=1", ".")
 	cmd.Dir = filepath.Join(root, "app")
-	cmd.Env = append(os.Environ(), "GOWORK="+work, "GOTOOLCHAIN=local", "GOFLAGS=")
+	cmd.Env = append(append(os.Environ(), "GOWORK="+work, "GOTOOLCHAIN=local", "GOFLAGS="), env...)
 	out, _ := cmd.CombinedOutput()
 	if _, value, ok := strings.Cut(string(out), "value "); ok {
 		value, _, _ = strings.Cut(value, "\n")
@@ -156,14 +159,16 @@ func goTestValue(t *testing.T, root, work string) string {
 // The workspace Go builds has as members the test's module and the modules
 // the root go.work uses; a replacement's target is reached through its replace
 // line alone, and only a member's go.mod replacements apply. So the generated
-// workspace uses only the members and writes only their replacements, though
-// the walk still reads and copies every target.
+// workspace uses only the members and writes only their replacements, and the
+// walk reads and copies only the targets Go reads: not the target of a
+// non-member's replacement, which may not exist.
 func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 	const test = "package app\nimport (\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", lib.Value) }\n"
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
 		want  string
+		dirs  []string // the modules the walk reaches, in its order
 	}{
 		{"two versions of one module", map[string]string{
 			"go.work":    "go 1.23\n\nuse ./app\n\nreplace example.com/lib v1.2.3 => ./a\n",
@@ -172,7 +177,7 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"a/lib.go":   "package lib\nconst Value = \"a\"\n",
 			"b/go.mod":   "module example.com/lib\ngo 1.23\n",
 			"b/lib.go":   "package lib\nconst Value = \"b\"\n",
-		}, "b"},
+		}, "b", []string{"app", "b", "a"}},
 		{"a target's own replacement", map[string]string{
 			"go.work":      "go 1.23\n\nuse ./app\n",
 			"app/go.mod":   "module example.com/app\ngo 1.23\nrequire (\n\texample.com/lib v0.0.0\n\texample.com/dep v0.0.0\n)\nreplace example.com/lib => ../lib\nreplace example.com/dep => ../dep\n",
@@ -182,7 +187,13 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			"dep/dep.go":   "package dep\nconst Value = \"dep\"\n",
 			"other/go.mod": "module example.com/dep\ngo 1.23\n",
 			"other/dep.go": "package dep\nconst Value = \"other\"\n",
-		}, "dep"},
+		}, "dep", []string{"app", "lib", "dep"}},
+		{"a target's replacement to a missing directory", map[string]string{
+			"go.work":    "go 1.23\n\nuse ./app\n",
+			"app/go.mod": "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n",
+			"lib/go.mod": "module example.com/lib\ngo 1.23\nreplace example.com/unrelated => ../missing\n",
+			"lib/lib.go": "package lib\nconst Value = \"lib\"\n",
+		}, "lib", []string{"app", "lib"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -195,7 +206,10 @@ func TestGeneratedWorkspaceUsesOnlyMembers(t *testing.T) {
 			}
 			w, err := Workspace(t.Context(), root, "app")
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("the walk of a workspace Go builds: %v", err)
+			}
+			if !slices.Equal(w.Directories, tc.dirs) {
+				t.Errorf("the walk reaches %v, want %v, the modules Go reads", w.Directories, tc.dirs)
 			}
 			tree := t.TempDir()
 			if err := w.Write(tree, root); err != nil {

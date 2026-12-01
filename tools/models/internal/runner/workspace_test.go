@@ -71,6 +71,28 @@ func TestTreeCopiesEachLocalReplacementAndOwnWorkspace(t *testing.T) {
 	}
 }
 
+// lib, which the test's module reaches through a replacement, replaces a
+// module with a directory that does not exist and another with one that does.
+// Go reads neither replacement, so the Go test passes as in the source, and the
+// tree holds neither target.
+func TestTreeLeavesOutTheReplacementsOfANonMember(t *testing.T) {
+	s, m := replacementFixture(t)
+	file(t, s.Root, "lib/go.mod", "module example.com/lib\n\ngo 1.23\n\nreplace example.com/unrelated => ../missing\n\nreplace example.com/other => ../other\n")
+	file(t, s.Root, "other/go.mod", "module example.com/other\n\ngo 1.23\n")
+	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	if err != nil || row.Verdict.Status != verdict.Pass {
+		t.Fatalf("a Go test whose replacement target replaces a module with a missing directory: %+v %v, want PASS as Go builds it", row.Verdict, err)
+	}
+	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tree)
+	if _, err := os.Stat(filepath.Join(tree, "other")); !os.IsNotExist(err) {
+		t.Errorf("the tree holds other, which no build reads: %v", err)
+	}
+}
+
 // Go applies a go.work replacement over a go.mod replacement of the same
 // module, so the scratch tree runs the Go test against the module the real
 // build uses, not the one go.mod names.

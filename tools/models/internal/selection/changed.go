@@ -112,8 +112,10 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 					return true
 				}
 				// The go.mod and go.sum of every module of the workspace, the
-				// test's own, each one the root go.work uses and each local
-				// replacement, are part of the test's build list. They are read
+				// test's own, each one the root go.work uses and each one a
+				// local replacement of those or of the go.work names, are part
+				// of the test's build list; Go reads no replacement in the
+				// go.mod of a module it reached through one. They are read
 				// where the kernel reads them, so a module under a linked
 				// directory selects the model there too, as its package does,
 				// and so does the target of a pin that is itself a link, with

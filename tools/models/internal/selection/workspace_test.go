@@ -25,7 +25,11 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	}
 	write("app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
 	write("app/checks/check_test.go", "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){lib.F()}\n")
-	write("lib/go.mod", "module example.com/lib\ngo 1.23\n")
+	// Go reads no replacement in the go.mod of lib, which app reaches through
+	// one, so nothing under dep is part of the build.
+	write("lib/go.mod", "module example.com/lib\ngo 1.23\nreplace example.com/dep => ../dep\n")
+	write("dep/go.mod", "module example.com/dep\ngo 1.23\n")
+	write("dep/dep.go", "package dep\n")
 	write("lib/lib.go", "package lib\nimport _ \"embed\"\n//go:embed data/file.txt\nvar s string\nfunc F(){}\n")
 	write("lib/data/file.txt", "embedded\n")
 	p := &Packages{Root: root, Run: checker.Capture}
@@ -43,7 +47,7 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want int
-	}{{"lib/lib.go", 1}, {"lib/data/file.txt", 1}, {"lib/go.mod", 1}, {"go.work", 1}, {"go.work.sum", 1}, {"elsewhere/file.go", 0}} {
+	}{{"lib/lib.go", 1}, {"lib/data/file.txt", 1}, {"lib/go.mod", 1}, {"go.work", 1}, {"go.work.sum", 1}, {"elsewhere/file.go", 0}, {"dep", 0}, {"dep/go.mod", 0}, {"dep/dep.go", 0}} {
 		var stderr bytes.Buffer
 		got := Changed(t.Context(), root, []Model{model}, []string{tc.path}, p.List, &stderr)
 		if len(got) != tc.want || stderr.Len() != 0 {
