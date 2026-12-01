@@ -3,6 +3,8 @@ package checker
 import (
 	"context"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,6 +37,25 @@ func TestCaptureMeasuresCPUTimeWithTheChildrenWaitedFor(t *testing.T) {
 	}
 	if missing := Capture(t.Context(), Command{Args: []string{filepath.Join(t.TempDir(), "not-a-checker")}}); missing.CPU != nil {
 		t.Fatalf("a checker that never started has CPU %v", *missing.CPU)
+	}
+}
+
+// A wait that fails leaves no process state, so Capture reads no CPU and keeps the wait's error as
+// the problem. With SIGCHLD ignored the kernel reaps the child itself, and the wait finds none; the
+// test runs in a process of its own so that no other test loses its children's exit status.
+func TestCaptureKeepsAFailedWaitAsTheProblem(t *testing.T) {
+	if os.Getenv("CHECKER_TEST_FAILED_WAIT") == "1" {
+		signal.Ignore(syscall.SIGCHLD)
+		out := Capture(t.Context(), Command{Args: []string{"true"}})
+		if out.CPU != nil || out.Code != -1 || !strings.Contains(out.Problem, "no child processes") || out.Elapsed == nil {
+			t.Fatalf("failed wait: %+v", out)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCaptureKeepsAFailedWaitAsTheProblem$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "CHECKER_TEST_FAILED_WAIT=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
 	}
 }
 
