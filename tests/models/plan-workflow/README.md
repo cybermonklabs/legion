@@ -426,8 +426,11 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   Quint call for the `hold` properties and one for the witnesses (dispatch://INFRA-6551, asked by the issue's
   architect), the `simulate` stage makes 44 calls in place of 84. A fast check of seven calls (typecheck of
   `plan_workflow.qnt` and `faults_ci.qnt`, the two test files, the `hold` properties and the witnesses in one simulator
-  call each, and every planted fault in one call of `faults_ci`) took 164 s to 171 s at `07021c0f` (`report.md`, "The
-  fast check of 5 minutes or less"). To reach the two `violate` properties that only TLC found before without raising
+  call each, and every planted fault in one call of `faults_ci`) took 164 s to 171 s at `07021c0f`. The Go command runs
+  independent Quint calls in bounded batches (cybermonklabs/legion#6618) and takes `faults_ci` as the `ci` fault module
+  (cybermonklabs/legion#6623): with `ci` as `simulate` only, the whole `ci` depth took 197 s at `bbd51734`, with every
+  check passed, on a scratch tree of those two (`report.md`, "The fast check of 5 minutes or less"). This branch's
+  `ci` keeps its `exhaustive` stage until both are on its base. To reach the two `violate` properties that only TLC found before without raising
   `ci`'s 30 steps, `examples.qnt` `WITNESSES` adds three reduced setups (`retro-refused` and `retro-refused-variant` for
   `oneRetroPerMerge`, and `done-target-refused` for `attestedMerge`) and `plan_workflow.qnt`'s `init` weights its setup
   draw (`WEIGHTS`, storing no weight in state so TLC starts from the same setups). At seed `0x6542`, 2,000 samples and
@@ -461,7 +464,13 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   writes the shard with `bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <n>`, and TLC checks
   the `hold` invariants in one run on `shards/approved_<n>.qnt` and in one on `shards/variant2_<n>.qnt`. One shard took
   TLC 1,093 s to 1,253 s for the approved text (991,832 to 1,326,172 distinct states) and 2,306 s to 4,225 s for
-  `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11).
+  `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers (shards 0, 3 and 11). The Go command
+  ran the whole `deep` depth at `bbd51734`, with shard 0 of both families, in 7,306 s with every check passed, on a
+  scratch tree of cybermonklabs/legion#6623: its longest TLC run of each kind was 186 s for the `hold` run, 54 s for a
+  `violate` run, 51 s for a witness and 36 s for a planted fault, and the shards took 912 s and 2,848 s. Twice the
+  longest measured run of each kind is the bound this entry takes once its base carries the fields of a bound for each
+  kind and of a family (`depths.deep.exhaustive.timeouts` 375 s, 110 s, 105 s and 75 s; 2,510 s and 8,450 s for the two
+  families): 17,675 s of the leg's 21,000 s (`report.md`, "The deeper run's bounds for each kind of run").
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`).
   With one failed report for each step, TLC's hold run ends, for the approved text and the variant, in 27 s and 35 s on
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
