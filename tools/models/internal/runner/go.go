@@ -121,20 +121,11 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 }
 
 func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.GoTest, exe, tree string, depth manifest.Depth, row report.Row, pattern, fuzz string) (report.Row, error) {
-	seeds, cases := row.Seed, depth.Cases.String()
 	row.Elapsed, row.Go = nil, nil
 
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
-	env := s.goEnv(m, tree, exe)
-	delete(env, "LEGION_MODEL_SEEDS")
-	delete(env, "LEGION_MODEL_CASES")
-	if seeds != "" {
-		env["LEGION_MODEL_SEEDS"] = seeds
-	}
-	if cases != "" {
-		env["LEGION_MODEL_CASES"] = cases
-	}
+	env := s.goEnv(m, tree, exe, depth)
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -217,9 +208,12 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	return row, nil
 }
 
-// goEnv is the environment of a model's Go test in its scratch tree, but for the depth's seeds
-// and cases.
-func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
+// goEnv is the environment of a model's Go test in its scratch tree at depth, the depth the
+// session's options name. Both the checks of run and the go test with which BuildGo fills the cache
+// get it, so a TestMain sees the same environment in both: the session's own, with GOWORK off, the
+// scratch paths of the depth's Go inputs, the Lean executable where there is one, and the depth's
+// seeds and cases in place of any the caller set.
+func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
 	env["GOWORK"] = "off"
 	inputs := s.inputs(m, "go-test-data")
@@ -229,6 +223,14 @@ func (s *session) goEnv(m manifest.Model, tree, exe string) checker.Env {
 	env["LEGION_MODEL_INPUTS"] = strings.Join(inputs, "\n")
 	if exe != "" {
 		env[m.Lean.ExeEnv] = exe
+	}
+	delete(env, "LEGION_MODEL_SEEDS")
+	delete(env, "LEGION_MODEL_CASES")
+	if seeds := strings.Join(depth.Seeds, ","); seeds != "" {
+		env["LEGION_MODEL_SEEDS"] = seeds
+	}
+	if cases := depth.Cases.String(); cases != "" {
+		env["LEGION_MODEL_CASES"] = cases
 	}
 	return env
 }
@@ -241,9 +243,10 @@ func goCommand(test manifest.GoTest, subcommand string, args ...string) []string
 // goTestCommand is the go test command line of an entry, built here for every caller, so a flag
 // added for one is in the other's build and both read the build cache entries the other filled.
 // Each caller adds what it does with the binary: -list to list its tests, -json and -run to run
-// them, -c and -o to compile it alone. Each check builds in a tree of its own, and without
-// -trimpath go keys every compiled package of the tree on its directory (cmd/go/internal/work
-// buildActionID), so no tree would reuse what another compiled, nor what BuildGo compiled.
+// them, and BuildGo -run '^$' to start it running none. Each check builds in a tree of its own, and
+// without -trimpath go keys every compiled package of the tree on its directory
+// (cmd/go/internal/work buildActionID), so no tree would reuse what another compiled, nor what
+// BuildGo compiled.
 func goTestCommand(test manifest.GoTest, args ...string) []string {
 	return append(goCommand(test, "test", "-trimpath", "-count=1"), args...)
 }

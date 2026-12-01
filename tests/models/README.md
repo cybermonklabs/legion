@@ -179,13 +179,13 @@ It builds the tests with `-trimpath`: each check runs in a scratch tree of its o
 A test that reads its own source path from `runtime.Caller` gets the module path followed by the file's path in the module, not a filesystem path.
 It sets `LEGION_MODEL_INPUTS` to the scratch paths of the selected Go inputs, one per line, or to an empty string.
 It sets `LEGION_MODEL_SEEDS` to comma-separated decimal seeds and `LEGION_MODEL_CASES` to the decimal case count.
-It leaves each variable unset when the corresponding depth field is absent.
+It leaves each variable unset when the corresponding depth field is absent, also where the caller's environment sets it.
 For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` to the test database connection string.
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 `fuzz` reports the size of the target's corpus in Go's build cache.
 The runner saves new failing inputs next to `--report`, or under the system temporary directory without a report.
 `build-go` builds each Go test entry in a scratch tree, as `run` does, with the entry's tags, `-trimpath` and `-count=1`, and starts the test binary with `-run '^$'`, so it runs no test. It starts the binary rather than writing it with `-c`: `go test` compiles the test main of a binary it runs without DWARF, and that of a binary `-c` writes with it, and the compile's action ID hashes that choice (`cmd/go/internal/test/test.go` and `cmd/go/internal/work/exec.go` at go1.27.3), so after a `-c` fill every check would compile its test main again. The binary's `TestMain` runs, so `build-go` fails, naming the entry and the binary's output, where a `TestMain` cannot start with what the fill gives it.
-It gives the build the environment `run` gives a check, except that it reads the `deep` depth's Go inputs, whichever depth then runs, and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
+It gives the binary the environment `run --depth deep` gives the entry's check: the `deep` depth's Go inputs, whichever depth then runs, and the `deep` depth's `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES` in place of any the caller set, so a `TestMain` sees in the fill what it sees in a `deep` run; a `ci` run gives it the `ci` depth's seeds and cases instead. It starts from the caller's environment, without the `NO_COLOR`, `FORCE_COLOR` and pinned Quint tools `run` sets for all its checkers, and names no Lean executable, so a check that needs one still builds but cannot run from this cache alone.
 An entry whose module, package and tags another entry shares is built once.
 It builds no fuzz binary: `-fuzz` instruments the build, so its objects are cache entries of their own.
 It prints one line per build, `models: built <module> <package> in <seconds>s`, with `(tags <a,b>)` after the package for an entry with tags.

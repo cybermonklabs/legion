@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -89,6 +90,60 @@ func TestBuildGoStartsTheTestBinaryRunningNoTest(t *testing.T) {
 	err := s.Runner.BuildGo(t.Context(), []manifest.Model{m})
 	if err == nil || !strings.Contains(err.Error(), "fixture comparison: go test exited 1") || !strings.Contains(err.Error(), "TestMain needs a database") {
 		t.Fatalf("BuildGo: %v", err)
+	}
+}
+
+// BuildGo gives the go test that fills the cache the environment run gives the entry's check at
+// the deep depth, variable for variable, but for the scratch tree each names: the deep depth's Go
+// inputs, and its seeds and cases in place of the ones the caller exported. So a TestMain sees in
+// the fill what it sees in a deep run.
+func TestBuildGoGivesTheEnvironmentRunGivesAtTheDeepDepth(t *testing.T) {
+	t.Setenv("LEGION_MODEL_SEEDS", "not-from-depth")
+	t.Setenv("LEGION_MODEL_CASES", "not-from-depth")
+	s, m, _ := fixture(t)
+	s.options.Depth = "deep"
+	m.Depths["deep"] = manifest.Depth{Seeds: []string{"7", "11"}, Cases: "5"}
+	m.GoTests[0].Run = "^TestComp$"
+	var tests []checker.Command
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		switch {
+		case c.Args[1] == "list":
+			return checker.Output{Text: goPackage + "\n"}
+		case c.Args[1] != "test":
+			return checker.Output{}
+		}
+		tests = append(tests, c)
+		return checker.Output{Text: goEvents("TestComp", "pass")}
+	}
+	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+	if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tests) != 2 || !slices.Contains(tests[0].Args, "-json") || !slices.Contains(tests[1].Args, "^$") {
+		t.Fatalf("go tests %v, want run's check, then the fill", tests)
+	}
+	// Each variable, with the command's own scratch tree named <tree>.
+	inTree := func(c checker.Command) map[string]string {
+		tree := strings.TrimSuffix(c.Dir, string(filepath.Separator)+"mod")
+		env := map[string]string{}
+		for key, value := range c.Env {
+			env[key] = strings.ReplaceAll(value, tree, "<tree>")
+		}
+		return env
+	}
+	ran, built := inTree(tests[0]), inTree(tests[1])
+	for key := range maps.Keys(ran) {
+		if built[key] != ran[key] {
+			t.Errorf("%s: the fill has %q, run's check %q", key, built[key], ran[key])
+		}
+	}
+	for key := range maps.Keys(built) {
+		if _, ok := ran[key]; !ok {
+			t.Errorf("%s: the fill has %q, run's check none", key, built[key])
+		}
+	}
+	if built["LEGION_MODEL_SEEDS"] != "7,11" || built["LEGION_MODEL_CASES"] != "5" || built["LEGION_MODEL_INPUTS"] != "<tree>/fixed/data.json" {
+		t.Fatalf("the fill's seeds %q, cases %q, inputs %q; want the deep depth's", built["LEGION_MODEL_SEEDS"], built["LEGION_MODEL_CASES"], built["LEGION_MODEL_INPUTS"])
 	}
 }
 
