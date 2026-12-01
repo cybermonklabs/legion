@@ -16,7 +16,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, SEARCH_USER_AGENT
-from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, write_artifact
+from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, reference_tree, require_issue, write_artifact
 from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
@@ -271,8 +271,8 @@ def _score(args):
     groups = [selected] if selected else []
     groups.extend({label: run} for label, run in runs.items() if label not in selected)
     validate_run_queries(query_set, runs)
-    if paths and not args.no_save and artifacts is None:
-        SetArtifacts(args.set_issue, client=client)
+    if paths and not args.no_save and args.set_file:
+        require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, artifacts, inputs, runs, groups,
@@ -478,6 +478,9 @@ def _gate(args):
     if args.no_judge and args.set_issue != REFERENCE_SET_ISSUE and query_set.meta["judge_prompt"] not in artifacts.documents:
         grading_artifacts = None
     judging = _judging_for(args, query_set, grading_artifacts)
+    require_issue(client, args.issue)
+    if args.dry_run:
+        require_issue(client, args.record_issue)
     change_artifacts = SetArtifacts(args.issue, client=client)
     target = SetArtifacts(args.record_issue, client=client) if args.dry_run else change_artifacts
     first, count = gate_history(change_artifacts)

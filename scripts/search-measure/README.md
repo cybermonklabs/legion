@@ -175,14 +175,15 @@ Every write to Dispatch uses the `dispatch` CLI, or the executable named by `DIS
 `run` saves answers only to the local path given by `--out`.
 `score` uploads each `--run LABEL=PATH` as `answers-<label>.jsonl.gz` to the set's issue unless you pass `--no-save`.
 It does not upload the baseline.
+When `score` uses a local set and uploads answers, it checks that the upload issue exists first.
 `production` uploads `answers-production-full.jsonl.gz` and `answers-production-keywords_only.jsonl.gz` to the set's issue.
 Before the first search, it checks the server URL, bearer file, pace, frozen set version, and baseline.
 It saves each mode as soon as that mode finishes, before starting the next one.
 `outcome` reads saved answers but does not upload them.
 Answers uploads create new versions without a precondition token.
 
-`gate` and its dry run validate the runs and read the change issue before uploading any answers to the set's issue.
-A dry run also reads its record issue before uploading any answers.
+`gate` and its dry run validate the runs and check that the change issue exists before uploading any answers.
+A dry run also checks that its record issue exists before uploading any answers.
 Both commands upload the original run files before grading or scoring.
 They use `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`, not the label in the saved run header.
 The change key is the lowercase `--issue` key, or the lowercase `--record-issue` key in a dry run.

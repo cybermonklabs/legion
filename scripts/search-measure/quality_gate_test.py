@@ -81,8 +81,9 @@ class DispatchFixture:
 
     def set_rows(self, rows):
         self.routes = {f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
-                       f"/api/v1/issues/{CHANGE}/artifacts": [],
-                       f"/api/v1/issues/{DRY_ISSUE}/artifacts": [],
+                       f"/api/v1/issues/{CHANGE}": {"key": CHANGE},
+                       f"/api/v1/issues/{DRY_ISSUE}": {"key": DRY_ISSUE},
+                       f"/api/v1/issues/{ISSUE}": {"key": ISSUE},
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
@@ -96,8 +97,6 @@ class DispatchFixture:
         if path in self.routes and not path.endswith("/artifacts"):
             return self.routes[path]
         if path.endswith("/artifacts"):
-            if path not in self.routes:
-                raise DispatchRefused(404, "not found")
             return [*self.routes.get(path, []), *(
                 {"kind": "file", "slug": root.rsplit("/", 1)[1], "name": self.names[root],
                  "versions": self.versions(versions)}
@@ -109,7 +108,7 @@ class DispatchFixture:
             if sep:
                 return versions[int(number) - 1]
             return {"versions": self.versions(versions)}
-        raise DispatchRefused(404, "not found")
+        raise DispatchRefused(404, "NOT_FOUND")
 
     @staticmethod
     def versions(contents):

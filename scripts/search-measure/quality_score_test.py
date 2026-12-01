@@ -318,6 +318,7 @@ class ScoreCommandTest(unittest.TestCase):
         write_saved_run(run_path, {"mode": "full", "set_version": 1}, [answer("A001", f"doc:{DOC}")])
         listing = "/api/v1/issues/ACME-10/artifacts"
         client = FixtureReads({
+            "/api/v1/issues/ACME-10": {"key": "ACME-10"},
             listing: [{"kind": "doc", "name": "judge-prompt.md", "id": "rubric"}],
             "/api/v1/artifacts/rubric/text": {
                 "markdown": "## System\n```\nGrade relevance.\n```\n"
@@ -367,7 +368,7 @@ class ScoreCommandTest(unittest.TestCase):
         set_path.write_bytes(data(agent(pool={"issue:ACME-1": 2}, opened=[], unreadable=[])))
         for path, key in ((a_path, "issue:ACME-2"), (b_path, "issue:ACME-3")):
             write_saved_run(path, {"mode": "full", "set_version": 1}, [answer("A001", key)])
-        client = FixtureReads({"/api/v1/issues/ACME-10/artifacts": []})
+        client = FixtureReads({"/api/v1/issues/ACME-10": {"key": "ACME-10"}})
         arguments = ["score", "--set-issue", "ACME-10", "--set-file", str(set_path),
                      "--run", f"a={a_path}", "--run", f"b={b_path}", "--cache", str(directory),
                      "--model-under-test", "none", "--no-judge"]

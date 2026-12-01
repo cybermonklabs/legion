@@ -123,6 +123,16 @@ class SetArtifacts:
         return None
 
 
+def require_issue(client, issue):
+    """Check the issue itself: a missing issue can have an empty artifact listing."""
+    try:
+        client.get(f"/api/v1/issues/{quote(issue, safe='')}")
+    except DispatchRefused as error:
+        if error.status == 404:
+            raise SetRefused(f"{issue}: no such issue") from error
+        raise
+
+
 def reference_tree(client, root=REFERENCE_SET_ISSUE):
     """Return the root issue and all its descendants, reading each issue once."""
     pending, seen = [root], set()
