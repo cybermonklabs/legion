@@ -346,18 +346,14 @@ command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm packa
 # leading zero reads as octal).
 is_plain_version() { [[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; }
 
-# is_commit_sha <value>: true when <value> is a full commit sha, 40 lower-case
-# hex.
 is_commit_sha() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 
-# quote_all <value>...: the values, each %q-quoted, separated by spaces.
 quote_all() {
   local quoted
   printf -v quoted '%q ' "$@"
   printf '%s' "${quoted% }"
 }
 
-# github_known_hosts: GitHub's SSH host keys, the only ones deploy_key_env accepts.
 github_known_hosts() {
   cat <<'KNOWN_HOSTS'
 github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
@@ -366,15 +362,11 @@ github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+V
 KNOWN_HOSTS
 }
 
-# fail_error <message>: fail the command with an ::error:: on stderr naming it.
 fail_error() {
   echo "::error::release-push.sh $command: $1" >&2
   exit 1
 }
 
-# on_exit_remove <dir>: remove <dir> when the script exits, together with every
-# other directory given here, under the one EXIT trap they share (the deploy
-# key's directory and release-section's).
 exit_removes=()
 on_exit_remove() {
   exit_removes+=("$1")
@@ -397,7 +389,6 @@ leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f247
 # among them, is a 1. So the finding status is a value of its own here, and
 # every other non-zero status is a setup failure rather than a clean scan.
 leak_found=7
-# Filled by the first guarded write: the rule file and the engine this run uses.
 leak_rules=''
 leak_engine=''
 
@@ -508,17 +499,8 @@ leak_guard() {
   esac
 }
 
-# deploy_key_env's directory, empty until it made one.
 ssh_dir=''
 
-# deploy_key_env: make this process's git reach GitHub over SSH with
-# the deploy key in $DEPLOY_KEY (the header's push-tag paragraph): the key and
-# GitHub's host keys go into a directory only the runner's user can read,
-# removed when the script exits, GIT_SSH_COMMAND points ssh at them and nothing
-# else, and $remote is the repository's SSH URL on GitHub. Before anything is
-# made, an unset or empty $DEPLOY_KEY or $GITHUB_REPOSITORY is an ::error::
-# naming it. A second call returns at once, and the first call's directory
-# serves every caller.
 deploy_key_env() {
   local key known_hosts
   [ -z "$ssh_dir" ] || return 0
@@ -595,10 +577,6 @@ pushed_tag() {
   done
 }
 
-# check_built <tar>: refuse <tar> unless it is a build the plugin's release
-# accepts (the header's check-built paragraph), reading only its listing;
-# every refusal is an
-# ::error:: naming the member, and exit 1.
 check_built() {
   local tar_file=$1 shown_tar names listing i member mode shown need dir found
   local -a members modes
@@ -633,7 +611,6 @@ check_built() {
       fail_error "$shown is not dist, legion or a path under them in letters, digits, '.', '_' and '-'"
     fi
     if [[ $mode == -* ]]; then
-      # The owner's, the group's and the others' execute places of the mode.
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
         fail_error "$shown has the mode $mode, with an execute, setuid, setgid or sticky bit; no file of the plugin is executable"
       fi
@@ -657,10 +634,6 @@ check_built() {
   done
 }
 
-# extract_built <tar>: move to the repository's root, check <tar> as
-# check_built does, and replace packages/claude-envoy/dist and
-# packages/claude-envoy/legion with its content (the header's extract-built
-# paragraph). The command goes on from the root.
 extract_built() {
   local tar_file=$1 root shown_tar
   # The tar's path is made absolute before the move to the checkout's root,
@@ -675,7 +648,6 @@ extract_built() {
   tar -xf "$tar_file" -C packages/claude-envoy --no-same-owner || fail_error "extracting $shown_tar into packages/claude-envoy failed"
 }
 
-# legion_targets: the legion-targets command (the header's paragraph).
 legion_targets() {
   local file listed entry
   local -a entries targets=()
@@ -701,10 +673,6 @@ legion_targets() {
   printf '%s\n' "${targets[@]}"
 }
 
-# check_hand_over <dir> <what> <file>...: refuse a <dir> that does not hold
-# exactly the <file>s, each a regular file, and nothing else at any depth (the
-# header's handed paragraph), with an ::error:: on stderr for each fault; an
-# entry no <file> names is reported as what <what>. Exits 1 on a refusal.
 check_hand_over() {
   local dir=$1 what=$2 file entry listed refused=false missing=() irregular=() unlisted=()
   shift 2
@@ -798,8 +766,6 @@ package_dir_re='^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'
 # digits, '.', '_' and '-' and nothing else.
 tag_prefix_re='^[A-Za-z0-9._-]+$'
 
-# check_package_dirs <package-dir>...: fail unless at least one <package-dir>
-# is given and each is a relative path of letters, digits, '.', '_' and '-'.
 check_package_dirs() {
   local dir
   [ $# -gt 0 ] || fail_error "no package directory given; each is a relative path of letters, digits, '.', '_' and '-'"
@@ -954,14 +920,6 @@ render_notes() {
   return "$status"
 }
 
-# version_args <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>]
-# [--patch-path <path>]... -- <paths>...: the one parse of `version`'s
-# arguments, which `version` and `version-paths` both run. It sets prefix,
-# first_npm, expect, bump_args (each --patch-path, as release-bump.sh takes it)
-# and paths, the words after the first -- (none when no -- is given). A
-# missing or refused tag prefix, an option without its value, an --expect
-# that is not X.Y.Z and any other word before the -- is an ::error:: naming
-# the command and exit 2.
 version_args() {
   local usage="usage: release-push.sh $command <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>..."
   if [ $# -lt 1 ] || [[ $1 == -* ]]; then
@@ -1058,7 +1016,6 @@ case "$command" in
   version)
     shift
     version_args "$@"
-    # paths are the paths release-bump.sh reads commits for.
     summary_line='' on_head=false
     tag=$(pushed_tag "$prefix")
     if [ -n "$tag" ]; then
@@ -1149,7 +1106,6 @@ case "$command" in
         exit 4
       fi
     fi
-    # release-bump.sh's answer is checked once more right before it goes to $GITHUB_OUTPUT.
     if [ -n "$version" ] && ! is_plain_version "$version"; then
       echo "::error::release-push.sh version: the version $(quote_all "$version") is not X.Y.Z; refusing it" >&2
       exit 1
