@@ -2738,7 +2738,7 @@ pass "up stops when the listener answers Dispatch's role-marked send 403 or 401,
 reset_fake
 FAKE_LISTENER_NO_PRINCIPAL=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 1)) || fail "up whose listener names no ENVOY_DISPATCH_PRINCIPAL exited $RC, not 1"
-grep -qF "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $ns get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and no direct message is delivered" "$tmp/out" ||
+grep -qF "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $ns get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself)" "$tmp/out" ||
   fail "up's refusal of a listener that names no principal does not name the setting and why"
 ! grep -q 'the copy is up' "$tmp/out" || fail "up said the copy is up at a listener that names no principal"
 [ ! -e "$fake/identity-probes" ] || fail "up sent Dispatch's role-marked send to a listener that names no principal"

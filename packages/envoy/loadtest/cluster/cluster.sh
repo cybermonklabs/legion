@@ -1838,15 +1838,17 @@ IDENTITY_PROBE_SCRIPT='printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUN
 # still starting (its readiness probe passes on /healthz's "starting", before /v1 serves) or one
 # that cannot read its issuer, so the send is made again every 3 s for IDENTITY_CHECK_SECONDS
 # before it counts. A listener whose Deployment names no ENVOY_DISPATCH_PRINCIPAL takes a send's
-# source dispatch from no one, so it refuses every send Dispatch makes and no direct message is
-# delivered: up stops there, naming the setting and why, and makes no send.
+# source dispatch from no one, so it refuses every send Dispatch makes, and Dispatch sends no direct
+# message through its send route (a message to a session that no store of the listener knows still
+# goes, since Dispatch publishes it on the session's subject itself, queueForUnknownSession): up
+# stops there, naming the setting and why, and makes no send.
 IDENTITY_CHECK_SECONDS=120
 check_dispatch_identity() {
   local principal pod answer status body ran deadline=$(($(now) + IDENTITY_CHECK_SECONDS))
   principal=$(kube get deployment listener -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
     die "reading the listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment listener) failed"
   [ -n "$principal" ] ||
-    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and no direct message is delivered. manifests/listener.yaml sets it to Dispatch's principal"
+    die "the listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/listener.yaml sets it to Dispatch's principal"
   pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at the listener from"
   # A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28)
   # wrote nothing, so it is made again every 3 s until the deadline, as a 503 is.

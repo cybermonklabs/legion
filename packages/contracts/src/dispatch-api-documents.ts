@@ -95,8 +95,8 @@ export const ArtifactApprovalSchema = z
      *  person's; absent while no review stands, and from a Dispatch older than review kinds. */
     kind: ArtifactReviewKindSchema.optional(),
     /** The latest review's `carries_version`: the version of the person's approval that
-     *  Dispatch carried to it (`ArtifactReview`), the version the carry's reason names however
-     *  many carries stand between, null where that review is no carry or no review stands.
+     *  Dispatch carried to it (`ArtifactReview`), the version the person approved however many
+     *  carries stand between, null where that review is no carry or no review stands.
      *  Dispatch sets it on its own carries alone, never from a reason's words. Absent from a
      *  Dispatch older than the field, which tells such a Dispatch from one that records the
      *  carry. */

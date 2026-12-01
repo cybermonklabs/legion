@@ -8042,8 +8042,9 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/reviews` (GET, POST; cookie, trusted header, or bearer; POST needs the `person` and `approve` scopes)
 
   List a document's reviews, newest first in the order their events committed, or review its latest settled version as a person, which answers the open approval request.
-  Each review holds `kind` and `carries_version`, the version of the person's approval that Dispatch carried to it, which the carry's reason names.
+  Each review holds `kind` and `carries_version`, the version of the person's approval that Dispatch carried to it.
   It is the version the person approved however many carries stand between, so a carry of a carried approval records the version first approved, not the version of the review it carried.
+  A carry this release writes names that version in its reason too, and a carry stored before the field can name a later version of its chain.
   Only a carry sets `carries_version`, and a carry is one of two kinds: the restore of the approved text (`restoreReason`, or `restoreCarriedReason` where that approval was itself carried) and the carry cases (`carriedReasonPrefix` … `carriedReasonEnd`, today the server-owned attributes of ask blocks).
   Either runs on a version write, on an upload that replaces a document (`CarryUploadedApproval`) and on a reopen's follow of a closed issue's versions.
   Every other review holds it null, whatever its `reason` says, so a person's own reason that is a carry's sentence word for word is no carry.

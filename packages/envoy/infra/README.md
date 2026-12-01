@@ -4745,9 +4745,11 @@ nothing. No grant reads an envelope's `source` either, and a session shows a mes
 every topic: `/v1/messages/publish` answers `400` naming `source`, but for Dispatch's delivery of
 a post (`dispatch_post`) from Dispatch's own principal; `/v1/messages/send` answers `400` naming
 `source` for `github` and takes `dispatch` from the principal `ENVOY_DISPATCH_PRINCIPAL` names
-alone, answering every other caller `403` naming `source`. A Dispatch therefore delivers no direct
-message through a listener that names no `ENVOY_DISPATCH_PRINCIPAL`, or when it presents no
-identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`).
+alone, answering every other caller `403` naming `source`. A Dispatch whose own listener names no
+`ENVOY_DISPATCH_PRINCIPAL`, or that presents no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or
+`ENVOY_ACCOUNT_GOOGLE_AUDIENCE`), therefore sends no direct message through the listener's send
+route. A message to a session that no store of the listener knows still goes, since Dispatch
+publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
 The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 GitHub. The base entries keep the stream's create and update,

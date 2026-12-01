@@ -335,8 +335,7 @@ func restoredReason(newest model.ArtifactReview) (string, int) {
 // (carries_version): where newest is itself a carry, the version its own row records
 // (CarriesVersion), and otherwise newest's own version, where a person, or a plan review, gave it.
 // Every stored carries_version is the version the person approved, so a carry of a carried
-// approval names that version however many carries stand between, as c-attribute-removal reads it
-// ("The carried review records the version the person approved"). A carry is told by that stored
+// approval names that version however many carries stand between. A carry is told by that stored
 // field alone, never by newest's reason, and nothing else is read: a reason a person or an agent
 // wrote in a carry's words is the reason of a review that records no carry, and newest's own
 // version stands. The comparison itself is with newest's own version, whose text the carry stands
