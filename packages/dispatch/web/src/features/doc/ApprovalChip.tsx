@@ -10,11 +10,6 @@ import {
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import {
-  formatVersionedLabel,
-  StripVersionedText,
-  type VersionedLabel,
-} from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -105,33 +100,28 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The phone strip keeps the version whole and truncates the words around it.
- *  Inside `NoTooltips`, a stale chip uses the page's word for the latest version
- *  to show it in the label. Elsewhere, only its title names the latest version. */
-function approvalLabelParts(approval: ArtifactApproval, latest?: string): VersionedLabel {
+/** Inside `NoTooltips`, a stale chip uses the page's word for the latest version to show it in
+ *  the label. Elsewhere, only its title names the latest version. */
+function approvalLabel(approval: ArtifactApproval, latest?: string): string {
   // A plan is approved by its plan review, never by a person, and its chip says so.
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
   switch (approval.state) {
     case "draft":
-      return { before: "Draft" };
+      return "Draft";
     case "awaiting":
-      return { before: `Awaiting approval${approvalScope(approval)}` };
+      return `Awaiting approval${approvalScope(approval)}`;
     case "approved":
-      return { before: approved, version };
+      return `${approved} v${version}`;
     case "stale":
-      return {
-        after: latest === undefined ? "changed since" : `${latest} v${approval.latest_version}`,
-        before: approved,
-        version,
-      };
+      return `${approved} v${version} · ${latest === undefined ? "changed since" : `${latest} v${approval.latest_version}`}`;
     case "changes_requested":
-      return { before: "Changes requested" };
+      return "Changes requested";
     default:
       // The route table carries the state as a plain string. Dispatch writes one of the five
       // above; one this build does not know reads as itself, as an unknown capability does
       // (`capabilityLabel`), rather than leaving the chip blank.
-      return { before: approval.state };
+      return approval.state;
   }
 }
 
@@ -416,10 +406,8 @@ export interface ApprovalChipProps {
   /** `compact` draws the chip and its two actions at the size of the new issue page header's
    *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
    *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is the standard size. In the phone Inbox's `strip` size,
-   *  the version stays whole. Other words end in an ellipsis or move to a clipped line.
-   *  The button keeps the full label as its accessible name. */
-  size?: "compact" | "default" | "strip";
+   *  holds at every width. `default` is the standard size. */
+  size?: "compact" | "default";
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
@@ -571,44 +559,30 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const labelParts = approvalLabelParts(approval, page?.CONTROL_LABELS.approval_latest);
-  const label = formatVersionedLabel(labelParts);
-  const strip = size === "strip";
+  const label = approvalLabel(approval, page?.CONTROL_LABELS.approval_latest);
 
   return (
     <div
-      className={
-        layout === "contents"
-          ? "contents"
-          : `inline-flex ${strip ? "" : "flex-wrap "}items-center gap-2`
-      }
+      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
       ref={chipRef}
     >
       <button
         aria-haspopup="dialog"
-        // At 320 px, the 40 px shell inset, 176 px of controls and 20 px of gaps leave 84 px
-        // for the key and the chip. Use the content minimum instead of the 44 px touch floor,
-        // so a key's three characters ("INF…", 41.5 px) and a padded two-digit version, whose
-        // separator wraps away with the words (`StripVersionedText`), fit side by side; a wider
-        // key gives way below three characters (`PhoneReadingView`'s `ReadingViewTitle`).
         className={approvalPillClassName(approval.state, size, page !== null)}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
         onClick={() => setReviewsOpen(true)}
         ref={chipButton}
-        // A stale chip's title names the latest version wherever tooltips show; in the strip,
-        // which cuts the label, every other chip carries its whole label as its title.
+        // A stale chip's title names the latest version wherever tooltips show.
         title={
           tooltips && approval.state === "stale"
             ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : strip
-              ? label
-              : undefined
+            : undefined
         }
         type="button"
       >
-        {strip ? <StripVersionedText {...labelParts} /> : label}
+        {label}
       </button>
       {variant === "header" && showActions ? (
         <ActionsGroup together={keepActionsTogether}>

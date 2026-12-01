@@ -49,7 +49,7 @@ function renderChip(
   {
     page = false,
     ...options
-  }: Pick<ApprovalChipProps, "onReviewed" | "size"> & {
+  }: Pick<ApprovalChipProps, "onReviewed"> & {
     page?: boolean;
   } = {}
 ) {
@@ -152,48 +152,7 @@ test("the longest awaiting label is the chip's whole text, with no title standin
     const label = "Awaiting approval of spec.md v1 and verification.md v1";
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
-    expect(chip).toHaveClass("min-w-0");
     expect(chip.title).toBe("");
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the phone strip chip keeps its full label as its title and accessible name", () => {
-  for (const [approval, label] of [
-    [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
-    [{ latest_version: 12, state: "approved", version: 12 }, "Approved v12"],
-  ] as const) {
-    const view = renderChip(artifact(approval), "list", { size: "strip" });
-    try {
-      const chip = screen.getByRole("button", { name: label });
-      expect(chip).toHaveAttribute("title", label);
-      expect(chip.textContent).toBe(label);
-    } finally {
-      view.unmount();
-    }
-  }
-});
-
-test("the phone strip chip of a stale approval still names the latest version in its title", () => {
-  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
-    size: "strip",
-  });
-  try {
-    const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });
-    expect(chip.textContent).toBe("Approved v3 · changed since");
-    expect(chip.querySelector('[data-strip-size="· c…"]')).toHaveAttribute("aria-hidden", "true");
-    expect(chip.querySelector('[data-strip-size="Approved v3 · changed since"]')).toHaveAttribute(
-      "aria-hidden",
-      "true"
-    );
-    const text = chip.ownerDocument.createTreeWalker(chip, NodeFilter.SHOW_TEXT);
-    expect(text.nextNode()?.textContent).toBe("Approved");
-    expect(text.nextNode()?.textContent).toBe(" ");
-    expect(text.nextNode()?.textContent).toBe("v3");
-    expect(text.nextNode()?.textContent).toBe(" · changed since");
-    expect(text.nextNode()).toBeNull();
-    expect(chip).toHaveAttribute("title", "Approved at version 3; the latest version is 4");
   } finally {
     view.unmount();
   }

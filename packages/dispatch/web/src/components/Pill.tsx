@@ -191,7 +191,7 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
 /** The approval pill's full class string, for hosts whose chip must stay an interactive
  * element (ApprovalChip's button opens the review history) while looking identical.
  *
- * Outside the strip, it wraps and shrinks. The longest label the chip can carry
+ * The pill wraps and shrinks. The longest label the chip can carry
  * (`Awaiting approval of spec.md v1 and verification.md v1`, one request covering a spec and
  * its Verification document) is wider than a 320 px phone. Without wrap or shrink, the pill
  * pushes the whole page sideways. The label is never clamped, ellipsized or hidden
@@ -200,13 +200,6 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * narrow row can hold. Hosts select a size rather than append conflicting utilities, which
  * the generated CSS resolves in its own order (`pillShapeClassName`).
  *
- * `strip` uses `compact`'s height and the content minimum in the phone reading view's 44 px
- * strip (`ApprovalChip` with `size="strip"`, and `RequestAwaits`). The minimum is `!important`, since
- * `styles.css`'s 44 px touch floor is unlayered and would otherwise widen the chip, a button,
- * to 44 px where its content is narrower. The version stays whole. Other text ends in an
- * ellipsis or moves to a clipped line. The full label remains the accessible name and title,
- * except on a stale chip, whose title names both versions.
- *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on
  * that line: the chip is a button, and a 24 px target holds at every width (WCAG 2.5.8).
@@ -214,10 +207,9 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * outline in that page's colours (`pageApprovalPill`). */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" | "strip" = "default",
+  size: "compact" | "default" = "default",
   onPage = false
 ): string {
   const height = size === "default" ? "py-1" : "min-h-6 py-0 leading-[18px]";
-  const minWidth = size === "strip" ? "min-w-min!" : "min-w-0";
-  return `inline-flex ${minWidth} items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
+  return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

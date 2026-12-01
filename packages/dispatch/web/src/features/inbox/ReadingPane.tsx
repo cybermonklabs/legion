@@ -18,12 +18,18 @@ import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { approvalDocuments } from "../doc/form-refusals";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
+import {
+  RequestAwaits,
+  requestDocumentsApproved,
+  useRequestDocuments,
+} from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
@@ -260,8 +266,8 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
-  // A phone's reading view has a strip of one line and puts the head's controls under More, so
-  // the item draws the request's state itself, where it wraps.
+  // Only the phone item needs these reads: it shows the chip for one document or when all
+  // are approved, and otherwise shows only documents known to wait.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   // The version the request is marked against: the document's last approval by any person, read
@@ -278,6 +284,11 @@ function ApprovalBody({
   });
 
   const artifact = artifactQuery.data;
+  const multipleDocuments = onPhone && approvalDocuments(approval).length > 1;
+  const documents = useRequestDocuments(
+    multipleDocuments ? approval : undefined,
+    multipleDocuments && artifact !== undefined
+  );
   // The baseline the version is marked against, as the answer carried it: Go's reading where it
   // sent one, and the stored text itself where it did not - a pod of the build before this one,
   // or a version whose text is empty, for which the server builds no tree. The marks are drawn
@@ -431,9 +442,9 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. On a phone the request's state comes with the document,
-    // under the question. Below the question stands one box, `FloorHeld`: what it draws changes
-    // as the reads land, and it never grows shorter for that while the reader is on the request.
+    // on none of the document's reads. Below it, `FloorHeld` holds what the reads draw without
+    // growing shorter. On a phone, a single document or an all-approved request shows the lead
+    // chip above the document; otherwise only known waiting documents are shown there.
     return (
       <>
         {question}
@@ -443,8 +454,12 @@ function ApprovalBody({
           ) : (
             <>
               {onPhone ? (
-                <div className="mb-3 flex flex-wrap">
-                  <ApprovalChip artifact={artifact} size="compact" />
+                <div className="mb-3 flex flex-wrap empty:hidden">
+                  {!multipleDocuments || requestDocumentsApproved(documents) ? (
+                    <ApprovalChip artifact={artifact} size="compact" />
+                  ) : (
+                    <RequestAwaits documents={documents} />
+                  )}
                 </div>
               ) : null}
               <VersionView

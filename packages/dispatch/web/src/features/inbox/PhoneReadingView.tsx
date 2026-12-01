@@ -35,18 +35,12 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. An ask's flex basis is the
- *  key's first three characters and an ellipsis ("INF…"), or a key of five characters or fewer
- *  whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`), and only then does the mark give way. Beside a
- *  whole "Verification v12", a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none
- *  at 320 px, so the mark stays whole at 390 px and gives way below it.
- *  The mark's large shrink factor keeps the key at its floor, within its measures' 1 px
- *  allowance, until the mark reaches its minimum, its version alone. Then the key gives way down
- *  to its first character and an ellipsis, as beside "WWWWWWWW-3" at 320 px. The title's shrink
- *  factor stays at 1: where the flexible items' factors sum to less than 1, flexbox shares only
- *  that fraction of the overflow, so a smaller factor would leave the mark overflowing.
- *  A thread draws no mark, so its title keeps a zero basis and `min-w-0`. */
+/** The phone strip's title shares one line with the question's urgency mark. An ask's title
+ *  has the key's first three characters and an ellipsis ("INF…") as its flex basis, or a key
+ *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
+ *  strip cannot hold that does the key give way down to its first character and an ellipsis.
+ *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
+ *  `min-w-0`. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
@@ -230,8 +224,7 @@ export function PhoneReadingView({
           <PhoneShape shape="back" />
         </button>
         <ReadingViewTitle row={row} />
-        {/* The mark takes nearly all the shrinkage until its content minimum stops it. */}
-        <span className="flex shrink-[1000] items-center gap-1 empty:hidden" ref={setMark} />
+        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
         <button
           aria-label="Previous item"
           className={phoneControl}

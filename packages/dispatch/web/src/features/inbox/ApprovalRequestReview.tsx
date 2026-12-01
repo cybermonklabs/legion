@@ -4,11 +4,6 @@ import type { ReactNode } from "react";
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import {
-  formatVersionedLabel,
-  StripVersionedText,
-  type VersionedLabel,
-} from "../../components/strip-text";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -41,10 +36,10 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
-  /** After a count on a phone's reading strip: "2 await you". */
+  /** After a count in the phone item: "2 await you". */
   await_you: "await you",
-  /** After one document's name and version on a phone's reading strip, read out and in its
-   *  title: "Verification v2 awaits you". */
+  /** After one document's name and version in the phone item, read out and in its title:
+   *  "Verification v2 awaits you". */
   awaits_you: "awaits you",
   documents: "Documents of this request",
   /** Dispatch's `ASK_EDITED`: a document of the request has a version the reader was not shown. */
@@ -104,40 +99,39 @@ export function requestDocumentsApproved(documents: readonly RequestDocument[]):
   return documents.length > 0 && documents.every(({ state }) => state === "approved");
 }
 
-/** A document's name as a phone's strip says it: without its extension, its first letter
+/** A document's name as the phone item says it: without its extension, its first letter
  *  capital, so "verification.md" reads "Verification". It does not use the new page's
  *  `sentenceCase`: `page-words.ts` belongs to the new page, and no chunk of today's pages may
  *  hold it (`web/scripts/today-chunks.ts`, rule 1). */
-function stripName(name: string): string {
+function documentWord(name: string): string {
   const bare = name.replace(/\.[a-z0-9]+$/i, "");
   return `${bare.charAt(0).toUpperCase()}${bare.slice(1)}`;
 }
 
-/**
- * The phone strip's mark for a request of multiple documents. It shows the name and version of
- * one document known to wait, or a count if several wait. Pending and failed reads contribute
- * nothing. The name ends in an ellipsis or moves to a clipped line, but the version stays whole.
- * The title and screen reader text keep the full label, including "awaits you" after the version.
- */
+/** The phone item shows the full name and version of one document known to wait, or a count
+ *  if several wait. The label wraps, and pending and failed reads contribute nothing.
+ *  For one document, the title and screen reader text add "awaits you" after the version. */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
-  const waiting = documents.filter(({ state }) => state === "awaiting");
-  if (waiting.length === 0) return null;
-  const only = waiting.length === 1 ? waiting[0] : undefined;
-  const parts: VersionedLabel =
-    only === undefined
-      ? { before: `${waiting.length} ${APPROVAL_REQUEST_WORDS.await_you}` }
-      : { before: stripName(only.document.name), version: only.document.version };
-  const label = formatVersionedLabel(parts);
+  let firstWaiting: AskApprovalDocument | undefined;
+  let waitingCount = 0;
+  for (const { document, state } of documents) {
+    if (state !== "awaiting") continue;
+    firstWaiting ??= document;
+    waitingCount++;
+  }
+  if (firstWaiting === undefined) return null;
+  const only = waitingCount === 1;
+  const label = only
+    ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
+    : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
   return (
     <span
-      className={approvalPillClassName("awaiting", "strip")}
+      className={approvalPillClassName("awaiting", "compact")}
       data-request-awaits=""
-      title={only === undefined ? label : `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
+      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
     >
-      <StripVersionedText {...parts} />
-      {only === undefined ? null : (
-        <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
-      )}
+      {label}
+      {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
     </span>
   );
 }
