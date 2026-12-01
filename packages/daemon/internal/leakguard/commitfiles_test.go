@@ -65,7 +65,8 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // same commit: diff set, a driver whose diff.<name>.binary is false, and the default driver's
 // diff.default.binary false, for no attribute or a driver no diff.<name> key defines, make it
 // text; a driver the config defines (binary true or auto, or any other key), python and -diff
-// leave it binary.
+// leave it binary. The parent's file is decided so too, and a line the commit keeps of it adds
+// none. The glob and icase pathspec settings a hook can inherit change no answer.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
@@ -78,6 +79,9 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 		// numstatBound, where it is not 0, stands in for the guard's bound of path bytes a numstat
 		// call takes.
 		numstatBound int
+		// env is what the guard's environment holds beyond the test's own, as a hook's
+		// environment does, passed to guardWith as its extra entries.
+		env []string
 		// want is the report, and nil where the push passes.
 		want []string
 	}{
@@ -99,6 +103,20 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			name:  "a line added to a file whose zero byte the commit does not add",
 			held:  map[string]string{"notes.lock": "\x00\n"},
 			added: map[string]string{"notes.lock": "\x00\n" + named},
+		},
+		// The parent's file holds a zero byte and a line naming the host, and the destination's
+		// .gitattributes sets diff on it, so git's diff calls it text: main's patch of such a
+		// commit shows the added line alone, so the kept line passes and the added one is refused.
+		{
+			name:  "a line the commit keeps in a file with a zero byte the parent holds, whose path .gitattributes sets diff on",
+			held:  map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named},
+			added: map[string]string{"notes.lock": "\x00\n" + named + "a line of ordinary prose\n"},
+		},
+		{
+			name:  "a line naming the host added to a file with a zero byte the parent holds, whose path .gitattributes sets diff on",
+			held:  map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named},
+			added: map[string]string{"notes.lock": "\x00\n" + named + "a second line names " + leakguardtest.RulesHost + "\n"},
+			want:  refused,
 		},
 		// A file the destination holds, which .gitattributes marks -diff or binary, is compared
 		// with the parent's when the commit changes it, where git's own diff of it would write
@@ -193,13 +211,39 @@ func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
 			numstatBound: 1,
 			want:         []string{"d.lock: " + leakguardtest.RulesHostClass},
 		},
+		// A hook inherits the global pathspec settings git --glob-pathspecs push and git
+		// --icase-pathspecs push export to it. The guard's numstat call runs with
+		// --literal-pathspecs, which git refuses beside a global glob or icase setting, and main
+		// names no pathspec, so both settings change none of main's answers.
+		{
+			name:  "a file whose first zero byte is at 300, whose path .gitattributes sets diff on, under GIT_GLOB_PATHSPECS=1",
+			added: map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			env:   []string{"GIT_GLOB_PATHSPECS=1"},
+			want:  refused,
+		},
+		{
+			name:  "a file whose first zero byte is at 300, with no attribute, under GIT_GLOB_PATHSPECS=1",
+			added: map[string]string{"notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			env:   []string{"GIT_GLOB_PATHSPECS=1"},
+		},
+		{
+			name:  "a file whose first zero byte is at 300, whose path .gitattributes sets diff on, under GIT_ICASE_PATHSPECS=1",
+			added: map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			env:   []string{"GIT_ICASE_PATHSPECS=1"},
+			want:  refused,
+		},
+		{
+			name:  "a file whose first zero byte is at 300, with no attribute, under GIT_ICASE_PATHSPECS=1",
+			added: map[string]string{"notes.lock": named + strings.Repeat("a", 300-len(named)) + "\x00\n"},
+			env:   []string{"GIT_ICASE_PATHSPECS=1"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, nil)
 			for _, key := range slices.Sorted(maps.Keys(tc.config)) {
 				fixturegit.Isolated(t, t.TempDir()).Run(repo, "git", "config", key, tc.config[key])
 			}
-			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, tc.env...)
 			if tc.numstatBound > 0 {
 				guard.numstatBound = tc.numstatBound
 			}
@@ -250,10 +294,9 @@ func asked(t *testing.T, record string) []string {
 // to read, so no batch starts and cat-file is asked for no object. A text file at the bound is
 // read, a text file that replaces a binary one adds every line it has, and of a commit that
 // changes a binary file and a text file, the text file alone adds a line. A file with a zero byte
-// that a diff attribute makes text is bounded as any text file is. A failure of one file carries
-// no other git's standard error: the warning check-attr writes of a line of .gitattributes it
-// ignores is no part of the failure of a file above the bound. The bound here is 64 bytes, and
-// the objects the guard asks for are kept (blobRecord).
+// that a diff attribute makes text is bounded as any text file is. A text file above the bound
+// beside a file held back for git's diff refuses the push with no numstat started. The bound here
+// is 64 bytes, and the objects the guard asks for are kept (blobRecord).
 func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 	big := strings.Repeat("a line of ordinary prose\n", 4)
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -280,6 +323,10 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 		want []string
 		// readsNothing is whether the guard asks cat-file for no object at all.
 		readsNothing bool
+		// noNumstat is whether a stand-in git, first on PATH in place of blobRecord's, fails
+		// every git diff-tree --numstat with a fatal: line and exit 128 and runs the real git for
+		// every other call, so that the setup failure shows that no numstat was started.
+		noNumstat bool
 	}{
 		{
 			name:  "a binary file above the bound, which the commit changes beside a text file",
@@ -329,9 +376,10 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 			failure: ofTheCommit("big.lock", 101),
 		},
 		{
-			name:    "a text file above the bound beside a file whose diff attribute check-attr warns about",
-			added:   map[string]string{".gitattributes": "!neg diff\na.lock diff\n", "a.lock": "\x00a line of the commit\n", "big.md": big},
-			failure: ofTheCommit("big.md", 100),
+			name:      "a text file with no zero byte above the bound, beside a file with one, where numstat fails",
+			added:     map[string]string{".gitattributes": "a.lock diff\n", "a.lock": "\x00a line of the commit\n", "big.md": big},
+			failure:   ofTheCommit("big.md", 100),
+			noNumstat: true,
 		},
 		{
 			name:  "a text file at the bound",
@@ -354,6 +402,15 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, base, head, destination := pushOf(t, tc.held, tc.added, tc.edit)
 			path, record := blobRecord(t)
+			if tc.noNumstat {
+				bin := t.TempDir()
+				writeProgram(t, bin, "git", `case " $* " in
+*" --numstat "*) echo 'fatal: the stand-in numstat ran' >&2; exit 128 ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+				path = pathWith(bin)
+			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
 			guard.blobBound = 64
 			err := guard.Push(bound(t), mainPush(repo, base, head, "origin", destination))
@@ -377,7 +434,9 @@ func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
 // error quoted, for a stand-in cat-file that writes a fatal: line and exits 128 without answering,
 // as a partial clone's failed fetch does. What cat-file wrote on its standard error follows its
 // own failure, named as its: a stand-in that writes an error: line and then runs the real
-// cat-file, which answers "<id> missing" for the blob the repository lacks.
+// cat-file, which answers "<id> missing" for the blob the repository lacks. A git diff-tree
+// --numstat that fails so (Guard.binaries) refuses the push too, named by git's command,
+// diff-tree, and its standard error quoted.
 func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T) {
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: the push's commits could not be read: "
@@ -408,6 +467,20 @@ esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
 		want := failed + "commit " + short(head) + "'s file notes.md could not be read: git cat-file exited 128: fatal: the stand-in cat-file failed"
+		if got := read(t, repo, base, head, destination, pathWith(bin)); got != want {
+			t.Errorf("the setup failure is %q, want %q", got, want)
+		}
+	})
+	t.Run("a numstat that fails without answering", func(t *testing.T) {
+		repo, base, head, destination := pushOf(t, nil,
+			map[string]string{".gitattributes": "notes.lock diff\n", "notes.lock": "\x00\n" + named}, nil)
+		bin := t.TempDir()
+		writeProgram(t, bin, "git", `case " $* " in
+*" --numstat "*) echo 'fatal: the stand-in numstat failed' >&2; exit 128 ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+		want := failed + "git diff-tree --numstat of commit " + short(head) + ": git diff-tree exited 128: fatal: the stand-in numstat failed"
 		if got := read(t, repo, base, head, destination, pathWith(bin)); got != want {
 			t.Errorf("the setup failure is %q, want %q", got, want)
 		}
