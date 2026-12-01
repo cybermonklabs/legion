@@ -238,17 +238,19 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     );
   }
   // A thread in a document whose anchor cannot be placed - orphaned, or naming no block - is the
-  // document body falling back to the thread alone, with its quote and the document page's
-  // sentence that the text changed. It reads no document. A project document's thread anchored
-  // to no text is drawn as that fall-back too, with no quote and no sentence, since no text of
-  // it changed.
+  // document body falling back to the thread alone, with its quote. It reads no document. Only an
+  // orphaned anchor also gets the document page's sentence that the text changed, as the margin
+  // says "Text changed." only over one (`ThreadCard`): an anchor that names no block and is not
+  // orphaned is a live selection across top-level blocks, or a legacy anchor waiting for its
+  // block backfill, whose text still exists. A project document's thread anchored to no text is
+  // drawn as that fall-back too, with no quote and no sentence, since no text of it changed.
   const ofDocument = inDocument || row.document !== undefined;
   return (
     <ThreadBodyPane
       body={ofDocument ? "document" : "issue"}
       fallback={ofDocument}
       quote={inDocument}
-      textChanged={inDocument}
+      textChanged={inDocument && anchor.orphaned}
       thread={row}
     />
   );
