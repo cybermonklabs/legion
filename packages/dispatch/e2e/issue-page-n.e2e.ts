@@ -74,6 +74,7 @@ import {
   seedWholeIssueAdvancing,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
+import { asPlanner } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
 import {
   closeDetails,
@@ -4410,4 +4411,51 @@ test("a link pressed in phone Details is followed in the page @phone", async ({ 
       "INV-12 pressed 2 links of the open sheet or fewer, so its read of the sheet's links found almost none"
     ).toBeGreaterThan(2);
   });
+});
+
+// Part N's R12 (spec v130): "At phone width, a link that a reader presses in the new page's
+// Details sheet is followed inside the page". The row above presses the links R7's seed draws in
+// the sheet, and that seed's history holds no turn whose words hold a link. Here the history holds
+// an agents' comment (no anchor, no person in its thread: `agents-only.ts`) whose words link to a
+// document of the issue, the link a Legion architect's comment draws, and the row presses that
+// link in the open sheet as the device's reader does. Written by the tester of round 5, who saw
+// such a link in INFRA-1196's history load the whole page again (one main-frame navigation and
+// 208 reads under `/api/` on the preview of the tested tree).
+// SLOW(>=2s): the whole issue seeded, a load with Details opened, and the move the press makes.
+test("a link in the words of a history's turn in phone Details is followed in the page @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(DETAILS_LINK_SEED_MS + 2 * DETAILS_LINK_PRESS_MS);
+  const words = "the measurements";
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedWholeIssue();
+      await createComment(
+        seeded.key,
+        {
+          body: `The order is in [${words}](/issues/${seeded.key}/artifacts/${seeded.documents.cited}).`,
+        },
+        asPlanner
+      );
+      return seeded;
+    },
+    async (page, seeded) => {
+      await page.setViewportSize({ height: 844, width: 390 });
+      const navigations: string[] = [];
+      page.on("request", (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          navigations.push(request.url());
+        }
+      });
+      await followSheetLink(page, navigations, `/issues/${seeded.key}/conversation`, {
+        find: (on) =>
+          historyPanel(on)
+            .locator("[data-history-item] [data-node-words]")
+            .getByRole("link", { exact: true, name: words }),
+        name: words,
+        what: "the link in the words of a history's turn",
+      });
+    }
+  );
 });
