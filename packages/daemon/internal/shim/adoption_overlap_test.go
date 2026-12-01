@@ -1,7 +1,6 @@
 package shim_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,47 +37,25 @@ var overlapEdits = map[string]string{"README.md": "smoke, edited by a role\n", "
 // workspace overlaps the adoption's change, its metaedit or its `jj new`, as the daemon's
 // workspace read could before the workspace lock and a role's background job still can. The first
 // time the change runs, the real jj snapshots the workspace (`jj status`, under the previous role's
-// identity), taking in the edits on disk that no jj command recorded, and then runs the change at
-// the operation before that snapshot (--at-op), as a change that loaded the repository before the
-// snapshot committed does: the two commit operations beside each other, each with the time order
-// gives it. marker is a file of the test's own; the adoption's later rounds run the real jj alone.
-func overlappedChange(marker string, order overlapOrder) string {
+// identity), taking in the edits on disk that no jj command recorded, then runs between, shell of
+// the caller's ("" for none), and then runs the change at the operation before that snapshot
+// (--at-op), as a change that loaded the repository before the snapshot committed does: the two
+// commit operations beside each other, each with the time order gives it. marker is a file of the
+// test's own; the adoption's later rounds run the real jj alone.
+func overlappedChange(marker string, order overlapOrder, between string) string {
 	return "*' metaedit '*|*' new '*)\nif [ ! -e " + shellQuoted(marker) + " ]; then\n: > " + shellQuoted(marker) + "\n" +
 		"before=$(\"$REAL\" --ignore-working-copy op log -n1 --no-graph -T id) || exit 9\n" +
 		"JJ_USER=implementer JJ_EMAIL=implementer@example.test JJ_OP_TIMESTAMP=" + order.snapshot + " \"$REAL\" status >/dev/null 2>&1 || exit 9\n" +
+		between +
 		"JJ_OP_TIMESTAMP=" + order.change + " exec \"$REAL\" --at-op \"$before\" \"$@\"\nfi ;;\n"
 }
 
-// snapshotHeldAcrossTheChange is the case of a recording jj in which a jj command that snapshots
-// the workspace (`jj status`, over the many files writeMany writes) loads the repository before
-// the adoption's metaedit and still holds jj's working-copy lock after it: the first time the
-// metaedit runs, the snapshot starts in the background, and the metaedit runs once the snapshot
-// holds the lock (lock exists), which jj takes only once it has loaded the repository. The
-// snapshot writes done once it has ended. Each of the two carries the time order gives it; marker
-// is a file of the test's own, and a later metaedit runs the real jj alone.
-func snapshotHeldAcrossTheChange(lock, done, marker string, order overlapOrder) string {
-	return "*' metaedit '*)\nif [ ! -e " + shellQuoted(marker) + " ]; then\n: > " + shellQuoted(marker) + "\n" +
-		"( JJ_USER=implementer JJ_EMAIL=implementer@example.test JJ_OP_TIMESTAMP=" + order.snapshot + " \"$REAL\" status; : > " + shellQuoted(done) + " ) </dev/null >/dev/null 2>&1 &\n" +
-		"while [ ! -e " + shellQuoted(lock) + " ]; do [ -e " + shellQuoted(done) + " ] && exit 9; sleep 0.01; done\n" +
-		"JJ_OP_TIMESTAMP=" + order.change + " exec \"$REAL\" \"$@\"\nfi ;;\n"
-}
-
-// manyFiles is how many new files writeMany writes: enough that a snapshot of them holds jj's
-// working-copy lock for seconds on a pod's volume (2,000 took 1.9 s, measured on 2026-11-28).
-const manyFiles = 5000
-
-// writeMany writes manyFiles new files under many/ in the workspace, with no jj command between.
-func (w podWorkspace) writeMany() {
-	w.t.Helper()
-	dir := filepath.Join(w.dir, "many")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		w.t.Fatal(err)
-	}
-	for i := range manyFiles {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d.txt", i)), fmt.Appendf(nil, "file %d\n", i), 0o644); err != nil {
-			w.t.Fatal(err)
-		}
-	}
+// pauseForTheLock is the shell an overlappedChange runs between its snapshot and its change for a
+// test that takes jj's working-copy lock there: it writes snapshotted, the snapshot having ended
+// and let the lock go, and waits until the test has written held, so the change runs and ends
+// with the test holding the lock.
+func pauseForTheLock(snapshotted, held string) string {
+	return ": > " + shellQuoted(snapshotted) + "\nwhile [ ! -e " + shellQuoted(held) + " ]; do sleep 0.01; done\n"
 }
 
 // fileIn is what revision holds at name, read without a snapshot, and whether it holds the file.
@@ -159,7 +136,7 @@ func (w podWorkspace) requireGitHeadAtParent() {
 func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit(t *testing.T) {
 	jj := fixturegit.PinnedJJ(t)
 	overlapping := func(order overlapOrder) func(podWorkspace, string) string {
-		return func(_ podWorkspace, marker string) string { return overlappedChange(marker, order) }
+		return func(_ podWorkspace, marker string) string { return overlappedChange(marker, order, "") }
 	}
 	for _, tc := range []struct {
 		name string
@@ -220,53 +197,34 @@ func TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdi
 	}
 }
 
-// newSeparateWorkspace is a jj repository whose git store is jj's own (`jj git init
-// --no-colocate`), with README.md committed under an empty @, its commands run under a home of
-// the test's own. In a workspace that shares its tree with git, as an issue pod's does, every
-// jj command that snapshots holds jj's git_import_export.lock across its snapshot, and a change
-// run with --ignore-working-copy takes that lock too, to write git's refs, so a change that
-// loaded the repository before such a snapshot ends only once the snapshot has (measured on
-// 2026-11-28). Here the change takes no git lock and ends while a snapshot that loaded the
-// repository before it still holds jj's working-copy lock: what a pod's workspace comes to when
-// the snapshot loads the repository before the change commits and takes its locks after.
-func newSeparateWorkspace(t *testing.T, jj string) podWorkspace {
-	t.Helper()
-	root := t.TempDir()
-	w := podWorkspace{t: t, home: filepath.Join(root, "home"), dir: filepath.Join(root, "repo"), jj: jj}
-	for _, dir := range []string{w.home, w.dir} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	w.runner("implementer").Run(w.dir, append([]string{jj}, fixturegit.JJInit(w.dir, false)[1:]...)...)
-	w.write(map[string]string{"README.md": "smoke\n"})
-	w.as("implementer", "jj", "commit", "-m", "the default branch")
-	return w
-}
-
 // The adoption waits for a snapshot that holds jj's working-copy lock, so the snapshot commits
-// first. In an issue pod's workspace, a `jj status` over many new files records them, and then the
-// test holds that lock as a snapshot does while the adoption starts, and lets it go only once the
-// shim has logged that the adoption waits, so the adoption's first try finds it held: a snapshot
-// that held it alone could end before that try on a loaded machine. The adoption waits before its
-// first jj command, says so in one line of the shim's log, then loads the repository after the
-// snapshot, and runs every command with --ignore-working-copy and no `jj workspace update-stale`.
-// Or the snapshot loaded the repository before the adoption's change and still holds the lock
-// after it (newSeparateWorkspace): the adoption waits before the check after its change, which
-// then reads the snapshot's operation, merged with the change's in either order. Either way R1 and
-// R4 hold, as TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds
-// them.
+// first. In an issue pod's workspace the test holds that lock as a jj command that snapshots the
+// workspace does, and lets it go only once the shim has logged that the adoption waits for it, so
+// the adoption finds it held where each case says: a real snapshot holds it only as long as its
+// snapshot takes, which a loaded machine can spend before the adoption gets there.
+//
+// Held when the adoption starts, behind a `jj status` that recorded the edits and ended: the
+// adoption waits before its first jj command, says so in one line of the shim's log, then loads
+// the repository after the snapshot, and runs every command with --ignore-working-copy and
+// no `jj workspace update-stale`.
+//
+// Held at the check after the change: the recording jj runs a real snapshot to its end and then
+// the adoption's metaedit at the operation before it, so the two commit operations beside each
+// other (overlappedChange), and the test takes the lock between the two, as a snapshot that loaded
+// the repository before the change still holds it after the change. The snapshot has let go of
+// each lock it took, git's among them, before the change starts, so the pod's workspace serves.
+// The adoption waits before the check after its change, says so in one line, and the check then
+// reads the snapshot's operation, merged with the change's in either order.
+//
+// Either way R1 and R4 hold, as
+// TestAnAdoptionOverlappedByASnapshotOfItsWorkspaceLeavesItFreshAndLosesNoEdit holds them.
 func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 	jj := fixturegit.PinnedJJ(t)
-	edits := map[string]string{"many/f1.txt": "file 1\n"}
-	for name, body := range overlapEdits {
-		edits[name] = body
-	}
 	for _, tc := range []struct {
 		name string
-		// atTheCheck is whether the snapshot starts at the adoption's change, with order its
-		// operation's time and the change's, rather than ending before the adoption, which then
-		// finds jj's working-copy lock held by the test.
+		// atTheCheck is whether the test holds jj's working-copy lock at the check after the
+		// adoption's change, behind a snapshot beside the change with order its operation's time
+		// and the change's, rather than when the adoption starts.
 		atTheCheck bool
 		order      overlapOrder
 		// when is where the shim's line says the adoption waited.
@@ -279,47 +237,46 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 			when: "before it checks the working copy after its change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var w podWorkspace
-			if tc.atTheCheck {
-				w = newSeparateWorkspace(t, jj)
-			} else {
-				w = newPodWorkspace(t, jj)
-			}
+			w := newPodWorkspace(t, jj)
 			w.as("implementer", "jj", "metaedit", "--update-author")
 			w.write(overlapEdits)
-			w.writeMany()
 			lock := filepath.Join(w.dir, ".jj", "working_copy", "working_copy.lock")
-			done := filepath.Join(t.TempDir(), "snapshotted")
+			scratch := t.TempDir()
+			snapshotted, held := filepath.Join(scratch, "snapshotted"), filepath.Join(scratch, "held")
 			var cases string
 			if tc.atTheCheck {
-				cases = snapshotHeldAcrossTheChange(lock, done, filepath.Join(t.TempDir(), "overlapped"), tc.order)
+				cases = overlappedChange(filepath.Join(scratch, "overlapped"), tc.order, pauseForTheLock(snapshotted, held))
 			}
 			bin, log := recordingJJ(t, jj, cases)
 			p, shim := w.startShim(bin)
 
-			waits := "the adoption waits for jj's working-copy lock " + lock + ", which a jj command that snapshots the workspace holds, " + tc.when + ":"
-			var got shimwire.AdoptWorkingCopyResult
-			if tc.atTheCheck {
-				got = w.askAdoption(p, "tester", 120_000)
-				testwait.Eventually(t, "the snapshot the wrapper started to end", func() bool {
-					_, err := os.Stat(done)
-					return err == nil
-				})
-			} else {
+			var release func()
+			if !tc.atTheCheck {
 				// The snapshot records the edits and ends; the test then holds jj's working-copy
-				// lock as a snapshot does, since `jj status` holds it only as long as its snapshot
-				// takes, which a loaded machine can spend before the adoption's first try. The
-				// lock goes only once the shim has logged that the adoption waits for it.
+				// lock as a snapshot does.
 				w.as("implementer", "jj", "status")
-				release := holdWorkingCopyLock(t, lock)
-				p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 120_000})
-				shim.log.await(t, waits, 1)
-				release()
-				frame := p.next(t)
-				var ok bool
-				if got, ok = frame.(shimwire.AdoptWorkingCopyResult); !ok {
-					t.Fatalf("the shim answered %#v, want the adoption's result", frame)
+				release = holdWorkingCopyLock(t, lock)
+			}
+			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: 120_000})
+			if tc.atTheCheck {
+				// The recording jj's snapshot has ended and its metaedit waits for held: the test
+				// takes the lock between the two, so the check after the change finds it held.
+				testwait.Until(t, "the recording jj's snapshot beside the adoption's change to end", func() (string, bool) {
+					_, err := os.Stat(snapshotted)
+					return "the shim's log: " + shim.log.String(), err == nil
+				})
+				release = holdWorkingCopyLock(t, lock)
+				if err := os.WriteFile(held, nil, 0o644); err != nil {
+					t.Fatal(err)
 				}
+			}
+			waits := "the adoption waits for jj's working-copy lock " + lock + ", which a jj command that snapshots the workspace holds, " + tc.when + ":"
+			shim.log.await(t, waits, 1)
+			release()
+			frame := p.next(t)
+			got, ok := frame.(shimwire.AdoptWorkingCopyResult)
+			if !ok {
+				t.Fatalf("the shim answered %#v, want the adoption's result", frame)
 			}
 
 			if shim.log.count(waits) != 1 {
@@ -336,7 +293,7 @@ func TestTheAdoptionWaitsForASnapshotThatHoldsJJsWorkingCopyLock(t *testing.T) {
 					}
 				}
 			}
-			w.requireAdopted(got, shim.log, edits)
+			w.requireAdopted(got, shim.log, overlapEdits)
 		})
 	}
 }
