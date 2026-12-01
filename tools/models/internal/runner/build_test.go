@@ -1,15 +1,21 @@
 package runner
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
 // BuildGo's go test is run's, flag for flag, in a tree of the same shape and in the same
@@ -49,17 +55,14 @@ func TestBuildGoBuildsWhatRunsGoTestBuilds(t *testing.T) {
 		t.Fatalf("built %d times, want once per package and tags: %v", len(tests), tests)
 	}
 	built := tests[0]
-	binary := built.Args[slices.Index(built.Args, "-o")+1]
-	// run: go test <tags> -trimpath -json -count=1 -run <pattern> <pkg>; BuildGo the same build
-	// flags, compiling the binary to a scratch path outside the tree and running nothing.
-	want := slices.DeleteFunc(slices.Clone(ran.Args), func(arg string) bool {
-		return arg == "-json" || arg == "-run" || arg == m.GoTests[0].Run
-	})
-	want = slices.Insert(want, len(want)-1, "-c", "-o", binary)
-	if !slices.Equal(built.Args, want) || !slices.Contains(built.Args, "-trimpath") || !filepath.IsAbs(binary) || strings.HasPrefix(binary, built.Dir) {
+	// run: go test <tags> -trimpath -count=1 -json -run <pattern> <pkg>; BuildGo the same build
+	// flags, starting the binary and running no test.
+	want := slices.DeleteFunc(slices.Clone(ran.Args), func(arg string) bool { return arg == "-json" })
+	want[slices.Index(want, m.GoTests[0].Run)] = "^$"
+	if !slices.Equal(built.Args, want) || !slices.Contains(built.Args, "-trimpath") {
 		t.Fatalf("built %v, want %v (run's %v)", built.Args, want, ran.Args)
 	}
-	if !slices.Equal(tests[1].Args, []string{"go", "test", "-tags", "other", "-trimpath", "-count=1", "-c", "-o", binary, "./checks"}) {
+	if !slices.Equal(tests[1].Args, []string{"go", "test", "-tags", "other", "-trimpath", "-count=1", "-run", "^$", "./checks"}) {
 		t.Fatalf("the tagged build: %v", tests[1].Args)
 	}
 	// The paths the environment names, relative to the command's own scratch tree.
@@ -75,17 +78,74 @@ func TestBuildGoBuildsWhatRunsGoTestBuilds(t *testing.T) {
 	}
 }
 
-// BuildGo compiles the test binary and runs nothing, so a package whose TestMain exits non-zero,
-// or needs what only run gives it, still builds.
-func TestBuildGoDoesNotStartTheTestBinary(t *testing.T) {
-	s, m, stdout := fixture(t)
+// BuildGo starts the binary it built, running no test, so a TestMain that fails at its start fails
+// the fill and names the package: the fill must give it what it needs.
+func TestBuildGoStartsTheTestBinaryRunningNoTest(t *testing.T) {
+	s, m, _ := fixture(t)
 	m.GoTests[0].Tags = nil
+	s.Capture, s.Packages = nil, nil
 	file(t, s.Root, "mod/go.mod", "module example.com\n\ngo 1.21\n")
-	file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(7) }\n\nfunc TestComp(t *testing.T) {}\n")
-	if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
-		t.Fatal(err)
+	file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { fmt.Println(\"TestMain needs a database\"); os.Exit(7) }\n\nfunc TestComp(t *testing.T) {}\n")
+	err := s.Runner.BuildGo(t.Context(), []manifest.Model{m})
+	if err == nil || !strings.Contains(err.Error(), "fixture comparison: go test exited 1") || !strings.Contains(err.Error(), "TestMain needs a database") {
+		t.Fatalf("BuildGo: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "models: built mod ./checks in ") {
-		t.Fatal(stdout)
+}
+
+// A build-go fill leaves run's go test nothing to compile: after it, the check's go test of the same
+// entry compiles no package, the test main included, and only links. The control is run's go test
+// on a cache that holds only the package's dependencies, which compiles the package and its test
+// main.
+func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
+	compiled := func(t *testing.T, fill bool) []string {
+		t.Helper()
+		s, m, _ := fixture(t)
+		m.GoTests[0].Tags, m.GoTests[0].Run = nil, "^TestComp$"
+		s.Capture, s.Packages = nil, nil
+		// A package no earlier test built, so the cache holds none of its own entries.
+		unique := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + strconv.FormatInt(time.Now().UnixNano(), 10)
+		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n")
+		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport \"testing\"\n\nconst unique = \""+unique+"\"\n\nfunc TestComp(t *testing.T) { _ = unique }\n")
+		if fill {
+			if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var packages []string
+		var mu sync.Mutex
+		s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+			test := c.Args[0] == "go" && c.Args[1] == "test"
+			if test {
+				c.Args = slices.Insert(slices.Clone(c.Args), 2, "-x") // -x prints the commands; it keys no action.
+			}
+			out := checker.Capture(ctx, c)
+			for line := range strings.Lines(out.Text + out.Stderr) {
+				var event struct{ ImportPath, Action, Output string }
+				if !test {
+					continue
+				}
+				if json.Unmarshal([]byte(line), &event) == nil {
+					line = event.Output // go test -json gives -x's lines as build-output events.
+				}
+				if strings.Contains(line, "/compile ") {
+					mu.Lock()
+					packages = append(packages, cmp.Or(event.ImportPath, strings.TrimSpace(line)))
+					mu.Unlock()
+				}
+			}
+			return out
+		}
+		s.Packages = (&selection.Packages{Root: s.Root, Run: s.Capture}).List
+		s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
+		if rows := s.results.Rows; len(rows) != 1 || rows[0].Verdict.Status != verdict.Pass {
+			t.Fatalf("rows %+v", rows)
+		}
+		return packages
+	}
+	if got := compiled(t, true); len(got) != 0 {
+		t.Errorf("after the fill, run's go test compiled %v, want nothing", got)
+	}
+	if got := compiled(t, false); len(got) == 0 {
+		t.Error("control: without the fill, run's go test compiled nothing, so this test cannot see a compile")
 	}
 }
