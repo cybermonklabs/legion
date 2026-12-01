@@ -249,7 +249,7 @@ function Place(): ReactNode {
   return <output data-focused={focused?.id ?? ""} data-path={`${pathname}${hash}`} data-place="" />;
 }
 
-/** What the page publishes for `tasks`, by its own rule (`issue-tree.ts`'s `chipNaming`, as
+/** What the page publishes for `tasks`, by its own rule (`target-naming.ts`'s `chipNaming`, as
  *  `targetNaming` names the read's targets): each task, and each statement a task serves as its
  *  parent, by the chip the tree names it by from the reads the page names them from
  *  (`tasksReads`, `treeContext`'s `chipOf`), whose reading the names store projects the line a

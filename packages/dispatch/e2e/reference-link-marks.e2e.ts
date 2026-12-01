@@ -6,7 +6,7 @@ import { createComment, createIssue, createPriority, createProject, editArtifact
 import { documentEditor, openSpec } from "./editor";
 import { DESKTOP, focusRow, nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { conversationTurn } from "./reference-surfaces";
+import { expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -103,16 +103,6 @@ function otherSpecLinkFocused(link: Locator, key: string): Promise<string | null
     if (active === null || active === own || !active.matches(selector)) return null;
     return active.outerHTML;
   }, specLinkSelector(key));
-}
-
-/** The comment's Conversation card on today's page, expanded. A collapsed card draws the inert
- *  one-line preview, whose references are spans rather than links; the comment itself, with live
- *  links, is what the expanded card holds. */
-async function expandedComment(page: Page, id: string): Promise<Locator> {
-  const card = conversationTurn(page, "comment", id);
-  await card.getByRole("button", { name: "Expand thread" }).click();
-  await expect(card.getByRole("button", { name: "Collapse thread" })).toBeVisible();
-  return card;
 }
 
 // SLOW(>=2s): an issue whose spec and comment hold the link and a priority whose description holds

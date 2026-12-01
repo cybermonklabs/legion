@@ -284,9 +284,6 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
   unnamed: new Set(),
 };
 
-/** No status answered: what a caller that names chips with no batched read beside them passes. */
-const NO_STATUSES: ReadonlyMap<string, string> = new Map();
-
 /**
  * How the page names each target the batched reference read answered, by the chip naming it
  * (`targetNaming`), under the chip's own reference (`NodeChip.ref`), and the status the read
@@ -325,7 +322,7 @@ const NO_STATUSES: ReadonlyMap<string, string> = new Map();
  */
 export function chipNaming(
   chips: Iterable<NodeChip>,
-  statuses: ReadonlyMap<string, string> = NO_STATUSES
+  statuses: ReadonlyMap<string, string>
 ): Omit<PublishedReferences, "asked"> {
   const ambiguous = new Set<string>();
   const deleted = new Map<string, PostDeletion>();

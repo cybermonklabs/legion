@@ -269,7 +269,7 @@ export function rowReferences(
 /** What a row draws one reference as (`rowReferenceWords`): its words, or, for an issue whose
  *  name and status the page read, its key, drawn after the status mark, apart from its words,
  *  the title, which the row draws in the reference's accessible name alone. */
-export type RowReferenceWords =
+type RowReferenceWords =
   | { readonly key: undefined; readonly words: string }
   | { readonly key: string; readonly status: string; readonly words: string };
 

@@ -116,10 +116,14 @@ export function lineNamesOf(
 
 /** What the page publishes for `chips`: every chip the batched read answered for, named by the
  *  page's own rule (`target-naming.ts`'s `chipNaming`, as `targetNaming` names the read's
- *  targets), and every chip's reference as one the page asks for, answered or not yet. */
+ *  targets) with no status answered, and every chip's reference as one the page asks for,
+ *  answered or not yet. */
 export function publishedChips(chips: readonly NodeChip[]): PublishedReferences {
   return {
-    ...chipNaming(chips.filter((chip) => chip.answered)),
+    ...chipNaming(
+      chips.filter((chip) => chip.answered),
+      new Map()
+    ),
     asked: new Set(chips.map((chip) => chip.ref)),
   };
 }

@@ -1743,10 +1743,10 @@ const NAMING_ELSEWHERE = [
 // status beside it (INFRA-4009 R8). A child's page names its parent by that address, and the
 // parent's documents take new versions often: none of those, nor any other change under the
 // parent, reads the child's names again, where the parent's new title, its new status, its close
-// and its reopen, and an older server's update that names none of its changes, do. A new comment
-// is a new address, which the tree reads under a key of its own, a person's edit of a document is
-// the notice after the versions that already refreshed them, and an issue's write that leaves its
-// title and its status alone and a follower joining an ask rename nothing.
+// and its reopen, and an older server's update or close that names none of its changes, do. A
+// new comment is a new address, which the tree reads under a key of its own, a person's edit of a
+// document is the notice after the versions that already refreshed them, and an issue's write that
+// leaves its title and its status alone and a follower joining an ask rename nothing.
 test("an edit on an issue refreshes the names reads whose key names the issue and no other, a new comment none", () => {
   const editsWords = [
     feedEvent("comment.edited", { anchor: null, ask_id: null, id: "comment-1" }),
@@ -1769,6 +1769,7 @@ test("an edit on an issue refreshes the names reads whose key names the issue an
       (payload) => feedEvent("issue.updated", payload)
     ),
     feedEvent("issue.closed", { changed: ["status", "closed_at"] }),
+    feedEvent("issue.closed", {}),
   ];
   for (const event of renamesIssue) {
     expect(

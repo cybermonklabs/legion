@@ -424,17 +424,13 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
  *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
- *  message cites. 69 on chromium at #3125's head 1a40d608c2 (this row run over it) and at this
- *  branch merged with it; 70 at the commit before INFRA-4009 (df87c903eb89), an earlier head of
- *  #3125. */
+ *  message cites. The count is the same on chromium at the commit before INFRA-4009 and with it. */
 const FIRST_LOAD_GETS = 69;
 
 // INFRA-4009's R8: the status mark adds no read to a page's first load, since each cited issue's
-// mark comes with the summary its name is read from. The row passes unchanged over #3125's head,
-// the commit this branch is built on, so its count is that commit's as well. A tick of the
-// credential list's or the agent registry's 15 s poll is no read of the first load: the page's
-// clock is installed and the polls' reads tagged, as the status writes row does, so a load that
-// takes past 15 s counts the same.
+// mark comes with the summary its name is read from. A tick of the credential list's or the agent
+// registry's 15 s poll is no read of the first load: the page's clock is installed and the polls'
+// reads tagged, as the status writes row does, so a load that takes past 15 s counts the same.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // waited out to half a second of quiet traffic.
 test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
