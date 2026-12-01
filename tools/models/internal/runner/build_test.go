@@ -93,11 +93,12 @@ func TestBuildGoStartsTheTestBinaryRunningNoTest(t *testing.T) {
 	}
 }
 
-// BuildGo gives the go test that fills the cache the environment run gives the entry's check at
-// the deep depth, variable for variable, but for the scratch tree each names: the deep depth's Go
-// inputs, and its seeds and cases in place of the ones the caller exported. So a TestMain sees in
-// the fill what it sees in a deep run.
-func TestBuildGoGivesTheEnvironmentRunGivesAtTheDeepDepth(t *testing.T) {
+// BuildGo shares with run's check of the entry at the deep depth what goEnv gives both: the deep
+// depth's Go inputs, and its seeds and cases in place of the ones the caller exported. The fixture's
+// session and BuildGo start from the same environment, the caller's, so the two environments here
+// match variable for variable, but for the scratch tree each names; what run adds to its own
+// session's environment is outside this test.
+func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 	t.Setenv("LEGION_MODEL_SEEDS", "not-from-depth")
 	t.Setenv("LEGION_MODEL_CASES", "not-from-depth")
 	s, m, _ := fixture(t)

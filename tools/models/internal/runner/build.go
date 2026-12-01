@@ -21,10 +21,11 @@ import (
 // (cmd/go/internal/test/test.go, cmd/go/internal/work/exec.go at go1.27.3), so after a -c fill
 // every check compiles its test main again. The binary's TestMain runs, so the fill needs what each
 // TestMain needs at its start. It builds at the deep depth: goEnv gives the fill the Go inputs,
-// seeds and cases it gives run's check of the entry at that depth, on the caller's environment,
-// which lacks only what run sets for all its checkers (NO_COLOR, FORCE_COLOR, and a Quint run's
-// pinned tools). A package two entries share, under the same tags, is built once. A fuzz build is
-// left out: -fuzz instruments the build, so its objects are cache entries of their own.
+// seeds and cases it gives run's check of the entry at that depth. The fill does not get what run
+// adds: NO_COLOR, FORCE_COLOR, a Quint run's pinned tools and the Lean executable; it starts from
+// the caller's environment. A package two entries share, under the same tags, is built once. A
+// fuzz build is left out: -fuzz instruments the build, so its objects are cache entries of their
+// own.
 func (r Runner) BuildGo(ctx context.Context, models []manifest.Model) error {
 	if r.Capture == nil {
 		r.Capture = checker.Capture

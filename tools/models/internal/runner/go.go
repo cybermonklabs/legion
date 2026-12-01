@@ -209,10 +209,13 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 }
 
 // goEnv is the environment of a model's Go test in its scratch tree at depth, the depth the
-// session's options name. Both the checks of run and the go test with which BuildGo fills the cache
-// get it, so a TestMain sees the same environment in both: the session's own, with GOWORK off, the
-// scratch paths of the depth's Go inputs, the Lean executable where there is one, and the depth's
-// seeds and cases in place of any the caller set.
+// session's options name: the session's own, with GOWORK off, the scratch paths of the depth's Go
+// inputs, the Lean executable where there is one, and the depth's seeds and cases in place of any
+// the caller set. Both the checks of run and the go test with which BuildGo fills the cache get it,
+// so what they share is the depth's Go inputs, seeds and cases. The session's own environment and
+// the executable differ: run's adds NO_COLOR, FORCE_COLOR and a Quint run's pinned tools
+// (run.go:76-90), and run passes the Lean executable, where BuildGo starts from the caller's
+// environment and passes none.
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {
 	env := maps.Clone(s.env)
 	env["GOWORK"] = "off"
