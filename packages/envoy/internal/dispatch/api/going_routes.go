@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -206,7 +208,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // ended with the run could not store it. origin is the run's searches' (goingSearch): the
 // answerer, for the request that asked the question.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest) {
-	storing, endStoring := context.WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
+	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
 		if _, err := s.endGoingRun(storing, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
@@ -214,7 +216,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		}
 		return
 	}
-	answering, endAnswering := context.WithDeadline(storing, request.EndsAt)
+	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
 	emit := func(event going.Event) error {
 		if event.Terminal() {
@@ -353,11 +355,12 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	// now, so a run already past its ends_at has the time this reader needs to end it; the
 	// caller's own going away ends it sooner.
 	until := request.EndsAt.Add(goingStreamGrace)
-	if soonest := time.Now().Add(goingStreamGrace); until.Before(soonest) {
+	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	ctx, done := context.WithDeadline(r.Context(), until)
+	ctx, done := s.clock().WithDeadline(r.Context(), until)
 	defer done()
+	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, after)
 		if err != nil {
@@ -412,7 +415,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(goingStreamPoll):
+			case <-polls.After(goingStreamPoll):
 			}
 		}
 	}
