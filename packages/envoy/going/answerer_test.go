@@ -1935,7 +1935,7 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 		fullAnswer = "This needs the full answer, which reads the issues' links."
 		fromSearch = "The planner said on DEMO-7 that the plan is half done."
 		// The sentences each refusal asks again with.
-		linksAsked    = "Your answer says Dispatch holds none of what it names, which the blocks and blocked_by links between issues decide, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+		linksAsked    = "Your answer says what the blocks and blocked_by links between issues decide, or that Dispatch holds no answer to a question about them, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
 		rosterAsked   = "Your answer says Dispatch holds no session or claim of what it names, and you have not read the roster in this run, which holds every session and its claims: call read_roster, then write the answer from what it holds, or, where it holds none, say so."
 		progressAsked = "Your answer says Dispatch holds no issue of what it names, and you have not read the progress in this run, which holds the issues and their counts by status: call read_progress, then write the answer from what it holds, or, where it holds none, say so."
 		searchAsked   = "Your answer says Dispatch holds no text of what it names, and you have not searched Dispatch for it in this run: call search_dispatch with DEMO-7, then write the answer from the text that search finds, in its own words, or, where it finds none, say so."
@@ -2072,6 +2072,124 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 	}
 }
 
+// TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer: no read a run may call returns the
+// blocks and blocked_by links between issues, so to words that ask about them - a block word
+// beside an issue noun or an issue key, such as "how many blocked issues are in DEMO?" - an answer
+// stands only where it says the question needs the full answer and no other sentence of it names
+// a block or says Dispatch holds no answer. After read_progress of DEMO, which holds every number
+// the answers write, an answer that says DEMO has no blocked issues, in each of its wordings, one
+// that says no DEMO issue waits on another, which names no block, and one of no answer are each
+// asked once more, on a call that requires no read, to say that the question needs the full
+// answer, and that answer stands; it stands at once where it is the first. Words that ask of no
+// link between issues are not held to it: an answer that names a block stands to "which agents
+// are blocked on a person?", which the roster answers, and to "what is DEMO-7 about?", whose
+// search finds DEMO-7's text, which says it is blocked.
+func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheFullAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		blockedIssues = "how many blocked issues are in DEMO?"
+		fullAnswer    = "This needs the full answer, which reads the issues' links."
+		waits         = "DEMO planner waits on one open ask."
+		quota         = "DEMO-7 tracks the CSV export, which is blocked on the S3 quota."
+		// The sentence the refusal asks again with.
+		linksAsked = "Your answer says what the blocks and blocked_by links between issues decide, or that Dispatch holds no answer to a question about them, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+	)
+	progress := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}}
+	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
+	search := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_search", Name: contracts.GoingSearchTool, Arguments: `{"q":"DEMO-7"}`}}}
+	reply := func(answer string) goingtest.Reply {
+		return goingtest.Reply{Final: &goingtest.Final{Answer: answer}, Chunk: 5}
+	}
+	// The item every search of the run finds: DEMO-7, whose text says it is blocked.
+	csvHit := going.Hit{Kind: "issue", ID: "DEMO-7", Title: "The CSV export", Href: "/issues/DEMO-7"}
+	type row struct {
+		name, words string
+		replies     []goingtest.Reply
+		// asked says the third call asks again, ending with linksAsked; final is the reply the
+		// run accepts.
+		asked bool
+		final string
+	}
+	var rows []row
+	for _, wording := range []string{
+		"DEMO has no blocked issues. Status counts are triage 3, todo 5.",
+		"DEMO has 0 blocked issues.",
+		"Dispatch holds no answer to the question.",
+		"DEMO has 8 issues; none of those is blocked.",
+		"No DEMO issue waits on another.",
+	} {
+		rows = append(rows, row{name: "asked for the full answer: " + wording, words: blockedIssues,
+			replies: []goingtest.Reply{progress, reply(wording), reply(fullAnswer)}, asked: true, final: fullAnswer})
+	}
+	rows = append(rows,
+		row{name: "the full answer stands at once", words: blockedIssues, replies: []goingtest.Reply{progress, reply(fullAnswer)}, final: fullAnswer},
+		row{name: "agents blocked on a person ask of no link: " + waits, words: "which agents are blocked on a person?",
+			replies: []goingtest.Reply{roster, reply(waits)}, final: waits},
+		row{name: "an issue whose text names a block asks of no link: " + quota, words: "what is DEMO-7 about?",
+			replies: []goingtest.Reply{search, reply(quota)}, final: quota})
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			model := goingtest.NewModel(t, c.replies...)
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			found := &reads{hits: []going.Hit{csvHit}, bodies: map[string]string{csvHit.Key(): "The CSV export is blocked on the S3 quota."}}
+			request := found.request(c.words, stream)
+			request.Reads = map[string]going.ReadFunc{
+				// The planner's session, with its one open ask.
+				going.ReadRoster: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{Tables: map[string][]map[string]any{"sessions": {
+						{"session_id": "session-planner-01", "title": "DEMO planner", "state": "live", "open_asks": 1},
+					}}}, nil
+				},
+				// DEMO's 8 issues, none done, by status, and two of its open issues: every number
+				// an answer above writes is one this read holds, so no rule but the links' refuses it.
+				going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
+					return going.Read{
+						Facts: map[string]any{"project": "DEMO", "issues": 8, "open_issues": 8},
+						Tables: map[string][]map[string]any{
+							"progress": {{"label": "issues", "done": 0, "total": 8}},
+							"statuses": {{"status": "triage", "count": 3}, {"status": "todo", "count": 5}},
+							"issues": {
+								{"key": "DEMO-30", "title": "The search route", "status": "todo"},
+								{"key": "DEMO-31", "title": "The search page", "status": "todo"},
+							},
+						},
+					}, nil
+				},
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			stream.ended(t)
+			requests := model.Requests()
+			if len(requests) != len(c.replies) {
+				t.Fatalf("model served %d calls, want %d", len(requests), len(c.replies))
+			}
+			// The call that asks again ends with the refusal, and no call requires a read: the
+			// sentence asks for none.
+			for i, request := range requests {
+				last := request.Messages[len(request.Messages)-1]
+				refusal := last.Role == "user" && strings.HasPrefix(last.Content, "Your answer")
+				if want := c.asked && i == 2; refusal != want || (want && last.Content != linksAsked) {
+					t.Errorf("call %d ends with the %s message %q; want the user message %q on call 3 alone (asked again: %t)", i+1, last.Role, last.Content, linksAsked, c.asked)
+				}
+				if got := chosenTool(t, request); got != "" {
+					t.Errorf("call %d's tool choice names %q, want none", i+1, got)
+				}
+			}
+			if got, want := stream.answer(), shownAs(c.final); got != want {
+				t.Errorf("the reader was shown %q, want the reply the run accepted alone, %q", got, want)
+			}
+			outcome := stream.reported(t)
+			if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil || outcome.Final.Answer != c.final {
+				t.Errorf("outcome = %+v, want the reply %q accepted", outcome, c.final)
+			}
+		})
+	}
+}
+
 // TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead: where the call that answers a refusal
 // is the run's last of contracts.GoingModelCallMax, which agentloop sends with tool_choice none, the
 // refusal names no read: an answer that says Dispatch holds no text of a comment, after two reads
@@ -2079,13 +2197,14 @@ func TestTheShortAnswerOfWhatDispatchLacksStandsOnlyWhereAReadCoversIt(t *testin
 // answer to a chart question that gives a count no read returned is asked for the answer without
 // it rather than asked to read the progress. An answer that says Dispatch holds no blocked
 // issues, which no read a run may call covers, is asked there as on any call to say that the
-// question needs the full answer, and never that Dispatch holds no answer.
+// question needs the full answer, and never that Dispatch holds no answer; so is one that says
+// DEMO has none, to words that ask about the blocks between issues.
 func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 	t.Parallel()
 	const (
 		noneWithoutRead   = "Your answer says Dispatch holds none of what it names, but no read or search you made in this run returned that, and this run can make none now: write the answer without saying that Dispatch holds none of it, or say that Dispatch holds no answer to the question."
 		countsWithoutRead = "Your answer gives a number that no read you made in this run returned, and this run can make no read that returns it: every number of the answer must be a count or a total that a read returned, or a number the person's words give, never one you work out from them. Write the answer without that number, and without naming a chart, a graph, a plot or a table."
-		linksAsked        = "Your answer says Dispatch holds none of what it names, which the blocks and blocked_by links between issues decide, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
+		linksAsked        = "Your answer says what the blocks and blocked_by links between issues decide, or that Dispatch holds no answer to a question about them, and no read you made in this run returned those links: a read of the issues with their links returns them, and this run can make no such read. Dispatch holds those links and the full answer reads them, so write instead that this question needs the full answer, such as \"This needs the full answer, which reads the issues' links.\""
 	)
 	roster := goingtest.Reply{ToolCalls: []goingtest.ToolCall{{ID: "call_roster", Name: going.ReadRoster, Arguments: `{}`}}}
 	reply := func(answer string) goingtest.Reply {
@@ -2112,6 +2231,13 @@ func TestTheShortAnswerAskedAgainOnItsLastCallIsAskedForNoRead(t *testing.T) {
 			name:    "no blocked issues, which no read a run may call covers",
 			words:   "how many blocked issues are in DEMO?",
 			refused: "Dispatch holds no blocked issues in DEMO.",
+			again:   linksAsked,
+			final:   "This needs the full answer, which reads the issues' links.",
+		},
+		{
+			name:    "no blocked issues, said of DEMO rather than of Dispatch, to words that ask about them",
+			words:   "how many blocked issues are in DEMO?",
+			refused: "DEMO has no blocked issues. Status counts are triage 3, todo 5.",
 			again:   linksAsked,
 			final:   "This needs the full answer, which reads the issues' links.",
 		},

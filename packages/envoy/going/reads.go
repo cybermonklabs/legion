@@ -105,7 +105,7 @@ var readTools = []readTool{
 	},
 	{
 		name:        ReadProgress,
-		description: "Read progress: for an issue, its task and child counts and its children; for a project, its issues counted by status and its open issues. Name issue, or project; with neither, the page's issue or project is read.",
+		description: "Read progress: for an issue, its task and child counts and its children; for a project, its issues counted by status and its open issues. Each issue it returns has its key, title, status and priority; it returns no links between issues, so it says nothing of which issues block or are blocked by others. Name issue, or project; with neither, the page's issue or project is read.",
 		schema: json.RawMessage(`{
   "type": "object",
   "properties": {

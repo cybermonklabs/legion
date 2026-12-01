@@ -264,6 +264,38 @@ func TestAGroupHoldsEachRowOnce(t *testing.T) {
 	})
 }
 
+// TestAFilterOnPresentReadsAnEmptyListAsNoValue: present keeps the rows whose field holds a value,
+// and an empty list holds none, as null and missing hold none and as a group puts such a row in
+// none. So blocked_by is present on DEMO-31 alone, which DEMO-30 blocks, and a count after the
+// filter counts it alone; present false keeps every other row.
+func TestAFilterOnPresentReadsAnEmptyListAsNoValue(t *testing.T) {
+	const rows = `[{"key":"DEMO-30","blocked_by":[]},{"key":"DEMO-31","blocked_by":["DEMO-30"]},{"key":"DEMO-32","blocked_by":null},{"key":"DEMO-33"}]`
+	for _, row := range []struct{ name, chain, want string }{
+		{
+			name:  "present keeps the list of one item alone",
+			chain: `[{"op":"filter","field":"blocked_by","present":true}]`,
+			want:  `[{"blocked_by":["DEMO-30"],"key":"DEMO-31"}]`,
+		},
+		{
+			name:  "present false keeps the empty list, null and missing",
+			chain: `[{"op":"filter","field":"blocked_by","present":false}]`,
+			want:  `[{"blocked_by":[],"key":"DEMO-30"},{"blocked_by":null,"key":"DEMO-32"},{"key":"DEMO-33"}]`,
+		},
+		{
+			name:  "a count after present counts the list of one item alone",
+			chain: `[{"op":"filter","field":"blocked_by","present":true},{"op":"count"}]`,
+			want:  `[{"count":1}]`,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := runChain(t, row.chain, rows)
+			if err != nil || got != row.want {
+				t.Errorf("the chain answered %s, %v; want %s", got, err, row.want)
+			}
+		})
+	}
+}
+
 // TestARunsMetricKeepsTheLabelsItsSpecWrites: a metric of a run draws the label its spec writes for
 // its field and the one it writes for the field it is compared with, and each is the field's own
 // name where the spec writes none.

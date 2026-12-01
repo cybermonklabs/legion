@@ -59,8 +59,8 @@ const GroupNone = "none"
 //   - filter keeps the rows whose Field meets exactly one condition: Is (its value, as text, is
 //     this), IsNot (it is not), In (it is one of these), Has (it is a list holding this), Since
 //     (it is a time at or after this one), Before (it is a time before this one), or Present (it
-//     holds a value, null and missing holding none, or it does not). Once the chain has grouped,
-//     a filter reads the columns of the groups.
+//     holds a value, null, missing and an empty list holding none, or it does not). Once the
+//     chain has grouped, a filter reads the columns of the groups.
 //   - group makes one row of each value of Field, Per bucketing a time by its period, a list
 //     putting its row in the group of each value it holds; the row's column is the value, named
 //     As, else Per, else Field. A group after a group splits each group by its own Field, and each
@@ -269,7 +269,8 @@ func (t Transform) keeps(row map[string]any, bound time.Time) bool {
 	operand := Operand(text)
 	switch {
 	case t.Present != nil:
-		return (value != nil) == *t.Present
+		list, isList := value.([]any)
+		return (value != nil && (!isList || len(list) > 0)) == *t.Present
 	case t.Is != nil:
 		return isText && operand == *t.Is
 	case t.IsNot != nil:
