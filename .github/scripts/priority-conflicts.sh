@@ -83,6 +83,8 @@
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
 #                      JOB_TIMEOUT_MINUTES and tries twice more after any other refusal.
 #   GITHUB_REPOSITORY, GITHUB_SERVER_URL  as Actions sets them: the repository read and fetched.
+#   GITHUB_WORKSPACE   where a whole repository holds GITHUB_SHA (a local run's), it is read
+#                      from there, not fetched.
 #   RUNNER_TEMP        where the fetch's repository is made.
 #
 # Every ::error:: line goes to stderr, every other line to stdout. A pull request's title is
@@ -229,7 +231,19 @@ git -C "$repo" config maintenance.auto false
 git -C "$repo" config user.name priority-conflicts
 git -C "$repo" config user.email priority-conflicts@localhost
 git -C "$repo" remote add origin "$server/$repository.git"
+# A local run (go -C tools run ./quality/cmd/quality prepush) checks a test merge it built itself,
+# which origin does not hold. Where the workspace is a whole repository (not the shallow checkout
+# CI makes) that holds the run's commit, its objects are this repository's alternate, and only
+# the priority heads are fetched.
 heads=("$head")
+workspace_git=""
+if [ -n "${GITHUB_WORKSPACE:-}" ] &&
+  [ "$(git -C "$GITHUB_WORKSPACE" rev-parse --is-shallow-repository 2> /dev/null)" = false ] &&
+  git -C "$GITHUB_WORKSPACE" cat-file -e "$head^{commit}" 2> /dev/null; then
+  workspace_git=$(git -C "$GITHUB_WORKSPACE" rev-parse --path-format=absolute --git-path objects)
+  echo "$workspace_git" > "$repo/objects/info/alternates"
+  heads=()
+fi
 for candidate in "${candidates[@]}"; do
   heads+=("${candidate#* }")
 done
@@ -237,7 +251,11 @@ started=$SECONDS
 if ! gh_read git -C "$repo" fetch --quiet --no-tags --filter=blob:none origin "${heads[@]}"; then
   fail "git could not fetch the commit of $change and the heads of the priority pull requests it is checked against from $server/$repository.git, $unread"
 fi
-echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
+if [ -n "$workspace_git" ]; then
+  echo "Read the commit of $change from the workspace, and fetched ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
+else
+  echo "Fetched the commit of $change and ${#candidates[@]} priority head(s), with their history and no file contents, in $((SECONDS - started)) s."
+fi
 
 own=("$number")
 if [ "$event_name" = pull_request ]; then

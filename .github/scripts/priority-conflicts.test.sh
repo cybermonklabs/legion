@@ -274,7 +274,7 @@ answer "${standard[@]}"
 run_check() {
   rm -rf "$work/gh-calls" "$work/temp"/*
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
+  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r GITHUB_WORKSPACE="${workspace:-}" \
     GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME="$1" \
     GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$2" GIT_CONFIG_GLOBAL=/dev/null \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
@@ -575,5 +575,24 @@ run_group 20 "$main" "$g20" refs/heads/main
 check "it fails" "$(is "$status" 1)"
 check "it names the ref" "$(contains "$err" "^::error::merge_group.head_ref 'refs/heads/main' names no queued pull request ")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
+
+# A local run (quality prepush) checks a test merge it built itself, which origin does not hold:
+# the run's workspace, a whole repository, holds it with its history.
+m_local_conflict=$(merge_of "$main" "$(on "$main" "edit s5 locally" put s.txt "$(body s 5 's5 local')")")
+m_local_clean=$(merge_of "$main" "$(on "$main" "add a file locally" put local.txt "local")")
+
+echo "case: a local run's test merge, which origin does not hold, is read from its workspace"
+workspace=$fixture run_pr "$m_local_conflict"
+check "it fails on the conflict, not on the fetch" "$(is "$status" 1)"
+check "it names the priority pull request and the file" "$(has_line "$err" "$(conflict_line 11 s.txt)")"
+workspace=$fixture run_pr "$m_local_clean"
+check "a clean local merge passes" "$(is "$status" 0)"
+
+echo "case: a shallow workspace, as CI's checkout is, is not read: the run's commit is fetched"
+shallow="$work/shallow"
+git_fixture -c advice.detachedHead=false clone -q --depth 1 "file://$fixture" "$shallow"
+workspace=$shallow run_pr "$m_local_clean"
+check "it fails on the fetch of a commit origin does not hold" "$(is "$status" 1)"
+check "it says the fetch failed" "$(contains "$err" "^::error::git could not fetch the commit of pull request #20")"
 
 summary "the priority pull request conflict check"
