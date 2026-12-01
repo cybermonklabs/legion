@@ -221,9 +221,10 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it, JetStream answers an account info request on every running member, and every running
+// with it, JetStream answers an account info request on every running member, every running
 // member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
+// (replyRoutesReady), and every running member holds every running member's JetStream statistics
+// (AwaitStatistics), each until the end of a wait on a server's own fact (testDeadline): a
 // cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
 // calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
 // for anything that needs the meta group.
@@ -253,6 +254,7 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 		}
 	}
 	c.awaitReplyRoutes(t)
+	c.AwaitStatistics(t)
 }
 
 // awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.

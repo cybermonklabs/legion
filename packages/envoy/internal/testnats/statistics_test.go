@@ -39,6 +39,35 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 	}
 }
 
+// AwaitReady waits until every running member holds every running member's JetStream statistics,
+// not only the member that currently leads the meta group: a follower whose record of a peer holds
+// no statistics yet (as route registration leaves it, server/route.go:2375-2388) refuses a
+// three-copy stream create with "no suitable peers for placement, peer offline" if it becomes meta
+// leader before that peer's next STATSZ.
+func TestAwaitReadyWaitsUntilEveryMemberHoldsEveryMembersStatistics(t *testing.T) {
+	t.Parallel()
+	cluster := StartCluster(t, 3)
+	cluster.AwaitStatistics(t)
+
+	follower := -1
+	for i, server := range cluster.Servers {
+		if !server.natsServer().JetStreamIsLeader() {
+			follower = i
+			break
+		}
+	}
+	if follower < 0 {
+		t.Fatal("no non-leader member in a three-member cluster")
+	}
+	peer := (follower + 1) % len(cluster.Servers)
+	forgetStatistics(t, cluster.Servers[follower].natsServer(), cluster.Name(peer))
+
+	cluster.AwaitReady(t)
+	if err := cluster.statisticsHeld(); err != nil {
+		t.Fatalf("after AwaitReady, statisticsHeld = %v, want nil", err)
+	}
+}
+
 // forgetStatistics leaves srv's record of the member called name as the registration of a route
 // between them leaves it (server/route.go:2372-2389, nats-server v2.15.1): no JetStream
 // configuration and no statistics, until that member's next STATSZ.

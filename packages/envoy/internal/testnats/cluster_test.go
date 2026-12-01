@@ -45,7 +45,11 @@ func TestAThreeCopyStreamKeepsALeaderAndTakesAPublishWithOneMemberStopped(t *tes
 		t.Fatalf("open JetStream: %v", err)
 	}
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: "THREE", Subjects: []string{"three.>"}, Replicas: 3, Storage: natsgo.FileStorage})
-	if _, err := js.Publish("three.before", []byte("before")); err != nil {
+	// The create is answered once the meta group has assigned the stream, which can be before the
+	// stream's group has a leader and before the client's server holds the stream's interest, and a
+	// publish then has no responder ("nats: no response from stream"), which nats.go sends again
+	// only twice, 250 ms apart: send it again until the stream answers, within the test's wait.
+	if _, err := js.Publish("three.before", []byte("before"), natsgo.RetryWait(250*time.Millisecond), natsgo.RetryAttempts(int(left(t)/(250*time.Millisecond)))); err != nil {
 		t.Fatalf("publish with every member running: %v", err)
 	}
 	info := AwaitStreamLeader(t, js, "THREE", "")

@@ -12,13 +12,18 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`; label-texts.test.ts runs this line with a planted go",
                DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
     # The kept-notice row runs a child owner's whole run through rig.sh: each batch builds the
-    # Envoy listener and runs the connections program, and each run starts its own Dispatch
-    # server through run-server.sh, all three of the envoy module.
+    # Envoy listener and fixturebuckets and runs the connections program, and each run starts its
+    # own Dispatch server through run-server.sh, all four of the envoy module.
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
-               '(cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener)',
+               '(cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener &&',
                "rig.sh's listener_up, which each batch's services_up runs: "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs two batches in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./cmd/listener"], mode="build"),
+    script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
+               'go build -o "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)',
+               "rig.sh's listener_up, which each batch's services_up runs: "
+               f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs two batches in {at('pi-legion', 'Test pi-legion')}",
+               ENVOY, ["./internal/testnats/cmd/fixturebuckets"], mode="build"),
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
                'per_run=$(cd "$root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections -process) &&',
                "rig.sh's connections_needed, which each batch's services_up runs: "
