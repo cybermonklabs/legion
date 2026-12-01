@@ -13,7 +13,6 @@ import {
 
 import { whoAmIQuery } from "../../api/queries";
 import {
-  focusVisibleRing,
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
@@ -22,18 +21,21 @@ import {
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageKindTag,
   pageListLine,
   pageMarkBg,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
   pagePersonBg,
   pageQuestionBg,
-  pageQuietText,
   pageWaitingBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";

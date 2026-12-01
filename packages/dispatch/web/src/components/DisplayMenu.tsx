@@ -1,13 +1,11 @@
 import { type ReactNode, useId } from "react";
 
+import { selectedCardBg, textMutedOnCanvas, textMutedOnSelectedCard } from "../theme/classes";
 import {
   focusVisibleRing,
-  selectedCardBg,
-  textMutedOnCanvas,
-  textMutedOnSelectedCard,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger } from "./PanelTrigger";
 

@@ -11,23 +11,25 @@ import {
 
 import type { Actor, CheckBlock } from "../../../api/types";
 import {
-  focusVisibleRing,
   pageColumn,
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
-  pageInkText,
   pageKindBullet,
   pageKindTag,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
-  pageQuietText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";

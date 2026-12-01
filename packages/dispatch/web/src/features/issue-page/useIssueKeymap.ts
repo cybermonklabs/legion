@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { type IssueTab, parseIssuePath } from "../refs/routes";
+import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { FILTER_CONTROL, WORDS_BOX } from "./IssuePresets";
 import { bringOnScreen } from "./identity-block";

@@ -6,10 +6,9 @@ import {
   pageControlHitArea,
   pageFailedText,
   pageMarkBg,
-  pageMutedText,
-  pageQuietText,
   pageStateText,
 } from "../../theme/classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";

@@ -1,4 +1,4 @@
-import { dispatchWritingBox } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -14,21 +14,23 @@ import { api } from "../../api/client";
 import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
-  borderDefault,
-  dangerText,
   focusBorder,
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
   pageHairBorder,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
   pageWordsText,
   textMutedOnCanvas,
-  textSecondaryOnCanvas,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import {
   anchorBlock,

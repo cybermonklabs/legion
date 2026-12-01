@@ -14,15 +14,17 @@ import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import {
-  focusVisibleRing,
   pageColumn,
   pageControlHeight,
   pageControlHitArea,
+  textMutedOnCanvas,
+} from "../../../theme/classes";
+import {
+  focusVisibleRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,

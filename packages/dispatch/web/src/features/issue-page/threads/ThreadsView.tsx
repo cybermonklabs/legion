@@ -6,14 +6,10 @@ import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import {
-  focusVisibleRing,
-  pageColumn,
-  pageLineBorder,
-  pageMutedText,
-} from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
+import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { buildIssuePath } from "../../refs/routes";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
 import { issueAddress } from "../issue-address";

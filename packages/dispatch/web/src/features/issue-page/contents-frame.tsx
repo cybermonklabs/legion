@@ -17,16 +17,18 @@ import { whoAmIQuery } from "../../api/queries";
 import { ISSUE_LAYER_MARK } from "../../components/issue-layer";
 import {
   detailsBackdrop25,
-  focusVisibleRing,
   pageControlHeight,
   pageControlHitArea,
   pageHairBorder,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   pagePaneBg,
   pagePaperBg,
 } from "../../theme/classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+} from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useDialog, useMediaQuery } from "../shell/useDialog";

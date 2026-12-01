@@ -1,14 +1,12 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { pageControlHeight, pageControlHitArea, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageControlHeight,
-  pageControlHitArea,
   pageInkText,
   pageLineBorder,
-  pagePaperBg,
   pageQuietText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
 import { drawnLine, firstLineOf } from "./first-line";

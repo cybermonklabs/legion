@@ -7,7 +7,7 @@ import { Link, MemoryRouter, useLocation, useNavigate, useNavigationType } from 
 
 import type { IssueDetails } from "../../api/types";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
-import { parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
 import { useFollowing } from "./slots/following";
 import { ProvidersSlot } from "./slots/providers";

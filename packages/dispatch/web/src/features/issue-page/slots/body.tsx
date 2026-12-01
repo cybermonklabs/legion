@@ -10,13 +10,13 @@ import {
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { pageColumn } from "../../../theme/classes";
 import {
-  pageColumn,
   primaryButtonBg,
   primaryButtonHoverBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import {

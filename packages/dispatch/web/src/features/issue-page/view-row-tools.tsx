@@ -1,7 +1,7 @@
 import { type ReactNode, useLayoutEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { pageMutedText } from "../../theme/classes";
+import { pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
 import { VERIFICATION_WORDS } from "./page-words";
 import { useFollowing } from "./slots/following";

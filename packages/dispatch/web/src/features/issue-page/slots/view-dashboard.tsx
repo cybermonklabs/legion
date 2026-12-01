@@ -1,6 +1,7 @@
 import { lazy, type ReactNode, Suspense, useEffect } from "react";
 
-import { pageColumn, pageInkText } from "../../../theme/classes";
+import { pageColumn } from "../../../theme/classes";
+import { pageInkText } from "../../../theme/shell-classes";
 import type { ViewSlotProps } from "./stage";
 
 /** Dashboard's code, in the chunk of its own that today's page loads it from too

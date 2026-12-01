@@ -13,8 +13,6 @@ import { DisplayMenu, type DisplayMenuSection } from "../../components/DisplayMe
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  borderTransparent,
-  focusVisibleRing,
   pageControlHeight,
   pageControlHitArea,
   pageDecisionText,
@@ -23,15 +21,19 @@ import {
   pageHeaderControl,
   pageInkBg,
   pageInkBorder,
-  pageInkText,
   pageListLine,
   pageMenu,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageViewRowMenuItem,
 } from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { dialogOpen, useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
