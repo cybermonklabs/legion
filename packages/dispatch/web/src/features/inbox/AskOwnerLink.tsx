@@ -9,33 +9,28 @@ import { referenceTriggerProps } from "../refs/RefPreview";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
+import { StripMeasure, StripText, stripTextLine } from "./strip-text";
 
 // A zero width keeps the full label out of the grid's min-content width.
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
-/** The strip's owner in a grid of one cell, beside a ghost of its label's first three characters
- *  and "…" in the label's own type: the label takes no width of its own (`stripTitleWidth`), so
- *  the ghost's width is the strip title's minimum. The ghost comes after the label, so the
- *  label's text stays the title's first text, where a reader of the strip starts. */
+/** The strip's owner shares a grid cell with a ghost that sets its minimum width. The link
+ *  takes no width of its own (`stripTitleWidth`). The ghost follows the link so the real
+ *  label is the first text in the grid. */
 function StripTitle({
   children,
-  label,
+  minimum,
   weight = "font-semibold",
 }: {
   children: ReactNode;
-  label: string;
+  minimum: string;
   weight?: string;
 }): ReactNode {
   return (
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
-      <span
-        aria-hidden="true"
-        className={`invisible h-0 whitespace-nowrap pe-px text-sm ${weight}`}
-      >
-        {`${label.slice(0, 3)}…`}
-      </span>
+      <StripMeasure className={`whitespace-nowrap pe-px text-sm ${weight}`} text={minimum} />
     </span>
   );
 }
@@ -50,10 +45,10 @@ function StripTitle({
  *  and name, and a title would draw a second tooltip over that card.
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
- *  one line with the item's mark and four 44 px controls: the issue's title gives up its width
- *  first, down to nothing, and then the key ends in an ellipsis, down to its first three
- *  characters and the ellipsis ("INF…"), which `StripTitle` keeps as the title's minimum before
- *  the mark gives way (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83).
+ *  one line with the item's mark and four 44 px controls. The title wraps out of sight when
+ *  it cannot show a letter and an ellipsis. A long key ends in an ellipsis after at least
+ *  three characters ("INF…"). A short key stays whole, even if the mark must shorten
+ *  (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
  *  There the link carries its whole text as a native title, as INFRA-6757's architect decided
  *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
  *  hover card, and a mouse or keyboard reader of a window below 768 px gets the card and the
@@ -81,7 +76,7 @@ export function AskOwnerLink({
     const { key, title } = issue;
     const link = (
       <Link
-        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${fitStrip ? "overflow-hidden " : ""}${className}`}
+        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
         title={fitStrip ? `${key} ${title}` : undefined}
         to={buildIssuePath(
@@ -89,13 +84,22 @@ export function AskOwnerLink({
         )}
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
-        <span className={`shrink-0 font-semibold${fitStrip ? " max-w-full truncate" : ""}`}>
-          {key}
-        </span>
-        <TruncatedText>{title}</TruncatedText>
+        {fitStrip ? (
+          <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
+            <span className="max-w-full shrink-0 truncate font-semibold">{key}</span>
+            {title === "" ? null : <StripText>{title}</StripText>}
+          </span>
+        ) : (
+          <>
+            <span className="shrink-0 font-semibold">{key}</span>
+            <TruncatedText>{title}</TruncatedText>
+          </>
+        )}
       </Link>
     );
-    return fitStrip ? <StripTitle label={key}>{link}</StripTitle> : link;
+    // A three-character project and a single-digit number fit without losing the number.
+    const minimum = key.length <= 5 ? key : `${key.slice(0, 3)}…`;
+    return fitStrip ? <StripTitle minimum={minimum}>{link}</StripTitle> : link;
   }
   const document = owner.document;
   // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
@@ -118,7 +122,7 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle label={label}>{link}</StripTitle> : link;
+  return fitStrip ? <StripTitle minimum={`${label.slice(0, 3)}…`}>{link}</StripTitle> : link;
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -143,7 +147,7 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle label={label} weight="font-normal">
+      <StripTitle minimum="Doc…" weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>

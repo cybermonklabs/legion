@@ -160,6 +160,7 @@ test("the phone strip chip keeps its full label as its title and accessible name
     try {
       const chip = screen.getByRole("button", { name: label });
       expect(chip).toHaveAttribute("title", label);
+      expect(chip.textContent).toBe(label);
     } finally {
       view.unmount();
     }
@@ -173,6 +174,8 @@ test("the phone strip chip of a stale approval still names the latest version in
   });
   try {
     const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });
+    expect(chip.textContent).toBe("Approved v3 · changed since");
+    expect(chip.querySelector('[data-strip-size="· c…"]')).toHaveAttribute("aria-hidden", "true");
     expect(chip).toHaveAttribute("title", "Approved at version 3; the latest version is 4");
   } finally {
     view.unmount();

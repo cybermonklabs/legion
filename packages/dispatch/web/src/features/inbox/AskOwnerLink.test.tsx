@@ -48,7 +48,30 @@ test("a phone strip's issue owner sizes to a hidden prefix and keeps the whole a
     const link = view.getByRole("link", { name: fullName });
     expect(link.textContent).toBe(`${key}${LONG_TITLE}`);
     expect(link.getAttribute("title")).toBe(fullName);
-    expect(view.getByText("INF…").getAttribute("aria-hidden")).toBe("true");
+    const minimum = view.container.querySelector('[data-strip-size="INF…"]');
+    expect(minimum).toHaveAttribute("aria-hidden", "true");
+    expect(link.querySelector('[data-strip-size="T…"]')).toHaveAttribute("aria-hidden", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a short phone owner key reserves its whole width without adding text to the label", () => {
+  const key = "TSK-4";
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink fitStrip owner={{ issue: { key, title: LONG_TITLE } }} />
+    </MemoryRouter>
+  );
+  try {
+    const link = view.getByRole("link", { name: `${key} ${LONG_TITLE}` });
+    expect(view.container.querySelector('[data-strip-size="TSK-4"]')).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
+    expect(view.container.querySelector('[data-strip-size="TSK…"]')).toBeNull();
+    expect(view.container.textContent).toBe(`${key}${LONG_TITLE}`);
+    expect(link).toHaveAttribute("title", `${key} ${LONG_TITLE}`);
   } finally {
     view.unmount();
   }
@@ -67,7 +90,10 @@ test("a phone strip's document owner sizes to a hidden prefix and keeps the whol
   try {
     const link = view.getByRole("link", { name: fullName });
     expect(link.getAttribute("title")).toBe(fullName);
-    expect(view.getByText("COR…").getAttribute("aria-hidden")).toBe("true");
+    expect(view.container.querySelector('[data-strip-size="COR…"]')).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
   } finally {
     view.unmount();
   }
@@ -83,7 +109,10 @@ test("a phone strip with no owner sizes to a hidden prefix of Document ask", () 
   );
   try {
     expect(view.getByText("Document ask").getAttribute("title")).toBe("Document ask");
-    expect(view.getByText("Doc…").getAttribute("aria-hidden")).toBe("true");
+    expect(view.container.querySelector('[data-strip-size="Doc…"]')).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
     expect(view.queryByRole("link")).toBeNull();
   } finally {
     view.unmount();

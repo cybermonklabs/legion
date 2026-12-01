@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   dangerText,
@@ -30,6 +29,7 @@ import { answerAskInput } from "./answer-ask";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { invalidateOwnerReads } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
+import { StripVersionedText } from "./strip-text";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 /** The words of the request's documents and of its Approve. */
@@ -131,8 +131,8 @@ function stripName(name: string): string {
 /**
  * The phone strip's mark for a request of multiple documents. It shows the name and version of
  * one document known to wait, or a count if several wait. Pending and failed reads contribute
- * nothing. The name or count can end in an ellipsis, but the version stays whole. The title
- * and screen reader text keep the full label, including "awaits you" after a document's version.
+ * nothing. The name ends in an ellipsis or moves to a clipped line, but the version stays whole.
+ * The title and screen reader text keep the full label, including "awaits you" after the version.
  */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
   const waiting = documents.filter(({ approved }) => approved === false);
@@ -145,16 +145,13 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   const version = only === undefined ? "" : ` v${only.document.version}`;
   return (
     <span
-      className={approvalPillClassName("awaiting", "compact")}
+      className={`${approvalPillClassName("awaiting", "compact")} min-w-min!`}
       data-request-awaits=""
       title={only === undefined ? label : `${label}${version} ${APPROVAL_REQUEST_WORDS.awaits_you}`}
     >
-      <TruncatedText className="min-w-0">{label}</TruncatedText>
+      <StripVersionedText version={version}>{label}</StripVersionedText>
       {only === undefined ? null : (
-        <>
-          <span className="shrink-0 whitespace-pre">{version}</span>
-          <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
-        </>
+        <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span>
       )}
     </span>
   );

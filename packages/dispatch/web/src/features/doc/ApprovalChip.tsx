@@ -11,7 +11,6 @@ import {
 import { inboxQuery } from "../../api/queries";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -43,6 +42,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { MentionField } from "../conversation/MentionField";
+import { StripVersionedText } from "../inbox/strip-text";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
@@ -611,14 +611,17 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : `inline-flex ${fitStrip ? "min-w-0" : "flex-wrap"} items-center gap-2`
+          : `inline-flex ${fitStrip ? "" : "flex-wrap "}items-center gap-2`
       }
       ref={chipRef}
     >
       <button
         aria-haspopup="dialog"
-        // The strip can shrink the button below the 44 px touch floor in styles.css.
-        className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-0!" : ""}`}
+        // At 320 px, the 40 px shell inset, 176 px of controls and 20 px of gaps leave
+        // 84 px for the key and chip. Use the content minimum instead of the 44 px touch
+        // floor. "PRE…" takes about 42 px, leaving room for a padded version or "A…",
+        // but not both. The first words wrap out of sight when a version takes that room.
+        className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-min!" : ""}`}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
@@ -636,15 +639,9 @@ export function ApprovalChip({
         type="button"
       >
         {fitStrip ? (
-          <>
-            <TruncatedText className="min-w-0">{labelParts.before}</TruncatedText>
-            {labelParts.version === "" ? null : (
-              <span className="shrink-0 whitespace-pre">{labelParts.version}</span>
-            )}
-            {labelParts.after === "" ? null : (
-              <TruncatedText className="min-w-0">{labelParts.after}</TruncatedText>
-            )}
-          </>
+          <StripVersionedText after={labelParts.after} version={labelParts.version}>
+            {labelParts.before}
+          </StripVersionedText>
         ) : (
           label
         )}
