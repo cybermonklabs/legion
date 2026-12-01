@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -213,11 +213,11 @@ type airlockSplit struct {
 	// fill answers what the session holds for this name, taking each slot's placeholder from
 	// bySlot.
 	fill func(bySlot map[string]string) (string, error)
-	// azure is the application and tenant an azure-login document names, zero for every other
-	// kind (azureLoginSplit). The proxy answers it beside values, as AirlockSecret.Azure, and
-	// the session's release reads nothing of it: the session's document carries both ids as
-	// they were minted.
-	azure secrets.AzureLoginValue
+	// facts are the non-secret ids an azure-login document names, by field (slot.FactTenantID,
+	// slot.FactClientID), nil for every other kind (azureLoginSplit). The proxy answers them
+	// beside values, as AirlockSecret.Facts, and the session's release reads nothing of them: the
+	// session's document carries both ids as they were minted.
+	facts map[string]string
 }
 
 // slots are the name's slots, sorted, so they are in one order whatever the map iteration gave,
@@ -235,20 +235,22 @@ func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values
 //     github-app or a github-installations source (policy.ServesGitHubTokens), is released as the
 //     one account's bare token, which is one string too, so it is the value slot's placeholder
 //     alone;
-//   - a stored AWS key pair, whose way is sign (the aws kind), is the stored object re-emitted
-//     with each of its three credential fields replaced;
+//   - a stored value under a row of the airlock's table that names Stored fields (way.Row.Stored:
+//     sign's AWS key pair) is the stored object re-emitted with each of those fields replaced;
 //   - the installations object of a GitHub profile of either source, and an azure-login's minted
 //     identity, are re-emitted with the token fields replaced and every other field as the
 //     release wrote it.
 //
 // The policy type and the profile's value form decide first and the way only for a stored
 // secret, because they are what says how the broker built the value, where the kind says where
-// that value may go. A value that does not hold what its type releases — no object, a missing or
-// non-string token — is an ErrAirlockValueShape rather than a release, since the one other
-// answer would be to release the real value the rules hold back.
-func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, error) {
+// that value may go. wayName's row of ways says how a stored value fills its slots. A value that
+// does not hold what its type releases — no object, a missing or non-string token — is an
+// ErrAirlockValueShape rather than a release, since the one other answer would be to release the
+// real value the rules hold back.
+func airlockSplitOf(ways way.Table, wayName, secretType, gitHubValue, value string) (airlockSplit, error) {
 	var split airlockSplit
 	var err error
+	stored := storedFieldsOf(ways, wayName)
 	switch {
 	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
 		return valueSplit(value), nil
@@ -256,9 +258,8 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 		split, err = githubAppSplit(value)
 	case secretType == policy.TypeAzureLogin:
 		split, err = azureLoginSplit(value)
-	case secretType == "" && way == proxyrules.WaySign:
-		split, err = objectSplit(value, map[string]string{"access_key_id": slot.AWSAccessKeyID, "secret_access_key": slot.AWSSecretAccessKey},
-			map[string]string{"session_token": slot.AWSSessionToken})
+	case secretType == "" && stored != nil:
+		split, err = objectSplit(value, stored.Required, stored.Optional)
 	default:
 		return valueSplit(value), nil
 	}
@@ -268,6 +269,29 @@ func airlockSplitOf(way, secretType, gitHubValue, value string) (airlockSplit, e
 		return airlockSplit{}, fmt.Errorf("%w: %w", ErrAirlockValueShape, err)
 	}
 	return split, nil
+}
+
+// storedFieldsOf is the Stored fields of the row of ways named wayName, and nil for a row that
+// names none and for a name no row has: a stored value released under such a way is the value
+// slot alone.
+func storedFieldsOf(ways way.Table, wayName string) *way.StoredFields {
+	row, ok := ways.Row(wayName)
+	if !ok {
+		return nil
+	}
+	return row.Stored
+}
+
+// dataWays is the airlock's table built with no settings: the rows' data a Machine given no table
+// reads, and no code that mints a minted grant's token (Machine.Ways).
+var dataWays = way.New(way.Settings{})
+
+// ways is the airlock's table of ways the machine reads: Ways, or dataWays when it was given none.
+func (m *Machine) ways() way.Table {
+	if m.Ways == nil {
+		return dataWays
+	}
+	return m.Ways
 }
 
 // valueSplit is the split of a value that is one string: the value slot, holding the whole of it.
@@ -332,10 +356,11 @@ func azureLoginSplit(value string) (airlockSplit, error) {
 	if err != nil {
 		return airlockSplit{}, err
 	}
-	if split.azure.TenantID, err = azureIDOf(doc, "tenant_id"); err != nil {
+	split.facts = map[string]string{}
+	if split.facts[slot.FactTenantID], err = azureIDOf(doc, "tenant_id"); err != nil {
 		return airlockSplit{}, err
 	}
-	if split.azure.ClientID, err = azureIDOf(doc, "client_id"); err != nil {
+	if split.facts[slot.FactClientID], err = azureIDOf(doc, "client_id"); err != nil {
 		return airlockSplit{}, err
 	}
 	return split, nil
@@ -820,7 +845,7 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 
 // AirlockSecret is one airlock name as the proxy holds it: the real value behind each of its
 // slots, when the broker must read or mint it again, the policy type that says what the slots
-// are, and for an azure-login name the application and tenant its document names.
+// are, and the non-secret ids its document names.
 type AirlockSecret struct {
 	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
 	Expires time.Time         // zero for a stored value, which no clock ends
@@ -833,16 +858,17 @@ type AirlockSecret struct {
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.
 	Channels []string
-	// Azure is the tenant and the application an azure-login name's own document names, which
-	// the proxy holds every exchange of its federated token to, and zero for every other type.
-	// The two travel as fields of their own rather than as slots or as the document whole. Not
-	// slots, because a slot is a value a placeholder stands for: the release would mint
-	// placeholders for them and put those in the session's document, where az needs the ids
-	// themselves. Not the document, because the proxy would then hold every field a minter ever
-	// writes there; these are the two it bounds an exchange by, read in the one walk that takes
-	// the federated token out (azureLoginSplit). Neither is a secret: the session is handed both
-	// in the clear.
-	Azure secrets.AzureLoginValue
+	// Facts are the non-secret ids the value's own document names, by field, which the row that
+	// puts the credential in holds its use to; nil for a value that names none. An azure-login
+	// name's are the tenant and the application (slot.FactTenantID, slot.FactClientID), which the
+	// exchange row holds every exchange of its federated token to. They travel as facts rather
+	// than as slots or as the document whole. Not slots, because a slot is a value a placeholder
+	// stands for: the release would mint placeholders for them and put those in the session's
+	// document, where az needs the ids themselves. Not the document, because the proxy would then
+	// hold every field a minter ever writes there; these are the ones a row bounds its use by,
+	// read in the one walk that takes the secret out (azureLoginSplit). None is a secret: the
+	// session is handed them in the clear.
+	Facts map[string]string
 }
 
 // AirlockValues runs the full release checks of Values - the record chain, the policy
@@ -903,7 +929,7 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		if !recheck.IsZero() && (expires.IsZero() || expires.After(recheck)) {
 			expires = recheck
 		}
-		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Azure: released.split.azure}
+		value := AirlockSecret{Slots: released.split.values, Expires: expires, Type: released.secretType, Facts: released.split.facts}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {
 				value.Limited, value.Channels = true, channels

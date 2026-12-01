@@ -514,7 +514,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			if err != nil {
 				t.Fatalf("AirlockValues: %v", err)
 			}
-			held, named := values["SHAPE_KEY"]
+			held, named := heldIn(values, "SHAPE_KEY")
 			if !named || len(values) != 1 {
 				t.Fatalf("AirlockValues = %v; want SHAPE_KEY alone", values)
 			}

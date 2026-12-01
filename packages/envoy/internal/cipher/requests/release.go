@@ -91,7 +91,7 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
-		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
+		split, _ = airlockSplitOf(dataWays, "", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
 	var permissions string
@@ -272,9 +272,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
 		// back.
 		entry := rules.Lookup(g.name)
-		// A name bound by a dpop block is a capability the broker mints and holds, and never a
-		// stored secret's release: it is refused before anything of it is read.
-		if entry != nil && entry.Way == proxyrules.WayDPoP {
+		// A name whose binding's way is a row of the airlock's table the broker mints and holds
+		// (way.Row.MintedOnly: a dpop block's) is a capability, and never a stored secret's
+		// release: it is refused before anything of it is read.
+		if entry != nil && m.ways().MintedOnly(entry.Way) {
 			return nil, fmt.Errorf("release %s: %w", g.name, ErrMintedOnly)
 		}
 		// A grant made from a github_app field releases only through that field: its recorded
@@ -306,7 +307,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		way := ""
 		if entry != nil {
 			way = entry.Way
-			if released.split, err = airlockSplitOf(way, released.secretType, released.gitHubValue, minted.Value); err != nil {
+			if released.split, err = airlockSplitOf(m.ways(), way, released.secretType, released.gitHubValue, minted.Value); err != nil {
 				return nil, fmt.Errorf("release %s behind the airlock: %w", g.name, err)
 			}
 		}

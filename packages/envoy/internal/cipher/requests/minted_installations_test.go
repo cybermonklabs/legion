@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
@@ -142,12 +143,12 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 // stored token in where the session holds its placeholder, and a command's log is redacted of it.
 func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 	t.Parallel()
-	split, err := airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueToken, "ghs_stored_ada")
+	split, err := airlockSplitOf(way.New(way.Settings{}), "", policy.TypeGitHubInstallations, githubname.ValueToken, "ghs_stored_ada")
 	if err != nil || !maps.Equal(split.values, map[string]string{slot.Value: "ghs_stored_ada"}) {
 		t.Fatalf("the split of a bare token = %v, %v; want the one value slot holding it", split.values, err)
 	}
 	installations := `{"installations":{"Ada":{"installation_id":42,"token":"ghs_stored_ada","expires_at":"2026-11-22T13:00:00Z"}}}`
-	split, err = airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueInstallations, installations)
+	split, err = airlockSplitOf(way.New(way.Settings{}), "", policy.TypeGitHubInstallations, githubname.ValueInstallations, installations)
 	if err != nil || !slices.Equal(split.slots(), []string{slot.GitHubPrefix + "ada"}) || split.values[slot.GitHubPrefix+"ada"] != "ghs_stored_ada" {
 		t.Fatalf("the split of an installations object = %v, %v; want ada's slot holding its token", split.values, err)
 	}
@@ -170,7 +171,7 @@ func TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner(t *testing.T) {
 	}
 	installations := `{"installations":{"Acme-Org":{"installation_id":42,"token":"ghs_acme","expires_at":"2026-11-22T13:00:00Z"},` +
 		`"` + kelvin + `":{"installation_id":43,"token":"ghs_kelvin","expires_at":"2026-11-22T13:00:00Z"}}}`
-	split, err := airlockSplitOf("", policy.TypeGitHubApp, githubname.ValueInstallations, installations)
+	split, err := airlockSplitOf(way.New(way.Settings{}), "", policy.TypeGitHubApp, githubname.ValueInstallations, installations)
 	want := map[string]string{GitHubSlot("ACME-ORG"): "ghs_acme", GitHubSlot(kelvin): "ghs_kelvin"}
 	if err != nil || !maps.Equal(split.values, want) {
 		t.Fatalf("the split of installations Acme-Org and %q = %v, %v; want %v, each slot GitHubSlot's", kelvin, split.values, err, want)

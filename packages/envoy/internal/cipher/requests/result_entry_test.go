@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
@@ -56,7 +57,7 @@ func withResultGrants(m *Machine, tokens *mintedTokens) *Machine {
 		Name: oauthwire.AirlockResultsName, Word: oauthwire.AirlockResultsWord,
 		Grants: oauthstore.New(m.Store.Pool).ResultGrants(), EntryDigest: resultEntryDigest,
 	}}
-	m.MintedTokens, m.MintedKey = tokens, podThumbprint
+	m.Ways = way.New(way.Settings{GrantTokens: tokens, GrantKey: podThumbprint})
 	return m
 }
 

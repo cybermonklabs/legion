@@ -872,7 +872,7 @@ func main() {
 		podThumbprint, err := proof.Thumbprint(&podKey.PublicKey)
 		fatal(err)
 		slog.Info("broker: the proxy's DPoP key", "thumbprint", podThumbprint)
-		reqMachine.MintedTokens, reqMachine.MintedKey = provider, podThumbprint
+		reqMachine.Ways = way.New(way.Settings{GrantTokens: provider, GrantKey: podThumbprint})
 		// The capabilities this pod mints and holds, beside the approve capability's above: the
 		// results capability, its grants read from result_grants, served only under the results
 		// entry the token endpoint records in each grant (requests.MintedKind.EntryDigest).

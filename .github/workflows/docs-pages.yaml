@@ -184,6 +184,7 @@ on:
       - 'packages/envoy/internal/cipher/projectrepos/**'
       - 'packages/envoy/internal/cipher/proof/**'
       - 'packages/envoy/internal/cipher/proxy/*'
+      - 'packages/envoy/internal/cipher/proxy/way/*'
       - 'packages/envoy/internal/cipher/proxyrules/*'
       - 'packages/envoy/internal/cipher/record/**'
       - 'packages/envoy/internal/cipher/requests/*'

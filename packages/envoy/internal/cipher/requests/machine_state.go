@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -381,13 +382,17 @@ type Machine struct {
 	ProxyRoots      func() string
 	// Minted are the capabilities the broker mints and holds behind rules entries of kind dpop,
 	// one per kind: a proxy connection presenting a kind's placeholder is that kind's grant
-	// (mintedConnection), and the proxy's read of its values is the token MintedTokens mints for
-	// it, bound to the pod key whose RFC 7638 thumbprint MintedKey is (mintedValues). Each pod
-	// mints its own token for a grant, with its own key, which nothing but that pod holds. With
-	// MintedTokens or MintedKey unset, every minted grant is answered ErrGrantNotLive.
-	Minted       []MintedKind
-	MintedTokens MintedTokens
-	MintedKey    string
+	// (mintedConnection), and the proxy's read of its values is the token the dpop row of Ways
+	// mints for it, bound to the pod's own key (Ways.GrantMinter, mintedValues). Each pod mints
+	// its own token for a grant, with its own key, which nothing but that pod holds. With no row
+	// that mints, every minted grant is answered ErrGrantNotLive.
+	Minted []MintedKind
+	// Ways is the airlock's table of ways (internal/cipher/proxy/way): the release reads each
+	// row's data from it, a stored value's split (way.Row.Stored) and the rows a stored secret is
+	// never released under (way.Row.MintedOnly), and the proxy's read of a minted grant asks its
+	// GrantMinter. Nil is way.New(way.Settings{}), whose rows' data the release reads and which
+	// mints no minted grant's token.
+	Ways way.Table
 	// Judge, when set, is handed every request Create has just written pending, once that
 	// transaction has committed and the request's grant-log line is out: the broker's model
 	// judge, which may approve such a request in its approver's place (cmd/cipherd wires it to

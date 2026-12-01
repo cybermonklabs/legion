@@ -272,7 +272,7 @@ func (s *Server) dropAccess(name string) {
 // reaches the endpoint as the command wrote it - the form is the exchange's own
 // (azureExchange.form), taking only the scope and the resource from the command's - and nothing
 // of it reaches the endpoint at all unless it is made at the token authority and as
-// secret.Azure, the application and tenant the name's document names.
+// the application and tenant the name's document names (secret.Facts).
 func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTokenRequest))
 	if err != nil {
@@ -295,7 +295,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	// already tied to its kind's hosts, the TLS name and the Host header, lower-cased and
 	// with the port a bound connection is opened on left off.
 	host := fold.ASCII(hostHeaderOf(info.target))
-	if err := azureBound(chosen.name, s.azureAuthority, secret.Azure, host, form["client_id"], r.URL.Path); err != nil {
+	if err := azureBound(chosen.name, s.azureAuthority, azureAppOf(secret), host, form["client_id"], r.URL.Path); err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeTokenApplication, err.Error())
 		return
 	}
@@ -303,7 +303,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		// The token authority's endpoint, which azureBound has held this connection's host to.
 		Endpoint: "https://" + s.azureAuthority + r.URL.Path,
 		Scope:    form.Get("scope"),
-		ClientID: secret.Azure.ClientID, // the one client_id the form carries, azureBound says
+		ClientID: azureAppOf(secret).ClientID, // the one client_id the form carries, azureBound says
 	}
 	if strings.HasSuffix(r.URL.Path, tokenPathV1) {
 		// The v1 endpoint reads the resource a token is for, where v2.0 reads a scope.
@@ -376,7 +376,7 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 		// is made is held to the same hosts as every other call of this name: its kind's.
 		return "", errors.New("the token endpoint this slot names is no host " + chosen.name + " is bound to")
 	}
-	if err := azureBound(chosen.name, s.azureAuthority, secret.Azure, fold.ASCII(endpoint.Host), []string{x.ClientID}, endpoint.Path); err != nil {
+	if err := azureBound(chosen.name, s.azureAuthority, azureAppOf(secret), fold.ASCII(endpoint.Host), []string{x.ClientID}, endpoint.Path); err != nil {
 		// The slot is the broker's own row, written by an exchange this check let through; one
 		// written before the check existed is held to it all the same.
 		return "", err
@@ -487,4 +487,9 @@ func answerWithPlaceholder(fields map[string]json.RawMessage, placeholder string
 	}
 	document["access_token"] = minted
 	return json.Marshal(document)
+}
+
+// azureAppOf is the application and the tenant secret's document names, read from its facts.
+func azureAppOf(secret requests.AirlockSecret) secrets.AzureLoginValue {
+	return secrets.AzureLoginValue{TenantID: secret.Facts[slot.FactTenantID], ClientID: secret.Facts[slot.FactClientID]}
 }

@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxy/way"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
-// podThumbprint stands for the pod key's RFC 7638 thumbprint, which Machine.MintedKey holds.
+// podThumbprint stands for the pod key's RFC 7638 thumbprint, which way.Settings.GrantKey holds.
 const podThumbprint = "the-pods-key-thumbprint"
 
 // The minted kind these tests serve: its airlock name, its word and the digest of the entry this
@@ -28,8 +29,8 @@ const (
 	otherEntryDigest = "2222222222222222222222222222222222222222222222222222222222222222"
 )
 
-// mintedTokens is a Machine.MintedTokens that mints a token naming the grant and the key it was
-// asked for, and counts its mints.
+// mintedTokens is a way.Settings.GrantTokens that mints a token naming the grant and the key it
+// was asked for, and counts its mints.
 type mintedTokens struct {
 	mu    sync.Mutex
 	mints []string
@@ -102,7 +103,7 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 // minting through tokens with the pod key podThumbprint names.
 func withMintedKind(m *Machine, grants *memoryGrants, tokens *mintedTokens) *Machine {
 	m.Minted = []MintedKind{{Name: testMintedName, Word: testMintedWord, Grants: grants, EntryDigest: testEntryDigest}}
-	m.MintedTokens, m.MintedKey = tokens, podThumbprint
+	m.Ways = way.New(way.Settings{GrantTokens: tokens, GrantKey: podThumbprint})
 	return m
 }
 

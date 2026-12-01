@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	airlockslot "github.com/sjawhar/envoy/internal/cipher/slot"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,7 +88,7 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 		azureName: {
 			Type:  "azure-login",
 			Slots: map[string]string{airlockslot.AzureFederated: azureRealFederated},
-			Azure: secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID},
+			Facts: map[string]string{airlockslot.FactTenantID: azureTenantID, airlockslot.FactClientID: azureClientID},
 		},
 	})
 	// One token for every exchange, as a real endpoint answers one identity's calls: a row

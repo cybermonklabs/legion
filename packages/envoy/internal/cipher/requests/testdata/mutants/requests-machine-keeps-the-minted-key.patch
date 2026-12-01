@@ -1,0 +1,16 @@
+# requests-machine-keeps-the-minted-key: Machine holds the dpop row's grant key as a field of its
+# own again, set by nothing, so a shared type of requests holds a field of one way.
+# must fail: TestNoSharedTypeOfRequestsHoldsAFieldOfOneWay
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -393,6 +393,8 @@
+ 	// GrantMinter. Nil is way.New(way.Settings{}), whose rows' data the release reads and which
+ 	// mints no minted grant's token.
+ 	Ways way.Table
++	// MUTANT: the machine keeps the dpop row's key as a field of its own, set by nothing.
++	MintedKey string
+ 	// Judge, when set, is handed every request Create has just written pending, once that
+ 	// transaction has committed and the request's grant-log line is out: the broker's model
+ 	// judge, which may approve such a request in its approver's place (cmd/cipherd wires it to
