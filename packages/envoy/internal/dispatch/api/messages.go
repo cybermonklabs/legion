@@ -305,7 +305,7 @@ func (s *server) sendHeldMessageOn(ctx context.Context, message model.Message, d
 // (cutByABound), and logs the message when it is. A bound that ended the send before its frame
 // went out leaves the attempt pending, and the delivery sweep sends it once it is owed
 // (resumeOwedDeliveries); one that ended the send's settle leaves that settle to the server's
-// background work (settleDeliveryAttempt). So the caller is answered the message as it is stored:
+// background work (finishCutSettle). So the caller is answered the message as it is stored:
 // a 503 would have it make again a write that committed. The line names nothing of err, whose
 // chain can carry the caller's identity (writeHandlerError's WARN line).
 func (s *server) storedMessageSendCut(call context.Context, message model.Message, err error) bool {
@@ -630,7 +630,7 @@ func (s *server) createStoredMessage(
 		// message is stored, so it is answered with the attempts as that sender has left them. So
 		// is a send a bound of the server's ended: the delivery sweep sends an attempt 1 it left
 		// unsent, and the server's background work finishes a settle it ended
-		// (settleDeliveryAttempt).
+		// (finishCutSettle).
 		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
 		switch {
 		case errors.Is(err, errAttemptNotPending) || err != nil && s.storedMessageSendCut(ctx, message, err):

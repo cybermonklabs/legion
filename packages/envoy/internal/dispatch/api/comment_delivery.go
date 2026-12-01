@@ -519,7 +519,9 @@ func commentDeliveryReceipt(
 // before the send, so this receipt states what that row says - the session holding the frame
 // included - rather than what the resolution behind the send happened to find. A failed settle
 // changes nothing of the comment's comment.created event: a copy the outbox held back for this
-// mention is the outbox's fallback pass's (publishFallbackCopies in internal/dispatch/outbox).
+// mention is the outbox's fallback pass's (publishFallbackCopies in internal/dispatch/outbox). A
+// settle that a bound of the server's on the caller's wait ended is run again by the server's
+// background work (finishCutSettle).
 func (s *server) completeCommentDelivery(
 	ctx context.Context,
 	comment model.Comment,
@@ -531,7 +533,7 @@ func (s *server) completeCommentDelivery(
 	sent := recorded
 	sent.State, sent.Error = deliveryOutcome(outcome.failure, outcome.queued)
 	sent.Duplicate, sent.EnvelopeID = outcome.duplicate, outcome.envelopeID
-	return settleDeliveryAttempt(ctx, s, commentDeliveryReceipt(comment, actor, sent),
+	settled, err := settleDeliveryAttempt(ctx, s, commentDeliveryReceipt(comment, actor, sent),
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			settled, err := scanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries set envelope_id = $5, state = $6, error = $7, duplicate = $8
@@ -572,6 +574,14 @@ func (s *server) completeCommentDelivery(
 			return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, graphstore.LatestEvent)
 		},
 	)
+	if err != nil {
+		comment, recorded, actor, claim, outcome := comment, recorded, actor, claim, outcome
+		s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+			_, err := s.completeCommentDelivery(finishing, comment, recorded, actor, claim, outcome)
+			return err
+		}, "comment", comment.ID, "target", recorded.Target, "attempt", claim.attempt)
+	}
+	return settled, err
 }
 
 // mentionSupersededError is the cause an attempt is settled with when a later attempt of the same
@@ -1307,7 +1317,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // as the store holds it, and logs one WARN line naming the comment and the attempt and nothing of
 // the error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended
 // is finished by the server's background work once it can take the owner lock
-// (settleDeliveryAttempt); an attempt it ended before its send went out stays pending, and the
+// (finishCutSettle); an attempt it ended before its send went out stays pending, and the
 // delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedCommentAttempt /
 // model.OwedMentionAttemptSQL) sends it once its claim lapses within model.MentionSweepWindow, or
 // settles it superseded if a later attempt delivers the comment first.

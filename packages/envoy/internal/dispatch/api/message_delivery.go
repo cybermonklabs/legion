@@ -60,7 +60,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // store holds it, and logs one WARN line naming the message and the attempt and nothing of the
 // error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended is
 // finished by the server's background work once it can take the owner lock
-// (settleDeliveryAttempt); an attempt it ended before its send went out stays pending, and the
+// (finishCutSettle); an attempt it ended before its send went out stays pending, and the
 // delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends it once its
 // claim lapses within contracts.DeliveryDuplicateWindow.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
@@ -762,7 +762,9 @@ func messageDeliveryReceipt(
 }
 
 // completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
-// send did and appends the message.delivery receipt, holding no listener call.
+// send did and appends the message.delivery receipt, holding no listener call. A settle that a
+// bound of the server's on the caller's wait ended is run again by the server's background work
+// (finishCutSettle).
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -776,7 +778,7 @@ func (s *server) completeMessageDelivery(
 		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
 		SessionID: pending.resolved.attemptSessionID, State: state, Duplicate: outcome.duplicate, Error: failure,
 	}, pending.resolved.title)
-	return settleDeliveryAttempt(ctx, s, receipt,
+	settled, err := settleDeliveryAttempt(ctx, s, receipt,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
@@ -805,6 +807,14 @@ func (s *server) completeMessageDelivery(
 			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
 		},
 	)
+	if err != nil {
+		message, actor, pending, outcome := message, actor, pending, outcome
+		s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+			_, err := s.completeMessageDelivery(finishing, message, actor, pending, outcome)
+			return err
+		}, "message", message.ID, "attempt", pending.attempt)
+	}
+	return settled, err
 }
 
 // deliverMessage records one delivery attempt of a targeted message and sends it to the

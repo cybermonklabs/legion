@@ -445,7 +445,7 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 // the work: a stored message whose send it ended (createStoredMessage, sendHeldMessageOn), a Retry
 // whose attempt committed before it ended (retryMessageDelivery, retryCommentMention), and a status
 // change whose finish it ended (statusChangeRun.answer). A delivery attempt's settle it ended is
-// finished by the server's background work (settleDeliveryAttempt).
+// finished by the server's background work (finishCutSettle).
 func (s *server) cutByABound(call context.Context, err error) bool {
 	if errors.Is(err, errWriteLimitFull) {
 		return true

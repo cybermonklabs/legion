@@ -30,7 +30,7 @@ import (
 // it is refused 503 DOC_SERVICE_UNAVAILABLE with the database unchanged; ended after its attempt
 // committed and was sent (completeMessageDelivery, completeCommentDelivery), it is answered 201
 // with the attempt as stored, still pending, and the server finishes that settle in the
-// background once the lock is free (settleDeliveryAttempt): the attempt reads sent with its one
+// background once the lock is free (finishCutSettle): the attempt reads sent with its one
 // receipt, and one its session answered meanwhile carries the one receipt that reply left owed,
 // which nothing else appends.
 //
@@ -164,17 +164,7 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 	t.Run("retryMessageDelivery: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldSendRig(t)
-		issue := createTestIssue(t, rig.handler, "SEND", "A message Retry whose settle the bound ends")
-		message := createIssueMessage(t, rig.handler, issue, send, "alice")
-		response, holder := rig.answerCutSettle(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
-			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
-		}
-		attempt := decodeBody[model.MessageDelivery](t, response)
-		if attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
-			t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
-		}
+		issue, message, attempt, holder := rig.cutMessageRetry(t, "A message Retry whose settle the bound ends", send, left)
 		stored := readMessageDelivery(t, rig.database, message.ID, 2)
 		if stored.State != "pending" || stored.Attempt != attempt.Attempt || stored.Delivery != attempt.Delivery {
 			t.Errorf("stored attempt 2 is %+v, answered %+v", stored, attempt)
@@ -194,22 +184,7 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 	t.Run("retryCommentMention: a Retry whose settle the bound ends after its attempt was sent", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldSendRig(t)
-		issue := createTestIssue(t, rig.handler, "SEND", "A mention Retry whose settle the bound ends")
-		comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue, map[string]any{
-			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
-		}))
-		settledCommentDeliveries(t, rig.database, comment.ID)
-		response, holder := rig.answerCutSettle(t, "the comment mention Retry", "POST /api/v1/comments/{id}/deliveries", issue, left,
-			newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
-				"target": "session:s1", "delivery": "steer",
-			}, "alice"))
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
-		}
-		attempt := decodeBody[model.CommentDelivery](t, response)
-		if attempt.CommentID != comment.ID || attempt.Target != "session:s1" || attempt.Attempt != 2 || attempt.State != "pending" {
-			t.Errorf("the mention Retry answered %+v, want comment %s target session:s1 attempt 2 pending", attempt, comment.ID)
-		}
+		issue, comment, attempt, holder := rig.cutMentionRetry(t, "A mention Retry whose settle the bound ends", left)
 		stored, err := loadCommentDelivery(context.Background(), rig.database.Pool, comment.ID, "session:s1", 2)
 		if err != nil {
 			t.Fatalf("read stored comment attempt 2: %v", err)
@@ -232,16 +207,7 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 	t.Run("retryMessageDelivery: a Retry whose settle the bound ends, and whose session replies before that settle is finished", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldSendRig(t)
-		issue := createTestIssue(t, rig.handler, "SEND", "A message Retry answered after the bound ended its settle")
-		message := createIssueMessage(t, rig.handler, issue, send, "alice")
-		response, holder := rig.answerCutSettle(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
-			newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
-		}
-		if attempt := decodeBody[model.MessageDelivery](t, response); attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
-			t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
-		}
+		_, message, _, holder := rig.cutMessageRetry(t, "A message Retry answered after the bound ended its settle", send, left)
 		// The reply route's body branch writes the attempt so (answerMessageDelivery); the reply
 		// is a message, and the message's own id is one.
 		commitReplyUnderTheLock(t, holder, `
@@ -258,21 +224,7 @@ func TestASendTheBoundEndsAfterItsWriteCommittedIsAnsweredWithWhatWasStored(t *t
 	t.Run("retryCommentMention: a Retry whose settle the bound ends, and whose session replies before that settle is finished", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldSendRig(t)
-		issue := createTestIssue(t, rig.handler, "SEND", "A mention Retry answered after the bound ended its settle")
-		comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue, map[string]any{
-			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
-		}))
-		settledCommentDeliveries(t, rig.database, comment.ID)
-		response, holder := rig.answerCutSettle(t, "the comment mention Retry", "POST /api/v1/comments/{id}/deliveries", issue, left,
-			newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
-				"target": "session:s1", "delivery": "steer",
-			}, "alice"))
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
-		}
-		if attempt := decodeBody[model.CommentDelivery](t, response); attempt.CommentID != comment.ID || attempt.Attempt != 2 || attempt.State != "pending" {
-			t.Errorf("the mention Retry answered %+v, want comment %s attempt 2 pending", attempt, comment.ID)
-		}
+		_, comment, _, holder := rig.cutMentionRetry(t, "A mention Retry answered after the bound ended its settle", left)
 		// The reply route's body branch writes the attempt so (replyComment); the reply is a
 		// comment, and the comment's own id is one.
 		commitReplyUnderTheLock(t, holder, `
@@ -346,6 +298,56 @@ func (rig *heldSendRig) answerCutSettle(
 	holder := holdIssueOwnerLock(t, rig.database, issue)
 	rig.lock()
 	return answerWhileTheLockIsHeld(t, rig.database, what+"'s settle", responses, marking, left), holder
+}
+
+// cutMessageRetry creates an issue titled title holding the message send, serves a Retry of that
+// message's delivery whose settle the bound ends (answerCutSettle), and fails t unless the Retry
+// is answered 201 with attempt 2 pending. It answers the issue, the message, the attempt the Retry
+// was answered and the transaction that holds the issue's owner lock.
+func (rig *heldSendRig) cutMessageRetry(
+	t *testing.T, title string, send map[string]any, left time.Duration,
+) (string, model.Message, model.MessageDelivery, pgx.Tx) {
+	t.Helper()
+	issue := createTestIssue(t, rig.handler, "SEND", title)
+	message := createIssueMessage(t, rig.handler, issue, send, "alice")
+	response, holder := rig.answerCutSettle(t, "the message Retry", "POST /api/v1/messages/{id}/deliveries", issue, left,
+		newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the message Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+	}
+	attempt := decodeBody[model.MessageDelivery](t, response)
+	if attempt.MessageID != message.ID || attempt.Attempt != 2 || attempt.State != "pending" {
+		t.Errorf("the message Retry answered %+v, want message %s attempt 2 pending", attempt, message.ID)
+	}
+	return issue, message, attempt, holder
+}
+
+// cutMentionRetry creates an issue titled title holding a comment that mentions session:s1, whose
+// delivery has settled, serves a Retry of that mention whose settle the bound ends
+// (answerCutSettle), and fails t unless the Retry is answered 201 with attempt 2 of session:s1
+// pending. It answers the issue, the comment, the attempt the Retry was answered and the
+// transaction that holds the issue's owner lock.
+func (rig *heldSendRig) cutMentionRetry(
+	t *testing.T, title string, left time.Duration,
+) (string, mentionedCommentRead, model.CommentDelivery, pgx.Tx) {
+	t.Helper()
+	issue := createTestIssue(t, rig.handler, "SEND", title)
+	comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, issue, map[string]any{
+		"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
+	}))
+	settledCommentDeliveries(t, rig.database, comment.ID)
+	response, holder := rig.answerCutSettle(t, "the comment mention Retry", "POST /api/v1/comments/{id}/deliveries", issue, left,
+		newDispatchRequest(t, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+			"target": "session:s1", "delivery": "steer",
+		}, "alice"))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the mention Retry whose settle the bound ended answered status=%d body=%s, want 201 with the pending attempt", response.Code, response.Body.String())
+	}
+	attempt := decodeBody[model.CommentDelivery](t, response)
+	if attempt.CommentID != comment.ID || attempt.Target != "session:s1" || attempt.Attempt != 2 || attempt.State != "pending" {
+		t.Errorf("the mention Retry answered %+v, want comment %s target session:s1 attempt 2 pending", attempt, comment.ID)
+	}
+	return issue, comment, attempt, holder
 }
 
 // serveInBackground serves request on handler from a goroutine of its own, on a context of the
