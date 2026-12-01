@@ -232,10 +232,9 @@ func TestARegistrationWhoseConsumerFilterIsPastTheMaxPayloadIsAnsweredTooLarge(t
 // known-session record write's (knownRecordWriteTimeout, 1 s). The record is the registration's
 // last write, and one its bound no longer covers is answered 503 with no record at all. With only
 // the budget and the consumer calls given the time left before the test binary's deadline
-// (budgetsUntilTheDeadline), the write kept its 1 s of the real clock, and a record past the max
-// payload, about 1.2 MB written in two chunks, ran past it in envoy-go-race leg 2 (job
-// 141640994285) and, beside 48 busy processes on four CPUs, in 4 of 72 runs. So the case asserts
-// what the registration writes, not how soon, and the send waits through the shared wait
+// (budgetsUntilTheDeadline), the write would keep its 1 s of the real clock, and a record past the
+// max payload, about 1.2 MB written in two chunks, can run past it on a loaded machine. So the case
+// asserts what the registration writes, not how soon, and the send waits through the shared wait
 // (sendOnStillClock), which names a route that never answers. The rows that assert those bounds
 // move their clock past them (registration_known_record_test.go) or keep them
 // (write_routes_frozen_bus_test.go).

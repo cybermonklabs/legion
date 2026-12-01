@@ -53,8 +53,8 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	// The hook is this rig's own, and goes off here, before the stop below: that stop answers
 	// before its delete of the session's consumer, whose repair runs on a goroutine of its own and
 	// reads the hook (deleteAfterAnswer, repairRegistered). Set back here it is ordered before that
-	// goroutine starts; set back in a cleanup it was written while the delete could still read it,
-	// a data race the race build reported (envoy-go-race leg 2, job 141779909381).
+	// goroutine starts; set back in a cleanup it was written while the delete could still read it:
+	// a data race.
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if !advanced.Load() {
