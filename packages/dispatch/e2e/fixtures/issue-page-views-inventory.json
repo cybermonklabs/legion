@@ -1,0 +1,7558 @@
+{
+  "commit": "db2f36fd8acbf81b5112d80292758999eb50855d",
+  "recordedAt": "2026-12-01T07:27:18.194Z",
+  "states": {
+    "conversation loaded at 390×844": {
+      "controls": [
+        {
+          "name": "Answer",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Fold",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keep open",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Outline",
+          "role": "button"
+        },
+        {
+          "name": "Reply",
+          "role": "button"
+        },
+        {
+          "name": "Send",
+          "role": "button"
+        },
+        {
+          "name": "Unfold",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "Draft",
+          "role": "form"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        },
+        {
+          "name": "Write to the conversation",
+          "role": "region"
+        },
+        {
+          "name": "Comment",
+          "role": "textbox"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t1",
+          "name": "Step 1 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t3",
+          "name": "Step 3 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t4",
+          "name": "Step 4 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t44",
+          "name": "Step 44 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t6",
+          "name": "Step 6 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t7",
+          "name": "Step 7 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t8",
+          "name": "Step 8 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t9",
+          "name": "Step 9 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-2",
+          "name": "VIEWS-2"
+        },
+        {
+          "address": "/issues/VIEWS-3",
+          "name": "VIEWS-3"
+        },
+        {
+          "address": "/issues/VIEWS-4",
+          "name": "VIEWS-4"
+        }
+      ],
+      "words": [
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "1 row hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "11 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "2 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "3 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "79 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "8 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "9 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.answer"],
+          "text": "Answer"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.answered"],
+          "text": "Answered"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy_reference"],
+          "text": "Copy reference"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": [],
+          "text": "decision"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_open"],
+          "text": "Keep open"
+        },
+        {
+          "ids": [],
+          "text": "Kept by alice"
+        },
+        {
+          "ids": ["PLAN_WORDS.needs"],
+          "text": "needs"
+        },
+        {
+          "ids": [],
+          "text": "No check"
+        },
+        {
+          "ids": [],
+          "text": "No reason given"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": [],
+          "text": "No statement"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.open"],
+          "text": "Open"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["CONTROL_LABELS.outline"],
+          "text": "Outline"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "plan task"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "question"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.replaced"],
+          "text": "Replaced"
+        },
+        {
+          "ids": ["CONTROL_LABELS.reply"],
+          "text": "Reply"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "statement"
+        },
+        {
+          "ids": [],
+          "text": "Triage"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        }
+      ]
+    },
+    "conversation with the Outline sheet open at 390×844": {
+      "controls": [
+        {
+          "name": "Close",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Focus branch",
+          "role": "button"
+        },
+        {
+          "name": "Fold",
+          "role": "button"
+        },
+        {
+          "name": "How it gets done",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Outline",
+          "role": "button"
+        },
+        {
+          "name": "Send",
+          "role": "button"
+        },
+        {
+          "name": "Unfold",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "What you will be shown",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "Draft",
+          "role": "form"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        },
+        {
+          "name": "Write to the conversation",
+          "role": "region"
+        },
+        {
+          "name": "Comment",
+          "role": "textbox"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t1",
+          "name": "Step 1 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t3",
+          "name": "Step 3 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t4",
+          "name": "Step 4 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t44",
+          "name": "Step 44 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t6",
+          "name": "Step 6 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t7",
+          "name": "Step 7 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t8",
+          "name": "Step 8 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t9",
+          "name": "Step 9 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-2",
+          "name": "VIEWS-2"
+        },
+        {
+          "address": "/issues/VIEWS-3",
+          "name": "VIEWS-3"
+        },
+        {
+          "address": "/issues/VIEWS-4",
+          "name": "VIEWS-4"
+        }
+      ],
+      "words": [
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "1 row hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "11 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "2 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "3 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "79 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "8 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "9 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.answer"],
+          "text": "Answer"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.answered"],
+          "text": "Answered"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": ["CONTROL_LABELS.github_checks", "VERIFICATION_WORDS.check_many"],
+          "text": "checks"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.close"],
+          "text": "Close"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_comment"],
+          "text": "Comment"
+        },
+        {
+          "ids": [],
+          "text": "CONTENTS"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": [],
+          "text": "decision"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_done"],
+          "text": "Done when:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.focus_branch"],
+          "text": "Focus branch"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_how"],
+          "text": "How it gets done"
+        },
+        {
+          "ids": [],
+          "text": "IN SHORT"
+        },
+        {
+          "ids": [],
+          "text": "Kept by alice"
+        },
+        {
+          "ids": ["PLAN_WORDS.needs"],
+          "text": "needs"
+        },
+        {
+          "ids": [],
+          "text": "No check"
+        },
+        {
+          "ids": [],
+          "text": "No reason given"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": [],
+          "text": "No statement"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.open"],
+          "text": "Open"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["CONTROL_LABELS.outline"],
+          "text": "Outline"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "plan task"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "question"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_question"],
+          "text": "Question"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.replaced"],
+          "text": "Replaced"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "statement"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "Triage"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_what"],
+          "text": "What it is:"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_shown"],
+          "text": "What you will be shown"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_why"],
+          "text": "Why it matters:"
+        }
+      ]
+    },
+    "spec loaded at 390×844": {
+      "controls": [
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "How it gets done",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "What you will be shown",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“All of them, the bookmarks included.”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Draw the tree from one read”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Fold to the reader's choice”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Name every state with a word and a shape”"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“One line”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Put every remaining property in one panel”"
+        },
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r10",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r2",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r4",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r5",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r6",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r7",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r8",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r9",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r1",
+          "name": "143 checks"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "Draw the tree from one read"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "whole answer"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "whole decision"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "—"
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· informed by"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_comment_mark"],
+          "text": "“"
+        },
+        {
+          "ids": [],
+          "text": "”"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_person"],
+          "text": "Because a person said"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_agent"],
+          "text": "Because an agent decided"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_you"],
+          "text": "Because you said"
+        },
+        {
+          "ids": ["SPEC_WORDS.because"],
+          "text": "because:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["SPEC_WORDS.changed_since"],
+          "text": "Changed since"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": ["CONTROL_LABELS.github_checks", "VERIFICATION_WORDS.check_many"],
+          "text": "checks"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.chose"],
+          "text": "chose"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_done"],
+          "text": "Done when:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_how"],
+          "text": "How it gets done"
+        },
+        {
+          "ids": [],
+          "text": "IN SHORT"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.kept"],
+          "text": "Kept by"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": ["SPEC_WORDS.no_check"],
+          "text": "no check"
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "text": "No decision shaped these statements."
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "text": "No decision shaped this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_what"],
+          "text": "What it is:"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_shown"],
+          "text": "What you will be shown"
+        },
+        {
+          "ids": [],
+          "text": "whole answer ›"
+        },
+        {
+          "ids": [],
+          "text": "whole decision ›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_why"],
+          "text": "Why it matters:"
+        }
+      ]
+    },
+    "verification loaded at 390×844": {
+      "controls": [
+        {
+          "name": "7 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "78 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "8 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Met 0",
+          "role": "button"
+        },
+        {
+          "name": "Not met 0",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Unknown 44",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": ","
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "7 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "78 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "8 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "83 more checks elsewhere"
+        },
+        {
+          "ids": [],
+          "text": "All 44"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "text": "Commit"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.stands"],
+          "text": "Counts for this check"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.covered"],
+          "text": "covered"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": [],
+          "text": "Met 0"
+        },
+        {
+          "ids": [],
+          "text": "No check serves this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": [],
+          "text": "Not met 0"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [
+            "CONTROL_LABELS.approval_version_of",
+            "CONTROL_LABELS.control_name_of",
+            "CONTROL_LABELS.count_of",
+            "CONTROL_LABELS.legion.place_of",
+            "VERIFICATION_WORDS.of"
+          ],
+          "text": "of"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "This check names no statement it serves."
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": [],
+          "text": "Unknown 44"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        }
+      ]
+    },
+    "verification with a check's facts open at 390×844": {
+      "controls": [
+        {
+          "name": "7 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "78 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "8 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy the command",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Met 0",
+          "role": "button"
+        },
+        {
+          "name": "more · 11,965 words",
+          "role": "button"
+        },
+        {
+          "name": "Not met 0",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Unknown 44",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": ","
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "7 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "78 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "8 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "83 more checks elsewhere"
+        },
+        {
+          "ids": [],
+          "text": "All 44"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": [],
+          "text": "before the merge"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "text": "Commit"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy"],
+          "text": "Copy"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.stands"],
+          "text": "Counts for this check"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.covered"],
+          "text": "covered"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": [],
+          "text": "how it stands"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": [],
+          "text": "Met 0"
+        },
+        {
+          "ids": [],
+          "text": "more · 11,965 words"
+        },
+        {
+          "ids": [],
+          "text": "negative control"
+        },
+        {
+          "ids": [],
+          "text": "No check serves this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": [],
+          "text": "Not met 0"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [
+            "CONTROL_LABELS.approval_version_of",
+            "CONTROL_LABELS.control_name_of",
+            "CONTROL_LABELS.count_of",
+            "CONTROL_LABELS.legion.place_of",
+            "VERIFICATION_WORDS.of"
+          ],
+          "text": "of"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": [],
+          "text": "Pass"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "role"
+        },
+        {
+          "ids": [],
+          "text": "run"
+        },
+        {
+          "ids": [],
+          "text": "surface"
+        },
+        {
+          "ids": [],
+          "text": "This check names no statement it serves."
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": [],
+          "text": "Unknown 44"
+        },
+        {
+          "ids": [],
+          "text": "Up to date"
+        },
+        {
+          "ids": [],
+          "text": "verdict"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "when"
+        }
+      ]
+    },
+    "plan loaded at 390×844": {
+      "controls": [
+        {
+          "name": "Chart",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Steps",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r1",
+          "name": "Statement 1 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r10",
+          "name": "Statement 10 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r11",
+          "name": "Statement 11 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r12",
+          "name": "Statement 12 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r19",
+          "name": "Statement 19 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r2",
+          "name": "Statement 2 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r20",
+          "name": "Statement 20 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r28",
+          "name": "Statement 28 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r29",
+          "name": "Statement 29 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r3",
+          "name": "Statement 3 of the views runs…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r31",
+          "name": "Statement 31 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r32",
+          "name": "Statement 32 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r33",
+          "name": "Statement 33 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r34",
+          "name": "Statement 34 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r35",
+          "name": "Statement 35 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r36",
+          "name": "Statement 36 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r37",
+          "name": "Statement 37 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r38",
+          "name": "Statement 38 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r39",
+          "name": "Statement 39 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r4",
+          "name": "Statement 4 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r40",
+          "name": "Statement 40 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r41",
+          "name": "Statement 41 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r42",
+          "name": "Statement 42 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r43",
+          "name": "Statement 43 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r44",
+          "name": "Statement 44 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r5",
+          "name": "Statement 5 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r6",
+          "name": "Statement 6 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r7",
+          "name": "Statement 7 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r8",
+          "name": "Statement 8 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r9",
+          "name": "Statement 9 of the views stands…"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "· needs"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["PLAN_WORDS.chart"],
+          "text": "Chart"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["PLAN_WORDS.no_size"],
+          "text": "No size"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["PLAN_WORDS.steps"],
+          "text": "Steps"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        }
+      ]
+    },
+    "plan as Steps at 390×844": {
+      "controls": [
+        {
+          "name": "Chart",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Steps",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r1",
+          "name": "Statement 1 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r10",
+          "name": "Statement 10 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r11",
+          "name": "Statement 11 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r12",
+          "name": "Statement 12 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views stands on a row of its own, as rewritten."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r19",
+          "name": "Statement 19 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r2",
+          "name": "Statement 2 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r20",
+          "name": "Statement 20 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r28",
+          "name": "Statement 28 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r29",
+          "name": "Statement 29 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r3",
+          "name": "Statement 3 of the views runs to twelve thousand words."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r31",
+          "name": "Statement 31 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r32",
+          "name": "Statement 32 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r33",
+          "name": "Statement 33 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r34",
+          "name": "Statement 34 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r35",
+          "name": "Statement 35 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r36",
+          "name": "Statement 36 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r37",
+          "name": "Statement 37 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r38",
+          "name": "Statement 38 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r39",
+          "name": "Statement 39 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r4",
+          "name": "Statement 4 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r40",
+          "name": "Statement 40 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r41",
+          "name": "Statement 41 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r42",
+          "name": "Statement 42 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r43",
+          "name": "Statement 43 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r44",
+          "name": "Statement 44 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r5",
+          "name": "Statement 5 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r6",
+          "name": "Statement 6 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r7",
+          "name": "Statement 7 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r8",
+          "name": "Statement 8 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r9",
+          "name": "Statement 9 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t1",
+          "name": "Step 1 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t10",
+          "name": "Step 10 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t11",
+          "name": "Step 11 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t12",
+          "name": "Step 12 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t14",
+          "name": "Step 14 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t15",
+          "name": "Step 15 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t16",
+          "name": "Step 16 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t17",
+          "name": "Step 17 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t18",
+          "name": "Step 18 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t19",
+          "name": "Step 19 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t2",
+          "name": "Step 2 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t24",
+          "name": "Step 24 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t29",
+          "name": "Step 29 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t3",
+          "name": "Step 3 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t34",
+          "name": "Step 34 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t39",
+          "name": "Step 39 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t4",
+          "name": "Step 4 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t44",
+          "name": "Step 44 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t49",
+          "name": "Step 49 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t5",
+          "name": "Step 5 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t54",
+          "name": "Step 54 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t59",
+          "name": "Step 59 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t6",
+          "name": "Step 6 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t64",
+          "name": "Step 64 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t7",
+          "name": "Step 7 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t8",
+          "name": "Step 8 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t9",
+          "name": "Step 9 of the views is one task…"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": ["PLAN_WORDS.chart"],
+          "text": "Chart"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["PLAN_WORDS.needs"],
+          "text": "needs"
+        },
+        {
+          "ids": [],
+          "text": "No reason given"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "plan task"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "statement"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["PLAN_WORDS.steps"],
+          "text": "Steps"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        }
+      ]
+    },
+    "plan with a chart row pressed at 390×844": {
+      "controls": [
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "How it gets done",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "What you will be shown",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“All of them, the bookmarks included.”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Draw the tree from one read”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Fold to the reader's choice”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Name every state with a word and a shape”"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“One line”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Put every remaining property in one panel”"
+        },
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r10",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r2",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r4",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r5",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r6",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r7",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r8",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r9",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r1",
+          "name": "143 checks"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "Draw the tree from one read"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "whole answer"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "whole decision"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "—"
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· informed by"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_comment_mark"],
+          "text": "“"
+        },
+        {
+          "ids": [],
+          "text": "”"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_person"],
+          "text": "Because a person said"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_agent"],
+          "text": "Because an agent decided"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_you"],
+          "text": "Because you said"
+        },
+        {
+          "ids": ["SPEC_WORDS.because"],
+          "text": "because:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["SPEC_WORDS.changed_since"],
+          "text": "Changed since"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": ["CONTROL_LABELS.github_checks", "VERIFICATION_WORDS.check_many"],
+          "text": "checks"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.chose"],
+          "text": "chose"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_done"],
+          "text": "Done when:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_how"],
+          "text": "How it gets done"
+        },
+        {
+          "ids": [],
+          "text": "IN SHORT"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.kept"],
+          "text": "Kept by"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": ["SPEC_WORDS.no_check"],
+          "text": "no check"
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "text": "No decision shaped these statements."
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "text": "No decision shaped this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_what"],
+          "text": "What it is:"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_shown"],
+          "text": "What you will be shown"
+        },
+        {
+          "ids": [],
+          "text": "whole answer ›"
+        },
+        {
+          "ids": [],
+          "text": "whole decision ›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_why"],
+          "text": "Why it matters:"
+        }
+      ]
+    },
+    "decisions loaded at 390×844": {
+      "controls": [
+        {
+          "name": "2 agent decisions that no statement rests on",
+          "role": "button"
+        },
+        {
+          "name": "Answer",
+          "role": "button"
+        },
+        {
+          "name": "Change",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy reference",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keep open",
+          "role": "button"
+        },
+        {
+          "name": "Keep",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Reply",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        },
+        {
+          "name": "Decisions",
+          "role": "region"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/issues/VIEWS-1/comments/<id>",
+          "name": "change asked for"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "in the conversation"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-<id>",
+          "name": "in the conversation"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r11",
+          "name": "Statement 11 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r12",
+          "name": "Statement 12 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        }
+      ],
+      "words": [
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "○"
+        },
+        {
+          "ids": [],
+          "text": "●"
+        },
+        {
+          "ids": [],
+          "text": "2 agent decisions that no statement rests on"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.answer"],
+          "text": "Answer"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.answered"],
+          "text": "Answered"
+        },
+        {
+          "ids": ["CONTROL_LABELS.change_decision"],
+          "text": "Change"
+        },
+        {
+          "ids": ["DECISIONS_WORDS.change"],
+          "text": "change asked for"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy_reference"],
+          "text": "Copy reference"
+        },
+        {
+          "ids": [],
+          "text": "decision"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": [],
+          "text": "in the conversation ›"
+        },
+        {
+          "ids": ["DECISIONS_WORDS.informs"],
+          "text": "informs"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_decision"],
+          "text": "Keep"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_open"],
+          "text": "Keep open"
+        },
+        {
+          "ids": [],
+          "text": "Kept by alice"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.open"],
+          "text": "Open"
+        },
+        {
+          "ids": [],
+          "text": "OPEN QUESTIONS"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "question"
+        },
+        {
+          "ids": ["CONTROL_LABELS.reply"],
+          "text": "Reply"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "WAITING FOR YOUR REVIEW"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "YOUR DECISIONS"
+        }
+      ]
+    },
+    "conversation loaded at 1440×900": {
+      "controls": [
+        {
+          "name": "Answer",
+          "role": "button"
+        },
+        {
+          "name": "Comment",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Focus branch",
+          "role": "button"
+        },
+        {
+          "name": "Fold",
+          "role": "button"
+        },
+        {
+          "name": "How it gets done",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keep open",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Question",
+          "role": "button"
+        },
+        {
+          "name": "Reply",
+          "role": "button"
+        },
+        {
+          "name": "Send",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Unfold",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "What you will be shown",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "Contents",
+          "role": "complementary"
+        },
+        {
+          "name": "Draft",
+          "role": "form"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        },
+        {
+          "name": "Write to the conversation",
+          "role": "region"
+        },
+        {
+          "name": "Comment",
+          "role": "textbox"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t1",
+          "name": "Step 1 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t3",
+          "name": "Step 3 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t4",
+          "name": "Step 4 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t44",
+          "name": "Step 44 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t6",
+          "name": "Step 6 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t7",
+          "name": "Step 7 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t8",
+          "name": "Step 8 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t9",
+          "name": "Step 9 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-2",
+          "name": "VIEWS-2"
+        },
+        {
+          "address": "/issues/VIEWS-3",
+          "name": "VIEWS-3"
+        },
+        {
+          "address": "/issues/VIEWS-4",
+          "name": "VIEWS-4"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "1 row hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "11 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "2 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "3 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "5 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "79 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "8 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "9 rows hidden inside"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.answer"],
+          "text": "Answer"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.answered"],
+          "text": "Answered"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": ["CONTROL_LABELS.github_checks", "VERIFICATION_WORDS.check_many"],
+          "text": "checks"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_comment"],
+          "text": "Comment"
+        },
+        {
+          "ids": [],
+          "text": "CONTENTS"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy_reference"],
+          "text": "Copy reference"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "decision"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_done"],
+          "text": "Done when:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.focus_branch"],
+          "text": "Focus branch"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_how"],
+          "text": "How it gets done"
+        },
+        {
+          "ids": [],
+          "text": "IN SHORT"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_open"],
+          "text": "Keep open"
+        },
+        {
+          "ids": [],
+          "text": "Kept by alice"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["PLAN_WORDS.needs"],
+          "text": "needs"
+        },
+        {
+          "ids": [],
+          "text": "No check"
+        },
+        {
+          "ids": [],
+          "text": "No reason given"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": [],
+          "text": "No statement"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.open"],
+          "text": "Open"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "plan task"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "question"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_question"],
+          "text": "Question"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.replaced"],
+          "text": "Replaced"
+        },
+        {
+          "ids": ["CONTROL_LABELS.reply"],
+          "text": "Reply"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "statement"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": [],
+          "text": "Triage"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_what"],
+          "text": "What it is:"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_shown"],
+          "text": "What you will be shown"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_why"],
+          "text": "Why it matters:"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "spec loaded at 1440×900": {
+      "controls": [
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "How it gets done",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "What you will be shown",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“All of them, the bookmarks included.”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Draw the tree from one read”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Fold to the reader's choice”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Name every state with a word and a shape”"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "“One line”"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "“Put every remaining property in one panel”"
+        },
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r10",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r2",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r4",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r5",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r6",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r7",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r8",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r9",
+          "name": "1 check"
+        },
+        {
+          "address": "/issues/VIEWS-1/verification#b-r1",
+          "name": "143 checks"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "Draw the tree from one read"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "whole answer"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/decisions-md#b-<id>",
+          "name": "whole decision"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "—"
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "· informed by"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.composer_comment_mark"],
+          "text": "“"
+        },
+        {
+          "ids": [],
+          "text": "”"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_person"],
+          "text": "Because a person said"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_agent"],
+          "text": "Because an agent decided"
+        },
+        {
+          "ids": ["SPEC_WORDS.said_you"],
+          "text": "Because you said"
+        },
+        {
+          "ids": ["SPEC_WORDS.because"],
+          "text": "because:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": ["SPEC_WORDS.changed_since"],
+          "text": "Changed since"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.check_one"],
+          "text": "check"
+        },
+        {
+          "ids": ["CONTROL_LABELS.github_checks", "VERIFICATION_WORDS.check_many"],
+          "text": "checks"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["SPEC_WORDS.chose"],
+          "text": "chose"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "DECIDED BY"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_done"],
+          "text": "Done when:"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_how"],
+          "text": "How it gets done"
+        },
+        {
+          "ids": [],
+          "text": "IN SHORT"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.kept"],
+          "text": "Kept by"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": ["SPEC_WORDS.no_check"],
+          "text": "no check"
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
+          "text": "No decision shaped these statements."
+        },
+        {
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
+          "text": "No decision shaped this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "STATEMENT"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_what"],
+          "text": "What it is:"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_shown"],
+          "text": "What you will be shown"
+        },
+        {
+          "ids": [],
+          "text": "whole answer ›"
+        },
+        {
+          "ids": [],
+          "text": "whole decision ›"
+        },
+        {
+          "ids": ["CONTROL_LABELS.in_short_why"],
+          "text": "Why it matters:"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "verification loaded at 1440×900": {
+      "controls": [
+        {
+          "name": "7 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "78 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "8 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Met 0",
+          "role": "button"
+        },
+        {
+          "name": "Not met 0",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Unknown 44",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": ","
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "7 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "78 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "8 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "83 more checks elsewhere"
+        },
+        {
+          "ids": [],
+          "text": "All 44"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": [],
+          "text": "CHECKS"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "text": "Commit"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.stands"],
+          "text": "Counts for this check"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.covered"],
+          "text": "covered"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": [],
+          "text": "LATEST RESULT"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": [],
+          "text": "Met 0"
+        },
+        {
+          "ids": [],
+          "text": "No check serves this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": [],
+          "text": "Not met 0"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [
+            "CONTROL_LABELS.approval_version_of",
+            "CONTROL_LABELS.control_name_of",
+            "CONTROL_LABELS.count_of",
+            "CONTROL_LABELS.legion.place_of",
+            "VERIFICATION_WORDS.of"
+          ],
+          "text": "of"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "STATEMENT"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "This check names no statement it serves."
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": [],
+          "text": "Unknown 44"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "verification with a check's facts open at 1440×900": {
+      "controls": [
+        {
+          "name": "7 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "78 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "8 earlier results",
+          "role": "button"
+        },
+        {
+          "name": "All 44",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy the command",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Met 0",
+          "role": "button"
+        },
+        {
+          "name": "Not met 0",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Unknown 44",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": ","
+        },
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "7 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "78 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "8 earlier results"
+        },
+        {
+          "ids": [],
+          "text": "83 more checks elsewhere"
+        },
+        {
+          "ids": [],
+          "text": "All 44"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": [],
+          "text": "before the merge"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unmarked"],
+          "text": "Cannot tell"
+        },
+        {
+          "ids": [],
+          "text": "CHECKS"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
+          "text": "Commit"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy"],
+          "text": "Copy"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.unreadable"],
+          "text": "Could not read"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.stands"],
+          "text": "Counts for this check"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.covered"],
+          "text": "covered"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.failed"],
+          "text": "Failed"
+        },
+        {
+          "ids": [],
+          "text": "how it stands"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": [],
+          "text": "LATEST RESULT"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.met"],
+          "text": "Met"
+        },
+        {
+          "ids": [],
+          "text": "Met 0"
+        },
+        {
+          "ids": [],
+          "text": "negative control"
+        },
+        {
+          "ids": [],
+          "text": "No check serves this statement."
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.no-result"],
+          "text": "No result"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.not_met"],
+          "text": "Not met"
+        },
+        {
+          "ids": [],
+          "text": "Not met 0"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [
+            "CONTROL_LABELS.approval_version_of",
+            "CONTROL_LABELS.control_name_of",
+            "CONTROL_LABELS.count_of",
+            "CONTROL_LABELS.legion.place_of",
+            "VERIFICATION_WORDS.of"
+          ],
+          "text": "of"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.older"],
+          "text": "Out of date"
+        },
+        {
+          "ids": [],
+          "text": "Pass"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.check.passed"],
+          "text": "Passed"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.retracted", "NODE_STATE_WORDS.check.retracted"],
+          "text": "Retracted"
+        },
+        {
+          "ids": [],
+          "text": "role"
+        },
+        {
+          "ids": [],
+          "text": "run"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "STATEMENT"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "surface"
+        },
+        {
+          "ids": [],
+          "text": "This check names no statement it serves."
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": ["VERIFICATION_WORDS.states.unknown"],
+          "text": "Unknown"
+        },
+        {
+          "ids": [],
+          "text": "Unknown 44"
+        },
+        {
+          "ids": [],
+          "text": "Up to date"
+        },
+        {
+          "ids": [],
+          "text": "verdict"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "when"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "plan loaded at 1440×900": {
+      "controls": [
+        {
+          "name": "Chart",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Steps",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r1",
+          "name": "Statement 1 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r10",
+          "name": "Statement 10 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r11",
+          "name": "Statement 11 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r12",
+          "name": "Statement 12 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r19",
+          "name": "Statement 19 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r2",
+          "name": "Statement 2 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r20",
+          "name": "Statement 20 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r28",
+          "name": "Statement 28 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r29",
+          "name": "Statement 29 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r3",
+          "name": "Statement 3 of the views runs…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r31",
+          "name": "Statement 31 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r32",
+          "name": "Statement 32 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r33",
+          "name": "Statement 33 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r34",
+          "name": "Statement 34 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r35",
+          "name": "Statement 35 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r36",
+          "name": "Statement 36 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r37",
+          "name": "Statement 37 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r38",
+          "name": "Statement 38 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r39",
+          "name": "Statement 39 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r4",
+          "name": "Statement 4 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r40",
+          "name": "Statement 40 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r41",
+          "name": "Statement 41 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r42",
+          "name": "Statement 42 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r43",
+          "name": "Statement 43 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r44",
+          "name": "Statement 44 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r5",
+          "name": "Statement 5 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r6",
+          "name": "Statement 6 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r7",
+          "name": "Statement 7 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r8",
+          "name": "Statement 8 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r9",
+          "name": "Statement 9 of the views stands…"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "· needs"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["PLAN_WORDS.chart"],
+          "text": "Chart"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["PLAN_WORDS.no_size"],
+          "text": "No size"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "SERVES"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["PLAN_WORDS.steps"],
+          "text": "Steps"
+        },
+        {
+          "ids": [],
+          "text": "STEPS"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "plan as Steps at 1440×900": {
+      "controls": [
+        {
+          "name": "Chart",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Steps",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r1",
+          "name": "Statement 1 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r10",
+          "name": "Statement 10 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r11",
+          "name": "Statement 11 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r12",
+          "name": "Statement 12 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views stands on a row of its own, as rewritten."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r19",
+          "name": "Statement 19 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r2",
+          "name": "Statement 2 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r20",
+          "name": "Statement 20 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r28",
+          "name": "Statement 28 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r29",
+          "name": "Statement 29 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r3",
+          "name": "Statement 3 of the views runs to twelve thousand words."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r31",
+          "name": "Statement 31 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r32",
+          "name": "Statement 32 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r33",
+          "name": "Statement 33 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r34",
+          "name": "Statement 34 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r35",
+          "name": "Statement 35 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r36",
+          "name": "Statement 36 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r37",
+          "name": "Statement 37 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r38",
+          "name": "Statement 38 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r39",
+          "name": "Statement 39 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r4",
+          "name": "Statement 4 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r40",
+          "name": "Statement 40 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r41",
+          "name": "Statement 41 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r42",
+          "name": "Statement 42 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r43",
+          "name": "Statement 43 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r44",
+          "name": "Statement 44 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r5",
+          "name": "Statement 5 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r6",
+          "name": "Statement 6 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r7",
+          "name": "Statement 7 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r8",
+          "name": "Statement 8 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r9",
+          "name": "Statement 9 of the views stands on a row of its own."
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t1",
+          "name": "Step 1 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t10",
+          "name": "Step 10 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t11",
+          "name": "Step 11 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t12",
+          "name": "Step 12 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t14",
+          "name": "Step 14 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t15",
+          "name": "Step 15 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t16",
+          "name": "Step 16 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t17",
+          "name": "Step 17 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t18",
+          "name": "Step 18 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t19",
+          "name": "Step 19 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t2",
+          "name": "Step 2 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t24",
+          "name": "Step 24 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t29",
+          "name": "Step 29 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t3",
+          "name": "Step 3 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t34",
+          "name": "Step 34 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t39",
+          "name": "Step 39 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t4",
+          "name": "Step 4 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t44",
+          "name": "Step 44 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t49",
+          "name": "Step 49 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t5",
+          "name": "Step 5 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t54",
+          "name": "Step 54 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t59",
+          "name": "Step 59 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t6",
+          "name": "Step 6 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t64",
+          "name": "Step 64 of the views is one…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t7",
+          "name": "Step 7 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t8",
+          "name": "Step 8 of the views is one task…"
+        },
+        {
+          "address": "/issues/VIEWS-1/artifacts/plan-md#b-t9",
+          "name": "Step 9 of the views is one task…"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.also_under"],
+          "text": "Also under"
+        },
+        {
+          "ids": ["PLAN_WORDS.chart"],
+          "text": "Chart"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["PLAN_WORDS.needs"],
+          "text": "needs"
+        },
+        {
+          "ids": [],
+          "text": "No reason given"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "plan task"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "statement"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["PLAN_WORDS.steps"],
+          "text": "Steps"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "plan with a chart row pressed at 1440×900": {
+      "controls": [
+        {
+          "name": "Chart",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Steps",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r1",
+          "name": "Statement 1 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r10",
+          "name": "Statement 10 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r11",
+          "name": "Statement 11 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r12",
+          "name": "Statement 12 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r16",
+          "name": "Statement 16 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r19",
+          "name": "Statement 19 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r2",
+          "name": "Statement 2 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r20",
+          "name": "Statement 20 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r21",
+          "name": "Statement 21 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r22",
+          "name": "Statement 22 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r23",
+          "name": "Statement 23 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r24",
+          "name": "Statement 24 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r25",
+          "name": "Statement 25 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r26",
+          "name": "Statement 26 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r27",
+          "name": "Statement 27 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r28",
+          "name": "Statement 28 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r29",
+          "name": "Statement 29 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r3",
+          "name": "Statement 3 of the views runs…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r31",
+          "name": "Statement 31 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r32",
+          "name": "Statement 32 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r33",
+          "name": "Statement 33 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r34",
+          "name": "Statement 34 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r35",
+          "name": "Statement 35 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r36",
+          "name": "Statement 36 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r37",
+          "name": "Statement 37 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r38",
+          "name": "Statement 38 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r39",
+          "name": "Statement 39 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r4",
+          "name": "Statement 4 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r40",
+          "name": "Statement 40 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r41",
+          "name": "Statement 41 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r42",
+          "name": "Statement 42 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r43",
+          "name": "Statement 43 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r44",
+          "name": "Statement 44 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r5",
+          "name": "Statement 5 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r6",
+          "name": "Statement 6 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r7",
+          "name": "Statement 7 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r8",
+          "name": "Statement 8 of the views stands…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r9",
+          "name": "Statement 9 of the views stands…"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "· needs"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["PLAN_WORDS.chart"],
+          "text": "Chart"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["PLAN_WORDS.no_size"],
+          "text": "No size"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "SERVES"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": ["PLAN_WORDS.steps"],
+          "text": "Steps"
+        },
+        {
+          "ids": [],
+          "text": "STEPS"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        }
+      ]
+    },
+    "decisions loaded at 1440×900": {
+      "controls": [
+        {
+          "name": "2 agent decisions that no statement rests on",
+          "role": "button"
+        },
+        {
+          "name": "Answer",
+          "role": "button"
+        },
+        {
+          "name": "Change",
+          "role": "button"
+        },
+        {
+          "name": "Conversation",
+          "role": "button"
+        },
+        {
+          "name": "Copy issue key VIEWS-1 · Ctrl-click copies the reference",
+          "role": "button"
+        },
+        {
+          "name": "Copy reference",
+          "role": "button"
+        },
+        {
+          "name": "Dashboard",
+          "role": "button"
+        },
+        {
+          "name": "Decisions",
+          "role": "button"
+        },
+        {
+          "name": "Details",
+          "role": "button"
+        },
+        {
+          "name": "Edit title",
+          "role": "button"
+        },
+        {
+          "name": "Issue actions",
+          "role": "button"
+        },
+        {
+          "name": "Keep open",
+          "role": "button"
+        },
+        {
+          "name": "Keep",
+          "role": "button"
+        },
+        {
+          "name": "Keys",
+          "role": "button"
+        },
+        {
+          "name": "Open navigation",
+          "role": "button"
+        },
+        {
+          "name": "Plan",
+          "role": "button"
+        },
+        {
+          "name": "Reply",
+          "role": "button"
+        },
+        {
+          "name": "Spec",
+          "role": "button"
+        },
+        {
+          "name": "Threads",
+          "role": "button"
+        },
+        {
+          "name": "Verification",
+          "role": "button"
+        },
+        {
+          "name": "Waiting on you (82)",
+          "role": "button"
+        },
+        {
+          "name": "Assignee of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Priority of VIEWS-1",
+          "role": "combobox"
+        },
+        {
+          "name": "Status",
+          "role": "combobox"
+        },
+        {
+          "name": "",
+          "role": "main"
+        },
+        {
+          "name": "App",
+          "role": "navigation"
+        },
+        {
+          "name": "alice",
+          "role": "option"
+        },
+        {
+          "name": "Backlog",
+          "role": "option"
+        },
+        {
+          "name": "Icebox",
+          "role": "option"
+        },
+        {
+          "name": "In progress",
+          "role": "option"
+        },
+        {
+          "name": "Needs review",
+          "role": "option"
+        },
+        {
+          "name": "P0",
+          "role": "option"
+        },
+        {
+          "name": "P1",
+          "role": "option"
+        },
+        {
+          "name": "P2",
+          "role": "option"
+        },
+        {
+          "name": "P3",
+          "role": "option"
+        },
+        {
+          "name": "Retro",
+          "role": "option"
+        },
+        {
+          "name": "Testing",
+          "role": "option"
+        },
+        {
+          "name": "Todo",
+          "role": "option"
+        },
+        {
+          "name": "Triage",
+          "role": "option"
+        },
+        {
+          "name": "Unassigned",
+          "role": "option"
+        },
+        {
+          "name": "Unset",
+          "role": "option"
+        },
+        {
+          "name": "Decisions",
+          "role": "region"
+        }
+      ],
+      "links": [
+        {
+          "address": "/acme/issue-views-<run>/pull/11",
+          "name": "#11 Merged"
+        },
+        {
+          "address": "/agents",
+          "name": "Agents"
+        },
+        {
+          "address": "/issues/VIEWS-1/comments/<id>",
+          "name": "change asked for"
+        },
+        {
+          "address": "/delivery",
+          "name": "Delivery"
+        },
+        {
+          "address": "/",
+          "name": "Dispatch"
+        },
+        {
+          "address": "/issues/VIEWS-1/asks/<id>",
+          "name": "in the conversation"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-<id>",
+          "name": "in the conversation"
+        },
+        {
+          "address": "/",
+          "name": "Inbox 81"
+        },
+        {
+          "address": "/pipeline",
+          "name": "Pipeline"
+        },
+        {
+          "address": "/priorities",
+          "name": "Priorities"
+        },
+        {
+          "address": "/settings",
+          "name": "Settings"
+        },
+        {
+          "address": "/#main-content",
+          "name": "Skip to content"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r11",
+          "name": "Statement 11 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r12",
+          "name": "Statement 12 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r13",
+          "name": "Statement 13 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r14",
+          "name": "Statement 14 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r15",
+          "name": "Statement 15 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r17",
+          "name": "Statement 17 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/conversation#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/issues/VIEWS-1/spec#b-r18",
+          "name": "Statement 18 of the views…"
+        },
+        {
+          "address": "/projects/VIEWS",
+          "name": "VIEWS"
+        }
+      ],
+      "words": [
+        {
+          "ids": ["CONTROL_LABELS.target_separator"],
+          "text": "·"
+        },
+        {
+          "ids": [],
+          "text": "· 2 to review"
+        },
+        {
+          "ids": [],
+          "text": "· 22 failing"
+        },
+        {
+          "ids": [],
+          "text": "›"
+        },
+        {
+          "ids": [],
+          "text": "#11 Merged"
+        },
+        {
+          "ids": [],
+          "text": "○"
+        },
+        {
+          "ids": [],
+          "text": "●"
+        },
+        {
+          "ids": [],
+          "text": "2 agent decisions that no statement rests on"
+        },
+        {
+          "ids": [],
+          "text": "All issues under it 0 of 3"
+        },
+        {
+          "ids": ["CONTROL_LABELS.answer"],
+          "text": "Answer"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.answered"],
+          "text": "Answered"
+        },
+        {
+          "ids": ["CONTROL_LABELS.change_decision"],
+          "text": "Change"
+        },
+        {
+          "ids": ["DECISIONS_WORDS.change"],
+          "text": "change asked for"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.change_requested"],
+          "text": "Change requested"
+        },
+        {
+          "ids": [],
+          "text": "Children 0 of 3"
+        },
+        {
+          "ids": [],
+          "text": "Conversation"
+        },
+        {
+          "ids": ["CONTROL_LABELS.copy_reference"],
+          "text": "Copy reference"
+        },
+        {
+          "ids": [],
+          "text": "Dashboard"
+        },
+        {
+          "ids": [],
+          "text": "decision"
+        },
+        {
+          "ids": [],
+          "text": "Decisions"
+        },
+        {
+          "ids": ["CONTROL_LABELS.details"],
+          "text": "Details"
+        },
+        {
+          "ids": [],
+          "text": "in the conversation ›"
+        },
+        {
+          "ids": ["DECISIONS_WORDS.informs"],
+          "text": "informs"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_decision"],
+          "text": "Keep"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keep_open"],
+          "text": "Keep open"
+        },
+        {
+          "ids": [],
+          "text": "Kept by alice"
+        },
+        {
+          "ids": ["CONTROL_LABELS.keys"],
+          "text": "Keys"
+        },
+        {
+          "ids": ["CONTROL_LABELS.not_requested"],
+          "text": "Not requested"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.ask.open"],
+          "text": "Open"
+        },
+        {
+          "ids": [],
+          "text": "OPEN QUESTIONS"
+        },
+        {
+          "ids": [],
+          "text": "Plan"
+        },
+        {
+          "ids": [],
+          "text": "Priority"
+        },
+        {
+          "ids": [],
+          "text": "question"
+        },
+        {
+          "ids": ["CONTROL_LABELS.reply"],
+          "text": "Reply"
+        },
+        {
+          "ids": [],
+          "text": "Spec"
+        },
+        {
+          "ids": [],
+          "text": "steps"
+        },
+        {
+          "ids": [],
+          "text": "Threads"
+        },
+        {
+          "ids": ["CONTROL_LABELS.unsure"],
+          "text": "Unsure"
+        },
+        {
+          "ids": [],
+          "text": "Verification"
+        },
+        {
+          "ids": ["NODE_STATE_WORDS.decision.waiting_review"],
+          "text": "Waiting for review"
+        },
+        {
+          "ids": [],
+          "text": "WAITING FOR YOUR REVIEW"
+        },
+        {
+          "ids": [],
+          "text": "Waiting on you (82)"
+        },
+        {
+          "ids": [],
+          "text": "with new replies to you"
+        },
+        {
+          "ids": [],
+          "text": "YOUR DECISIONS"
+        }
+      ]
+    }
+  }
+}
