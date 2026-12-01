@@ -313,6 +313,7 @@ const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 // the window's end cannot. A reply that names no stream is no acknowledgement, whatever else it
 // says, and Wait passes it over for the stream's acknowledgement after it.
 func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
+	t.Parallel()
 	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
 	// on the answer reaches it.
 	const window = 30 * time.Second
