@@ -18,6 +18,9 @@ import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
+import { useDrawerPage } from "../issue-page/drawer-page";
+import { type MarginDrawerPage, MarginSlotProvider } from "../issue-page/margin-slot";
+import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/routes";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -2350,6 +2353,76 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
     } else {
       Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
     }
+  }
+});
+
+test("closing Details returns focus to a redrawn opener unless the reader moves focus", async () => {
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const client = marginQueryClient();
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["asks", issue.key], []);
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(["comments", issue.key], []);
+
+  function RegisterDrawerPage(): null {
+    useDrawerPage(issue);
+    return null;
+  }
+
+  function Details({ showOpener }: { showOpener: boolean }): ReactNode {
+    const [open, setOpen] = useState(false);
+    const [page, setPage] = useState<MarginDrawerPage>();
+    return (
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <MarginSlotProvider drawer={{ open, page, setOpen, setPage }} drawsSlot>
+              <RegisterDrawerPage />
+              {showOpener ? (
+                <button id="view:conversation" onClick={() => setOpen(true)} type="button">
+                  Conversation
+                </button>
+              ) : null}
+              <button type="button">Another control</button>
+              <Margin />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  }
+
+  const view = render(<Details showOpener />);
+  const frames = framesByHand();
+  try {
+    for (const readerMovesFocus of [false, true]) {
+      const opener = screen.getByRole("button", { name: "Conversation" });
+      act(() => {
+        opener.focus();
+        opener.click();
+      });
+      const close = screen.getByTestId("details-close");
+      expect(close).toHaveFocus();
+      view.rerender(<Details showOpener={false} />);
+      expect(opener.isConnected).toBe(false);
+      act(() => close.click());
+      expect(screen.getByTestId("desktop-margin-shell")).toHaveAttribute("hidden");
+      const other = screen.getByRole("button", { name: "Another control" });
+      if (readerMovesFocus) act(() => other.focus());
+
+      // The frame's ResizeObserver redraws the view row after the first animation callbacks.
+      await frames.run();
+      view.rerender(<Details showOpener />);
+      const replacement = screen.getByRole("button", { name: "Conversation" });
+      expect(replacement).not.toBe(opener);
+      await frames.run();
+      expect(readerMovesFocus ? other : replacement).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+    frames.restore();
+    restoreViewport();
   }
 });
 

@@ -292,24 +292,25 @@ function DetailsDrawer({
   // From the phone's width up the drawer sits beside the page the reader keeps working in, so it
   // holds no focus of its own: opening it puts the focus on its Close - unless the page asked this
   // one open to leave the focus where it is (`MarginDrawerPage.takesLeaveFocus`), as the new
-  // page's Details control does - and closing it - by Close, by Escape, or by the page's own
-  // control - gives the focus back to where it was taken from when that focus is still in the
-  // drawer or nowhere. Both happen in the commit that opens or closes it, so a focus the reader
-  // moves the moment it has closed is never taken back.
-  const opener = useRef<HTMLElement | null>(null);
+  // page's Details control does. Close, Escape, Shift+M, and the page's own control return lost
+  // focus in the closing commit if the opener is still connected. A redrawn opener can take
+  // focus by id after that commit, but never after the reader moves focus elsewhere.
+  const redrawnOpener = useRef<{ id: string; drawerBox: HTMLElement | null } | null>(null);
   useLayoutEffect(() => {
     // A request the open did not take - the phone's sheet takes the focus as a dialog - is
     // answered here, so that it leaves no later open the focus where it is.
     const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
+    if (open) redrawnOpener.current = null;
     if (!open || isPhoneViewport) return;
     // The drawer as it is now: the commit that closes it detaches the `aside`'s ref before this
     // effect's cleanup runs, so the cleanup cannot read `box`.
     const drawerBox = box.current;
     const active = document.activeElement;
-    opener.current =
+    const opener =
       active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
         : null;
+    const openerId = opener?.id;
     if (!leavesFocus) closeButton.current?.focus({ preventScroll: true });
     // Escape closes the drawer before the page's own Escape does anything else: the press is the
     // drawer's alone. A field keeps its own Escape, which leaves the field, wherever it is -
@@ -338,13 +339,21 @@ function DetailsDrawer({
     document.addEventListener("keydown", closeOnEscape);
     return () => {
       document.removeEventListener("keydown", closeOnEscape);
-      const focus = document.activeElement;
-      const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
-      if (lost && opener.current?.isConnected === true) {
-        opener.current.focus({ preventScroll: true });
+      if (!detailsFocusLost(drawerBox)) return;
+      if (opener?.isConnected === true) {
+        opener.focus({ preventScroll: true });
+      } else if (openerId) {
+        redrawnOpener.current = { id: openerId, drawerBox };
       }
     };
   }, [isPhoneViewport, open]);
+  // Only a committed close can start the wait. Reopening or unmounting cancels it.
+  useLayoutEffect(() => {
+    if (open) return;
+    const pending = redrawnOpener.current;
+    redrawnOpener.current = null;
+    if (pending !== null) return waitForRedrawnOpener(pending.id, pending.drawerBox);
+  }, [open]);
   // On a phone the sheet covers the whole page, so a link followed inside it - a pin, an entry
   // of the history, a file - would land under it: the sheet closes as the link is followed. A
   // link that carries `KEEPS_DETAILS_ATTRIBUTE`, or stands inside an element that does, leaves
@@ -427,6 +436,37 @@ function DetailsDrawer({
       </aside>
     </>
   );
+}
+
+function detailsFocusLost(drawerBox: HTMLElement | null): boolean {
+  const focus = document.activeElement;
+  return focus === null || focus === document.body || drawerBox?.contains(focus) === true;
+}
+
+function waitForRedrawnOpener(id: string, drawerBox: HTMLElement | null): () => void {
+  // Closing widens the frame after the closing commit. Its ResizeObserver delivers after the
+  // first frame's animation callbacks and the frame's store redraws the controls synchronously,
+  // so the second frame can find the opener even if the first cannot.
+  let framesLeft = 2;
+  let frame: number | undefined;
+  const cancel = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    document.removeEventListener("focusin", cancel, true);
+  };
+  const restore = () => {
+    const lost = detailsFocusLost(drawerBox);
+    const replacement = lost ? document.getElementById(id) : null;
+    if (lost && replacement === null && framesLeft > 0) {
+      framesLeft -= 1;
+      frame = requestAnimationFrame(restore);
+    } else {
+      cancel();
+      replacement?.focus({ preventScroll: true });
+    }
+  };
+  document.addEventListener("focusin", cancel, true);
+  restore();
+  return cancel;
 }
 
 /**
