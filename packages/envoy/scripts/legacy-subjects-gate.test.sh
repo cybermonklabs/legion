@@ -757,6 +757,32 @@ expect_line "LEGION_PROJECT=Alice.B breaks the rule of a label value: a lower-ca
 [ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
 done_case
 
+# A value that the rule above admits and the syntax of a Kubernetes label value refuses: a label
+# value ends in a letter or a digit, so the server would refuse alice- or alice_ only at the create
+# (INFRA-7081's spec, Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$). The gate refuses
+# it first, as it is, by the input that gave it, and reads, creates and records nothing.
+new_case "an owner or a project that ends in - or _ reads nothing and creates no Job"
+n=0
+for value in alice- alice_; do
+  n=$((n + 1))
+  run_gate_bare --owner "$value" --project acme --context example-cluster --record "$FAKE/record-owner-$n.json" \
+    --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+  [ "$status" = 2 ] || fail "--owner $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--owner $value breaks the rule of a label value: " <<<"$output" || fail "--owner $value is not refused by the rule of a label value; output:"$'\n'"$output"
+  run_gate_bare --owner alice --project "$value" --context example-cluster --record "$FAKE/record-project-$n.json" \
+    --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+  [ "$status" = 2 ] || fail "--project $value: exit status $status, want 2; output:"$'\n'"$output"
+  grep -qF -- "--project $value breaks the rule of a label value: " <<<"$output" || fail "--project $value is not refused by the rule of a label value; output:"$'\n'"$output"
+done
+LEGION_PROJECT=acme- run_gate_bare --owner alice --context example-cluster --record "$FAKE/record.json" \
+  --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+expect_status 2
+expect_line "LEGION_PROJECT=acme- breaks the rule of a label value: "
+[ ! -s "$FAKE/calls" ] || fail "the gate called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the gate created a Job"
+[ -z "$(find "$FAKE" -maxdepth 1 -name 'record*.json' -print -quit)" ] || fail "the gate wrote a record"
+done_case
+
 new_case "an existing --record is never overwritten"
 echo '{}' >"$FAKE/record.json"
 run_gate --context example-cluster --record "$FAKE/record.json"

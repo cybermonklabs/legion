@@ -339,5 +339,25 @@ expect_line "LEGION_PROJECT=Acme breaks the rule of a label value: "
 [ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
 done_case
 
+# A value that the rule above admits and the syntax of a Kubernetes label value refuses: a label
+# value ends in a letter or a digit, so the server would refuse alice- or alice_ only at the create
+# (INFRA-7081's spec, Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$). The driver refuses
+# it first, as it is, by the input that gave it, and calls and creates nothing.
+new_case "an owner or a project that ends in - or _ calls nothing and creates no Job"
+for value in alice- alice_; do
+  purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner "$value" --project acme
+  expect_status 2
+  expect_line "--owner $value breaks the rule of a label value: "
+  purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice --project "$value"
+  expect_status 2
+  expect_line "--project $value breaks the rule of a label value: "
+done
+LEGION_PROJECT=acme- purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice
+expect_status 2
+expect_line "LEGION_PROJECT=acme- breaks the rule of a label value: "
+[ ! -s "$FAKE/calls" ] || fail "the driver called $(head -n 1 "$FAKE/calls")"
+[ ! -e "$FAKE/created-job.json" ] || fail "the driver created a Job"
+done_case
+
 echo "legacy-subjects-purge.test.sh: $passed cases passed, $failed failed"
 [ "$failed" = 0 ]

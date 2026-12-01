@@ -132,3 +132,47 @@ describe("namespace_clean", () => {
     );
   });
 });
+
+// owner_project_labels reads the owner and project labels of a proof's bare Pods (the memory hog,
+// the reachability pod and the bridge pod) from LEGION_E2E_OWNER and from LEGION_E2E_LABEL_PROJECT,
+// else LEGION_PROJECT, and fails the proof's prerequisites on a value that is no label value, as a
+// stage proof sources it, before any Pod is made. A label value ends in a letter or a digit
+// (INFRA-7081's spec, Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$).
+function labels(env: Record<string, string>) {
+  const script = [
+    "set -Eeuo pipefail",
+    `source ${JSON.stringify(rig)}`,
+    'fail() { echo "FAIL: $*"; exit 1; }',
+    'owner_project_labels "the test pod"',
+    'echo "owner=$label_owner project=$label_project"',
+  ].join("\n");
+  const result = Bun.spawnSync(["bash", "-c", script], {
+    env: { PATH: process.env.PATH ?? "", HOME: makeDirectory(), ...env },
+  });
+  return { exitCode: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+}
+
+describe("owner_project_labels", () => {
+  test("refuses, by the input that gave it, a value that ends in - or _, which the server refuses only at the create", () => {
+    for (const [input, env] of [
+      ["LEGION_E2E_OWNER=alice-", { LEGION_E2E_OWNER: "alice-", LEGION_PROJECT: "acme" }],
+      ["LEGION_E2E_OWNER=alice_", { LEGION_E2E_OWNER: "alice_", LEGION_PROJECT: "acme" }],
+      ["LEGION_PROJECT=acme-", { LEGION_E2E_OWNER: "alice", LEGION_PROJECT: "acme-" }],
+      [
+        "LEGION_E2E_LABEL_PROJECT=acme_",
+        { LEGION_E2E_OWNER: "alice", LEGION_PROJECT: "acme", LEGION_E2E_LABEL_PROJECT: "acme_" },
+      ],
+    ] as const) {
+      const { exitCode, out } = labels(env);
+      expect(out).toContain(`FAIL: ${input} breaks the rule of a label value: `);
+      expect(exitCode).toBe(1);
+    }
+  });
+
+  test("takes a value of one letter and one of 63 characters that ends in a digit", () => {
+    const long = `${"a".repeat(62)}9`;
+    const { exitCode, out } = labels({ LEGION_E2E_OWNER: "a", LEGION_PROJECT: long });
+    expect(out).toContain(`owner=a project=${long}`);
+    expect(exitCode).toBe(0);
+  });
+});

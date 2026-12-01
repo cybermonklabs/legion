@@ -1696,6 +1696,22 @@ class LabelTest(Base):
                 with mock.patch.dict(os.environ, {"LEGION_PROJECT": value}):
                     self.assertIn(f"LEGION_PROJECT={value} {rule}", self.refusal(project=None))
 
+    def test_a_value_that_ends_in_a_dash_or_an_underscore_is_refused_by_the_input_that_gave_it(self):
+        # The syntax of a Kubernetes label value ends it in a letter or a digit (INFRA-7081's spec,
+        # Design, "The inputs": ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$), so the server would refuse
+        # alice- or alice_ only at the create of the sandbox Job; the driver refuses it first.
+        for value in ("alice-", "alice_"):
+            with self.subTest(value=value):
+                self.assertIn(f"--owner {value} breaks the rule of a label value: ", self.refusal(owner=value))
+                self.assertIn(f"--project {value} breaks the rule of a label value: ", self.refusal(project=value))
+                with mock.patch.dict(os.environ, {"LEGION_PROJECT": value}):
+                    self.assertIn(f"LEGION_PROJECT={value} breaks the rule of a label value: ", self.refusal(project=None))
+
+    def test_a_value_of_one_letter_is_a_label_value(self):
+        # The shortest label value the rule admits: a letter, which is also its last character.
+        self.assertEqual(self.judge(self.one_request(), FakeSandbox(self), project="a"), 0, self.stderr)
+        self.assertEqual(self.runners, [(IMAGE, JOB.SERVICE_ACCOUNT, {"owner": "alice", "project": "a"})])
+
     def test_legion_project_gives_the_project_where_no_project_is_given(self):
         with mock.patch.dict(os.environ, {"LEGION_PROJECT": "acme"}):
             self.assertEqual(self.judge(self.one_request(), FakeSandbox(self), project=None), 0, self.stderr)
