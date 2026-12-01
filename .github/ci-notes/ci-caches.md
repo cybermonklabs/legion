@@ -72,7 +72,7 @@ nothing.
 
 ## The Go families, their readers and their runners
 
-Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
+Ten Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
@@ -97,14 +97,17 @@ workspaces: the smoke test in the root one, envoy-infra's host live tests and pl
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
-the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
-build job of release-envoy-infra.yaml).
+the GOCACHE of that step's env), go-formal-models (every formal-models leg, whose models command
+builds each model's Go tests in scratch trees of its own;
+.github/ci-notes/ci-caches.md#the-go-formal-models-family) and go-envoy-infra (envoy-infra-build
+and envoy-infra-go, and the build job of release-envoy-infra.yaml).
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
 objects. So each family is filled on every architecture one of its readers runs on, one matrix
-leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
-lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
+leg per runner: go-notices, go-envoy-race and go-formal-models on ubuntu-24.04-arm alone, where
+lint, the race lane and the formal-models legs run; go-daemon, go-envoy, go-envoy-test and
+go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
 envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
@@ -114,14 +117,15 @@ runner's readers build and no more: go-daemon's arm64 reader is typecheck alone,
 runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
-other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
+other nine after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
 and a run of a workflow file older than the architecture in the key restores by go-notices-<os>-,
 which an <os>-<arch> key starts with (ci-job-lint.yaml's restore step says what that did). One Go
 setup per leg, since the key carries the version that module's go.mod names: the daemon's go.mod
 for go-daemon and for go-notices, which lint installs the daemon's Go for; the envoy module's for
 go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and
 go-browser-binaries (go-envoy-smoke builds in the infra module's workspace too, on that same Go,
-as envoy-smoke does); the infra module's for go-envoy-infra.
+as envoy-smoke does); the infra module's for go-envoy-infra; the tools module's for
+go-formal-models, which the formal-models legs install.
 
 A fill's restore asks for the readers' key, with that key and a `-` as its restore-keys. GitHub
 matches the key itself as a prefix too, so an entry of another Go version is restored only when
@@ -373,6 +377,27 @@ fill built the two test binaries with `go test -c`, which leaves out the compile
 too. The plugin's one stale package is the command itself, which no build installs. The entry holds no test result for a job to report as cached:
 the fill's `-count=1` records none, and no run of ci.yaml saves a cache.
 
+## The go-formal-models family
+
+go-formal-models holds what a formal-models leg compiles: the models command, and the test binary of
+each model's Go tests as the command's go test builds it. The command runs each Go test in a scratch
+tree of its own, with `-trimpath`, so the objects carry no tree's directory and every tree, and the
+fill's, compiles to the same cache entries. The fill runs `models build-go`, which builds each test
+binary in such a tree, in the environment and with the flags `run` gives it, and starts it running
+no test (`-run '^$'`); it reads the package list from the manifest, so a new model's Go tests are
+filled with no edit of this workflow. The fill starts no PostgreSQL: every TestMain of the models' Go
+test packages opens its database only when a test asks for one, and a TestMain that opened one at
+its start would fail the fill and say so. It builds no fuzz binary, whose `-fuzz` instruments the
+build, nor a fault's, whose tree holds the fault's patch; a leg compiles those itself.
+
+One leg, on ubuntu-24.04-arm, the runner of every formal-models leg at both depths. It keys on
+tools/go.mod's Go, the Go the legs install. Without it every leg compiled its Go tests from nothing,
+and its models' checks ran beside those compiles: in timing run 46623245582 (job 142567769568)
+stall-notice's two first replays spent 101.5 s and 210.6 s building against 133.4 s and 40.5 s
+running, and its four later replays never started before the 5-minute limit. A leg that
+restores this entry and finds a Go test's packages changed compiles only those packages, and what
+imports them.
+
 ## Why the go-envoy-test fill starts each test binary
 
 The fill used to build each test binary with `go test -c -o /dev/null ./...`, and that left out
@@ -584,7 +609,7 @@ in that run, its builds 98 s of it.
 ## What the refill-superseded job deletes, and why it is a job of its own
 
 The entries of go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race,
-go-envoy-darwin-vet and go-browser-binaries that the fills replaced, deleted once each fill has
+go-envoy-darwin-vet, go-browser-binaries and go-formal-models that the fills replaced, deleted once each fill has
 saved its new one. Each fill saves a new entry, over a
 gigabyte for most families, so without this the entries would pile up: GitHub drops an entry only
 after seven days unread, and over the repository's cache limit it evicts the least recently used

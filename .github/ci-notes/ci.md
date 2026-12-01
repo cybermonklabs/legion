@@ -1348,7 +1348,9 @@ no other family holds; .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
 (envoy-go-build's darwin vet, whose step's env gives it a build cache directory of its own,
 so the standard library and the envoy module's dependencies compiled for darwin ride in
 neither the go-envoy nor the
-go-envoy-test entry, which the other envoy jobs download), go-envoy-infra (envoy-infra-build
+go-envoy-test entry, which the other envoy jobs download), go-formal-models (every formal-models
+leg, whose models command builds each model's Go tests; .github/ci-notes/ci-caches.md#the-go-formal-models-family),
+go-envoy-infra (envoy-infra-build
 and envoy-infra-go) and go-notices (lint's notices step). Every family but go-docs is filled by
 .github/workflows/ci-caches.yaml, which builds those sets on a push to main and saves them;
 go-docs stays with docs-pages.yaml, which saves it on that same push. Each family is kept per
@@ -1360,7 +1362,7 @@ go-notices puts the architecture before the OS in its key and the other families
 its entry holds go-licenses, a program lint's notices step runs, and a run of a workflow file
 older than the architecture in the key restores by go-notices-<os>-, which an <os>-<arch> key
 starts with (ci-job-lint.yaml's restore step says what that did). go-daemon, go-notices,
-go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet and go-browser-binaries are filled on every push to main: the fill
+go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race, go-envoy-darwin-vet, go-browser-binaries and go-formal-models are filled on every push to main: the fill
 restores the newest entry
 of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
@@ -3839,7 +3841,9 @@ model's time against its limit.
 
 Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a
 leg that needs Java installs the pinned JRE and Apalache. Lean legs restore elan and
-check their proofs and axioms. The matrix starts PostgreSQL only for Go tests that need it
+check their proofs and axioms. Every leg restores go-formal-models before it builds the models
+command, so its Go tests compile only what changed since main's last fill
+(.github/ci-notes/ci-caches.md#the-go-formal-models-family). The matrix starts PostgreSQL only for Go tests that need it
 and installs Bun only for a generator that needs it. The command prints its summary to the
 log and to the Actions step summary, and uploads the Go test events on failure as well as
 on success.

@@ -138,12 +138,25 @@ jobs:
         if: matrix.model.postgres
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: tools/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The modules and objects of the models command and of every model's Go tests, which
+      # ci-caches.yaml's formal-models job fills on main with `models build-go`.
+      # why: .github/ci-notes/ci-caches.md#the-go-formal-models-family
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-formal-models
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-formal-models-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-formal-models-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: elan-cache
