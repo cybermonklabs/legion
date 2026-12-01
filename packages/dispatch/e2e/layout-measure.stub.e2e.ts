@@ -15,12 +15,18 @@ import { expect, type Page, type Route } from "@playwright/test";
 
 import {
   judgeReading,
+  judgeWidths,
   type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+  measureWidths,
+} from "./layout-measure";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
@@ -600,6 +606,121 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
   expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+});
+
+test("the width rule reads the column's content edges beside the rails and panels @pr", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1920 });
+  await page.setContent(`
+    <style>
+      body { margin: 0; display: flex; }
+      aside { width: 56px; }
+      [data-testid="issue-contents"] { width: 240px; }
+      [data-testid="desktop-margin-shell"] { width: 384px; }
+      main { box-sizing: border-box; flex: 1; padding: 20px; border: 4px solid; }
+    </style>
+    <aside data-testid="icon-rail"></aside>
+    <aside data-testid="issue-contents"></aside>
+    <main data-page-column>Column</main>
+    <aside data-testid="desktop-margin-shell"></aside>
+  `);
+  const place = { route: "width-fixture", width: 1920 };
+  const full = await page.evaluate(measureWidths, { expectColumn: true });
+  expect(full.column).toEqual({
+    content: { left: 320, right: 1512 },
+    space: { left: 296, right: 1536 },
+  });
+  expect(judgeWidths(place, full)).toEqual([]);
+  await page.addStyleTag({ content: "main { max-width: 900px; }" });
+  const capped = await page.evaluate(measureWidths, { expectColumn: true });
+  expect(judgeWidths(place, capped).map((failure) => failure.message)).toEqual([
+    expect.stringContaining("is 852 px wide where the space less the inset is 1192 px"),
+  ]);
+});
+
+test("the width rule finds length caps but not percentages, auto widths, chips or marked boxes @pr", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1920 });
+  await page.setContent(`
+    <style>body { margin: 0; } main { padding: 24px; }</style>
+    <main data-page-column>
+      <div style="padding: 0 20px; border: 2px solid">
+        <div id="capped" style="max-width: 60rem">Capped block</div>
+        <div id="fixed" style="width: 600px">Fixed block</div>
+        <div style="width: 80%; max-width: 95%">Bubble</div>
+        <table style="width: 100%"><tr><td>Table</td></tr></table>
+        <div style="display: flex"><div style="width: auto">Intrinsic width ${"word ".repeat(30)}</div></div>
+        <span style="display: inline-block; width: 100px">Chip</span>
+        <div data-keeps-width style="max-width: 800px"><div style="width: 600px">Kept</div></div>
+        <div style="position: absolute; width: 800px"><div style="width: 600px">Floating</div></div>
+      </div>
+    </main>
+  `);
+  expect((await page.evaluate(measureWidths, {})).caps).toEqual([
+    { parentWidth: 1828, selector: '[id="capped"]', width: 960 },
+    { parentWidth: 1828, selector: '[id="fixed"]', width: 600 },
+  ]);
+});
+
+test("the width rule compares each open overlay and the sign-in card to its own 1440 px width @pr", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setContent(`
+    <div role="dialog" aria-label="Growing" style="width: 50vw">Growing dialog</div>
+    <div role="dialog" aria-label="Fixed" style="width: 500px">Fixed dialog</div>
+    <div role="dialog" style="display: none">Hidden dialog</div>
+    <aside data-testid="inbox-drawer" style="width: 384px">Drawer</aside>
+    <div role="menu" style="width: 240px">Menu</div>
+    <div role="tooltip" style="width: 200px">Preview</div>
+    <div role="toolbar" data-control="selection-bar" style="width: 300px">Selection</div>
+    <div data-testid="connection-pill" style="width: 150px">Toast</div>
+    <main><section style="width: 50vw; max-width: 448px"><a href="/auth/start">Sign in</a></section></main>
+  `);
+  const baseline = await page.evaluate(measureWidths, {});
+  expect(baseline.column).toBeUndefined();
+  expect(baseline.missing).toEqual([]);
+  expect(baseline.overlays.map((box) => box.width)).toEqual([
+    720, 500, 384, 240, 200, 300, 150, 448,
+  ]);
+  await page.setViewportSize({ height: 900, width: 3840 });
+  const place = { route: "overlay-fixture", state: "open", width: 3840 };
+  const wide = await page.evaluate(measureWidths, {});
+  expect(judgeWidths(place, wide, baseline.overlays).map((failure) => failure.message)).toEqual([
+    'overlay-fixture in open at 3840 px: [aria-label="Growing"][role="dialog"] is 1920 px wide, more than its 720 px at 1440 px',
+  ]);
+  await page.addStyleTag({ content: "main > section { max-width: none !important; }" });
+  const uncapped = await page.evaluate(measureWidths, {});
+  expect(
+    judgeWidths(place, uncapped, baseline.overlays).map((failure) => failure.message)
+  ).toContain(
+    "overlay-fixture in open at 3840 px: main > section (sign-in card) is 1920 px wide, more than its 448 px at 1440 px"
+  );
+});
+
+test("Details must open beside the column from 762 px but the phone sheet may cover it @pr", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 762 });
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      aside { position: fixed; inset: 0 0 0 auto; width: 384px; }
+      @media (max-width: 761px) { aside { width: 100%; } }
+    </style>
+    <main data-page-column>Column</main>
+    <aside data-testid="desktop-margin-shell" data-details>Details</aside>
+  `);
+  const options = { detailsOpen: true };
+  const overlapping = await page.evaluate(measureWidths, options);
+  expect(overlapping.detailsOverlap).toEqual({ columnRight: 762, detailsLeft: 378 });
+  await page.setViewportSize({ height: 900, width: 761 });
+  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
+  await page.setViewportSize({ height: 900, width: 762 });
+  await page.addStyleTag({ content: "main { margin-right: 384px; }" });
+  expect((await page.evaluate(measureWidths, options)).detailsOverlap).toBeUndefined();
 });
 
 // The rows require each pinned face to load (`pinFontFaces`, which any row that measures text may

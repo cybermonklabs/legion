@@ -1208,6 +1208,8 @@ export function ProofDocument({
             {(question) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                // Limit the decision shortcut's line length, not the document's width.
+                data-keeps-width=""
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();

@@ -27,9 +27,8 @@ const test = stubbed(() => seedLayoutStress({ boundMs: expectTimeout }));
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
 for (const route of layoutRoutes) {
-  // SLOW(>=2s): a load of a drawn page at each of five widths, and again for each of its states,
-  // each settled and measured.
-  test(`${route.name} breaks no layout rule from 360 to 1920 px @pr`, async ({
+  // SLOW(>=2s): a fresh load at each sampled width and state, settled and measured.
+  test(`${route.name} breaks no layout rule from 360 to 3840 px @pr`, async ({
     page,
     scene,
   }, testInfo) => {

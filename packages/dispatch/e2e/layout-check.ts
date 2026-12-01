@@ -7,6 +7,9 @@ import {
   type LayoutBreachKind,
   type LayoutReading,
   measureLayout,
+  measureWidths,
+  type WidthReading,
+  type WidthReadingOptions,
 } from "./layout-measure";
 import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
 import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
@@ -173,7 +176,7 @@ export interface ReadingPlace {
 export type LayoutFailure = { readonly message: string } & (
   | {
       /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      readonly type: "viewport" | "too-few-elements" | "width-rule" | "read-error";
       readonly place: ReadingPlace;
     }
   | {
@@ -265,6 +268,56 @@ export function judgeReading(
   return failures;
 }
 
+/** Judges each width finding separately, even when several come from the same element. */
+export function judgeWidths(
+  place: ReadingPlace,
+  reading: WidthReading,
+  overlaysAt1440: WidthReading["overlays"] = []
+): LayoutFailure[] {
+  const where = `${place.route} in ${place.state ?? "plain load"} at ${place.width} px`;
+  const failures: LayoutFailure[] = [];
+  const report = (detail: string) =>
+    failures.push({ message: `${where}: ${detail}`, place, type: "width-rule" });
+  const px = (number: number) => `${Math.round(number * 100) / 100} px`;
+  for (const selector of reading.missing) report(`no visible ${selector} to measure`);
+  if (reading.detailsOverlap !== undefined) {
+    const { columnRight, detailsLeft } = reading.detailsOverlap;
+    report(
+      `Details starts at ${px(detailsLeft)} but [data-page-column] ends at ${px(columnRight)}`
+    );
+  }
+  if (reading.column !== undefined) {
+    const { content, space } = reading.column;
+    const inset = 24;
+    const expectedLeft = space.left + inset;
+    const expectedRight = space.right - inset;
+    if (Math.abs(content.left - expectedLeft) > 1 || Math.abs(content.right - expectedRight) > 1) {
+      report(
+        `the column [data-page-column] is ${px(content.right - content.left)} wide where the space ` +
+          `less the inset is ${px(expectedRight - expectedLeft)}; edges are ${px(content.left)} and ` +
+          `${px(content.right)}, expected ${px(expectedLeft)} and ${px(expectedRight)}`
+      );
+    }
+  }
+  for (const cap of reading.caps) {
+    report(
+      `${cap.selector} is capped at ${px(cap.width)} in a parent with ${px(cap.parentWidth)} of content width`
+    );
+  }
+  if (place.width === 3840) {
+    const baseline = new Map(overlaysAt1440.map((box) => [box.selector, box.width]));
+    for (const box of reading.overlays) {
+      const original = baseline.get(box.selector);
+      if (original !== undefined && box.width > original) {
+        report(
+          `${box.selector} is ${px(box.width)} wide, more than its ${px(original)} at 1440 px`
+        );
+      }
+    }
+  }
+  return failures;
+}
+
 /** How many times a load is issued again after the browser cancels it with
  *  `net::ERR_NETWORK_CHANGED`. Chromium cancels every request in flight when it sees the host's
  *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
@@ -337,20 +390,25 @@ export function requiredGroupsOf(
   return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
 }
 
+/** Both the time budget and the readings use this sorted union. */
+export function layoutWidthsOf(route: Pick<LayoutRoute, "extraWidths">): number[] {
+  return [...new Set([...LAYOUT_WIDTHS, ...(route.extraWidths ?? [])])].sort((a, b) => a - b);
+}
+
 /** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
  *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
  *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
  *  Playwright's 60 s); a route of few readings keeps that 60 s. */
-export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
-  const readings = LAYOUT_WIDTHS.length * (1 + (route.states?.length ?? 0));
+export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states" | "extraWidths">): number {
+  const readings = layoutWidthsOf(route).length * (1 + (route.states?.length ?? 0));
   return Math.max(60_000, readings * 6_000);
 }
 
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
+/** Reads `route` at every width, first as it loads, then in each state on a fresh load. A failed
+ *  reading does not stop the row, so the recording can still collect later reads. */
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
   await route.prepare?.(page.context());
+  await route.setup?.(page);
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
   // them (`trackDocumentRequests` says why), from before the first load.
@@ -363,31 +421,43 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   const address = route.path(seed);
   const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
-  for (const width of LAYOUT_WIDTHS) {
+  const overlaysAt1440 = new Map<LayoutState | undefined, WidthReading["overlays"]>();
+  for (const width of layoutWidthsOf(route)) {
     await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, inFlight);
-    const plain = { route: route.name, width };
-    failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
-        groups: requiredGroupsOf(route),
-        minElements,
-      })
-    );
-    for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, inFlight);
-      await state.act(page);
-      await waitForRouteSettled(page, route, inFlight);
-      const acted = { route: route.name, state: state.name, width };
-      failures.push(
-        ...judgeReading(acted, await measureSettledPage(page), {
-          groups: requiredGroupsOf(route, state),
-          minElements,
-        })
-      );
+    for (const state of [undefined, ...(route.states ?? [])]) {
+      const place = { route: route.name, state: state?.name, width };
+      try {
+        await loadSettled(page, route, address, inFlight);
+        if (state !== undefined) {
+          await state.act(page);
+          await waitForRouteSettled(page, route, inFlight);
+        }
+        failures.push(
+          ...judgeReading(place, await measureSettledPage(page), {
+            groups: requiredGroupsOf(route, state),
+            minElements,
+          })
+        );
+        const options: WidthReadingOptions = {
+          detailsOpen: state?.name === "details-open-new",
+          expectColumn: route.name !== "sign-in",
+        };
+        const widths = await page.evaluate(measureWidths, options);
+        if (width === 1440) overlaysAt1440.set(state, widths.overlays);
+        failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
+      } catch (error) {
+        failures.push({
+          message: `${route.name} in ${state?.name ?? "plain load"} at ${width} px: could not read the page: ${String(error)}`,
+          place,
+          type: "read-error",
+        });
+      } finally {
+        state?.after?.(page);
+      }
     }
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    "layout breaches and readings that did not complete"
   ).toEqual([]);
 }

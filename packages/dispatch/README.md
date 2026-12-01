@@ -1381,10 +1381,11 @@ A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layou
 reviewed route, the excluded ones whose reason argues only against a shot or a scan, two pages a
 reader's choice in this browser draws another way (the new issue page, the project's board), and
 the project page and its Architecture tab, which a project with an architecture source draws -
-over the review corpus and a stress layer that writes
-production's lengths (`e2e/layout-seed.ts`), at 360, 900, 1280, 1440 and 1920 px, and again in
-each state a route names (the Peek drawer open, rows or agents selected, the issues table searched
-for the stress issue, whose row the plain load's window does not draw, Dashboard's tiles opened).
+over the review corpus and a stress layer (`e2e/layout-seed.ts`), in each route's named states.
+It samples 360, 900, 1280, 1440, 1920, 2560 and 3840 px, plus 761, 762, 1024, 1279 and 1664 px
+on the new issue page, where open Details must not overlap the column above 761 px.
+From 1280 px, `measureWidths` reads the space beside the rails and panels, the column's
+24 px insets, capped blocks, and exempt box widths (compared at 1440 and 3840 px).
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
 does for anything but a code block, one picture wider than the box, a data table or a board's

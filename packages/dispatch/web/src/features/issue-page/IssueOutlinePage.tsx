@@ -115,6 +115,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         <IssueContentsPane {...props} />
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          data-page-column=""
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >

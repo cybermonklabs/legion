@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";
+import {
+  judgeWidths,
+  layoutRowTimeoutMs,
+  layoutWidthsOf,
+  loadRetryingNetworkChange,
+  requiredGroupsOf,
+} from "../layout-check";
+import type { WidthReading } from "../layout-measure";
 import { layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
@@ -78,10 +85,21 @@ describe("the layout rows' load retry", () => {
 describe("the layout rows' budget and required groups", () => {
   test("gives a route row a budget that follows its readings, 6 s each, and never under 60 s", () => {
     const state = { act: async () => undefined, name: "a state" };
-    // Five widths and three states: 20 readings, 120 s.
-    expect(layoutRowTimeoutMs({ states: [state, state, state] })).toBe(120_000);
-    // Five widths and no state: 5 readings, which keep Playwright's 60 s.
+    // Seven widths and three states: 28 readings, 168 s.
+    expect(layoutRowTimeoutMs({ states: [state, state, state] })).toBe(168_000);
+    // Seven widths and no state: 7 readings, which keep Playwright's 60 s.
     expect(layoutRowTimeoutMs({})).toBe(60_000);
+  });
+
+  test("reads the sorted union of common and route widths and budgets every extra reading", () => {
+    const route = {
+      extraWidths: [1664, 761, 1440, 762, 1279, 1024],
+      states: [{ act: async () => undefined, name: "details-open-new" }],
+    };
+    expect(layoutWidthsOf(route)).toEqual([
+      360, 761, 762, 900, 1024, 1279, 1280, 1440, 1664, 1920, 2560, 3840,
+    ]);
+    expect(layoutRowTimeoutMs(route)).toBe(144_000);
   });
 
   // A state draws on the page its route loads, so a state reading requires the route's groups as
@@ -104,5 +122,72 @@ describe("the layout rows' budget and required groups", () => {
     expect(groupsIn("agents", "all-agents-selected")).toEqual(["roles", "chosen-agents"]);
     expect(groupsIn("project-issues", "two-rows-selected")).toEqual([]);
     expect(groupsIn("project-issues", "stress-row-searched")).toEqual(["labels"]);
+  });
+});
+
+describe("the width readings' failures", () => {
+  const empty: WidthReading = { caps: [], missing: [], overlays: [] };
+
+  test("reports both column edges and every capped block on the same reading", () => {
+    const place = { route: "issue-conversation-new", width: 1920 };
+    const reading = {
+      ...empty,
+      caps: [
+        { parentWidth: 1000, selector: "section", width: 900 },
+        { parentWidth: 1000, selector: "footer", width: 600 },
+      ],
+      column: { content: { left: 84, right: 1084 }, space: { left: 56, right: 1920 } },
+    };
+    expect(judgeWidths(place, reading).map((failure) => failure.message)).toEqual([
+      "issue-conversation-new in plain load at 1920 px: the column [data-page-column] is 1000 px wide where the space less the inset is 1816 px; edges are 84 px and 1084 px, expected 80 px and 1896 px",
+      "issue-conversation-new in plain load at 1920 px: section is capped at 900 px in a parent with 1000 px of content width",
+      "issue-conversation-new in plain load at 1920 px: footer is capped at 600 px in a parent with 1000 px of content width",
+    ]);
+  });
+
+  test("accepts one pixel of inset error but refuses an equal-width column shifted farther", () => {
+    const place = { route: "settings", width: 1280 };
+    const space = { left: 320, right: 1280 };
+    expect(
+      judgeWidths(place, { ...empty, column: { content: { left: 345, right: 1257 }, space } })
+    ).toEqual([]);
+    expect(
+      judgeWidths(place, { ...empty, column: { content: { left: 346, right: 1258 }, space } }).map(
+        (failure) => failure.message
+      )
+    ).toEqual([
+      "settings in plain load at 1280 px: the column [data-page-column] is 912 px wide where the space less the inset is 912 px; edges are 346 px and 1258 px, expected 344 px and 1256 px",
+    ]);
+  });
+
+  test("reports the Details overlap below 1280 px and both edges", () => {
+    const place = { route: "issue-spec-outline", state: "details-open-new", width: 762 };
+    expect(
+      judgeWidths(place, { ...empty, detailsOverlap: { columnRight: 762, detailsLeft: 0 } }).map(
+        (failure) => failure.message
+      )
+    ).toEqual([
+      "issue-spec-outline in details-open-new at 762 px: Details starts at 0 px but [data-page-column] ends at 762 px",
+    ]);
+  });
+
+  test("reports only matched overlays that grow at 3840 px", () => {
+    const reading = {
+      ...empty,
+      overlays: [
+        { selector: "#grows", width: 1000 },
+        { selector: "#fixed", width: 384 },
+        { selector: "#only-wide", width: 800 },
+      ],
+    };
+    const baseline = [
+      { selector: "#grows", width: 500 },
+      { selector: "#fixed", width: 384 },
+    ];
+    const place = { route: "settings", state: "create-issue-dialog", width: 3840 };
+    expect(judgeWidths(place, reading, baseline).map((failure) => failure.message)).toEqual([
+      "settings in create-issue-dialog at 3840 px: #grows is 1000 px wide, more than its 500 px at 1440 px",
+    ]);
+    expect(judgeWidths({ ...place, width: 2560 }, reading, baseline)).toEqual([]);
   });
 });

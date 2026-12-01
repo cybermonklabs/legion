@@ -28,7 +28,8 @@
  *    the first holding fourteen roles (the machine page's window strip, the Agents page's rows,
  *    its roles list and its chosen agents);
  *  - a live session with a replayed conversation and an uploaded picture, for the two agent
- *    pages the review layers exclude (`agentSession`, `agentArtifactSlug`).
+ *    pages the review layers exclude (`agentSession`, `agentArtifactSlug`);
+ *  - a conversation comment for the new page's open thread and, if needed, a reference to hover.
  *
  *  Every write goes through `e2e/api.ts`, as `e2e/workspace.ts` writes: a person's as alice, a
  *  session's under the agent bearer with the session's title stamped in `origin`. The fakes are
@@ -50,6 +51,7 @@ import {
   createProject,
   editArtifact,
   getIssue,
+  listComments,
   listIssueArtifacts,
   patchIssue,
   publishAgentStreamFrame,
@@ -544,6 +546,16 @@ export async function seedLayoutStress({
   );
   const agentArtifactSlug = await uploadAgentPicture(live.session_id, AGENT_PICTURE);
 
+  // The review corpus already seeds both Pipeline tables. Its workflow issue has no
+  // conversation comment with a reference, so give Conversation and Threads a root to read.
+  const comments = await listComments(issue);
+  const hasReference = comments.some((comment) => comment.body?.includes("dispatch://"));
+  const thread = await createComment(issue, {
+    body: hasReference
+      ? "The layout audit reads this thread."
+      : `The layout audit reads dispatch://${parent.key} beside this issue.`,
+  });
+
   // The route nobody holds is drawn as a warning only once Dispatch has judged it `no_holder`
   // against the listener's session list, which it re-reads every few seconds: before that it
   // answers `unknown` and every page draws no warning. A page read in that gap drew the warning on
@@ -559,6 +571,7 @@ export async function seedLayoutStress({
     ...review,
     agentArtifactSlug,
     agentSession: live.session_id,
+    issueThread: thread.id,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };
