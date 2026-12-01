@@ -14,6 +14,7 @@ import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
+  isArtifactDeleted,
   isArtifactNotFound,
   isDocumentNewerContent,
   isDocumentSchemaError,
@@ -53,7 +54,6 @@ import { PlainText } from "../refs/plain-text";
 import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
-import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -62,7 +62,7 @@ import { AskBlockCard } from "./AskBlockCard";
 import type { AnchoredBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
 import type { ConnectionState, DocumentConnection } from "./connection";
-import { colorForLogin } from "./connection";
+import { colorForLogin, dropPendingEdits } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorHandle, EditorOptions } from "./editor";
@@ -889,18 +889,11 @@ export function ProofDocument({
         .then(
           () => undefined,
           async (error: unknown) => {
-            if (isArtifactNotFound(error)) {
-              try {
-                const { deletePendingEdits } = await importWhenOnline(
-                  () => import("./pending-edits")
-                );
-                await deletePendingEdits(artifact.id);
-              } catch (deleteError) {
-                console.error(
-                  "Could not delete pending browser edits for a removed document",
-                  deleteError
-                );
-              }
+            // The server's answer that the document is gone, or deleted: either way no room
+            // takes what this browser kept of it, and a restore would bring the document back
+            // for the first editor after it to send those rows (`dropPendingEdits`).
+            if (isArtifactNotFound(error) || isArtifactDeleted(error)) {
+              await dropPendingEdits(artifact.id);
             }
             return admissionBlock(error);
           }

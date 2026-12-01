@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
@@ -7,6 +7,7 @@ import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { dropPendingEdits } from "../doc/connection";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { exactTimeLabel } from "../refs/Timestamp";
@@ -20,9 +21,24 @@ export type DeletedDocumentOwner = { readonly issue: string } | { readonly proje
  * <time>." - and Restore (`RestoreDocument`), and none of its text, which no read answers while
  * it is deleted (`410 ARTIFACT_DELETED`). A person is named by their login and a session by its
  * name, as everywhere (`AgentName`). The time is the instant itself, which "at" reads.
+ *
+ * It is where the page learns the delete: the issue's document address draws it once the issue's
+ * read leaves the document out, and the project's once the document's own read answers `410`,
+ * whether the live feed's `artifact.removed` sent either read again or the reader came to the
+ * address. The room's close for the delete tells the page nothing of its own: the provider's
+ * reconnect is refused as for any missing room. Each address draws this page in place of the
+ * document's editor, whose teardown has run by the time this page's effect does, so the editor's
+ * live Yjs document, its socket and its pending sync are gone. What the browser still holds of
+ * the document is the rows of edits no room took, every tab's, the typing that reached an editor
+ * after the delete committed among them; this page drops them (`dropPendingEdits`), so the editor
+ * after a restore loads the document from the server alone. An editor whose own admission read is
+ * answered `410` drops them itself (`ProofDocument`).
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
+  useEffect(() => {
+    void dropPendingEdits(artifact.id);
+  }, [artifact.id]);
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
       <header
