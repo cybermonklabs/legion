@@ -13,9 +13,16 @@
 # worker image. ANSWER_RUNNER_KIND_CONTROL=1 runs the control alone. It starts Oh My Pi in the
 # daemon with a 4Gi limit, without runner_socket or the sidecar. The same memory load must fail
 # the daemon readiness or restart check. The control alone exits non-zero for that failure.
-# Requires amd64 Linux, Docker, kubectl, Go, git, curl and jq. Uses the checkout's worker image
-# (worker-image.yaml publishes sha-<12 hex of HEAD>) and keeps ANSWER_RUNNER_EVIDENCE_DIR, or a
-# fresh directory under TMPDIR. No service credential or external model endpoint is used.
+# Requires amd64 Linux, Docker, Go, kubectl, curl, git, jq and sha256sum. Uses the checkout's
+# worker image (worker-image.yaml publishes sha-<12 hex of HEAD>). The parent sets
+# ANSWER_RUNNER_KIND_EXPECT_IMAGE for the control to check that digest. Do not set it yourself.
+# The script keeps ANSWER_RUNNER_EVIDENCE_DIR, or a fresh directory under TMPDIR. No external
+# credentials or model endpoint are needed.
+#
+# The hosted job has 90 minutes: 40 for the isolation arm, about 33 for the control's bounded
+# waits (including four 120-second registry waits), and 17 for the second image pull, builds
+# and teardown. The first hosted run spent 110 seconds on cluster setup and 267 on its cold
+# build, then stopped in services. The complete two-arm duration is not measured yet.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -29,6 +36,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
+. "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 started=$SECONDS
 check=setup
@@ -42,9 +51,14 @@ pod=answer-daemon
 control=${ANSWER_RUNNER_KIND_CONTROL:-0}
 asker=answer-kind-asker
 config=/etc/answer-kind/legion.yaml
+operator_file=/tmp/answer-operator-token
 socket=/run/legion-answers/runner.sock
 runner_limit=$((4 * 1024 * 1024 * 1024))
 hog_pid=
+oom_check=daemon-readiness-through-oom
+restart_failure='daemon restartCount changed from'
+readiness_failure='daemon readiness became false during the overrun'
+verdict_failure_prefix='answer runner kind e2e: FAIL at'
 
 begin() { check=$1; check_started=$SECONDS; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
@@ -75,10 +89,10 @@ release_resources() (
 )
 cleanup() {
   local rc=$?
-  if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")"; fi
+  if [ "$resources_released" = 0 ]; then release_resources "$(run_status "$rc")" || :; fi
   note "evidence: $evidence"
   run_verdict "$rc" "answer runner kind e2e: PASS in $((SECONDS - started))s" \
-    "answer runner kind e2e: FAIL at $check${failure:+: $failure}"
+    "$verdict_failure_prefix $check${failure:+: $failure}"
 }
 trap cleanup EXIT
 trap 'fail "line $LINENO exited with status $?"' ERR
@@ -125,6 +139,15 @@ mkdir -m 755 "$work/driver"
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e \
   -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
   -o "$work/driver/answer-kind.test" ./internal/daemon/
+# The driver leaves flag arguments to TestMain. These tests need no fixture services.
+model_test_log="$evidence/model-fixture-tests.log"
+test_status=0
+env -u LEGION_TEST_PG_DSN "$work/driver/answer-kind.test" -test.run '^TestAnswerRunnerKindModel' \
+  -test.v -test.count=1 -test.timeout=2m 2>&1 | tee "$model_test_log" || test_status=$?
+missing=$(go_tests_passed "$model_test_log" \
+  TestAnswerRunnerKindModelUsesNewestQuestion TestAnswerRunnerKindModelHoldsUntilReleaseOrDisconnect) ||
+  fail "no --- PASS line for $missing"
+[ "$test_status" = 0 ] || fail "model fixture tests exited $test_status"
 for service in listener dispatch dev-oidc-issuer; do
   CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/$service" "./cmd/$service"
 done
@@ -136,7 +159,7 @@ begin services
 # The run's tokens are minted here, so no token is written in this tree, and the push's leak check
 # refuses a token written as a literal. The rig's container takes the two it serves by name (-e).
 rig_token() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
-RIG_ENVOY_TOKEN=$(rig_token) RIG_DISPATCH_TOKEN=$(rig_token) operator_token=$(rig_token)
+RIG_ENVOY_TOKEN=$(rig_token) RIG_DISPATCH_TOKEN=$(rig_token)
 export RIG_ENVOY_TOKEN RIG_DISPATCH_TOKEN
 # Use the workflow's pinned PostgreSQL/pgvector image, on the kind network rather than localhost.
 # It trusts every connection: the server lives only on the run's own kind network and holds
@@ -150,24 +173,29 @@ pg_ready() { docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; }
 await 60 'PostgreSQL TCP' pg_ready
 for db in legion dispatch sessions; do pg_exec -c "CREATE DATABASE $db"; done
 pg_exec -d dispatch -c 'CREATE EXTENSION IF NOT EXISTS vector'
-pod_ip() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }
-pg_base=postgres://postgres@$(pod_ip "$pg"):5432
+container_ip() { docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"; }
+pg_base=postgres://postgres@$(container_ip "$pg"):5432
 
 # Inside this isolated network namespace the services can share their local listener and issuer
 # addresses, as in answer-loop.sh. Kind pods reach the container's bridge IP. Only the driver
 # uses the loopback ports Docker publishes. No GitHub webhook is needed for a stopped-agent send.
 rig_entry=$root/scripts/e2e/lib/answer-runner-kind-rig.sh
+# Dispatch creates its signing key under HOME; the mounted directory is owned by the rig UID.
+mkdir -m 700 "$work/home"
 docker run -d --rm --name "$rig" --network kind --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
-  -v "$work:/rig" -v "$rig_entry:/start-rig:ro" -e "DATABASE_URL=$pg_base/dispatch?sslmode=disable" -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
+  -v "$work:/rig" -v "$rig_entry:/start-rig:ro" -e HOME=/rig/home \
+  -e "DATABASE_URL=$pg_base/dispatch?sslmode=disable" -e RIG_ENVOY_TOKEN -e RIG_DISPATCH_TOKEN \
   -p 127.0.0.1::8080 -p 127.0.0.1::8081 -p 127.0.0.1::9080 \
   "$kind_busybox" sh /start-rig >/dev/null
-rig_ip=$(pod_ip "$rig")
+rig_ip=$(container_ip "$rig")
 rig_url() { printf 'http://%s' "$(docker port "$rig" "$1/tcp")"; }
 listener=$(rig_url 8080)
 dispatch=$(rig_url 8081)
 model=$(rig_url 9080)
 request() { curl -fsS --max-time 5 "$@"; }
-envoy() { request -H "Authorization: Bearer $RIG_ENVOY_TOKEN" -H 'Content-Type: application/json' "$@"; }
+envoy() {
+  printf 'Authorization: Bearer %s\n' "$RIG_ENVOY_TOKEN" | request -H @- -H 'Content-Type: application/json' "$@"
+}
 dispatch_human() {
   request -X "$1" -H 'X-Dispatch-User: kind-proof' -H 'Content-Type: application/json' \
     --data "$3" "$dispatch/api/v1/$2"
@@ -176,8 +204,9 @@ await 120 Dispatch request "$dispatch/api/v1"
 await 30 'Envoy registry' envoy "$listener/v1/sessions"
 await 30 'model and reply observer' request "$model/healthz"
 register_asker() {
-  envoy --data '{"session_id":"answer-kind-asker","topics":[],"dir":"/tmp","title":"A27 asker","capabilities":["steer"],"driving":true,"client_instance_id":"a27","delivery":{"consumer":true,"epoch":"a27"}}' \
-    "$listener/v1/interests/subscribe" | jq -e '.delivery.mode == "consumer"' >/dev/null
+  local payload
+  payload=$(jq -cn --arg s "$asker" '{session_id:$s,topics:[],dir:"/tmp",title:"A27 asker",capabilities:["steer"],driving:true,client_instance_id:"a27",delivery:{consumer:true,epoch:"a27"}}')
+  envoy --data "$payload" "$listener/v1/interests/subscribe" | jq -e '.delivery.mode == "consumer"' >/dev/null
 }
 register_asker || fail 'Envoy did not give the asker a session consumer'
 dispatch_human POST projects '{"key":"A27","name":"Answer runner kind"}' >/dev/null
@@ -203,7 +232,7 @@ project: A27
 bind: 0.0.0.0
 port: 13370
 state_dir: /tmp/answer-daemon
-operator_token_file: /etc/answer-kind/operator-token
+operator_token_file: $operator_file
 postgres_dsn: $pg_base/legion?sslmode=disable
 envoy_url: http://$rig_ip:8080
 envoy_token_file: /etc/answer-kind/envoy-token
@@ -246,10 +275,19 @@ EOF
     printf '  %s: anthropic/claude-sonnet-5-5\n' "$role"
   done
 } >"$work/config.yml"
-k create configmap answer-settings --from-file="$evidence/legion.yaml" --from-file="$work/models.yml" --from-file="$work/config.yml" \
-  --from-literal="operator-token=$operator_token" --from-literal="envoy-token=$RIG_ENVOY_TOKEN" \
-  --from-literal="dispatch-token=$RIG_DISPATCH_TOKEN"
-k create secret generic answer-files --from-literal="sessions-dsn=$pg_base/sessions?sslmode=disable" --from-literal=model-key=kind-model
+mkdir -m 700 "$work/credentials"
+(
+  umask 077
+  rig_token >"$work/credentials/operator-token"
+  printf '%s\n' "$RIG_ENVOY_TOKEN" >"$work/credentials/envoy-token"
+  printf '%s\n' "$RIG_DISPATCH_TOKEN" >"$work/credentials/dispatch-token"
+  rig_token >"$work/credentials/model-key"
+  printf '%s/sessions?sslmode=disable\n' "$pg_base" >"$work/credentials/sessions-dsn"
+)
+k create configmap answer-settings --from-file="$evidence/legion.yaml" --from-file="$work/models.yml" --from-file="$work/config.yml"
+k create secret generic daemon-tokens --from-file="$work/credentials/operator-token" \
+  --from-file="$work/credentials/envoy-token" --from-file="$work/credentials/dispatch-token"
+k create secret generic answer-files --from-file="$work/credentials/sessions-dsn" --from-file="$work/credentials/model-key"
 {
 cat <<EOF
 apiVersion: v1
@@ -285,6 +323,8 @@ cat <<EOF
     command: [bash, -ec]
     args:
     - |
+      # The operator CLI refuses a token readable by the group or other users.
+      install -m 600 /etc/answer-kind/operator-token "$operator_file"
       agent=\$HOME/.omp/profiles/legion/agent
       mkdir -p "\$agent"
       cp /etc/answer-kind/models.yml /etc/answer-kind/config.yml "\$agent/"
@@ -317,7 +357,10 @@ cat <<EOF
   - name: driver
     hostPath: {path: /var/local-path-provisioner/driver, type: Directory}
   - name: settings
-    configMap: {name: answer-settings}
+    projected:
+      sources:
+      - configMap: {name: answer-settings}
+      - secret: {name: daemon-tokens}
   - name: answer-files
     secret: {secretName: answer-files}
 EOF
@@ -361,7 +404,7 @@ prepare_workspace() {
     JJ_USER=Fixture JJ_EMAIL=fixture@example.invalid jj git init --colocate .
   ' sh "/tmp/answer-daemon/workspaces/acme/widgets/${1,,}"
 }
-claims() { legion claims "$@" --operator-token-file /etc/answer-kind/operator-token; }
+claims() { legion claims "$@" --operator-token-file "$operator_file"; }
 claim_rows() { claims list --json; }
 four_idle() { claim_rows | jq -e '[.claims[] | select(.state == "idle" and .pending == null and (.session | length > 0))] | length == 4' >/dev/null; }
 four_stopped() { claim_rows | jq -e '[.claims[] | select(.state == "suspended" and (.session | length > 0))] | length == 4' >/dev/null; }
@@ -485,13 +528,13 @@ sample_daemon() {
   ready=$(jq -er '.status.containerStatuses[] | select(.name == "daemon") | .ready | tostring' <<<"$current")
   printf '%s daemon.ready=%s daemon.restartCount=%s target.restartCount=%s\n' "$(date -u +%FT%T.%3NZ)" \
     "$ready" "$restarts" "$(restart_count "$target" <<<"$current")" | tee -a "$evidence/readiness.log"
-  [ "$restarts" = "$daemon_before" ] || fail "daemon restartCount changed from $daemon_before to $restarts"
-  [ "$ready" = true ] || fail 'daemon readiness became false during the overrun'
+  [ "$restarts" = "$daemon_before" ] || fail "$restart_failure $daemon_before to $restarts"
+  [ "$ready" = true ] || fail "$readiness_failure"
 }
 sample_daemon "$snapshot"
 pass
 
-begin daemon-readiness-through-oom
+begin "$oom_check"
 note "triggering cgroup OOM in $target: Python touches each page of anonymous mappings up to 5Gi"
 # Keep the pressure bounded. Use the same command in both arms and start it only in this pod.
 exec_in "$target" python3 -u -c '
@@ -515,7 +558,7 @@ while :; do
   snapshot=$(pod_status)
   sample_daemon "$snapshot"
   if (( $(restart_count "$target" <<<"$snapshot") > target_before )) &&
-    jq -e '.status.initContainerStatuses[]? | select(.name == "runner") | .ready and .started' <<<"$snapshot" >/dev/null; then
+    jq -e --arg name "$target" '.status.initContainerStatuses[]? | select(.name == $name) | .ready and .started' <<<"$snapshot" >/dev/null; then
     break
   fi
   (( SECONDS < deadline )) || fail "$target did not restart while the daemon stayed ready"
@@ -524,9 +567,9 @@ rc=0
 wait "$hog_pid" || rc=$?
 hog_pid=
 [ "$rc" -ne 0 ] || fail 'pressure process exited normally rather than being killed'
-reason=$(jq -er '.status.initContainerStatuses[] | select(.name == "runner") | .lastState.terminated.reason' <<<"$snapshot")
-[ "$reason" = OOMKilled ] || fail "runner restarted for $reason, not OOMKilled"
-note "runner restartCount $(restart_count runner <<<"$snapshot") (was $target_before); last exit $reason; pressure exec status $rc"
+reason=$(jq -er --arg name "$target" '.status.initContainerStatuses[] | select(.name == $name) | .lastState.terminated.reason' <<<"$snapshot")
+[ "$reason" = OOMKilled ] || fail "$target restarted for $reason, not OOMKilled"
+note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $target_before); last exit $reason; pressure exec status $rc"
 pass
 
 begin faults-and-controller
@@ -578,10 +621,10 @@ if [ "$control" = 0 ]; then
   [ "${control_status[1]}" = 0 ] || fail 'could not record the control output'
   control_verdict=$(tail -n 1 "$control_evidence/arm-output.log")
   note "control verdict (exit ${control_status[0]}): ${control_verdict:-no verdict}"
-  expected='answer runner kind e2e: FAIL at daemon-readiness-through-oom: daemon'
+  expected="$verdict_failure_prefix $oom_check:"
   if [[ ${control_status[0]} != 1 ]] ||
-    ! [[ $control_verdict == "$expected readiness became false during the overrun" ||
-         $control_verdict =~ ^"$expected restartCount changed from 0 to "[1-9][0-9]*$ ]]; then
+    ! [[ $control_verdict == "$expected $readiness_failure" ||
+         $control_verdict =~ ^"$expected $restart_failure $daemon_before to "[1-9][0-9]*$ ]]; then
     fail "expected a daemon readiness or restart failure; observed ${control_verdict:-no verdict}"
   fi
   grep -Fxq 'allocating anonymous pages' "$control_evidence/memory-pressure.log" ||

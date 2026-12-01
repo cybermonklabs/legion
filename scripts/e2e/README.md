@@ -4240,19 +4240,25 @@ An Anthropic Messages fixture can hold four separate requests open until the scr
 
 | Check | Evidence |
 | :--- | :--- |
-| `daemon-pod` | The native sidecar and daemon share a disk-backed `answer-runner` volume capped at 2Gi. The script reads and prints both container memory limits. |
-| `four-concurrent-answers` | The fixture holds all four requests at once. The daemon's process list contains no Oh My Pi, the runner's cgroup peak is below 4Gi, and the script prints the engine directory size. |
-| `daemon-readiness-through-oom` | A process touches anonymous memory inside the runner's cgroup until the kernel kills the container. The script reads readiness and restart counts once a second. Only the runner restarts. |
-| `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question. `legion state --json` puts the four questions in `questionsForController`. |
-| `answer-after-restart` | A new question succeeds through the replacement runner. No interrupted answer made a second model call or posted a second reply. |
+| `daemon-pod` | The native sidecar and daemon share a disk-backed `answer-runner` volume capped at 2Gi, and the script prints both container memory limits. |
+| `stopped-sessions` | The daemon suspends four real Oh My Pi tmux panes, and the script reads each completed turn from PostgreSQL. |
+| `four-concurrent-answers` | The fixture holds four requests while the script checks that the daemon runs no Oh My Pi process, checks that the runner's cgroup peak stays below 4Gi, and prints the engine directory size. |
+| `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
+| `daemon-readiness-through-oom` | The script samples readiness and restart counts once per second to verify that the daemon stays ready and only the runner restarts after the kernel kills it for exceeding its memory limit. |
+| `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question, and `legion state --json` lists all four questions in `questionsForController`. |
+| `answer-after-restart` | The replacement runner answers a new question without a second model call or reply for any interrupted answer. |
+| `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
 
+A default run deletes the isolation cluster and its services before starting the control in a second cluster.
+The run passes only if the isolation arm passes and the control fails at `daemon-readiness-through-oom`.
 The control removes `runner_socket` and the sidecar.
 It puts Oh My Pi and the same memory load in the daemon's 4Gi container.
 It must fail at `daemon-readiness-through-oom` because the daemon stops being ready or its restart count changes.
 
 `ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, pod status, logs, replies, and readiness samples.
 If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
-The script deletes the cluster and its service containers on exit.
+The default run keeps the control's evidence under `negative-control/`.
+The script deletes the last cluster and its service containers on exit.
 
 ## controller-sweep-kind.sh
 

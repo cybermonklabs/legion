@@ -32,12 +32,14 @@ await_log issuer.log 'issuer listening url='
 issuer=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' issuer.log)
 # RIG_ENVOY_TOKEN and RIG_DISPATCH_TOKEN are the tokens answer-runner-kind.sh mints for the run and
 # hands this container by name.
-start listener env ENVOY_MACHINE_ID=answer-kind PORT=8080 ENVOY_LISTEN_HOST=0.0.0.0 \
-  ENVOY_API_TOKEN="$RIG_ENVOY_TOKEN" ENVOY_OIDC_ISSUER="$issuer" ENVOY_OIDC_AUDIENCE=envoy-listener-e2e \
-  ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch ./listener
-start dispatch env DISPATCH_PORT=8081 DISPATCH_LISTEN_HOST=0.0.0.0 DISPATCH_SERVER_URL=http://127.0.0.1:8081 \
-  DISPATCH_AGENT_TOKEN="$RIG_DISPATCH_TOKEN" DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-  ENVOY_ACCOUNT_TOKEN_FILE=/tmp/dispatch-listener-token ENVOY_TOKEN="$RIG_ENVOY_TOKEN" ENVOY_URL=http://127.0.0.1:8080 ./dispatch
+ENVOY_API_TOKEN="$RIG_ENVOY_TOKEN" \
+  ENVOY_MACHINE_ID=answer-kind PORT=8080 ENVOY_LISTEN_HOST=0.0.0.0 \
+  ENVOY_OIDC_ISSUER="$issuer" ENVOY_OIDC_AUDIENCE=envoy-listener-e2e \
+  ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch start listener ./listener
+DISPATCH_AGENT_TOKEN="$RIG_DISPATCH_TOKEN" ENVOY_TOKEN="$RIG_ENVOY_TOKEN" \
+  DISPATCH_PORT=8081 DISPATCH_LISTEN_HOST=0.0.0.0 DISPATCH_SERVER_URL=http://127.0.0.1:8081 \
+  DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+  ENVOY_ACCOUNT_TOKEN_FILE=/tmp/dispatch-listener-token ENVOY_URL=http://127.0.0.1:8080 start dispatch ./dispatch
 start model ./driver/answer-kind.test proof-model
 # A service dying ends the container. Keep its individual logs on the mounted scratch directory.
 while :; do
