@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -100,18 +102,28 @@ func askEventIDs(t *testing.T, database *store.Store, issue, artifactID, eventTy
 }
 
 // withdrawByHand leaves the ask askID withdrawn as a close by a release before this one leaves
-// one, by a statement of its own, since no route of this build writes that over an ask of a
-// deleted document.
+// one: its row by a statement of its own, since no route of this build writes that over an ask of
+// a deleted document, and its node as the catch-up states the row's answer state, which this
+// build reads (settleAskAsTheCatchUp).
 func withdrawByHand(t *testing.T, database *store.Store, askID, issue string) {
 	t.Helper()
+	resolution := model.AskResolution{
+		Kind:   model.AskResolutionWithdrawn,
+		Reason: "Withdrawn by the close of " + issue + ".",
+		Actor:  model.Actor{Kind: "user", ID: "alice"},
+		At:     time.Now().UTC(),
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks set state = 'resolved', answer = null, resolution = jsonb_build_object(
-			'kind', 'withdrawn', 'reason', 'Withdrawn by the close of ' || $2::text || '.',
-			'actor', jsonb_build_object('kind', 'user', 'id', 'alice'), 'at', to_jsonb(now()))
+			'kind', 'withdrawn', 'reason', $2::text,
+			'actor', jsonb_build_object('kind', 'user', 'id', 'alice'), 'at', to_jsonb($3::timestamptz))
 		where id = $1
-	`, askID, issue); err != nil {
+	`, askID, resolution.Reason, resolution.At); err != nil {
 		t.Fatalf("leave ask %s withdrawn: %v", askID, err)
 	}
+	change := asks.Recorded(asks.StateResolved, nil, &resolution)
+	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
+	settleAskAsTheCatchUp(t, database, askID, change)
 }
 
 // The delete withdraws each open block ask of the document and each open approval request of it,
@@ -158,9 +170,11 @@ func TestTheDeleteWithdrawsTheDocumentsAsks(t *testing.T) {
 func TestTheDeleteLeavesACopiedAskToItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	// A copy's source and state are read from the text an agent reads, whose asks member holds
+	// both (agentText): a stored block holds no state where its ask is open (docs.keptAskState).
 	copyShows := func(document, source, state string) func() (string, bool) {
 		return func() (string, bool) {
-			text := documentMarkdown(t, handler, document)
+			text := agentText(t, handler, document)
 			return text, strings.Contains(text, `copied_from="`+source+`"`) && strings.Contains(text, `state="`+state+`"`)
 		}
 	}
