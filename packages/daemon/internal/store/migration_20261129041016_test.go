@@ -27,7 +27,7 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) but task_branch, which only
-// the task copies' later 20261129140937 admits: no other kind this release queues is refused, and
+// the task copies' later 20261201163533 admits: no other kind this release queues is refused, and
 // no kind it cannot run is admitted. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the

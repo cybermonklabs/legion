@@ -25,7 +25,7 @@ import (
 // has no rows, and goes on as it did then. The count of starts of a step is not the plan's: it lives
 // in step_starts alone, at the place TaskPlace.StepPlace names. Beside them, plan_branches holds
 // each branch name a generation of the issue gave to one of its tasks (store migration
-// 20261129140937_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
+// 20261201163533_task_copies): AssignTaskBranch (plan_tasks.go) writes it at each name it gives and
 // decides by it, a carried CarryPlan copies it, and neither DeleteTasks nor DeletePlan deletes it.
 
 const (

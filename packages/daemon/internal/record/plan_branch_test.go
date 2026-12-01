@@ -15,8 +15,8 @@ import (
 )
 
 // taskCopiesMigration is the store migration that gives each task of a plan its branch and keeps
-// the names a generation gave (20261129140937_task_copies).
-const taskCopiesMigration = 20261129140937
+// the names a generation gave (20261201163533_task_copies).
+const taskCopiesMigration = 20261201163533
 
 // putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
 // no step.

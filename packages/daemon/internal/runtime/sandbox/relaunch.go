@@ -18,7 +18,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -99,12 +98,16 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
 // install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
 // agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
-// built, from the volumes and mounts of that pod's own stored template (keptBy, keptPod) and not
-// from the configuration as it now reads: two of those drift facets, the broker's enrollment and
-// the role's overlays, are named in the role's own start command, and a process started against
-// what its pod cannot carry refuses to run, never registers, and so never answers a round. A pod
-// whose template says nothing this daemon can read is replaced at the launch instead, as every
-// drifted pod was before the round.
+// built and not as the configuration now reads: two of those drift facets, the broker's
+// enrollment and the role's overlays, are named in the role's own start command, and a process
+// started against what its pod cannot carry refuses to run, never registers, and so never answers
+// a round. The enrollment is read from the volumes of that pod's own stored template (keptBy,
+// keptPod), and the role's PI_CONFIG_FILES is the entries the pod's record says it was made with
+// (settingsOverlaysAnnotation; the configuration's, for a pod with no record), then its unit's
+// arms' files, each where the pod can be shown to hold it (keptOverlays, overlayHolding). A
+// launch that leaves any entry out says so in one line once its start is sent. A pod whose
+// template says nothing this daemon can read is replaced at the launch instead, as every drifted
+// pod was before the round.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
@@ -387,11 +390,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace {
 		// The pod is kept, so this role is started as that pod was built rather than as the
 		// configuration now reads (keptBy): a drifted pod carries neither an enrollment nor an
-		// overlay the configuration gained after it was created, and a start naming either would
-		// refuse to run and never register — never working in a pod kept until its release, nor
-		// answering a round over drift that breaks the pod (INFRA-484). Where the stored template
-		// says nothing the daemon can read, it cannot tell what the pod carries, and the launch
-		// replaces the pod where it stands, which is what every launch into a drifted pod did
+		// overlay mount the configuration gained after it was created, and a start naming either
+		// would refuse to run and never register — never working in a pod kept until its release,
+		// nor answering a round over drift that breaks the pod. So the role is told the overlays
+		// the pod was made with that it can be shown to hold (keptOverlays). Where the stored
+		// template says nothing the daemon can read, it cannot tell what the pod carries, and the
+		// launch replaces the pod where it stands, which is what every launch into a drifted pod did
 		// before the round existed.
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
@@ -605,6 +609,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}
+	// A launch that keeps a pod lacking an entry a launch building the pod now would tell its role
+	// says so once its start is sent, in one line naming every entry it left out, whatever its
+	// source (keptPod.leftOut): the role runs without them until the pod is replaced. A launch
+	// that builds its pod, or leaves nothing out, writes no such line, and nor does one that fails
+	// before its start.
+	if l.kept != nil && len(l.kept.leftOut) > 0 {
+		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
+			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
+			"leftOut", l.kept.leftOut, "notCarried", l.kept.notCarried, "record", l.kept.overlaysRecord)
+	}
 	r.nameSession(loc, l)
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
@@ -678,8 +692,10 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 
 // keptBy is what the live pod podUID of the Sandbox read as s was built with, for the role l starts
 // in it: the enrollment decision for that role in that pod (enrollsIn, which reads the broker's
-// volumes the pod carries), which of the role's own overlays and of every declared variant's
-// overlays its container holds (heldRoleOverlays), the session store it was built under
+// volumes the pod carries), the settings overlays its role is told there and the arms it runs in
+// (keptOverlays: the entries the pod's record holds, or for a pod with no record the
+// configuration's, then the files of its unit's arms, each where the pod can be shown to hold
+// it), the session store it was built under
 // (heldSessionStore, the URL file its generation is pointed at), and the leak check digest the pod
 // records (recordedLeakChecker: its template's, else the one this daemon pushed into it, the one
 // its install hashes to). A launch that keeps such a pod
@@ -698,16 +714,156 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // annotation existed does not carry. readable is false when the template
 // holds no container for the role — a template of another shape, or one this daemon cannot read:
 // the daemon then cannot tell what the pod carries, and relaunch replaces the pod.
+//
+// The pod's settings overlays record (settingsOverlaysAnnotation) is read here and nowhere else,
+// once for the launch, and what the launch tells from it is on the answer for every later reader
+// (keptPod.told, launch.overlays). A record that cannot be read for the role never makes readable
+// false (keptOverlays): no pod is replaced for its record.
 func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	spec := s.Spec.PodTemplate.Spec
-	overlays, variantFiles, readable := r.heldRoleOverlays(spec, l.spec.Role)
+	seen, readable := roleMounts(spec, l.spec.Role)
 	if !readable {
 		return keptPod{}, false
 	}
 	kind, _, _ := heldSessionStore(spec)
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
-	return keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), overlays: overlays, variantFiles: variantFiles, store: kind,
-		checker: checker, recorded: recorded}, true
+	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), store: kind,
+		checker: checker, recorded: recorded}
+	r.keptOverlays(&kept, s, podUID, seen, l)
+	return kept, true
+}
+
+// overlayEntry is one PI_CONFIG_FILES entry a launch that keeps a pod decides on (keptOverlays):
+// file, and source, the key that names it, by which the launch names an entry it leaves out
+// (keptPod.leftOut): operatorOverlaysSource, `role_config_files.<role>`, the key an arm's overlays
+// stand under (armOverlaysField), or recordedOverlaySource. inRecord is whether the pod's record
+// holds the entry, which is what tells one the daemon cannot see (overlayAnswer.told).
+type overlayEntry struct {
+	source, file string
+	inRecord     bool
+}
+
+const (
+	// operatorOverlaysSource names an entry of the operator's own PI_CONFIG_FILES
+	// (runtime.kubernetes.pod env).
+	operatorOverlaysSource = "pod.env " + settingsOverlays
+	// recordedOverlaySource names an entry of a pod's record that the configuration no longer
+	// names for the role, among the operator's entries or the role's own.
+	recordedOverlaySource = "recorded"
+	// overlayNotRecorded is why a launch that keeps a pod with a record leaves out an entry the
+	// configuration names and the record does not: the role is told the entries the pod was made
+	// for until the pod is replaced, so the entry is not told even where the pod holds a file at
+	// it.
+	overlayNotRecorded = "not in the pod's record"
+)
+
+// keptOverlays decides, once for the launch l that keeps the pod podUID of the Sandbox read as s,
+// which settings overlays l's role is told in that pod, and writes the answer on kept: told,
+// carried, leftOut, notCarried and overlaysRecord. seen are the mounts of the stored template's
+// container for the role, as the role sees them (roleMounts).
+//
+// The candidates are the entries the pod was made for. A pod whose template carries a record
+// holding the role (recordedOverlays) offers the role's recorded entries, the operator's and then
+// its own, in the recorded order, whatever the configuration names now: an entry the
+// configuration gained since is no candidate, and one it renamed or dropped still is. A pod with
+// no record, made before the record existed, offers the configuration's entries as they read now,
+// the operator's (operatorOverlays) and then the role's own (role_config_files), in that order.
+// So does a pod whose record does not decode or holds no key for the role, which is logged once,
+// naming the Sandbox and the pod. Either list is followed by the files of the arms l's unit was
+// drawn into (runtime.SpawnSpec.Variants), each arm's in its own order.
+//
+// Each candidate is told where the pod can be shown to hold it. The held test reads the stored
+// template (overlayHolding), and its answer decides together with whether the pod's record holds
+// the entry (overlayAnswer.told), as a recorded entry of the role's or as an arm's file among the
+// record's arms: only the record tells an entry under a mount whose content the template does not
+// show. An arm is carried only where every one of its files is told.
+//
+// leftOut is everything the launch does not tell out of two lists, each file once: the
+// candidates, each with the held test's reason, and the entries a launch building a pod now would
+// tell this role — the configuration's operator entries, the role's own and the files of those
+// arms — of which one that is no candidate is left out as overlayNotRecorded. So an entry added
+// since a recorded pod was made, a renamed overlay's new path and an arm whose mount the pod lacks
+// are each named. A changed order names nothing, and neither does a recorded entry the
+// configuration dropped that the role is still told.
+func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
+	role := l.spec.Role
+	operator, own := r.operatorOverlays(), r.roleConfigFiles[role]
+	configured := make([]overlayEntry, 0, len(operator)+len(own))
+	for _, file := range operator {
+		configured = append(configured, overlayEntry{source: operatorOverlaysSource, file: file})
+	}
+	for _, file := range own {
+		configured = append(configured, overlayEntry{source: "role_config_files." + string(role), file: file})
+	}
+	recorded, arms, state, err := recordedOverlays(s.Spec.PodTemplate.Metadata.Annotations, role)
+	if err != nil {
+		r.log.Warn("sandbox runtime: the settings overlays record of the pod this launch keeps cannot be read for its role; the role is told the configuration's entries that the pod can be shown to hold, as in a pod made before the record",
+			"sandbox", s.Name, "pod", podUID, "role", role, "error", err)
+	}
+	kept.overlaysRecord = state
+	candidates := configured
+	if state == overlaysRecorded {
+		candidates = make([]overlayEntry, 0, len(recorded.Operator)+len(recorded.Own))
+		for _, files := range [2][]string{recorded.Operator, recorded.Own} {
+			for _, file := range files {
+				source := recordedOverlaySource
+				if at := slices.IndexFunc(configured, func(named overlayEntry) bool { return named.file == file }); at >= 0 {
+					source = configured[at].source
+				}
+				candidates = append(candidates, overlayEntry{source: source, file: file, inRecord: true})
+			}
+		}
+	}
+	volumes := s.Spec.PodTemplate.Spec.Volumes
+	// left are the files of leftOut, which names each file once.
+	var left []string
+	leave := func(entry overlayEntry, why string) {
+		if slices.Contains(left, entry.file) {
+			return
+		}
+		left = append(left, entry.file)
+		kept.leftOut = append(kept.leftOut, entry.source+" "+entry.file+": "+why)
+	}
+	tell := func(entry overlayEntry) bool {
+		told, why := r.overlayHolding(seen, volumes, entry.file).told(entry.inRecord)
+		if !told {
+			leave(entry, why)
+			return false
+		}
+		kept.told = append(kept.told, entry.file)
+		return true
+	}
+	for _, entry := range candidates {
+		tell(entry)
+	}
+	for _, variant := range l.spec.Variants {
+		field, whole := armOverlaysField(variant), true
+		for _, file := range variant.ConfigFiles {
+			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
+		}
+		if whole {
+			kept.carried = append(kept.carried, variant)
+		} else {
+			kept.notCarried = append(kept.notCarried, variant.Experiment+"/"+variant.Name)
+		}
+	}
+	for _, entry := range configured {
+		if !slices.Contains(kept.told, entry.file) {
+			leave(entry, overlayNotRecorded)
+		}
+	}
+}
+
+// armOverlaysField is the key the operator wrote variant's overlays under, as a drift of one of
+// them (movedRoleOverlays) and a kept launch that leaves one out (keptOverlays) name it:
+// memoryOverlayField for the `memory` block's own arm (runtime.Variant.MemoryBlock), else the
+// arm's own ConfigFilesField. Every arm a launch or the runtime is handed carries both, as
+// config.Project.ExperimentsDeclared sets them.
+func armOverlaysField(variant runtime.Variant) string {
+	if variant.MemoryBlock {
+		return memoryOverlayField
+	}
+	return variant.ConfigFilesField
 }
 
 // dispatchCredential settles, under dispatch_token_broker, the Dispatch credential l's generation
@@ -1540,7 +1696,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 }
 
 // gitHubBundles mints each launcher role's gh bundle for the issue's repository
-// (Options.GitHubCredential) and records on l the directories the pod projects and the bundles'
+// (Options.GitHubBundles) and records on l the directories the pod projects and the bundles'
 // default, which the pod's gh volumes and every agent's GH_CONFIG_DIR are built from. A mint
 // that fails, a bundle Validate refuses, and a role whose bundle names another default fail the
 // launch, naming the role, since a pod whose gh holds no token would start every role unable to
@@ -1574,14 +1730,14 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // read-only.
 //
 // The launch's roles run as two Apps and work the one repository, and a bundle is that pair and
-// nothing else, so the six roles of an issue pod are two bundles built once each (appauth.Bundles):
-// the launch opens with two live reads of the Apps' installations rather than six serial round
-// trips to GitHub before its first role starts.
+// nothing else, so the six roles of an issue pod are two bundles built once each, through one memo
+// the launch takes from the daemon's source: the launch opens with two live reads of the Apps'
+// installations rather than six serial round trips to GitHub before its first role starts.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
 	held := make(map[claim.Role][]string, len(l.roles))
-	memo := appauth.NewBundles(r.gitHubCredential)
+	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle

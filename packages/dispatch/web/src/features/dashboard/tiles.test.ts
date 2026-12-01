@@ -10,7 +10,8 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import { pageSegmentBg, pageSegmentDoneBg, pageSegmentProgressBg } from "../../theme/classes";
+import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
+import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
 import { tileViews } from "./ProgressTiles";
 import {
