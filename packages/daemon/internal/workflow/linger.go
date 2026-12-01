@@ -89,12 +89,10 @@ import (
 // conflict afresh. This is the one place an issue leaves the workflow, so it is the one clear of
 // a departure.
 //
-// Nor does the open production check of an issue that ran again outlive a leave with no merge of
-// the new run (closeCheckOfARunThatLeft): a check that outlived a child's re-entry or a root's
-// re-admission waited on that run, and the run ends here. It closes before any claim of the leave
-// is closed, whichever of the callers above left the issue, and it is a close of the check alone:
-// no Dispatch status, no issue close and no suspension of its own, since the leave decides those
-// for the issue's claims and its pod as for an issue with no check.
+// If openCheck will not replace an earlier run's open production check, the leave closes it as
+// not run before closing any claim (closeCheckOfARunThatLeft). Closing the check does not write
+// Dispatch status, close the issue, or suspend the pod. The leave decides those as it does for an
+// issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -429,32 +427,38 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 	return e.openCheck(ctx, tx, issue, *path.carrier, wake)
 }
 
-// closeCheckOfARunThatLeft closes issue's open production check as not run when issue ran again
-// since the check opened (ranAgain) and this leave at status opens no check of a new merge: a park
-// in backlog, icebox or triage, a close_root, or a done with no merged pull request, or with the
-// merged pull request of the check's own merge (checksMerge), through dispatchIssue, transition or
-// LeaveUnslotted alike. A done whose merged pull request is another merge's leaves the check to
-// openCheck, which the same leave calls and which closes it as replaced by that merge. The close
-// is markCheckClosed's alone: the check closed with its look and that look's task ended
-// (retireLook), and no Dispatch status, no issue close and no suspension, since the leave queues
-// what the issue's claims and pod take as for an issue with no check. A done child that a person
-// parks and sets done again, also under a root reopened inside its linger (whose re-admission
-// leaves a member's generation as it was), never ran again, and keeps its check.
+// closeCheckOfARunThatLeft closes an open production check as not run if the issue ran again and
+// this leave does not give openCheck a different merge. On done, openCheck can replace the earlier
+// check on a direct merge to the default branch or on a later merge of its base that reached the
+// default branch. If the close only records a wait for a base or has no check path, this function
+// closes the earlier check as not run.
+//
+// markCheckClosed ends the check and its look's task, but does not write Dispatch status, close
+// the issue, or suspend the pod. The leave decides those. An issue whose generation did not
+// increase, such as a done child that a person parks and sets done again, keeps its check.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
 		return err
 	}
+	message := "workflow: production check of a run that left with no merge closes as not run"
 	if status == record.DoneStatus {
 		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
 		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
-			return nil
+			path, err := e.checkPathAtClose(ctx, tx, issue, pr)
+			if err != nil {
+				return err
+			}
+			if path.carrier != nil && !e.checksMerge(*check, *path.carrier) {
+				return nil
+			}
+			message = "workflow: production check closes as not run because the new run's merge opens no check now"
 		}
 	}
-	e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+	e.logOnCommit(ctx, message, "issue", issue.Key,
 		"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
 	return e.markCheckClosed(ctx, tx, check, record.CheckNotRun, "")
 }

@@ -204,7 +204,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	for _, name := range []string{"done_before_base_merge", "later_base_rerun_keeps_the_recorded_check", "done_before_child_merge",
 		"kept_base_merged_too_early", "base_merged_in_the_same_second", "base_merge_with_no_time",
-		"older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before"} {
+		"older_base_merge_delivered_late", "through_an_intermediate_base", "intermediate_base_merged_before",
+		"rerun_child_closes_its_earlier_check"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
@@ -235,6 +236,19 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				seedIssue(t, pool, record.Issue{Key: middle, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 					DefaultBranch: "main", Title: "middle", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"})
 				seedPull(middle, middleBranch, base, 44)
+			}
+			var earlier *record.ProductionCheck
+			if name == "rerun_child_closes_its_earlier_check" {
+				seedPull(child, "legion/ACME-1", "main", 41)
+				apply("earlier-child-merged", intake.PullRequestMerged{Repo: repo, Number: 41, HeadSHA: "head",
+					MergeSHA: "merge-41", Base: "main", MergedAt: childAt.Add(-time.Minute)})
+				earlier = productionCheck(t, pool, child)
+				if earlier == nil || !earlier.Open() || earlier.MergeSHA != "merge-41" || earlier.OpenedGeneration != issue.Generation {
+					t.Fatalf("earlier production check = %+v, want open on merge-41 at generation %d", earlier, issue.Generation)
+				}
+				// Set up the next run at merging without ending the earlier check.
+				issue.Generation++
+				seedIssue(t, pool, issue)
 			}
 			seedPull(child, "legion/ACME-1", childBase, 43)
 			childMerge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: childBase, MergedAt: childAt}
@@ -310,7 +324,23 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				mergeChild()
 			}
 			closeChild()
-			if name == "kept_base_merged_too_early" {
+			if earlier != nil {
+				check := productionCheck(t, pool, child)
+				if check == nil || check.Open() || check.Outcome != record.CheckNotRun ||
+					!check.OpenedAt.Equal(earlier.OpenedAt) || check.MergeSHA != earlier.MergeSHA {
+					t.Fatalf("production check after the rerun closed = %+v, want the earlier check on %s closed as not run", check, earlier.MergeSHA)
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					waits, err := record.NewStore().StackedCheckWaits(t.Context(), tx, issue.Project, repo, base)
+					if err != nil {
+						return err
+					}
+					if len(waits) != 1 || waits[0].Issue != child || !waits[0].After.Equal(childAt) {
+						t.Fatalf("production check waits on %s = %+v, want only %s after %s", base, waits, child, childAt)
+					}
+					return nil
+				})
+			} else if name == "kept_base_merged_too_early" {
 				noCheck("after the child closed on a kept branch")
 			} else {
 				noCheck("before the base merged")
