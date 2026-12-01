@@ -44,9 +44,14 @@
 # setting changed, or a binary built from a copy of this module with one defect put in.
 #
 # Usage: packages/envoy/scripts/airlock-check.sh <id> [--keep-stack]
-#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 or k47. --keep-stack leaves the stack and
-#        the work directory up for a person to look at a failure with. --help prints this usage.
-#        A usage error exits 2.
+#        <id> is k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or slack-limit. --keep-stack leaves
+#        the stack and the work directory up for a person to look at a failure with. --help prints
+#        this usage. A usage error exits 2.
+#
+# slack-limit is no check of the verification document: it drives the header swap's Slack limit
+# through the built broker on dev-airlock.sh --slack-limit's stack, a person's pod that names a
+# private project posting only to the channel that project's owner named, with the stack's
+# service pod, which names no project, as its control.
 #
 # Needs bash, curl, jq, go, python3, openssl, node and psql; k2 and k7 also need gh (k2's
 # own step and the negative controls of k2 and k7 run the agent-secrets of the pinned release
@@ -88,7 +93,7 @@ usage: airlock-check.sh <id> [--keep-stack]
 Runs one before_merge check of the airlock's verification document and prints, for each
 property the check's outcome sentence names, what it expected beside what it got.
 
-  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 or k47
+  <id>           k1, k2, k3, k4, k5, k6, k7, k8, k9, k15, k47 or slack-limit
   --keep-stack   leave the stack and this run's work directory up, to look at a failure with
   --help         print this
 
@@ -141,9 +146,9 @@ if [ -z "$CHECK_ID" ]; then
 fi
 
 case "$CHECK_ID" in
-k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47) ;;
+k1 | k2 | k3 | k4 | k5 | k6 | k7 | k8 | k9 | k15 | k47 | slack-limit) ;;
 *)
-	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 and k47" >&2
+	echo "airlock-check: $CHECK_ID is no check of this document; it holds k1, k2, k3, k4, k5, k6, k7, k8, k9, k15 and k47, and this script also runs slack-limit" >&2
 	usage >&2
 	exit 2
 	;;
@@ -3163,6 +3168,124 @@ k47_read_out() { # <label>
 }
 
 ###############################################################################################
+# slack-limit
+###############################################################################################
+
+# slack_posts runs one `agent-secrets AIRLOCK_SLACK_TOKEN --` command in the session whose key
+# directory it names, which posts {"channel":"<channel>","text":"t"} under the grant's placeholder
+# to the Slack stand for each channel named, and leaves each post's status in
+# $WORK_DIR/slack-<label>.out (<channel>=<status> lines) and its answer's body in
+# $WORK_DIR/slack-<label>-<channel>.body. No value reaches a file: the command holds the
+# placeholder, and the proxy swaps the value in on its way to the stand.
+slack_posts() { # <label> <key dir> <channel>...
+	local label="$1" key_dir="$2"
+	shift 2
+	cat >"$WORK_DIR/slack-$label.sh" <<EOF
+set -u
+out="$WORK_DIR/slack-$label.out"
+: >"\$out"
+for channel in $*; do
+	status="\$(printf 'Authorization: Bearer %s' "\$AIRLOCK_SLACK_TOKEN" | curl -sS -o "$WORK_DIR/slack-$label-\$channel.body" -w %{http_code} -H @- \
+		-H 'Content-Type: application/json' --data "{\"channel\":\"\$channel\",\"text\":\"t\"}" $AIRLOCK_SLACK_URL/api/chat.postMessage)"
+	printf '%s=%s\n' "\$channel" "\$status" >>"\$out"
+done
+EOF
+	AGENT_SECRETS_KEY_DIR="$key_dir" agent-secrets AIRLOCK_SLACK_TOKEN -- bash "$WORK_DIR/slack-$label.sh" >"$WORK_DIR/slack-$label-cli.log" 2>&1 || true
+}
+
+# slack_status is one post's status as slack_posts left it, and "" for a post it made none of.
+slack_status() { sed -n "s/^$2=//p" "$WORK_DIR/slack-$1.out" 2>/dev/null; }
+
+# channel_refusals counts the brokers' refusal records coded CHANNEL_NOT_ALLOWED so far.
+channel_refusals() {
+	bound_call_lines "$AIRLOCK_DIR"/broker*.log | jq -s '[.[] | select(.message == "broker: answer refused" and .code == "CHANNEL_NOT_ALLOWED")] | length'
+}
+
+# slack_new_records prints every record the Slack stand made after the first <from> of them, whole
+# and in order, one line each: its method, its path, the channel its JSON body names and the
+# digest of its Authorization, each "-" when absent or empty (a body that names no channel, names
+# an empty one or is no JSON; a request with no Authorization). Every empty field is "-" before
+# the fields are joined, because read splits on tabs as whitespace and would let a later field
+# shift into an empty one's place; so the Authorization is always the fourth field, and only its
+# digest is printed. It drops no record, so its lines are every request that reached the stand.
+slack_new_records() { # <from>
+	records slack | jq -r --argjson n "$1" '.[$n:][] | [(.method // ""), (.path // ""), ((.body | fromjson? | .channel? | strings) // ""), (.header.Authorization[0] // "")] | map(if . == "" then "-" else . end) | @tsv' |
+		while IFS=$'\t' read -r method path channel authorization; do
+			if [ "$authorization" != - ]; then authorization="$(digest "$authorization")"; fi
+			printf '%s %s %s %s\n' "$method" "$path" "$channel" "$authorization"
+		done
+}
+
+# slack_call makes one post (slack_posts <label> <key dir> <channel>) and reads what it did at the
+# Slack stand: SLACK_STATUS, the post's status; SLACK_NEW_COUNT, how many records the stand made
+# during it, counted from the raw records before anything parses them (UNKNOWN when a count could
+# not be read); and SLACK_NEW, those records as slack_new_records prints them.
+slack_call() { # <label> <key dir> <channel>
+	local before after
+	before="$(records_count slack)"
+	slack_posts "$1" "$2" "$3"
+	after="$(records_count slack)"
+	SLACK_STATUS="$(slack_status "$1" "$3")"
+	SLACK_NEW_COUNT=UNKNOWN
+	SLACK_NEW=""
+	if [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]]; then
+		SLACK_NEW_COUNT=$((after - before))
+		SLACK_NEW="$(slack_new_records "$before")"
+	fi
+}
+
+check_slack_limit() {
+	expect "the person's pod, whose credential names the private project PRIV, posts to PRIV's channel C0ALLOWED1: curl answers 200 and the Slack stand records exactly one request, POST /api/chat.postMessage naming C0ALLOWED1 and carrying the stored value in Authorization (by SHA-256)"
+	expect "the same pod's post to C0OTHER001 answers 403 with a body opening 'airlock: a private project's grant of this secret posts only with POST /api/chat.postMessage', the broker's refusal record is coded CHANNEL_NOT_ALLOWED, and the Slack stand records nothing new, of any kind"
+	expect "the negative control, the stack's service pod, whose credential names no project, posts to C0OTHER001: 200 and exactly one request, POST /api/chat.postMessage naming C0OTHER001 with the stored value, so the 403 above is the channel limit and no other refusal"
+
+	start_stack --slack-limit
+	stack_facts
+	local slack_value want_auth refused_before want_allowed want_other
+	slack_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-slack-token")"
+	want_auth="$(digest "Bearer $slack_value")"
+	want_allowed="POST /api/chat.postMessage C0ALLOWED1 $want_auth"
+	want_other="POST /api/chat.postMessage C0OTHER001 $want_auth"
+	refused_before="$(channel_refusals)"
+
+	local allowed allowed_count allowed_records other other_count other_records other_body refusals words
+	slack_call person-allowed "$AIRLOCK_PERSON_POD_KEY_DIR" C0ALLOWED1
+	allowed="$SLACK_STATUS" allowed_count="$SLACK_NEW_COUNT" allowed_records="$SLACK_NEW"
+	slack_call person-other "$AIRLOCK_PERSON_POD_KEY_DIR" C0OTHER001
+	other="$SLACK_STATUS" other_count="$SLACK_NEW_COUNT" other_records="$SLACK_NEW"
+	other_body="$(cat "$WORK_DIR/slack-person-other-C0OTHER001.body" 2>/dev/null)"
+	refusals="$(($(channel_refusals) - refused_before))"
+	words="did not open"
+	if [[ "$other_body" == "airlock: a private project's grant of this secret posts only with POST /api/chat.postMessage"* ]]; then
+		words="opened"
+	fi
+	observe "the person's pod posted to C0ALLOWED1 and then to C0OTHER001, one agent-secrets AIRLOCK_SLACK_TOKEN command each: statuses $allowed and $other"
+	observe "the Slack stand's new records during the post to C0ALLOWED1 ($allowed_count), each its method, path, channel and the SHA-256 of its Authorization (the stored value's 'Bearer <value>' is $want_auth; the value is $(shape "$slack_value")): $(printf '%s' "$allowed_records" | tr '\n' ';')"
+	observe "the Slack stand's new records during the post to C0OTHER001 ($other_count): $(printf '%s' "$other_records" | tr '\n' ';')"
+	observe "the refused post's body: $other_body"
+	observe "the brokers wrote $refusals refusal record(s) coded CHANNEL_NOT_ALLOWED during these posts"
+	judge "$([ "$allowed" = 200 ] && [ "$allowed_count" = 1 ] && [ "$allowed_records" = "$want_allowed" ] && echo 0 || echo 1)" \
+		"the person's pod posts to C0ALLOWED1 with the stored value in Authorization" \
+		"curl answered $allowed; the stand made $allowed_count new record(s): '$(printf '%s' "$allowed_records" | tr '\n' ';')', where one post is '$want_allowed'"
+	judge "$([ "$other" = 403 ] && [ "$words" = opened ] && [ "$refusals" = 1 ] && [ "$other_count" = 0 ] && echo 0 || echo 1)" \
+		"the person's pod's post to C0OTHER001 is refused CHANNEL_NOT_ALLOWED and reaches no Slack" \
+		"curl answered $other and its body $words with the Slack limit's words; the brokers recorded $refusals CHANNEL_NOT_ALLOWED refusal(s); the stand made $other_count new record(s) of any kind"
+
+	# The negative control: the stack's own service pod names no project, so its grant of the
+	# same secret is not Limited, and the same post reaches the stand. Without it the 403 above
+	# could be any refusal of a post to that channel.
+	local control control_count control_records
+	slack_call control "$AGENT_SECRETS_KEY_DIR" C0OTHER001
+	control="$SLACK_STATUS" control_count="$SLACK_NEW_COUNT" control_records="$SLACK_NEW"
+	control "the stack's service pod, whose credential names no project, posted to C0OTHER001: status $control, and the stand made $control_count new record(s): $(printf '%s' "$control_records" | tr '\n' ';')"
+	judge "$([ "$control" = 200 ] && [ "$control_count" = 1 ] && [ "$control_records" = "$want_other" ] && echo 0 || echo 1)" \
+		"negative control: the service pod, whose grant no project limits, posts to C0OTHER001" \
+		"curl answered $control; the stand made $control_count new record(s): '$(printf '%s' "$control_records" | tr '\n' ';')', where one post is '$want_other'"
+
+	stop_stack
+}
+
+###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
 # run: a check must report every one of its properties, and a refused request, a command that
@@ -3188,6 +3311,7 @@ k8) check_k8 ;;
 k9) check_k9 ;;
 k15) check_k15 ;;
 k47) check_k47 ;;
+slack-limit) check_slack_limit ;;
 esac
 
 report

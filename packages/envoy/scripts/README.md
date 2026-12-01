@@ -214,7 +214,21 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, `--judge-skip-checks` (`BROKER_JUDGE_TEST_SKIP_CHECKS`, the model
+judge's negative control), `--slack-limit`, and `--help`. A usage error exits 2.
+
+`--slack-limit` is the stack `airlock-check.sh slack-limit` runs on. Both brokers ask
+the Dispatch stand about projects (`BROKER_PROJECT_ACCESS_URL` and
+`BROKER_PROJECT_ACCESS_TOKEN_FILE`); its project-access file holds `PRIV`, a private
+project whose owner lets it post to one Slack channel, `C0ALLOWED1`. The Slack stand
+listens on `slack.airlock.test` (127.0.0.7:443), and `AIRLOCK_SLACK_TOKEN`, a shared
+agent-tier secret tagged `project-channels=slack`, is served behind the proxy there by its
+`proxy` tag, which names the `slack` kind, a header swap on that host. A
+second pod, a person's (`BROKER_POD_OPERATORS` maps
+`system:serviceaccount:airlock:person-pod` to `person@airlock.test`, a full member `PRIV`
+lists), enrols itself naming `PRIV` under a token the issuer mints for its own account,
+which the stack mints again before it lapses, and is renewed as the stack's pod is. The
+exports add `AIRLOCK_SLACK_URL`, `AIRLOCK_SLACK_RECORDS` and `AIRLOCK_PERSON_POD_KEY_DIR`.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
@@ -223,9 +237,11 @@ policy given before the brokers start, the file of both roots, the profiles file
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
-the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
-and no Go build; CI runs it in the `envoy-go-checks` job
-(`.github/workflows/ci-job-envoy-go-checks.yaml`).
+what `--slack-limit` adds and that a run without it adds none of it, the person's pod's token
+minter stopping with no sleep left behind (a TERM while it waits, and one sent between its sleep's
+start and the line that records its pid), the usage error, and the
+cleanup stopping everything it started — with no real Postgres, no network and no Go build; CI runs
+it in the `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`).
 
 `dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
 the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
@@ -307,7 +323,7 @@ head does not build (no pass), and last `check <id>: passed`, `check <id>: faile
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k3
 ```
 
-`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15` or `k47`.
+`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15`, `k47` or `slack-limit`.
 `--keep-stack` leaves the stack and the run's work directory up to look at a failure
 with, `--help` prints the usage, and a usage error exits 2. `k9` is a long run — ten
 minutes of connections and two stacks, about twenty-five minutes in all; `k47` builds
@@ -342,6 +358,19 @@ decision and the minter's lifetime bound out, started beside the stack's with it
 fronts pointed at them. The `ANTHROPIC_ADMIN_TOKEN` variable is the variables slice's
 and prints as `DEFERRED:`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
+
+`slack-limit` is no check of that document: it drives the header swap's Slack limit
+through the built broker, on `dev-airlock.sh --slack-limit`. The person's pod, whose
+credential names the private `PRIV`, posts under `agent-secrets AIRLOCK_SLACK_TOKEN --`,
+one command for each channel: to `C0ALLOWED1`, during which the Slack stand must record
+exactly one request, `POST /api/chat.postMessage` naming that channel with the stored
+value in `Authorization`; and to `C0OTHER001`, which is refused 403
+`CHANNEL_NOT_ALLOWED`, and during which the stand must record nothing at all. Each row
+counts the stand's raw records before it reads any, so a request of another method or
+path, a body that is no JSON or a third channel fails the row it lands in. Its control is
+the same post to `C0OTHER001` from the stack's service pod, whose credential names no
+project: it reaches the stand, as exactly one such request, so the refusal is the
+channel limit's and no other.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
@@ -389,7 +418,7 @@ required inputs, fake broker rules, store names, the name and reason each nested
 broker start on its own, k6's login steps (the login, the command's exit status and
 the removal of their directory, after a TERM too), k6's az wrapper with an az shim
 first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
+wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, runs `slack-limit`'s three rows on fixtures of the Slack stand's records (a request of another method and path, a body that is no JSON, a third channel, two requests for one post, and a channel check that lets every post through must each fail the row they land in, and only that row; a body naming an empty channel prints `-` in its place and the Authorization's digest, never the stored value), and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
 
 The programs the checks drive are files, not text a run writes out. The three Go
 clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
