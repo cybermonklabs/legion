@@ -1,0 +1,16 @@
+# INFRA-6349 tester's route B at the exact head of #6009: a push to tmp/infra6349-tester-* runs
+# envoy-go-race legs 5 and 6 and envoy-go leg 5 of CI's own job files on the pushed commit's tree,
+# never a merge commit. Only on scratch branches; never merged.
+name: scratch infra6349 tester
+on:
+  push:
+    branches: ["tmp/infra6349-tester-*"]
+jobs:
+  envoy-go-race:
+    uses: ./.github/workflows/ci-job-envoy-go-race.yaml
+    with:
+      ci-ok-changes: '{}'
+  envoy-go:
+    uses: ./.github/workflows/ci-job-envoy-go.yaml
+    with:
+      ci-ok-changes: '{}'
