@@ -122,7 +122,7 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 // GH_CONFIG_DIR with the tokens emptied, and the refresher leaves it be without logging a failure.
 // The controller's launch asks its own function (Options.ControllerCredential), as its refresh
 // does, so that is what refuses here; any other role with no owner is still refused through
-// Options.GitHubCredential.
+// Options.GitHubBundles.
 func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
 	ctx := context.Background()
 	var logs strings.Builder
