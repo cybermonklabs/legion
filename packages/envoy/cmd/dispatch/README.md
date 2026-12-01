@@ -5876,7 +5876,7 @@ Each item below names a rule, then what a caller meets.
 
   A path that names an object Dispatch stores, which does not exist, answers `404` with that object's code (`ISSUE_NOT_FOUND`, `PROJECT_NOT_FOUND`, `ASK_NOT_FOUND`, `VERSION_NOT_FOUND`, `BLOCK_NOT_FOUND`, …);
   a `{session_id}` and a repository's app installation keep `/api/v1`'s answer, since Dispatch cannot tell a session that never existed from one that has gone, and GitHub answers alike for a missing repository and one the App cannot see;
-  and the `PUT` of a plan (`/api/v2/issues/{key}/plans/{id}`), of an architecture source (`/api/v2/projects/{key}/architecture-sources/{owner}/{repo}`) and of a step run that names the run's identity (`/api/v2/issues/{key}/steps/{id}`, its `/rating` and its `/experiment`) makes the object its path names.
+  and the `PUT` of a plan (`/api/v2/issues/{key}/plans/{id}`), of an architecture source (`/api/v2/projects/{key}/architecture-sources/{owner}/{repo}`), of a spec source (`/api/v2/projects/{key}/spec-sources/{owner}/{repo}`) and of a step run that names the run's identity (`/api/v2/issues/{key}/steps/{id}`, its `/rating` and its `/experiment`) makes the object its path names.
 
 - An unknown path
 

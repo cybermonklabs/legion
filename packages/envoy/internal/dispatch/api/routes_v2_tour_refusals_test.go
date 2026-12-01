@@ -111,6 +111,15 @@ var tourRefusals = map[string][]tourRefusal{
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
 	},
+	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
+		{Name: "a credential without the person scope", Change: refusalSharedToken, Code: apicode.OAuthScopeRequired},
+	},
+	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+		{Name: "a branch the repository does not have", Change: refusalBody("branch", "gone"), Code: apicode.SourceAccess},
+		{Name: "a move to another branch by a credential without the person scope", Change: refusalSpecSourceMove, Code: apicode.OAuthScopeRequired},
+	},
 	"POST /api/v2/projects/{key}/spec-check-results": {
 		{Name: "a check the spec files at the run's commit do not hold", Change: refusalBody("check", "no-such-check"), Code: apicode.CheckNotInFiles},
 		{Name: "a credential that is no results token", Change: refusalResultsOfAPerson, Code: apicode.ResultsScopeRequired},
@@ -367,6 +376,30 @@ func refusalAskThreadComment(t *testing.T, tour *routeTour, request tourRequest)
 func refusalFollowOfAnotherSession(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourBearer("agent-token")
 	request.Body = map[string]any{"actor": map[string]any{"kind": "session", "id": "session-tour-another-" + uuid.NewString()[:8]}}
+	return request
+}
+
+// refusalSharedToken sends its step's request under the shared agent token, which holds no person
+// scope, on a route whose row needs it (403 OAUTH_SCOPE_REQUIRED).
+func refusalSharedToken(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	return request
+}
+
+// refusalSpecSourceMove names its step's repository a spec source of its step's project on main,
+// through /api/v1 as alice, tells GitHub the repository has a release branch too, and sends the
+// step's save on release under the shared agent token, which holds no person scope, as a session:
+// a move to another branch, which needs that scope (403 OAUTH_SCOPE_REQUIRED).
+func refusalSpecSourceMove(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	project, repo := request.Path["key"], request.Path["owner"]+"/"+request.Path["repo"]
+	if named := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+repo,
+		map[string]any{"branch": "main"}, "alice"); named.Code != http.StatusOK {
+		t.Fatalf("name %s a spec source of %s: %d %s", repo, project, named.Code, named.Body.String())
+	}
+	tour.answerBranch(t, repo, "release")
+	request.As = tourBearer("agent-token")
+	request.Body = map[string]any{"branch": "release", "actor": map[string]any{"kind": "session", "id": tourSession}}
 	return request
 }
 

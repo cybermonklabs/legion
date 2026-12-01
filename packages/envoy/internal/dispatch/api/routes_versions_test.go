@@ -322,6 +322,9 @@ var formerAwaitingRows = []string{
 	"GET /api/v1/issues/{key}/handoffs/bodies",
 	"GET /api/v1/projects/{key}/results",
 	"POST /api/v1/projects/{key}/results",
+	"GET /api/v1/projects/{key}/spec-sources",
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 }
 
 // TestAV1RowWithNoSuccessorFailsTheBuild: a /api/v1 route file's declaration that names neither
