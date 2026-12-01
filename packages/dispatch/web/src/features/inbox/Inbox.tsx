@@ -1227,7 +1227,6 @@ export function Inbox({
     paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR) ?? null;
   const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
     byId,
-    columnsRef,
     dismissRows,
     inboxRef,
     leftByReader,

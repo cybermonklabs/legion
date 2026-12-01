@@ -6,7 +6,7 @@
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
 import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
-import { askControls, inboxRow } from "./inbox-pane";
+import { askControls, inboxRow, paneScroller } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
@@ -120,7 +120,6 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
-  await expect(otherRow).toBeVisible();
-  const resize = "Resize reading pane";
-  await expectHandoff(page.getByRole("separator", { exact: true, name: resize }), resize);
+  await expect(otherRow).toHaveAttribute("data-inbox-selected", "true");
+  await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
 });

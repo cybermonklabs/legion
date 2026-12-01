@@ -35,7 +35,6 @@ type HandOff = { next: string; press: WritePress; target: "dismiss" | "scroller"
 
 export function useInboxHandOff({
   byId,
-  columnsRef,
   dismissRows,
   inboxRef,
   leftByReader,
@@ -48,7 +47,6 @@ export function useInboxHandOff({
   rows,
 }: {
   byId: ReadonlyMap<string, InboxListRow>;
-  columnsRef: RefObject<HTMLElement | null>;
   dismissRows: (rows: readonly InboxDismissRow[]) => void;
   inboxRef: RefObject<HTMLElement | null>;
   leftByReader: (id: string) => boolean;
@@ -151,13 +149,7 @@ export function useInboxHandOff({
             container.matches(dismissSelector) ? "dismiss" : "scroller"
           );
         }
-        if (place.ask) {
-          // The divider is immediately before the column and stays between asks.
-          const divider = columnsRef.current?.querySelector<HTMLElement>(
-            "[data-testid=inbox-pane-divider]"
-          );
-          return divider ?? listScroller.current ?? inboxRef.current;
-        }
+        if (place.ask) return nextPaneControl(place, "scroller");
       }
       const remaining = rows();
       const clips = new Map<Element, boolean>();

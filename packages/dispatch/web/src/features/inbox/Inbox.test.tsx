@@ -2140,9 +2140,8 @@ test("Assign to me hands the focus on once its write lands", async () => {
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     await afterFrameAndTasks();
     expect(button).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(
-      screen.getByRole("separator", { name: "Resize reading pane" })
-    );
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
   } finally {
     notifications?.tell();
     await act(async () => {
