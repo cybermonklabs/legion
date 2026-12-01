@@ -30,9 +30,15 @@ import { sessionIds } from "./session-ids";
  * `seedReferenceWorld` makes it; the helpers below are how each surface is reached.
  */
 
-/** The agent session these specs write as, so a write is never the reader's own. */
+/** The agent session these specs write as, so a write is never the reader's own. Its write
+ *  carries its title, which names it wherever a post it wrote is cited, on every surface alike. */
+export const REFERENCE_AGENT_TITLE = "Reference agent";
 export const referenceAgent = {
-  actor: { id: "e2e-references-agent", kind: "session" as const },
+  actor: {
+    id: "e2e-references-agent",
+    kind: "session" as const,
+    origin: { session_title: REFERENCE_AGENT_TITLE },
+  },
   as: "agent" as const,
 };
 
@@ -97,9 +103,12 @@ export async function settledQuestions(
   return read();
 }
 
-/** One reference and the title every surface reads it as. */
+/** One reference: its title, which its card and its peek head it with, and the name a bare
+ *  address of it reads as on every surface - an issue's and a document's title, and a post's
+ *  citation, its issue's key, its kind and its author. */
 export interface Target {
   readonly address: string;
+  readonly name: string;
   readonly title: string;
 }
 
@@ -299,19 +308,27 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
     targets: {
       Comment: {
         address: `dispatch://${target.key}/comment/${targetComment.id}`,
+        name: `${target.key} · comment by ${REFERENCE_AGENT_TITLE}`,
         title: "The warm cache halves start-up time.",
       },
       Document: {
         address: `dispatch://${target.key}/artifact/notes-md`,
+        name: "notes.md",
         title: "notes.md",
       },
-      Issue: { address: `dispatch://${target.key}`, title: `${target.key} Warm the cache` },
+      Issue: {
+        address: `dispatch://${target.key}`,
+        name: `${target.key} Warm the cache`,
+        title: `${target.key} Warm the cache`,
+      },
       Message: {
         address: `dispatch://${target.key}/message/${targetMessage.id}`,
+        name: `${target.key} · message by ${REFERENCE_AGENT_TITLE}`,
         title: "The rollout finished at noon.",
       },
       Question: {
         address: `dispatch://${target.key}/ask/${targetAsk.id}`,
+        name: `${target.key} · question by ${REFERENCE_AGENT_TITLE}`,
         title: "Should the cache be warmed first?",
       },
     },

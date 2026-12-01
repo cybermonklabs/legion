@@ -739,6 +739,27 @@ type cleanupDropped struct{ testing.TB }
 
 func (cleanupDropped) Cleanup(func()) {}
 
+// leakWaitsEndAtOnce has each wait of the leak check, for the rest of t, read the server once and
+// end rather than wait for the connections it finds to close, when open reports true as that wait
+// begins; a wait that begins with open false is the check's own (leakGiveUp). A row that leaves a
+// connection open on purpose says in open while that connection is open: nothing closes it during
+// such a wait, so the check's own wait would hold the row until 30 s before the test binary's
+// deadline. These rows are not parallel, so the variable is the row's while it runs, as
+// readConnections is. The restore is registered after URL's leak check of the row's own t, so it
+// runs first and that check waits as the check's own does.
+func leakWaitsEndAtOnce(t *testing.T, open func() bool) {
+	real := leakGiveUp
+	t.Cleanup(func() { leakGiveUp = real })
+	leakGiveUp = func(t testing.TB) context.Context {
+		if !open() {
+			return real(t)
+		}
+		passed := testwait.NewPassedDeadline()
+		passed.Pass()
+		return passed
+	}
+}
+
 // A test that takes the server twice, through URL and then JetStream, is refused at once, naming
 // itself, instead of waiting on itself for the whole test binary's timeout.
 func TestASecondTakeByTheSameTestFailsAtOnce(t *testing.T) {
@@ -906,7 +927,8 @@ func TestTheCheckClosesTheFixtureClientsItReported(t *testing.T) {
 // process's client, or a raw dial of a test's own — so the check records it under the name of the
 // test that left it, and the next take is failed at once rather than after the drain's thirty
 // seconds. Before the record the next test waited that bound out and named nobody, which is the
-// fault this check exists to end (dispatch://INFRA-1964).
+// fault this check exists to end. The raw client stays open through the check, so each of the
+// check's waits reads the server once (leakWaitsEndAtOnce).
 func TestAConnectionTheFixtureDidNotOpenFailsTheNextTakeAtOnce(t *testing.T) {
 	url := URL(t)
 	armed := armedNow(t)
@@ -917,6 +939,7 @@ func TestAConnectionTheFixtureDidNotOpenFailsTheNextTakeAtOnce(t *testing.T) {
 	}
 	defer raw.Close()
 	listed := openedSince(t, armed, ownName)
+	leakWaitsEndAtOnce(t, func() bool { return !raw.IsClosed() })
 	recorder := &leakRecorder{TB: t}
 	leakCheck(recorder, heldBy(t), armed)
 	report := recorder.only(t)
@@ -954,13 +977,15 @@ func TestAConnectionTheFixtureDidNotOpenFailsTheNextTakeAtOnce(t *testing.T) {
 // finds connections nothing recorded, waits its whole thirty seconds out and fails naming
 // nobody, which is the fault this check exists to end (dispatch://INFRA-1964). Nothing here
 // waits on timing: the fixture holds one client no cleanup of this row will close, and the
-// reader fails from the moment closeFixtureConnections inside the check closes it, so the first
-// settle reads the server and every read after the close fails.
+// reader fails from the moment closeFixtureConnections inside the check closes it, so the check's
+// first wait reads the server with that client open and every read of its second fails. Neither
+// wait would end on its own, so each reads once (leakWaitsEndAtOnce).
 func TestAFailedReadAfterTheCloseKeepsTheRecord(t *testing.T) {
 	url := URL(t)
 	armed := armedNow(t)
 	conn := Connect(cleanupDropped{TB: t}, url)
 	listed := openedSince(t, armed, t.Name())
+	leakWaitsEndAtOnce(t, func() bool { return true })
 	real := readConnections
 	t.Cleanup(func() { readConnections = real })
 	readConnections = func(s *server) ([]Connection, error) {
@@ -994,7 +1019,8 @@ func TestAFailedReadAfterTheCloseKeepsTheRecord(t *testing.T) {
 // (dispatch://INFRA-1964). What that drain gets instead is nothing: it waits its bound out and
 // names nobody, which is this issue's old behaviour and no accusation of the wrong test.
 // Nothing here waits on timing: the reader fails from before the check runs, so both of the
-// check's reads fail, and the record put in place by hand carries a connection id no server
+// check's reads fail, neither of its waits would end on its own, so each reads once
+// (leakWaitsEndAtOnce), and the record put in place by hand carries a connection id no server
 // holds.
 func TestACheckWhoseEveryReadFailsLeavesNoEarlierTestsName(t *testing.T) {
 	URL(t)
@@ -1002,6 +1028,7 @@ func TestACheckWhoseEveryReadFailsLeavesNoEarlierTestsName(t *testing.T) {
 	earlier := "TestATestThatRanBeforeThisOne" + rand.Text()
 	recorded := []Connection{{CID: math.MaxUint64, Name: earlier}}
 	recordLeft(heldBy(t), earlier, recorded)
+	leakWaitsEndAtOnce(t, func() bool { return true })
 	real := readConnections
 	t.Cleanup(func() { readConnections = real })
 	readConnections = func(*server) ([]Connection, error) {
@@ -1051,7 +1078,7 @@ func TestTheFixtureNamesItsClientAfterTheTest(t *testing.T) {
 	Connect(t, URL(t))
 	var open []Connection
 	var err error
-	if !testwait.Holds(leakSettle, leakPoll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), leakPoll, func() bool {
 		open, err = readConnections(heldBy(t))
 		return err == nil && slices.ContainsFunc(open, func(c Connection) bool { return c.Name == t.Name() })
 	}) {
@@ -1062,14 +1089,17 @@ func TestTheFixtureNamesItsClientAfterTheTest(t *testing.T) {
 // clientsLeftOpen takes a server of the pool for t, opens two clients of the fixture's and leaves
 // both open — one the fixture names after t, one its caller names ownName — and runs the leak
 // check as the end of t would. It answers what the check reported and the two connections the
-// server listed for those clients, by name.
+// server listed for those clients, by name. Nothing closes those clients before the check does, so
+// its first wait reads the server once, and its second waits for the closes it made
+// (leakWaitsEndAtOnce).
 func clientsLeftOpen(t *testing.T, ownName string) (*leakRecorder, map[string]Connection) {
 	t.Helper()
 	url := URL(t)
 	armed := armedNow(t)
-	Connect(t, url)
-	Connect(t, url, nats.Name(ownName))
+	named := Connect(t, url)
+	own := Connect(t, url, nats.Name(ownName))
 	listed := openedSince(t, armed, t.Name(), ownName)
+	leakWaitsEndAtOnce(t, func() bool { return !named.IsClosed() || !own.IsClosed() })
 	recorder := &leakRecorder{TB: t}
 	leakCheck(recorder, heldBy(t), armed)
 	return recorder, listed
@@ -1088,9 +1118,9 @@ func armedNow(t *testing.T) map[uint64]bool {
 }
 
 // openedSince waits for the server to list the connections named want, and no others, beyond
-// those armed holds, and answers them by name. The wait is the settle the check itself gives the
-// server: a client is connected when its dial returns, but the monitoring endpoint is a reader of
-// the server's own clock.
+// those armed holds, and answers them by name. It asks at the check's pace until the test binary's
+// deadline less testwait's margin (testwait.Remaining): a client is connected when its dial
+// returns, but the monitoring endpoint is a reader of the server's own clock.
 func openedSince(t *testing.T, armed map[uint64]bool, want ...string) map[string]Connection {
 	t.Helper()
 	var found []Connection
@@ -1102,7 +1132,7 @@ func openedSince(t *testing.T, armed map[uint64]bool, want ...string) map[string
 		}
 		return listed
 	}
-	if !testwait.Holds(leakSettle, leakPoll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), leakPoll, func() bool {
 		found, err = opened(func() ([]Connection, error) { return readConnections(heldBy(t)) }, armed)
 		if err != nil || len(found) != len(want) {
 			return false

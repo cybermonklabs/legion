@@ -42,14 +42,17 @@ import (
 // meanwhile ends the follow's wait and starts a climb at once. The reads are held in memory, as the
 // climb is: no row waits in the outbox, and a restart ends them; the daemon's start reads every
 // issue's pull request again and queues a ladder again for each one GitHub still answers `unknown`
-// for (readIssuesAtStart), which climbs and follows in turn. `unknown` is no answer about the head,
-// so nobody is told of it, and a `blocked` answer missing part of what the round decides it on -
-// `mergeable` null, no rollup of the head's checks, no count of its review requests
-// (classify.MergeAnswerIncomplete) - is read again as `unknown` is. Every other answer the ladder
-// gets is recorded, and what it comes to for an approved round - it ends the round, waits
-// quietly, or waits and tells the architect that owns the issue and the reviewer once for that
-// head and state - is classify.MergeOutcomeOf, the one place that rule is written (workflow's
-// reviewRound, stuckMergeState).
+// for (readIssuesAtStart), which climbs and follows in turn - but for an issue in merging, for
+// which that start read was its one read (ladderAtStart, classify.MergeStateReadOnce), or, where it
+// failed, its base's batch makes that one read (startReadFailed), as a push to its base asks one
+// read of it (queueBaseMergeStates, baseOwed.once): its head sits in GitHub's merge queue, where
+// GitHub answers `unknown`. `unknown` is no answer about the head, so nobody is told of it, and a
+// `blocked` answer missing part of what the round decides it on - `mergeable` null, no rollup of
+// the head's checks, no count of its review requests (classify.MergeAnswerIncomplete) - is read
+// again as `unknown` is. Every other answer the ladder gets is recorded, and what it comes to for
+// an approved round - it ends the round, waits quietly, or waits and tells the architect that owns
+// the issue and the reviewer once for that head and state - is classify.MergeOutcomeOf, the one
+// place that rule is written (workflow's reviewRound, stuckMergeState).
 //
 // mergeStateLadderReads and mergeStateLadderWait have two more users, the outbox's reads of one
 // pull request: the merge-queue read (merge_queue_removal.go's mergeQueueRead), which reads a pull
@@ -72,10 +75,10 @@ const (
 // Config.ReadMergeState): a review round the fact leaves waiting on GitHub's answer for the head,
 // or ended by an approval the fact did not move on, a recorded technical review on a confirmed
 // conflicting head, or a head move on an active issue. A push to a base asks for its reads all
-// at once
-// instead (queueBaseMergeStates). The daemon's start asks for it too, for each issue whose start
-// read GitHub answered `unknown` (readIssuesAtStart). It queues a ladder of reads for issue that
-// starts with a climb (queueMergeStateFollow, with no pull request to follow). It only records the
+// at once instead (queueBaseMergeStates). The daemon's start asks for a ladder for each issue
+// outside merging whose start read found GitHub still computing the merge state
+// (readIssuesAtStart, ladderAtStart). It queues a ladder of reads for issue that starts with
+// a climb (queueMergeStateFollow, with no pull request to follow). It only records the
 // issue and wakes the reader, so the fact's own transaction waits for no GitHub call, and a second
 // fact of the same issue queued before the reader takes it is one ladder rather than two. A
 // runtime with no reader - the API-only daemon, and a test that drives the ladder itself - queues
@@ -303,7 +306,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 
 // followOnBase hands pr, issue's pull request as the read before it held it - a climb whose last
 // read GitHub answered `unknown` for, or a second read of a conflict that read no answer - to the
-// reads of the base it is on (queueBaseRead, as a follow): those reads read its head again on the
+// reads of the base it is on (queueBaseReads, as a follow): those reads read its head again on the
 // follow's waits, in one query with every other pull request of that base GitHub still answers
 // `unknown` for, until GitHub answers a state (dispatch://INFRA-4374 R4). It reads no record of
 // its own, since the read before it has just read one: a failed read here would leave the head
@@ -312,16 +315,39 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 // ends the follow on its end line once the record no longer holds the pull request open at that
 // head.
 func (w *workflowRuntime) followOnBase(issue string, pr record.PullRequest) {
-	repository, err := ghrepo.Parse("the pull request's repository", pr.Repo)
-	if err == nil && pr.Base == "" {
-		err = fmt.Errorf("neither the record nor GitHub names a base of pull request #%d", pr.Number)
-	}
+	repository, err := w.baseRepository(pr)
 	if err != nil {
 		w.log.Warn("github: hand a head GitHub answers unknown for to the reads of its base; nothing reads it again until its next event",
 			"issue", issue, "head", pr.HeadSHA, "error", err)
 		return
 	}
-	w.queueBaseRead(w.repositories.serving(repository), pr.Base, map[string]string{issue: pr.HeadSHA}, false)
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, head: pr.HeadSHA}}, false)
+}
+
+// readOnceOnBase puts pr, the open pull request the record holds for issue, in the batch of the
+// base it is on as one read (baseOwed.once), as a push to that base asks it for an issue in
+// merging (queueBaseMergeStates): the start read of an issue in merging was to be its one read,
+// and it failed (startReadFailed). Like followOnBase it reads no record of its own.
+func (w *workflowRuntime) readOnceOnBase(issue string, pr record.PullRequest) {
+	repository, err := w.baseRepository(pr)
+	if err != nil {
+		w.log.Warn("github: hand the one read of a merging head whose start read failed to the reads of its base; nothing reads it again until its next event",
+			"issue", issue, "head", pr.HeadSHA, "error", err)
+		return
+	}
+	w.queueBaseReads(repository, pr.Base, []baseRequest{{issue: issue, once: true}}, true)
+}
+
+// baseRepository returns the serving repository for a pull request with a named base.
+func (w *workflowRuntime) baseRepository(pr record.PullRequest) (ghrepo.Repository, error) {
+	repository, err := ghrepo.Parse("the pull request's repository", pr.Repo)
+	if err != nil {
+		return ghrepo.Repository{}, err
+	}
+	if pr.Base == "" {
+		return ghrepo.Repository{}, fmt.Errorf("neither the record nor GitHub names a base of pull request #%d", pr.Number)
+	}
+	return w.repositories.serving(repository), nil
 }
 
 // followed is pr, the record's pull request as a read of GitHub took it up, as the reads of its

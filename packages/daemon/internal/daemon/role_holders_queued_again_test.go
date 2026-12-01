@@ -148,8 +148,9 @@ func TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicat
 }
 
 // A role-holder publication whose issue's set changes while it is inside its PUT keeps its lease
-// until its run ends, renewed as any running row's is, so a second daemon's sweep (two run side by
-// side through a rolling restart) claims nothing while it runs. So the older set it carries lands
+// until its run ends, renewed as any running row's is, so another daemon's sweep (a daemon of an
+// earlier release, which takes no project hold, runs beside this one during an upgrade) claims
+// nothing while it runs. So the older set it carries lands
 // first, and the newer set the change queued lands after it, run by the same lane as soon as the
 // first run ends. The PUT is held past the moment the row's first lease would have lapsed, which
 // the client's own request timeout keeps a real PUT short of, so the renewed lease alone is what
