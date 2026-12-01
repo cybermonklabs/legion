@@ -3,7 +3,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   keepPreviousData,
-  type QueryClient,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -104,59 +103,23 @@ export const issueQuery = (key: string | undefined) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-interface PageReadOrder {
-  latestSettled: number;
-  nextSeq: number;
-}
-
-const pageReadOrders = new WeakMap<QueryClient, Map<string, PageReadOrder>>();
-
-function pageReadOrderFor(
-  client: QueryClient,
-  key: string,
-  form: IssuePageCountForm
-): PageReadOrder {
-  let byKey = pageReadOrders.get(client);
-  if (byKey === undefined) {
-    byKey = new Map();
-    pageReadOrders.set(client, byKey);
-  }
-  const id = `${key}\0${form}`;
-  let order = byKey.get(id);
-  if (order === undefined) {
-    order = { latestSettled: 0, nextSeq: 0 };
-    byKey.set(id, order);
-  }
-  return order;
-}
-
 /**
  * One issue read for an issue page (`GET /api/v1/issues/{key}?referenced_by_count=<form>`).
  * Kept under `["issue", key, "page", form]` so it never shares cache space with `issueQuery(key)`
  * (which the Inbox and every surface outside the two pages read with the live count).
  *
- * Recounting backlinks does not move `issues.updated_at`, so two overlapping reads can answer
- * different counts at an equal `updated_at`. Each fetch takes a monotonic sequence number per
- * client and page key: an older request that was cancelled or resolves after a newer one already
- * settled keeps the newer answer in place, while `olderIssue` still rejects an answer whose
- * `updated_at` predates a newer PATCH.
+ * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
+ * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer
+ * of a fetch it cancelled, and the page cancels the fetch in flight before it reads again
+ * (`useBacklinkCountNotice`), so the newer request's answer is the one kept; `olderIssue` still
+ * rejects an answer whose `updated_at` predates a newer PATCH.
  */
 export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
   queryOptions({
     queryKey: issuePageQueryKey(key, form),
-    queryFn: async ({ client, queryKey, signal }): Promise<IssueDetails> => {
+    queryFn: ({ signal }): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      const order = pageReadOrderFor(client, key, form);
-      const seq = ++order.nextSeq;
-      const next = await api.getIssue(key, { referencedByCount: form, signal });
-      const cached = client.getQueryData<IssueDetails>(queryKey);
-      if (cached !== undefined && (signal.aborted || seq < order.latestSettled)) {
-        return cached;
-      }
-      if (!signal.aborted && seq > order.latestSettled) {
-        order.latestSettled = seq;
-      }
-      return next;
+      return api.getIssue(key, { referencedByCount: form, signal });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),

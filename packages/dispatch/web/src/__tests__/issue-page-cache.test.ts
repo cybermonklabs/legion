@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -19,7 +19,7 @@ import { IssuePageReadContext, useIssueRead } from "../features/issue/issue-page
 import { useIssueComponents } from "../features/issue/useIssueComponents";
 import { issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
-import { isTestPath } from "./composer-census/program";
+import { listFiles } from "./composer-census/program";
 import { answerIssuePatches } from "./send-answers";
 
 const WEB_SRC = join(import.meta.dir, "..");
@@ -190,11 +190,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     classification: "cache-helper",
     reason: "Reads issue detail from shared and both page entries for optimistic field looks.",
   },
-  "features/issue/issue-field-looks.ts#cachedLook": {
-    allowedCallees: ["getQueryData"],
-    classification: "cache-helper",
-    reason: "Reads issue detail from shared and both page entries for optimistic field looks.",
-  },
 
   // Cache writers (exact keys — must reach both page entries and keep each entry's count)
   "api/issue-cache.ts#mergeIssue": {
@@ -272,18 +267,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Prefix invalidation of ['issue'] reaches shared and both page entries.",
   },
 };
-
-function listSourceFiles(root: string, dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir).sort()) {
-    const full = join(dir, name);
-    if (statSync(full).isDirectory()) {
-      listSourceFiles(root, full, out);
-    } else if (/\.tsx?$/.test(name) && !isTestPath(relative(root, full))) {
-      out.push(full);
-    }
-  }
-  return out;
-}
 
 function enclosingName(node: ts.Node): string {
   for (
@@ -429,7 +412,7 @@ function queryKeyArgOf(
 
 function walkIssueCacheSites(): CallSite[] {
   const sites: CallSite[] = [];
-  for (const full of listSourceFiles(WEB_SRC, WEB_SRC)) {
+  for (const full of listFiles(WEB_SRC, WEB_SRC, [])) {
     const rel = relative(WEB_SRC, full).replace(/\\/g, "/");
     const sourceText = readFileSync(full, "utf8");
     const sourceFile = ts.createSourceFile(
@@ -497,9 +480,11 @@ describe("IssueCacheReaderWriterInventory", () => {
     const sites = walkIssueCacheSites();
     const unclassified: string[] = [];
     const wrongCallee: string[] = [];
+    const seen = new Set<string>();
 
     for (const site of sites) {
       const id = `${site.file}#${site.enclosing}`;
+      seen.add(id);
       const entry = INVENTORY[id];
       if (entry === undefined) {
         unclassified.push(`${id} (line ${site.line}): ${site.callee}`);
@@ -513,6 +498,10 @@ describe("IssueCacheReaderWriterInventory", () => {
     }
 
     expect(unclassified, "Unclassified issue-cache call sites").toEqual([]);
+    expect(
+      Object.keys(INVENTORY).filter((id) => !seen.has(id)),
+      "Inventory rows the walk no longer finds"
+    ).toEqual([]);
     expect(
       wrongCallee,
       "Call sites using the wrong query/read helper for their classification"
