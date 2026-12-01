@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The window probe's bounds: how often it names its set again, since a served build drops a set
@@ -52,7 +53,7 @@ func TestANewSetWindowsEveryOwnerOfTheCopy(t *testing.T) {
 	// The links of a document are read by the origins of the served build, COPY_RUN_URL in a
 	// copy run's Job, as the build's own tick reads them.
 	documents := New(Deps{Store: database, Events: events.NewBroker(), Origins: text.NewOrigins(os.Getenv("COPY_RUN_URL")), Settle: time.Hour})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
 		}

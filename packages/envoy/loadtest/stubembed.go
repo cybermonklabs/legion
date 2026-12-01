@@ -302,6 +302,12 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	if n := s.batches.Add(1); s.throttleEvery > 0 && n%int64(s.throttleEvery) == 0 {
 		return batch(stubEmbedRefuse(http.StatusTooManyRequests, "rate_limit_exceeded"))
 	}
+	// The size is the list's own entry, never the request's number, so no value a caller sends
+	// sizes an allocation.
+	size := slices.Index(stubEmbedSizes, request.Dimensions)
+	if size >= 0 {
+		size = stubEmbedSizes[size]
+	}
 	switch {
 	case len(request.Input) == 0:
 		return batch(stubEmbedRefuse(http.StatusBadRequest, "no_input"))
@@ -309,14 +315,14 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 		return batch(stubEmbedRefuse(http.StatusBadRequest, "too_many_inputs"))
 	case bytesIn > stubEmbedMaxBytes:
 		return batch(stubEmbedRefuse(http.StatusRequestEntityTooLarge, "input_too_large"))
-	case !slices.Contains(stubEmbedSizes, request.Dimensions):
+	case size < 0:
 		return batch(stubEmbedRefuse(http.StatusBadRequest, "unsupported_dimensions"))
 	case request.InputType != "document" && request.InputType != "query":
 		return batch(stubEmbedRefuse(http.StatusBadRequest, "unsupported_input_type"))
 	}
 	data := make([]stubEmbedVector, len(request.Input))
 	for i, text := range request.Input {
-		data[i] = stubEmbedVector{Index: i, Embedding: stubEmbedVectorOf(text, request.Dimensions)}
+		data[i] = stubEmbedVector{Index: i, Embedding: stubEmbedVectorOf(text, size)}
 	}
 	s.count(request.Model, request.InputType, len(request.Input))
 	return batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})

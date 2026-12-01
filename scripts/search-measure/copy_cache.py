@@ -137,6 +137,7 @@ class CacheServer(ThreadingHTTPServer):
         self._pending = set()
         self._counts = {"query_upstream": 0, "query_hits": 0, "document_requests": 0}
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(Path(tls_dir) / "server.pem", Path(tls_dir) / "server.key")
         super().__init__(("127.0.0.1", port), _Handler)
         # Handshake in the connection's thread, not in the accept loop.
