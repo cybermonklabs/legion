@@ -67,6 +67,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -1334,6 +1335,23 @@ func main() {
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
 			WithHeads(attributor, broker)
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+	}
+
+	// INFRA-6565: GitHub sends no event when a push to the base makes a pull request's head
+	// conflict, so the webhook listener records which pull requests with a subscribed session owe a
+	// read of their merge state (internal/mergestate), and this loop reads them, five to a GraphQL
+	// query, and confirms each conflict with a second read a minute later for the listener to
+	// publish. It runs in every process with no lease: each record is claimed for its read.
+	mergeReader, err := mergeStateReader(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the merge-state reader", "error", err)
+		os.Exit(1)
+	}
+	if mergeReader != nil {
+		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergestate.PassInterval)
+		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: mergeReader.Pass})
+	} else {
+		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead

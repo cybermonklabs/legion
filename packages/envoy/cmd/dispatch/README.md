@@ -871,6 +871,27 @@ It runs under the lease `ci-reconcile` with that 5 minutes as its period, so one
   With Dispatch down nothing is published.
   A wait the listener drops deletes its own request.
 
+- The merge-state reader (`mergestate.Reader.Pass`, `cmd/dispatch/merge_state.go`) runs every 5 seconds (`mergestate.PassInterval`) in each Dispatch process with no lease, beside the webhook listener's half (`internal/mergestate`, `tests/models/stall-notice-envoy`).
+  The listener writes canonical `merge.<owner>.<repo>.pr<n>.state` records in the dedicated `envoy_merge_state` bucket, which has no bucket-wide expiry.
+  Head/base pushes and new subscribers owe reads; sent `(head, session)` identities survive restarts and closes.
+  Each pass claims due records for 30 seconds with a fresh clock for each record, then reads five pull requests per repository query under the App's shared limits.
+  Each query has a 25-second deadline inside its claim.
+  `UNKNOWN` and failed reads retry after 30 seconds for as long as scans renew the 90-second interest lease; there is no finite give-up count.
+  Two CONFLICTING reads of one head and base a minute apart decide its notice.
+  `pr.<n>.merge_state` is the logical subscription topic; the listener physically publishes one envelope to each subscribed session's existing inbox, not a GitHub-topic broadcast.
+  An older answer cannot discharge a newer trigger.
+  Once-per-head delivery assumes listener recovery within the stream's 72-hour duplicate window, consumption before its 72-hour retention expires, and interest renewal before the 90-second lease expires; the model README names each premise and its failing control.
+  For static NATS authorization, deploy the nine ordinary `envoy_merge_state` bucket permissions first, plus `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for the webhook-listener credential only.
+  Update that listener's grant, not merely the Dispatch user's grant.
+  Then deploy the listener and Dispatch reader.
+  A listener whose new bucket permissions lag keeps webhook routes open and retries the optional store in the background.
+  It accepts and publishes merge-state triggers before readiness; once the store opens, it records new triggers and owes a fresh read of every retained canonical record with a live subscriber before publishing merge-state decisions.
+  That startup refresh also covers a listener that crashed before readiness; with N subscribed records in one repository and five-record batches, it adds ceil(N / 5) initial queries per start, and at most twice that with known-answer conflict confirmation.
+  Merge-state delivery requires the store and reader to be ready.
+  Missing only purge delays retirement without losing sent identity.
+  Preserve the bucket on rollback, and keep the new permissions while upgraded listeners remain.
+  Without NATS or the App key the reader does not run, and says so at start; a pass while NATS is not connected reads nothing and logs why.
+
 - The pass reads the commit statuses of a repository's heads only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
   An installation-token mint asks only for the reads that installation grants at read or write, within actions, checks, contents, issues, metadata, pull requests and statuses.
   A missing read is omitted from the token request, so it does not stop the installation's other reads.

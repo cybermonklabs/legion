@@ -4592,7 +4592,7 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' and the merge-state purge is the base `HostPermissions` and `DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -4608,8 +4608,8 @@ It publishes to:
   entries; `SessionPermissions` does not, so a session holding that set alone reads no stored
   message itself and takes its own from the consumer its listener relays;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
-  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
-  `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
+  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state`,
+  `envoy_merge_state` and `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
   the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
   watchers' consumer create and delete and their flow-control replies.
   The update is the raise a
@@ -4634,6 +4634,19 @@ It publishes to:
   callback, `internal/bus/connect.go`).
   It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
   reconnect), so it takes the grant without a restart;
+- the listener-only `$JS.API.STREAM.PURGE.KV_envoy_merge_state`, which removes only the retired
+  generation of one merge-state key. `HostPermissions` and `DispatchPermissions` do not hold it.
+  For static authorization, deploy all nine ordinary `envoy_merge_state` bucket permissions
+  before the bucket-opening listener and the Dispatch reader, and add purge to the deployed
+  webhook-listener credential through its listener grant. Updating only `DispatchPermissions`
+  does not grant that credential purge. If all new bucket permissions lag, the listener keeps
+  webhook routes open and retries the optional merge-state open in the background
+  (1 s doubling to 1 min), logging `listener merge state ready` after the store opens and its
+  startup refresh owes a read of every retained canonical record with a live subscriber.
+  Merge-state triggers are accepted and published before readiness; that refresh covers them,
+  including after a crash before readiness. Merge-state delivery also requires the reader. If only
+  purge is missing, retirement fails and later scans retry; sent identities remain stored. Preserve the
+  bucket on rollback and retain these grants while upgraded listeners still use them;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
   stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
@@ -4985,8 +4998,8 @@ What the lists do not hold back:
   Envoy program publishes such a subject: a relay subject names its session by one token.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
-- Its key-value calls write every record of the seven listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state and DPoP proofs. They include a consumer on
+- Its key-value calls write every record of the eight listener buckets: interests, roles,
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a consumer on
   each bucket's stream, which does not carry the notification subjects, so such a consumer can
   deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the

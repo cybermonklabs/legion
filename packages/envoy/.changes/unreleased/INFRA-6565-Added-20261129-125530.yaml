@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  A session subscribed to a pull request's topics (`notifications.github.<owner>.<repo>.pr.<n>.>`)
+  is told when the pull request's head conflicts with its base. GitHub sends no event when a push to
+  the base makes a head conflict, and a conflicting head starts no CI, so such a session heard
+  nothing before. The webhook listener owes a read of a pull request with a subscribed session on a
+  push to its head or its base, and on finding a new subscriber (every 30 s); Dispatch reads
+  GitHub's `mergeable` as its App, five pull requests to a GraphQL query, and confirms a conflict
+  with two CONFLICTING reads of one head and base at least a minute apart. The listener sends one
+  envelope per head and session to the session's durable inbox. Its logical topic remains
+  `notifications.github.<owner>.<repo>.pr.<n>.merge_state`. Later subscribers receive their own
+  copy while the conflict stands. Configured former repository names and current names identify
+  the same subscribers; duplicate interests do not duplicate copies. Only positive GraphQL Int
+  pull-request numbers can start discovery or reads. Canonical records use the dedicated
+  `envoy_merge_state` bucket without a TTL. Closed pull requests retain compact sent identities
+  across reopens; merged records may retire. Recovery between a publication and its sent-identity
+  update must complete within the stream's 72-hour duplicate window. The Quint model in
+  `tests/models/stall-notice-envoy` names that assumption and refutes unconditional once-per-head
+  delivery after a longer crash. Production Go conformance tests replay its scheduler,
+  canonical discovery, and actual per-session notification receipts.
+time: 2026-11-29T12:55:30Z
+custom:
+    Issue: INFRA-6565

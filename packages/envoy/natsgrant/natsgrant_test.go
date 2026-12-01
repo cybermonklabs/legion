@@ -64,6 +64,19 @@ func requireSet(t *testing.T, want set, got natsgrant.Permissions, name string) 
 // buckets joined the grant, and is never regenerated.
 func withStateBuckets(t *testing.T, want set, machineID string) set {
 	t.Helper()
+	before := slices.Index(want.Publish, "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs")
+	require.GreaterOrEqual(t, before, 0, "the fixture holds no DPoP bucket after CI state")
+	want.Publish = slices.Insert(slices.Clone(want.Publish), before,
+		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+		"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+		"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+		"$KV.envoy_merge_state.>",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+		"$JS.FC.KV_envoy_merge_state.>",
+	)
 	at := slices.Index(want.Publish, interestPurge)
 	require.NotEqual(t, -1, at, "the fixture's publish list holds no %s", interestPurge)
 	want.Publish = slices.Concat(want.Publish[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(), want.Publish[at:])
@@ -111,8 +124,14 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			"Dispatch":     {withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
+			want := sinceMergeBase(t, pair.want, name)
+			if name == "Listener" || name == "ListenerHost" {
+				at := slices.Index(want.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*")
+				require.GreaterOrEqual(t, at, 0, "the fixture holds no session-consumer calls")
+				want.Publish = slices.Insert(want.Publish, at, "$JS.API.STREAM.PURGE.KV_envoy_merge_state")
+			}
 			name := name + "(" + strconv.Quote(id) + ")"
-			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
+			requireSet(t, want, pair.got, name)
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
@@ -972,5 +991,18 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 	for _, pattern := range []string{"_INBOX.>", "notifications.>", "$KV", "KV.envoy_roles.>"} {
 		require.False(t, natsserver.SubjectsCollide(pattern, keys), "the rule refuses %q, which no key subject matches", pattern)
+	}
+}
+
+func TestMergeStateRetirementPurgeIsGrantedOnlyToListeners(t *testing.T) {
+	const purge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
+	require.Contains(t, natsgrant.Listener("m").Publish, purge)
+	require.Contains(t, natsgrant.ListenerHost("m").Publish, purge)
+	require.NotContains(t, natsgrant.Dispatch("m").Publish, purge)
+	require.NotContains(t, natsgrant.Host("m").Publish, purge)
+	for _, entry := range natsgrant.Listener("m").Publish {
+		if strings.HasPrefix(entry, "$JS.API.STREAM.PURGE.KV_envoy_merge") {
+			require.Equal(t, purge, entry)
+		}
 	}
 }

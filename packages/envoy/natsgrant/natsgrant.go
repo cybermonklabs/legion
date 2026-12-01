@@ -170,6 +170,7 @@ func sessionConsumerCalls() []string {
 // the listener that receives GitHub's webhook takes WebhookListener instead.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	return grant
 }
@@ -364,8 +365,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     notification stream's own consumers.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
-//   - Its KV calls write every record of the seven buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state and DPoP proofs.
+//   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
+//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
