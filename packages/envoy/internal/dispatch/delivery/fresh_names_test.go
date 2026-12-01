@@ -454,10 +454,12 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // the current's physical name at its deliver subject, the check reads the current and writes its
 // ack floor as the record's last floor, and a current removed outside the intake is created again
 // at the last floor + 1, so the messages published while it was gone arrive, and no first-create
-// rule (DeliverNew for the jobs durable) skips them.
+// rule (DeliverNew for the jobs durable) skips them. The check that finds it gone says so at ERROR
+// with that start, as the fixed mode's says of its lost durable (durableLost).
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
 			hub, pool := freshRig(t, 0)
 			process := startDurableProcess(t, hub, pool, kind, freshNames)
 			current := awaitDelivering(t, hub, pool, kind.logical)
@@ -500,6 +502,13 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 					next, created.Config.DeliverPolicy, created.Config.OptStartSeq, sent[len(sent)-1]+1)
 			}
 			awaitHandled(t, gone, process)
+			lost := slices.IndexFunc(logs(), func(record map[string]any) bool {
+				return record["msg"] == freshCurrentLost && record["level"] == "ERROR" && record["physical"] == current &&
+					record["start_seq"] == float64(sent[len(sent)-1]+1)
+			})
+			if lost < 0 {
+				t.Errorf("no ERROR line %q names %s and start_seq %d; logged %q", freshCurrentLost, current, sent[len(sent)-1]+1, loggedMessages(logs()))
+			}
 		})
 	}
 }

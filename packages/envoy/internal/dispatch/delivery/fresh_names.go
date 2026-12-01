@@ -810,9 +810,19 @@ func (d *heldDurable) refused(err error) {
 	d.fresh.refusals.reportStandbyAt(d.tuning.log, slog.LevelError, d.name, "dispatch delivery: the fresh-name take-over stopped: "+err.Error())
 }
 
+// freshCurrentLost is the line of a fresh-mode intake whose current, the generation it delivers
+// from, is gone (checkFresh): something deleted it, or the stream was lost. The next take-over,
+// this process's or the next holder's, creates a fresh generation at start_seq, the record's safe
+// start (consumernames.Names.MissingStart), which the store holds for every holder alike.
+const freshCurrentLost = "dispatch delivery: the NATS consumer this intake delivered from, the durable's current, is gone; the next take-over creates a fresh generation at start_seq"
+
 // checkFresh is check in the fresh mode: it stops delivering when the current no longer delivers
 // to this intake's subject, writes the current's ack floor as the record's last floor, and deletes
-// the retired generations under the durable's consumer lease.
+// the retired generations under the durable's consumer lease. A current that is gone was lost
+// outside a take-over: it says so at ERROR, in the one line it writes for the loss
+// (freshCurrentLost), with the start the next take-over creates the next generation at. That start
+// is the record's (consumernames' safe start), which every holder reads from the same store, so
+// unlike the fixed mode's loss (recordLoss) nothing needs writing for the next holder.
 func (d *heldDurable) checkFresh(ctx context.Context) {
 	if d.subject == "" {
 		return
@@ -823,16 +833,31 @@ func (d *heldDurable) checkFresh(ctx context.Context) {
 	info, err := d.nats.JS().ConsumerInfo(bus.Stream, f.current, natsgo.Context(lookup))
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
+		d.reportLostCurrent(lookup)
 	case err != nil:
 		return
 	case info.Config.DeliverSubject == d.subject:
 		d.recordLastFloor(lookup, info)
 		d.cleanRetired(ctx)
 		return
+	default:
+		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name, "physical", f.current)
 	}
-	d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name, "physical", f.current)
 	d.stopDeliveringWithin(intakeHoldRenew)
 	d.subject, f.current = "", ""
+}
+
+// reportLostCurrent writes freshCurrentLost for the current checkFresh found gone, with the start
+// the record gives the next generation (start_seq), or the error that keeps the record from giving
+// one, which the next take-over then refuses on as well (consumernames.ErrNoSafeStart).
+func (d *heldDurable) reportLostCurrent(ctx context.Context) {
+	f := d.fresh
+	start, err := f.names.MissingStart(ctx, f.logical)
+	if err != nil {
+		d.tuning.log.Error(freshCurrentLost, "name", d.name, "physical", f.current, "error", err)
+		return
+	}
+	d.tuning.log.Error(freshCurrentLost, "name", d.name, "physical", f.current, "start_seq", start)
 }
 
 // recordLastFloor writes info's ack floor as the record's last floor of the current, with the

@@ -883,6 +883,21 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 	}
 }
 
+// MissingStart is the start at which Ensure creates logical's current again once the server no
+// longer holds it (safeStart): the sequence after the record's last floor read from the current on
+// this stream, else the saved start. A creator that finds its current gone says so with it before
+// its next take-over. A record with no safe start is ErrNoSafeStart, as Ensure's create would be.
+func (n *Names) MissingStart(ctx context.Context, logical string) (uint64, error) {
+	if err := n.checkKey(logical); err != nil {
+		return 0, err
+	}
+	sel, err := n.read(ctx, logical)
+	if err != nil {
+		return 0, err
+	}
+	return n.safeStart(ctx, sel)
+}
+
 // Cleanup deletes logical's retired names that the server holds, and drops from the record each
 // retired name the server no longer holds. It answers how many it deleted. Only retired names are
 // deleted, never the current, never by name pattern, and never a consumer of another key (Owns),
