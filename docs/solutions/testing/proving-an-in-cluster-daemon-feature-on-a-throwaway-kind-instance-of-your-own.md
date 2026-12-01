@@ -42,7 +42,7 @@ applies_when:
 
 At 19:00Z on 2026-09-13, Sami asked for the Legion smoke rig to be shut down (his words are
 relayed verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554).
-The pre-merge restrictions in place at the time were broader:
+The order that followed was broader:
 no smoke rig, no scratch daemon, no throwaway NATS or tmux server, no throwaway OMP profile —
 [pre-merge-surface-withdrawn-by-standing-order](../legion/pre-merge-surface-withdrawn-by-standing-order-what-the-pr-carries-instead.md)
 records how a pull request carries its proof when the surface is withdrawn. The order was later
@@ -54,7 +54,8 @@ the worker did not start. Under the correction a reachable surface is not "withd
 Kubernetes-runtime change the kind check is required before READY, the implementer runs it on
 an instance of their own, and the tester runs it again on a *separate* instance of their own
 (LEGION-25: `legion-25b` and `legion-25t`, reproducing observation for observation). Ask the
-architect which order applies before writing "withdrawn"; do not assume the first order's text.
+architect which order applies before writing "withdrawn"; do not assume the order's text before
+its correction.
 
 ## The recipe (what cost time to learn)
 

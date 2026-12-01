@@ -34,8 +34,8 @@ re-registering the task definition by hand with awslogs.
 ## The implementer's proof
 
 The [LEGION-53 merge review](https://github.com/cybermonklabs/legion/pull/1028#pullrequestreview-5191786550)
-records the rule: the implementer proves the change before merge and records the proof in the handoff.
-The implementer checks production after merge.
+records the rule: the implementer proves the change before merge, records the proof in the handoff,
+and checks production after merge.
 
 ## What to do
 
