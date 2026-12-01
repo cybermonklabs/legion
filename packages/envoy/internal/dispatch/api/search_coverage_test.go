@@ -324,7 +324,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
 	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
 	// setting, so apart is false.
-	const coverageMark = "from search_coverage_deltas limit "
+	const coverageMark = "from search_coverage_project_deltas limit "
 	setting := store.StatementTimeoutSetting(bound)
 	seen := statements.statements()
 	if at := slices.IndexFunc(seen, func(statement backendStatement) bool {

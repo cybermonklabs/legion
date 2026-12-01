@@ -267,9 +267,10 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	pick := &relatedPick{ready: make(chan struct{})}
 	answered := make(chan relatedStage, 1)
 	stopped := make(chan struct{})
+	reader := store.WithViewer(t.Context(), personViewer(t, srv.deps.System, "alice"))
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(t.Context(), nil, "SLOT", "astrolabe", pick, nil, false)
+		answered <- srv.relatedMeaningStage(reader, nil, "SLOT", "astrolabe", pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
@@ -350,9 +351,10 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	}
 	checked := make(chan []decisionBlockCheck, 1)
 	finished := make(chan struct{})
+	reader := asPerson(t, srv, "alice")
 	go func() {
 		defer close(finished)
-		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- srv.decisionBlockChecks(reader, model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, false)
 	}()
 	t.Cleanup(func() { <-finished })
@@ -484,7 +486,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(t.Context())
+	meaning, endMeaning := context.WithCancel(store.WithViewer(t.Context(), personViewer(t, srv.deps.System, "alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
@@ -542,7 +544,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		return ctx.Err()
 	}
 	logged := captureLog(t)
-	meaning, endMeaning := context.WithCancel(t.Context())
+	meaning, endMeaning := context.WithCancel(store.WithViewer(t.Context(), personViewer(t, srv.deps.System, "alice")))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 

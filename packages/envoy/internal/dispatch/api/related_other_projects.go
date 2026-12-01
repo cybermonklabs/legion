@@ -53,7 +53,7 @@ import (
 // case, as search's ask arms do (searchKeywordLegs), so both keep their primary keys under row
 // security.
 var relatedOtherProjectsSQL = `with candidates as (
-  select k.id, k.issue_key, k.state, k.answer, k.node_kind,
+  select k.id, k.issue_key, k.state, k.answer, k.node_kind, k.node_address,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
          ` + askBlockNodeSQL + ` as block_id,

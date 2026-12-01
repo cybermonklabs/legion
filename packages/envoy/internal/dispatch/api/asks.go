@@ -889,7 +889,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 // id under row security.
 func openAsksStatement(clock string) string {
 	const mineColumns = `a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind`
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.node_address`
 	return `
 		with recursive mine as (
 			select ` + mineColumns + `
