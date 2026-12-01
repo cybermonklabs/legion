@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,7 +27,7 @@ import (
 // leave a deleted consumer's late state write in a consumer created next under the same name, which
 // then skips messages after a restart (internal/dispatch/delivery's take-over deletes and creates
 // its durable on every change of holder). The logical name's selection record, Dispatch's
-// family's row dispatch/<logical> of the intake_consumers table (consumernames.PGStore of
+// family's row dispatch/<logical> of the intake_consumers table (pgstore.Store of
 // DispatchFamily), says which physical name the intake delivers from (its current), and the
 // protocol that keeps it is consumernames.Names: Step 0 settles an operation another process left
 // open, a take-over replaces the current with a fresh generation at the predecessor's ack floor +
@@ -72,7 +73,7 @@ type IntakeNaming struct {
 // it reads again every namingMarkerRetry, saying so at WARN, until it can or ctx ends: a fixed
 // process never runs over a marker it has not read. The fresh mode refuses nothing here; its
 // take-over refuses every call until the cutover is done (consumernames.Admit).
-func CheckNamingMode(ctx context.Context, db consumernames.PGQuerier, mode consumernames.Mode) error {
+func CheckNamingMode(ctx context.Context, db pgstore.Querier, mode consumernames.Mode) error {
 	if mode == consumernames.ModeFresh {
 		return nil
 	}
@@ -102,7 +103,7 @@ func CheckNamingMode(ctx context.Context, db consumernames.PGQuerier, mode consu
 // a reconnect is when a database is slowest, and the next one may never come. It is the backstop of
 // the read each fixed take-over makes before it changes anything (heldDurable.fixedNamesAllowed),
 // which catches the store converted whichever connection comes back first.
-func WatchFixedMarker(ctx context.Context, db consumernames.PGQuerier, reconnected <-chan struct{}, converted func(error)) {
+func WatchFixedMarker(ctx context.Context, db pgstore.Querier, reconnected <-chan struct{}, converted func(error)) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -131,7 +132,7 @@ func WatchFixedMarker(ctx context.Context, db consumernames.PGQuerier, reconnect
 // fixedGuard is a fixed-mode intake's read of the cutover marker before each take-over
 // (guardFixedNames): the database it reads, and what it tells when the store is converted.
 type fixedGuard struct {
-	db        consumernames.PGQuerier
+	db        pgstore.Querier
 	converted func(error)
 }
 
@@ -139,7 +140,7 @@ type fixedGuard struct {
 // durable's consumer lease, before it deletes or creates anything (fixedNamesAllowed), and call
 // converted, which must not block, when it reads the store converted. StartIntakes guards every
 // fixed intake; nil converted only refuses.
-func (d *heldDurable) guardFixedNames(db consumernames.PGQuerier, converted func(error)) {
+func (d *heldDurable) guardFixedNames(db pgstore.Querier, converted func(error)) {
 	d.guard = &fixedGuard{db: db, converted: converted}
 }
 
@@ -183,10 +184,10 @@ const markerReadWithin = 5 * time.Second
 // read the row has not read the marker, and a row at Dispatch's key that is no sentinel of
 // Dispatch's (ErrMalformedSentinel: one naming another family or none, under another key, or not
 // decoding), which is not a missing row.
-func readFixedMarker(ctx context.Context, db consumernames.PGQuerier) (bool, error) {
+func readFixedMarker(ctx context.Context, db pgstore.Querier) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, markerReadWithin)
 	defer cancel()
-	records, err := consumernames.NewPGStore(consumernames.DispatchFamily, db)
+	records, err := pgstore.New(consumernames.DispatchFamily, db)
 	if err != nil {
 		return false, err
 	}

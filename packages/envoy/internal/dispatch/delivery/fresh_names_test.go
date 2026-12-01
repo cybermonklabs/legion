@@ -25,6 +25,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -207,12 +208,12 @@ func TestTheFixedModeReadsItsMarkerBeforeItRuns(t *testing.T) {
 
 // readSignal is a database whose every read of a row signals read once its Scan has returned.
 type readSignal struct {
-	consumernames.PGQuerier
+	pgstore.Querier
 	read chan struct{}
 }
 
 func (r readSignal) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return signalledRow{Row: r.PGQuerier.QueryRow(ctx, sql, args...), read: r.read}
+	return signalledRow{Row: r.Querier.QueryRow(ctx, sql, args...), read: r.read}
 }
 
 type signalledRow struct {
@@ -361,7 +362,7 @@ func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 // after done that reads it. Each read is awaited before the row writes, so no read races a write.
 func TestAFixedProcessExitsWhenAReconnectReadsTheCutoverDone(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
-	db := readSignal{PGQuerier: pool, read: make(chan struct{}, 1)}
+	db := readSignal{Querier: pool, read: make(chan struct{}, 1)}
 	reconnects := make(chan struct{})
 	told := make(chan error, 1)
 	go WatchFixedMarker(ctx, db, reconnects, func(err error) { told <- err })
@@ -660,7 +661,7 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 	for i, kind := range durableKinds {
 		other := durableKinds[len(durableKinds)-1-i].logical
 		t.Run(kind.logical, func(t *testing.T) {
-			store, err := consumernames.NewPGStore(consumernames.DispatchFamily, nil)
+			store, err := pgstore.New(consumernames.DispatchFamily, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

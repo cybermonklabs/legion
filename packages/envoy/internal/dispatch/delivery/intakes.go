@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -117,9 +118,9 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 		slog.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
 	}
-	var records *consumernames.PGStore
+	var records *pgstore.Store
 	if naming.Mode == consumernames.ModeFresh {
-		if records, err = consumernames.NewPGStore(consumernames.DispatchFamily, pool); err != nil {
+		if records, err = pgstore.New(consumernames.DispatchFamily, pool); err != nil {
 			return nil, fmt.Errorf("the intakes' selection store: %w", err)
 		}
 	}

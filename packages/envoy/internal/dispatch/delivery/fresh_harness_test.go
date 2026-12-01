@@ -26,6 +26,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -552,9 +553,9 @@ func (s *cuttableStore) Write(ctx context.Context, logical string, record consum
 
 // dispatchRecords is Dispatch's selection store on db, the family every row of the rig's is in. A
 // store the library refuses to make fails the row.
-func dispatchRecords(t testing.TB, db consumernames.PGQuerier) *consumernames.PGStore {
+func dispatchRecords(t testing.TB, db pgstore.Querier) *pgstore.Store {
 	t.Helper()
-	records, err := consumernames.NewPGStore(consumernames.DispatchFamily, db)
+	records, err := pgstore.New(consumernames.DispatchFamily, db)
 	if err != nil {
 		t.Fatalf("make Dispatch's selection store: %v", err)
 	}
