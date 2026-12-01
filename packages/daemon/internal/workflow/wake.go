@@ -456,14 +456,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	kind, name, detail := pods.WakeRoleMessage, fact.Role, fact.Role
 	readInRelease, readNamed := e.cfg.Pods.ClaimInReleaseByToken, e.cfg.Pods.ClaimByToken
 	switch fact.Kind {
-	case intake.ListenerWakeAgent, intake.ListenerWakeFollowed:
+	case intake.ListenerWakeAgent:
 		kind, name, detail = pods.WakeAgentMessage, fact.Session, fact.Session
 		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
-		if fact.Kind == intake.ListenerWakeFollowed {
-			kind = pods.WakeFollowedTopic
-			if fact.Topic != "" {
-				detail = fact.Topic
-			}
+	case intake.ListenerWakeFollowed:
+		kind, name, detail = pods.WakeFollowedTopic, fact.Session, fact.Topic
+		readInRelease, readNamed = e.cfg.Pods.ClaimInReleaseBySession, e.cfg.Pods.ClaimBySession
+		if detail == "" {
+			detail = fact.Session
 		}
 	}
 	held, marked, found, err := readInRelease(ctx, tx, name)
@@ -475,7 +475,9 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	}
 	named, found, err := readNamed(ctx, tx, name)
 	if err != nil || !found {
-		return intake.Result{}, err
+		// A followed-topic report can name a session this daemon never held. Leave no
+		// permanent processed mark for a report that did no work here.
+		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err

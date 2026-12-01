@@ -30,39 +30,54 @@ func followedWakeID(sessionID, subject string, now time.Time) string {
 type followedWakeMemo struct {
 	mu       sync.Mutex
 	interval time.Time
-	keys     map[string]*followedWakeAttempt
+	keys     map[followedWakeKey]*followedWakeAttempt
 }
 
+// followedWakeKey names one report within the memo's interval: the interval is the memo's own,
+// so the key needs only the session and the subject (followedWakeID adds the interval on the wire).
+type followedWakeKey struct {
+	session string
+	subject string
+}
+
+// followedWakeAttempt is one publish of a report that is under way; done closes when it ends,
+// and err is its outcome, which every delivery that waited on it reads.
 type followedWakeAttempt struct {
 	done chan struct{}
 	err  error
 }
 
-func (m *followedWakeMemo) stored(key string) bool {
+// stored reports whether the stream stored the report of key in interval, as this listener saw.
+func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !interval.Equal(m.interval) {
+		return false
+	}
 	pending, found := m.keys[key]
 	return found && pending == nil
 }
 
-func (m *followedWakeMemo) begin(interval time.Time, key string) (*followedWakeAttempt, bool) {
+func (m *followedWakeMemo) begin(interval time.Time, key followedWakeKey) (*followedWakeAttempt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if interval.After(m.interval) {
+	if interval.Before(m.interval) {
+		// An older delivery can still publish, but it cannot change the current memo.
+		return &followedWakeAttempt{done: make(chan struct{})}, true
+	}
+	if !interval.Equal(m.interval) || m.keys == nil {
 		m.interval = interval
-		m.keys = make(map[string]*followedWakeAttempt)
+		m.keys = make(map[followedWakeKey]*followedWakeAttempt)
 	}
 	if pending, found := m.keys[key]; found {
 		return pending, false
 	}
 	pending := &followedWakeAttempt{done: make(chan struct{})}
-	if interval.Equal(m.interval) {
-		m.keys[key] = pending
-	}
+	m.keys[key] = pending
 	return pending, true
 }
 
-func (m *followedWakeMemo) finish(key string, pending *followedWakeAttempt, err error) {
+func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAttempt, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.keys[key] == pending {
@@ -99,13 +114,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		// The reaper can stop a row between the two matches.
 		seen = make(map[string]struct{})
 	}
+	privateTopic := bus.OverlapsPrivateStreamSubject(item.Topic)
+	// A stored copy can carry an envelope whose topic differs from its subject.
+	privateSubject := message.msg != nil && message.msg.Subject != item.Topic &&
+		bus.OverlapsPrivateStreamSubject(message.msg.Subject)
 	report := func(sessionID string) {
-		if sessionID == item.SourceSession || bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil) {
+		if sessionID == item.SourceSession || (privateTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) {
 			return
 		}
-		// A stored copy can carry an envelope whose topic differs from its subject.
-		if message.msg != nil && message.msg.Subject != item.Topic &&
-			bus.ReachesPrivateStreamSubject(sessionID, message.msg.Subject, nil) {
+		if privateSubject && bus.ReachesPrivateStreamSubject(sessionID, message.msg.Subject, nil) {
 			return
 		}
 		if seen != nil {
@@ -114,8 +131,8 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			}
 			seen[sessionID] = struct{}{}
 		}
-		key := followedWakeID(sessionID, item.Topic, interval)
-		if cfg.followedWakes.stored(key) {
+		key := followedWakeKey{session: sessionID, subject: item.Topic}
+		if cfg.followedWakes.stored(interval, key) {
 			return
 		}
 		if !started {
@@ -129,14 +146,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			}
 			if publish {
 				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger,
-					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()}, key)
+					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
+					followedWakeID(sessionID, item.Topic, interval))
 				cfg.followedWakes.finish(key, pending, err)
 			} else {
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
 				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
-					slog.String("dedupe_key", key), slog.String("error", pending.err.Error()))
+					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
 			}
 			return pending.err
 		})

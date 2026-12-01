@@ -10,10 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBackWhenWoken
@@ -35,44 +32,14 @@ func TestAReleasedSessionKeepsItsSubscriptionsPastTheReapAllowanceAndGetsThemBac
 		tools   = "notifications.github.acme.tools.pr.205.>"
 	)
 	agent := contracts.LegacyAgentSubject(id)
-	register := func(instance, epoch string, topics ...string) {
-		t.Helper()
-		body, err := json.Marshal(map[string]any{
-			"session_id": id, "self_subscribed": true, "client_instance_id": instance, "topics": topics,
-			"delivery": map[string]any{"consumer": true, "epoch": epoch},
-		})
-		if err != nil {
-			t.Fatalf("encode registration: %v", err)
-		}
-		rig.subscribe(t, string(body))
-	}
-	register("process-1", "epoch-1", agent, widgets, tools)
-	awaitSessionConsumerStored(t, rig.harness.client.Conn, id)
-	rig.deregister(t, id, fmt.Sprintf("?if_not_registered_after=%d", time.Now().Add(time.Second).UnixMilli()))
-	rig.awaitNoConsumer(t, id)
-	rig.deps.consumers.deletes.Wait()
-
-	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
-	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }))
-	if err != nil {
-		t.Fatalf("open a second listener's interest registry: %v", err)
-	}
-	t.Cleanup(reaper.StopWatch)
-	waitForRegistry(t, reaper)
-	testwait.Eventually(t, "the reaping listener to hold the released session's row", func() bool {
-		_, cached := reaper.Cached(id)
-		return cached
-	})
-	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
-		t.Fatalf("reap interests: %v", err)
-	}
-	testwait.Eventually(t, "the serving listener to see the reaper's write", func() bool {
-		row, cached := rig.harness.registry.Cached(id)
-		return !cached || row.MachineID == ""
-	})
+	releaseFollowedSession(t, rig, id, widgets, tools)
+	reapFollowedSession(t, rig, id)
 
 	during := rig.store(t, "notifications.github.acme.widgets.pr.3370.review")
-	register("process-2", "epoch-2", agent)
+	rig.register(t, id, map[string]any{
+		"client_instance_id": "process-2", "topics": []string{agent},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-2"},
+	})
 	rig.post(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":"process-2"}`, id, role))
 
 	response := httptest.NewRecorder()

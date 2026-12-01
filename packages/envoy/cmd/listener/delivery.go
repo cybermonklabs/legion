@@ -275,11 +275,7 @@ func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
 // caller wires it last, once every seam of cfg is set: a seam set after this is one the forwarder
 // does not have. It has no loop to stop; the role lane's drain waits for the forwards it holds
 // (roleLane.drain).
-// This also initializes the followed-topic wake memo if the configuration has none.
 func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
-	if cfg.followedWakes == nil {
-		cfg.followedWakes = &followedWakeMemo{}
-	}
 	cfg.roleForwards = newRoleForwarder(cfg)
 	return cfg
 }

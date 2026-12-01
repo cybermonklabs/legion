@@ -458,11 +458,11 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 	for attempt := 0; ; attempt++ {
 		info, err := s.info(ctx, name)
 		if errors.Is(err, ErrSessionConsumerNotFound) {
-			start, callerStart := startSeq, true
+			start := consumerStart{seq: startSeq, caller: true, afterStop: wasStopped}
 			if pending, ok := s.pendingStart(name); ok {
-				start, callerStart = pending, false
+				start.seq, start.caller = pending, false
 			}
-			created, err := s.create(ctx, sessionID, name, filters, start, callerStart, wasStopped)
+			created, err := s.create(ctx, sessionID, name, filters, start)
 			// A consumer that appeared since the info, created by another call, is updated instead.
 			if errors.Is(err, jetstream.ErrConsumerExists) && attempt == 0 {
 				continue
@@ -616,7 +616,7 @@ func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, startSeq, false, false)
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1308,9 +1308,18 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 	return next, !same
 }
 
+// consumerStart is where create starts a session's consumer: seq, the sequence asked for (0 for
+// none); caller, whether seq is the caller's own start rather than a pending one a restart left;
+// and afterStop, whether the session's stored interest row was stopped (EnsureAfterStop).
+type consumerStart struct {
+	seq       uint64
+	caller    bool
+	afterStop bool
+}
+
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
-// sequence startSeq, which callerStart says is the caller's own start (Ensure's startSeq) rather
-// than a pending one a restart left (RestartAtFloor). A startSeq of 0 starts it at the floor the
+// sequence start.seq, which start.caller says is the caller's own start (Ensure's startSeq)
+// rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
 // row was stopped, otherwise at the first sequence the stream holds on the session's own agent
@@ -1380,14 +1389,15 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 // before this release removed the sweep (dispatch://INFRA-771). A session whose consumer was
 // deleted and whose resume record still matches the stream starts at that floor plus one and is
 // handed nothing it had acked.
-func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, startSeq uint64, callerStart, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var floor uint64
 	var recorded bool
-	if startSeq == 0 || callerStart {
+	startSeq := start.seq
+	if startSeq == 0 || start.caller {
 		if floor, recorded, err = s.resumeFloor(ctx, sessionID, state.id); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -1401,7 +1411,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 		}
 	case recorded:
 		startSeq = floor + 1
-	case wasStopped:
+	case start.afterStop:
 		startSeq = state.firstStart()
 	default:
 		if startSeq, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {

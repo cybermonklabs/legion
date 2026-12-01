@@ -242,7 +242,7 @@ func requireStoppedSessionKnown(t *testing.T, sessionID string, tokenBytes int) 
 	rig.register(t, recipientSender, []string{topic})
 	rig.knownSessionRig.register(t, sessionID, map[string]any{"topics": topics})
 	rig.stop(t, sessionID)
-	rig.reapInterest(t, sessionID)
+	rig.removeInterest(t, sessionID)
 
 	sent := rig.send(t, sessionID, nil)
 	t.Logf("a send to the stopped %s: status %d, state %q, recipient_state %q, error %q", sessionID, sent.status, sent.State, sent.RecipientState, sent.Error)

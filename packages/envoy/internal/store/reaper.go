@@ -235,9 +235,7 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged in
 	if err != nil || !written.Stored {
 		return false, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, storedRow{Interest: item, layout: written.Layout}, written.Revision)
-	r.mu.Unlock()
+	r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
 	return true, nil
 }
 

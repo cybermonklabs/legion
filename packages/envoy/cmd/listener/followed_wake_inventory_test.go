@@ -55,6 +55,31 @@ func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	}
 }
 
+func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	putWakeFollower(t, rig.harness, "ses_already_woken", followedTeamTopic, true)
+	cfg := rig.harness.config
+	now := time.Now().Truncate(followedWakeInterval)
+	cfg.now = func() time.Time { return now }
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
+
+	first := rig.store(t, followedTeamTopic)
+	handFollowedMessage(t, rig.harness.client, handler, first)
+	if got := storedWakeCount(t, rig.harness.client); got != 1 {
+		t.Fatalf("the stream holds %d wake reports after the first message, want one", got)
+	}
+	second := rig.store(t, followedTeamTopic)
+	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, second); needed {
+		t.Error("the durable needs a second message after storing the wake in this interval")
+	}
+	now = now.Add(followedWakeInterval)
+	third := rig.store(t, followedTeamTopic)
+	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, third); !needed {
+		t.Error("the durable skips a message in the next interval before storing its wake")
+	}
+}
+
 // TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval counts core publishes separately
 // from stored reports, so JetStream deduplication cannot hide repeated publishes.
 func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
@@ -69,7 +94,7 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	cfg.now = func() time.Time { return now }
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	publish := func(n int) {
 		t.Helper()
 		item := listenerTestEnvelope(followedTeamTopic, fmt.Sprintf("burst-%d", n))

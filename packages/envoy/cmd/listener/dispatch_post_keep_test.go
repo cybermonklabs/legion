@@ -581,7 +581,7 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	// judged is the judgement of a walk for holder - refuser, a live holder that takes btw alone,
 	// or none - of the copy under cursor's claim, by a clock at after the keep.
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
-		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
+		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{followedWakes: &followedWakeMemo{}}, role, holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
 			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(string, string) bool { return false })
 	}
 	for _, tc := range []struct {

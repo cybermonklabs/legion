@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -87,11 +85,7 @@ func TestTheFollowedTopicWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T
 	agentBefore := read(agent)
 	otherBefore := read(other)
 
-	sql, err := os.ReadFile(followedTopicWayBackExtract)
-	if err != nil {
-		t.Fatalf("read %s: %v", followedTopicWayBackExtract, err)
-	}
-	statement := strings.ReplaceAll(string(sql), rollingBackProject, "LEGION")
+	statement := wayBackExtractFor(t, followedTopicWayBackExtract, "LEGION")
 	want.WakeKind = pods.WakeAgentMessage
 	for i, wantChanges := range []int64{1, 0} {
 		run := i + 1

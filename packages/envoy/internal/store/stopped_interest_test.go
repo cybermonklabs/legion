@@ -258,7 +258,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 		t.Fatalf("warm %s: %v", id, err)
 	}
 	current := reg.watcher.KV()
-	raced := &putBeforeStopUpdate{KeyValue: kv, before: func() { putInterest(t, kv, fresh) }}
+	raced := &racingUpdateKeyValue{KeyValue: kv, beforeFirstUpdate: func() { putInterest(t, kv, fresh) }}
 	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(raced, current.WatchHandle(), current.Streams()), interestCache{reg})
 	reapGone(t, reg, InterestSweep{})
 	if raced.updates != 1 {
@@ -267,22 +267,6 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 	if row, _, err := reg.RefreshAt(t.Context(), id); err != nil || row.Stopped || row.MachineID != fresh.MachineID || row.UpdatedAt != fresh.UpdatedAt {
 		t.Fatalf("%s = %+v, %v; want the registration that landed during the stop", id, row, err)
 	}
-}
-
-// putBeforeStopUpdate writes the competing registration immediately before the stop's update.
-type putBeforeStopUpdate struct {
-	natsgo.KeyValue
-	updates int
-	before  func()
-}
-
-// Update runs the competing registration once before sending the original write.
-func (kv *putBeforeStopUpdate) Update(key string, value []byte, revision uint64) (uint64, error) {
-	kv.updates++
-	if kv.updates == 1 {
-		kv.before()
-	}
-	return kv.KeyValue.Update(key, value, revision)
 }
 
 // A large row stays readable in full after it stops, with all kept topics and no chunk of

@@ -4143,6 +4143,9 @@ func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.
 // overrode, so its forwards go through that seam.
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
+	if cfg.followedWakes == nil {
+		cfg.followedWakes = &followedWakeMemo{}
+	}
 	return wireRoleForwarder(cfg)
 }
 

@@ -30,16 +30,6 @@ type followedWakeOnWire struct {
 	Key     string `json:"-"`
 }
 
-func subscribeToFollowedWakes(t *testing.T, conn *natsgo.Conn) *natsgo.Subscription {
-	t.Helper()
-	reports, err := conn.SubscribeSync(bus.LegionWakeTopic)
-	if err != nil {
-		t.Fatalf("subscribe to the wake reports: %v", err)
-	}
-	t.Cleanup(func() { _ = reports.Unsubscribe() })
-	return reports
-}
-
 // heardFollowedWakes reads every followed-topic publish up to the flush. The tests hand each
 // message to the handler synchronously, so all its publishes precede this barrier.
 func heardFollowedWakes(t *testing.T, conn *natsgo.Conn, reports *natsgo.Subscription) []followedWakeOnWire {
@@ -107,9 +97,10 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 	})
 }
 
-// reapFollowedSession waits for this listener to see the reaper's write. Either a stopped or a
-// deleted row lets the test reach the wake assertion, including on a listener predating stops.
-func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID string) {
+// reapFollowedSession runs a second listener's reaper past the grace allowance and waits for
+// the serving listener to see its writes. Stopped and deleted rows both end the wait, so the
+// test can reach its own assertions on a listener predating stops.
+func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Helper()
 	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
 	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }))
@@ -118,17 +109,21 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID string
 	}
 	t.Cleanup(reaper.StopWatch)
 	waitForRegistry(t, reaper)
-	testwait.Eventually(t, "the reaping listener to hold "+sessionID+"'s row", func() bool {
-		_, cached := reaper.Cached(sessionID)
-		return cached
-	})
-	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
-		t.Fatalf("reap the released session's row: %v", err)
+	for _, id := range ids {
+		testwait.Eventually(t, "the reaping listener to hold "+id+"'s row", func() bool {
+			_, cached := reaper.Cached(id)
+			return cached
+		})
 	}
-	testwait.Eventually(t, "the serving listener to see the reaper's write", func() bool {
-		row, cached := rig.harness.registry.Cached(sessionID)
-		return !cached || row.MachineID == ""
-	})
+	if _, err := reaper.Reap(func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), rig.harness.sessions, id) }, store.InterestReapGrace); err != nil {
+		t.Fatalf("reap interests: %v", err)
+	}
+	for _, id := range ids {
+		testwait.Eventually(t, "the serving listener to see the reaper's write for "+id, func() bool {
+			row, cached := rig.harness.registry.Cached(id)
+			return !cached || row.MachineID == ""
+		})
+	}
 }
 
 // TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt checks that the durable
@@ -146,7 +141,7 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 	cfg := rig.harness.config
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := rig.harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	var sequences []uint64
 	for _, subject := range []string{widgets + "review", tools + "review"} {
 		seq := rig.store(t, subject)
@@ -209,7 +204,7 @@ func TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped(t *testing
 	cfg := rig.harness.config
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := rig.harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	handFollowedMessage(t, rig.harness.client, handler, rig.store(t, followedTeamTopic))
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, sessionID)
 }
@@ -226,7 +221,7 @@ func TestAMessageOnATopicTheSessionNeverFollowedWakesNothing(t *testing.T) {
 	cfg := rig.harness.config
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := rig.harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	for _, subject := range []string{"notifications.team.never-followed", followedTeamTopic} {
 		handFollowedMessage(t, rig.harness.client, handler, rig.store(t, subject))
 	}
@@ -257,7 +252,7 @@ func assertOnlyPublicTopicWakesFollowers(t *testing.T, private []string) {
 	cfg := harness.config
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	for _, subject := range append(slices.Clone(private), followedTeamTopic) {
 		item := listenerTestEnvelope(subject, subject)
 		item.Payload = `{}`
@@ -318,7 +313,7 @@ func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 	cfg := harness.config
 	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 	conn := harness.client.Conn
-	reports := subscribeToFollowedWakes(t, conn)
+	reports := subscribeWakes(t, conn)
 	item := listenerTestEnvelope(followedTeamTopic, "the-follower-sent-this")
 	item.SourceSession = sender
 	ack, err := harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))

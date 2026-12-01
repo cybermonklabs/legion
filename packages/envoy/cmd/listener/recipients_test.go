@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/session"
@@ -60,18 +59,14 @@ func (rig *recipientRig) unsubscribe(t *testing.T, sessionID string, topics []st
 	rig.post(t, "/v1/interests/unsubscribe", string(body))
 }
 
-// reapInterest removes sessionID's interest row, as the reaper removes the row of a session
-// when there is nothing left to keep (store.Registry.Reap). It deletes the row through
-// store.Registry.Remove rather than driving a reap pass, which would need the registry's own
-// clock moved past the row's retention: both go through the interest delete path, so the state
-// they leave - no row in the bucket and none in the cache - is the same, and that state is what
-// the count reads.
+// removeInterest deletes sessionID's interest row through store.Registry.Remove, as a
+// deregistration does.
 //
 // The delete is a case's setup, so it runs until the test binary's deadline (testwait.Context)
 // and not on a clock of its own: for a record past the NATS max payload it removes every chunk,
 // and beside 48 busy processes on four CPUs a fixed 5 s ran out, failing
 // TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted before it reached what it asks.
-func (rig *recipientRig) reapInterest(t *testing.T, sessionID string) {
+func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}); err != nil {
@@ -79,36 +74,6 @@ func (rig *recipientRig) reapInterest(t *testing.T, sessionID string) {
 	}
 	if _, cached := rig.harness.registry.CachedInterest(sessionID); cached {
 		t.Fatalf("%s still has an interest row after removal", sessionID)
-	}
-}
-
-// reapReleasedInterests runs a second listener's reaper past the grace allowance and waits for
-// the serving listener to see its changes to the named rows. Stopped and deleted rows both end
-// the wait, so the caller can distinguish those outcomes in its assertion.
-func reapReleasedInterests(t *testing.T, rig *sessionConsumerRig, ids ...string) {
-	t.Helper()
-	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
-	reaper, err := store.Open(t.Context(), rig.harness.client.Conn, store.WithReplicas(1), store.WithClock(func() time.Time { return reapAt }))
-	if err != nil {
-		t.Fatalf("open reaping listener's registry: %v", err)
-	}
-	t.Cleanup(reaper.StopWatch)
-	waitForRegistry(t, reaper)
-	for _, id := range ids {
-		if _, ok := reaper.Cached(id); !ok {
-			t.Fatalf("reaping listener does not hold %s", id)
-		}
-	}
-	if _, err := reaper.Reap(func(id string) (bool, error) {
-		return sessionMayBeLive(clock.Real(), rig.harness.sessions, id)
-	}, store.InterestReapGrace); err != nil {
-		t.Fatalf("reap interests: %v", err)
-	}
-	for _, id := range ids {
-		testwait.Eventually(t, "the serving listener to see the reaper's write for "+id, func() bool {
-			row, ok := rig.harness.registry.Cached(id)
-			return !ok || row.MachineID == ""
-		})
 	}
 }
 
@@ -130,7 +95,7 @@ func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *te
 		rig.deregister(t, id, "")
 		rig.awaitNoConsumer(t, id)
 	}
-	reapReleasedInterests(t, rig, unsub, deregister)
+	reapFollowedSession(t, rig, unsub, deregister)
 	get := func(id string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
 		rig.mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
@@ -341,7 +306,7 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.clock.Advance(21 * time.Minute)
 	rig.stop(t, "ses_stopped")
-	rig.reapInterest(t, "ses_stopped")
+	rig.removeInterest(t, "ses_stopped")
 	if _, known := rig.known.Get("ses_stopped"); !known {
 		t.Fatal("the clean stop took ses_stopped's known-session record, so nothing is left to count it by")
 	}
@@ -353,7 +318,7 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("write %s's interest: %v", stoppedFollower, err)
 	}
-	reapReleasedInterests(t, rig.sessionConsumerRig, stoppedFollower)
+	reapFollowedSession(t, rig.sessionConsumerRig, stoppedFollower)
 	assertCounts(t, rig.publish(t, topic, "count-5"), 5, 2)
 
 	// A topic of another of the stream's subjects carries the counts the same way.
@@ -505,7 +470,7 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	// and the session registry are read on every publish below.
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.stop(t, "ses_stopped")
-	rig.reapInterest(t, "ses_stopped")
+	rig.removeInterest(t, "ses_stopped")
 	rig.storeSessionEntryOf(t, "ses_row_only", topic, time.Now(), session.Live)
 	// One publish before the probe starts, so anything a first publish would set up is already
 	// set up and the window below holds the steady state.

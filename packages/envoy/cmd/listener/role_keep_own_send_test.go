@@ -43,7 +43,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			clk := clocktest.New(time.Now())
-			cfg := listenerDeliveryHandlerConfig{now: time.Now, clock: clk}
+			cfg := listenerDeliveryHandlerConfig{now: time.Now, clock: clk, followedWakes: &followedWakeMemo{}}
 			var calls atomic.Int64
 			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
 				if calls.Add(1) == 1 {

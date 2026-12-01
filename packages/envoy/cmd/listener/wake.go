@@ -239,19 +239,21 @@ func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *
 	}
 	key := sweptRoleWakeID(role, now)
 	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli()}
-	if err := storeKeyedWake(lifetime, client, logger, report, key); err != nil {
+	if err := storeKeyedWake(lifetime, client, logger, report, key); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
 			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
 	}
 }
 
+var errWakeReportNotBuilt = errors.New("the wake report could not be built")
+
 // storeKeyedWake attempts one stored publish. It uses key as both the message ID and envelope
 // dedupe key. The two success lines distinguish a new report from one JetStream already holds.
 func storeKeyedWake(lifetime context.Context, client *bus.Client, logger *logging.Logger, report wakeReport, key string) error {
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
-		return errors.New("the wake report could not be built")
+		return errWakeReportNotBuilt
 	}
 	ctx, cancel := context.WithTimeout(lifetime, wakeReportAttempt)
 	defer cancel()

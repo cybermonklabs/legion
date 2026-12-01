@@ -236,6 +236,26 @@ func (r *Registry) MatchStopped(topic string) []Interest {
 		func(item Interest) bool { return !item.Stopped })
 }
 
+// AnyStopped reports whether a cached stopped row follows topic and satisfies match.
+// It collects no rows, and calls match under the registry's read lock, possibly more than
+// once for a session with multiple matching patterns.
+func (r *Registry) AnyStopped(topic string, match func(sessionID string) bool) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.index == nil {
+		return false
+	}
+	found := false
+	r.index.match("", topic, func(key string) {
+		if !found {
+			if row, ok := r.cache.Get(key); ok && row.Stopped {
+				found = match(row.SessionID)
+			}
+		}
+	})
+	return found
+}
+
 // matchLocked collects the cached interests walk visits, once each (oncePerKey): a session's
 // interest can hold several patterns that match one subject, and the index visits its key once
 // per matching pattern. A registry with no index yet, which a test can build as a literal,

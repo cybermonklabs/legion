@@ -32,3 +32,17 @@ func TestAFollowedTopicMessageForAnotherDaemonsSessionWakesNothing(t *testing.T)
 		t.Fatalf("pod resumes = %v, want none for another daemon's session", resumes)
 	}
 }
+
+func TestAFollowedTopicReportForAnUnclaimedSessionLeavesNoProcessedEvent(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	const id = "unclaimed-followed-topic"
+	err := applyWake(rig, id, intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "unclaimed-session",
+		Topic: "notifications.team.x", At: wakeAt, Report: id})
+	if err != nil {
+		t.Fatalf("apply the followed-topic report: %v", err)
+	}
+	if processedEvent(t, rig.pool, id) {
+		t.Errorf("processed_events contains %q, want no mark for an unclaimed session", id)
+	}
+}
