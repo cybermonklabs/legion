@@ -8,9 +8,12 @@ import (
 )
 
 // CheckRun is one check run as GitHub names it: its id, its name and the commit it was made for.
-// GitHub names the check run of a job after the job's name, and the check run of each leg of a
-// matrix job after the job's name with the leg's matrix values in parentheses. A name that ends in
-// parentheses can be either, so the name alone does not say which job ran or whether it is a leg.
+// GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
+// job after the job's name with the leg's matrix values in parentheses, and the check run of a
+// job of a called (reusable) workflow after the calling job's name, " / " and the name the called
+// job's own check run would have. A name that ends in parentheses can be a job or a leg, and a
+// name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
+// so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
 	ID      int64
 	Name    string
