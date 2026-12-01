@@ -102,7 +102,12 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
 		file := unique[i]
 		currentSeed := s.simulationSeed(seed)
-		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + evaluator, "--seed=" + currentSeed, "--max-samples=" + samples, "--verbosity=3"}
+		// Quint 0.35.0's TypeScript evaluator crashes in its trace recorder at --verbosity=3.
+		verbosity := "3"
+		if evaluator == "typescript" {
+			verbosity = "2"
+		}
+		args := []string{s.env["QUINT"], "test", filepath.Join(tree, file), "--backend=" + evaluator, "--seed=" + currentSeed, "--max-samples=" + samples, "--verbosity=" + verbosity}
 		if file == filepath.Join(m.Dir, m.Quint.Main) {
 			args = append(args, "--main", m.Quint.Module)
 		}

@@ -23,7 +23,7 @@ The validator refuses unknown fields.
 | `quint.main` | Main Quint file relative to `dir`. |
 | `quint.module` | Main module in that file. |
 | `quint.tests` | Files relative to `dir` that contain `quint test` checks, or an empty array. |
-| `quint.test_backend` | Optional `rust` (the default) or `typescript` evaluator for scripted `quint test` checks only. Simulation, Go replays and TLC are unchanged. Test result rows identify the evaluator; only Rust rows include the pinned Rust-evaluator version. |
+| `quint.test_backend` | Optional `rust` (the default) or `typescript` evaluator for scripted `quint test` checks only. Simulation, Go replays and TLC are unchanged. Test result rows identify the evaluator; only Rust rows include the pinned Rust-evaluator version. The runner calls `quint test` with `--verbosity=3` for Rust and `--verbosity=2` for TypeScript, because the TypeScript evaluator of Quint 0.35.0 crashes in its trace recorder at `--verbosity=3`. At `--verbosity=2` a failing test still prints the count of failures, the test name, its `Error [QNT508]` and its location. |
 | `lean.exe` | Binary that `lake build` produces under `.lake/build/bin/`. |
 | `lean.proofs` | File that declares the Lean theorems, relative to `dir`. |
 | `lean.axioms_script` | Script that checks the theorems' axioms. |

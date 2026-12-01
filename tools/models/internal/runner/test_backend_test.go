@@ -12,10 +12,11 @@ import (
 )
 
 func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
-	for _, tc := range []struct{ setting, backend, label string }{
-		{"", "rust", "quint 0.35.0 / rust-evaluator 0.8.0"},
-		{"rust", "rust", "quint 0.35.0 / rust-evaluator 0.8.0"},
-		{"typescript", "typescript", "quint 0.35.0 / typescript"},
+	for _, tc := range []struct{ setting, backend, verbosity, label string }{
+		{"", "rust", "3", "quint 0.35.0 / rust-evaluator 0.8.0"},
+		{"rust", "rust", "3", "quint 0.35.0 / rust-evaluator 0.8.0"},
+		// Quint 0.35.0's TypeScript evaluator crashes at --verbosity=3.
+		{"typescript", "typescript", "2", "quint 0.35.0 / typescript"},
 	} {
 		name := tc.setting
 		if name == "" {
@@ -37,6 +38,9 @@ func TestQuintScriptedTestBackendDoesNotChangeSearchBackends(t *testing.T) {
 				case "test":
 					if !slices.Contains(c.Args, "--backend="+tc.backend) {
 						t.Errorf("test args=%v, want backend %s", c.Args, tc.backend)
+					}
+					if !slices.Contains(c.Args, "--verbosity="+tc.verbosity) {
+						t.Errorf("test args=%v, want verbosity %s", c.Args, tc.verbosity)
 					}
 					return checker.Output{Text: "1 passing (2ms)\n"}
 				case "run":
