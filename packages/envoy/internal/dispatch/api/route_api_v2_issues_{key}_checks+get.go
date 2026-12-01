@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
+		Read: declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes, " +
 			"serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
@@ -53,7 +54,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. at=<commit> compares the " +
 			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
-			"otherwise). limit 1 to 200 (default 50) and offset; " +
+			"otherwise), and a check CI proves then carries as ci the read at the head that commit is, or where it " +
+			"is none of them no_result for the case not_derived_at, whose commit is that commit and whose detail " +
+			"names each head the check is derived at. limit 1 to 200 (default 50) and offset; " +
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
