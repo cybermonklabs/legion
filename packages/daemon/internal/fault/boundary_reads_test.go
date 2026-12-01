@@ -367,9 +367,14 @@ func readBoundaryCodes(fset *token.FileSet, root string, pkg *testtypes.Package)
 						continue
 					}
 					r := boundaryRead{id.Pos(), code.name}
-					if code.boundary == "/proc" {
+					switch code.boundary {
+					case "/proc":
 						record(code.boundary, r, exemptProcRead)
-					} else {
+					case "HTTP":
+						if httpOwner != "" {
+							record(httpOwner, r, nil)
+						}
+					default:
 						record(code.boundary, r, nil)
 					}
 				}

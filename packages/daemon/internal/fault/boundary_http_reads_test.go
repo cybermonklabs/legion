@@ -31,18 +31,9 @@ func httpReads(info *types.Info, n ast.Node) []boundaryRead {
 			if call, ok := expr.(*ast.CallExpr); ok {
 				return info.Types[call.Fun].IsType()
 			}
-			if sel, ok := expr.(*ast.SelectorExpr); ok {
-				for _, field := range []struct{ path, typ, name, display string }{
-					{"net/http", "Response", "StatusCode", "http.Response.StatusCode"},
-					{daemonModule + "/internal/dispatch", "Error", "Status", "dispatch.Error.Status"},
-					{daemonModule + "/internal/githubrest", "Answer", "Status", "githubrest.Answer.Status"},
-					{daemonModule + "/internal/cipher", "APIError", "Status", "cipher.APIError.Status"},
-				} {
-					if sel.Sel.Name == field.name && fieldOf(info, sel, field.path, field.typ) {
-						reads = append(reads, boundaryRead{sel.Sel.Pos(), field.display})
-						return false
-					}
-				}
+			if read, ok := httpStatusField(info, expr); ok {
+				reads = append(reads, read)
+				return false
 			}
 			if obj, ok := objectOf(info, expr).(*types.Const); ok && inPackage(obj, "net/http") && strings.HasPrefix(obj.Name(), "Status") {
 				reads = append(reads, boundaryRead{identifierPos(expr), "http." + obj.Name()})
@@ -52,6 +43,24 @@ func httpReads(info *types.Info, n ast.Node) []boundaryRead {
 		})
 	}
 	return reads
+}
+
+func httpStatusField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return boundaryRead{}, false
+	}
+	for _, field := range []struct{ path, typ, name, display string }{
+		{"net/http", "Response", "StatusCode", "http.Response.StatusCode"},
+		{dispatchPath, "Error", "Status", "dispatch.Error.Status"},
+		{daemonModule + "/internal/githubrest", "Answer", "Status", "githubrest.Answer.Status"},
+		{daemonModule + "/internal/cipher", "APIError", "Status", "cipher.APIError.Status"},
+	} {
+		if sel.Sel.Name == field.name && fieldOf(info, sel, field.path, field.typ) {
+			return boundaryRead{sel.Sel.Pos(), field.display}, true
+		}
+	}
+	return boundaryRead{}, false
 }
 
 const dispatchPath = daemonModule + "/internal/dispatch"
@@ -92,8 +101,8 @@ func dispatchCodeReads(info *types.Info, n ast.Node, codes map[types.Object]bool
 	for _, operand := range comparedOperands(n) {
 		switch x := boundaryOperand(info, operand).(type) {
 		case *ast.SelectorExpr:
-			if x.Sel.Name == "Code" && fieldOf(info, x, dispatchPath, "Error") {
-				reads = append(reads, boundaryRead{x.Sel.Pos(), "dispatch.Error.Code"})
+			if read, ok := dispatchCodeField(info, x); ok {
+				reads = append(reads, read)
 			}
 		case *ast.Ident:
 			if codes[info.Uses[x]] {
@@ -102,6 +111,13 @@ func dispatchCodeReads(info *types.Info, n ast.Node, codes map[types.Object]bool
 		}
 	}
 	return reads
+}
+
+func dispatchCodeField(info *types.Info, expr ast.Expr) (boundaryRead, bool) {
+	if sel, ok := expr.(*ast.SelectorExpr); ok && sel.Sel.Name == "Code" && fieldOf(info, sel, dispatchPath, "Error") {
+		return boundaryRead{sel.Sel.Pos(), "dispatch.Error.Code"}, true
+	}
+	return boundaryRead{}, false
 }
 
 // HTTP's status type is shared. These packages (or files in a package that
