@@ -2389,17 +2389,17 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "issue status",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
     ],
     [
       "issue status with its children argument",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "backlog", children: "include" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "backlog", expectedSequence: 10, children: "include" },
     ],
     [
       "issue status with its parent argument",
       LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", parent: "include" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10, parent: "include" },
     ],
     [
       "project pause",
@@ -2553,7 +2553,7 @@ test("an escalation rejects empty required fields", () => {
 test("a status call's children and parent arguments are the daemon's words", () => {
   expect(LEGION_CHILDREN_ARGUMENTS).toEqual(["include", "unlink"]);
   expect(LEGION_PARENT_ARGUMENTS).toEqual(["include"]);
-  const status = { grantId: "grant-208", issue: "LEGION-208" };
+  const status = { grantId: "grant-208", issue: "LEGION-208", expectedSequence: 4 };
   for (const children of LEGION_CHILDREN_ARGUMENTS) {
     expect(
       LegionIssueStatusRequest.safeParse({ ...status, status: "icebox", children }).success
@@ -2568,6 +2568,23 @@ test("a status call's children and parent arguments are the daemon's words", () 
   const rerun = { grantId: "grant-208", issue: "LEGION-209" };
   expect(LegionChildRequest.safeParse({ ...rerun, parent: "unlink" }).success).toBeFalse();
   expect(LegionChildRequest.safeParse({ ...rerun, children: "include" }).success).toBeFalse();
+});
+
+// The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
+// whole number from 1, and the daemon refuses a request without one (`400 MISSING_FIELD`), so the
+// schema refuses it too and the request never leaves the pane.
+test("an issue status write requires expectedSequence, a whole number from 1", () => {
+  const request = { grantId: "grant-208", issue: "LEGION-208", status: "todo" };
+  expect(
+    LegionIssueStatusRequest.safeParse({ ...request, expectedSequence: 1 }).success
+  ).toBeTrue();
+  expect(LegionIssueStatusRequest.safeParse(request).success).toBeFalse();
+  for (const expectedSequence of [0, -3, 1.5, "10"]) {
+    expect(
+      LegionIssueStatusRequest.safeParse({ ...request, expectedSequence }).success,
+      `expectedSequence ${JSON.stringify(expectedSequence)}`
+    ).toBeFalse();
+  }
 });
 
 test("a workflow refusal preserves its stable code and message", () => {

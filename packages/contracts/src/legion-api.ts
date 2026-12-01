@@ -2915,14 +2915,20 @@ export const LEGION_PARENT_ARGUMENTS = ["include"] as const;
  * the move would leave in work under it (`CHILDREN_ARGUMENT_REQUIRED`, naming each); `parent`
  * goes with a `todo` and is required where the todo would put the issue in work under a parent
  * that is not (`PARENT_ARGUMENT_REQUIRED`, naming each issue above it not in work up to the first
- * that is). The daemon refuses a `children` with a `todo` (`INVALID_CHILDREN`), a `parent` with
- * a `backlog` or `icebox` (`INVALID_PARENT`), and an issue of another Dispatch project, whose own
- * daemon alone writes its status (`ISSUE_OF_ANOTHER_PROJECT`, 422, naming its project). It answers
- * `LegionStatusCallResponse`. */
+ * that is). `expectedSequence` is the Dispatch `last_seq` of the caller's reading of the issue, the
+ * reading the status was decided on (entry 20261129202346 (status-writes-name-their-reading)), and
+ * the daemon queues the write at that sequence: it answers `409 ISSUE_CHANGED`, queuing nothing,
+ * where its copy of Dispatch shows the issue changed since that reading, and Dispatch refuses the
+ * queued write over a change the copy did not hold yet, which the daemon tells the controller. A
+ * request with no `expectedSequence`, or one below 1, is refused `400 MISSING_FIELD`. The daemon
+ * refuses a `children` with a `todo` (`INVALID_CHILDREN`), a `parent` with a `backlog` or `icebox`
+ * (`INVALID_PARENT`), and an issue of another Dispatch project before anything is read or queued
+ * (`403 ISSUE_OF_ANOTHER_PROJECT`, naming both projects). It answers `LegionStatusCallResponse`. */
 export const LegionIssueStatusRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   status: z.enum(["todo", "backlog", "icebox"]),
+  expectedSequence: z.number().int().positive(),
   children: z.enum(LEGION_CHILDREN_ARGUMENTS).optional(),
   parent: z.enum(LEGION_PARENT_ARGUMENTS).optional(),
 });

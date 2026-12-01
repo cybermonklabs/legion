@@ -167,6 +167,7 @@ func (kv *absentCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 // interest) then stayed until it expired. Control: over a key the bucket holds no record for, the
 // same delete deletes nothing and answers revision 0, so the row fails only for the record kept.
 func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_delete_at_read_behind"
 	_, kv := leaderReadBucket(t, bucket)
 	for _, tc := range []struct {

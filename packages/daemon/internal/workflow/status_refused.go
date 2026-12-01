@@ -13,14 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// statusRefused is Dispatch's refusal, with PARENT_STATUS_CONFLICT, of a status write the daemon
-// queued that is no close (intake.StatusRefused; decision 12 of dispatch://INFRA-4730). The record
-// counted the write before its echo (R16 of dispatch://INFRA-3320), so the write is undone
+// statusRefused is Dispatch's refusal of a status write the daemon queued that is no close
+// (intake.StatusRefused; decision 12 of dispatch://INFRA-4730): PARENT_STATUS_CONFLICT, or
+// ISSUE_CHANGED of a status call's write fenced on its caller's reading, which someone other than
+// the daemon overtook (the daemon's callFence; daemon API contract entry 20261129202346). The
+// record counted the write before its echo (R16 of dispatch://INFRA-3320), so the write is undone
 // (undoRefusedStatus), and whoever asked for the write is told the code and the issues Dispatch
-// named: the issue's architect, or the project's controller for its set_status. A refusal of a
-// write of an earlier run or phase entry, or of one queued before a return of its issue (its count
-// of returns below the issue's, record.LateAt's rule), changes and tells nothing of its issue,
-// since the issue no longer stands where the write was asked for.
+// named, or for ISSUE_CHANGED the reading it was decided on (issueChangedReason): the issue's
+// architect, or the project's controller for its set_status. A refusal of a write of an earlier
+// run or phase entry, or of one queued before a return of its issue (its count of returns below
+// the issue's, record.LateAt's rule), changes and tells nothing of its issue, since the issue no
+// longer stands where the write was asked for.
 //
 // The outbox read the issues the write's option moves before it applied the refusal, and names
 // each Dispatch shows unmoved (intake.StatusRefused.Undo); each is undone after the row's issue,
@@ -69,12 +72,29 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	}
 	reason := fmt.Sprintf("Dispatch refused the daemon's write of %s on %s with PARENT_STATUS_CONFLICT, since it would leave a parent's status out of line with its children's: %s. The write is not made again, and %s. Move those issues, or ask for the write again with the option that moves or unlinks them.",
 		fact.Status, fact.Issue, named, holds)
+	if fact.Code == "ISSUE_CHANGED" {
+		reason = issueChangedReason(fact, holds)
+	}
 	e.logOnCommit(ctx, "workflow: a refused status write is undone and its caller told", "issue", fact.Issue, "status", fact.Status,
-		"issues", fact.Issues, "controller", fact.Controller, "undone", undone)
+		"code", fact.Code, "call", fact.Call, "issues", fact.Issues, "controller", fact.Controller, "undone", undone)
 	if fact.Controller {
 		return intake.Result{}, e.enqueue(ctx, tx, fact.Issue, record.ControllerNotice{Kind: "message-refused", Reason: reason})
 	}
 	return intake.Result{}, e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason})
+}
+
+// issueChangedReason is the notice of Dispatch's ISSUE_CHANGED of a status call's write (fact),
+// fenced on the reading its caller decided it on: what Dispatch refused, that the write is not
+// made, what the record holds of the issue now (holds), and what the caller does next.
+func issueChangedReason(fact intake.StatusRefused, holds string) string {
+	again := fmt.Sprintf("call %s again", fact.Call)
+	if fact.Call == string(intake.SetStatusCall) {
+		again = "call set_status again with its last_seq"
+	}
+	return fmt.Sprintf("Dispatch refused the daemon's write of %[1]s on %[2]s at sequence %[3]d, the reading %[4]s was decided on, with ISSUE_CHANGED: "+
+		"someone other than the daemon changed %[2]s in Dispatch after that reading, so the write is not made, and %[5]s. "+
+		"Read %[2]s again (dispatch read --issue %[2]s), decide again, and %[6]s.",
+		fact.Status, fact.Issue, fact.Seq, fact.Call, holds, again)
 }
 
 // undoRefusedStatus undoes on issue's record the daemon's write of refused, which Dispatch refused

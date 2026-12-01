@@ -51,6 +51,13 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			return r.changeStatus(ctx, row, payload, rule, nil, attempt)
 		}
 	}
+	// A status call's row is held to its caller's reading first (callFence): a change someone else
+	// made after that reading is Dispatch's refusal of the write, told to the caller.
+	if payload.CallFenced() {
+		if done, err := r.callFence(ctx, row, payload, rule); err != nil || done {
+			return err
+		}
+	}
 	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
@@ -179,6 +186,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 			return err
 		}
 		written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+		r.logCallWrite(row, payload, read.LastSeq, err)
 		if err == nil {
 			return r.applyOwnWrite(ctx, row, written)
 		}
@@ -188,6 +196,11 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		var refusal *dispatch.Error
 		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
 			return fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
+		}
+		if payload.CallFenced() {
+			if done, err := r.callFence(ctx, row, payload, rule); err != nil || done {
+				return err
+			}
 		}
 		if read, err = r.dispatch.GetIssue(ctx, row.Issue); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
@@ -606,6 +619,7 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 		result, err := r.dispatch.ChangeStatus(ctx, row.Issue, dispatch.StatusChange{Status: sent.Status, ExpectedSequence: sent.ExpectedSequence,
 			IncludeChildren: sent.IncludeChildren, UnlinkChildren: sent.UnlinkChildren, IncludeParent: sent.IncludeParent, IdempotencyKey: key})
 		if err == nil {
+			r.logCallWrite(row, payload, sent.ExpectedSequence, nil)
 			return r.applyEntries(ctx, row, key, result.Changed)
 		}
 		var refusal *dispatch.Error
@@ -623,8 +637,14 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 		if err := r.applyEntries(ctx, row, key, refusal.Changed); err != nil {
 			return err
 		}
+		r.logCallWrite(row, payload, sent.ExpectedSequence, err)
 		switch refusal.Code {
 		case "ISSUE_CHANGED", keyCommitted:
+			if refusal.Code == "ISSUE_CHANGED" && payload.CallFenced() {
+				if done, err := r.callFence(ctx, row, payload, rule); err != nil || done {
+					return err
+				}
+			}
 			read = nil
 			continue
 		case keyReused:
@@ -640,6 +660,162 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 	}
 	return fmt.Errorf("change Dispatch issue %s to %s: it changed under each of the %d attempts this run made",
 		row.Issue, payload.Status, statusWriteReads)
+}
+
+// callFence holds the row of a status call (record.StatusWrite.CallFenced: set_status,
+// release_children, rerun_child) to the reading its caller decided the status on
+// (record.StatusWrite.ObservedSeq; daemon API contract entry 20261129202346), before the row's
+// first write and again after each ISSUE_CHANGED of a later one. The rule: events after the
+// caller's sequence that are all the daemon's own (intake.StatusChange.DaemonActor: the claim
+// release the call's own stop queued before this row, the daemon's message posts) refuse nothing,
+// and the row goes on to write at the sequence of the newest of them, as every status row writes at
+// the read it has just made (writeStatus, changeStatus). Any event after the caller's sequence
+// that is not the daemon's own, or a caller's sequence above the issue's last_seq, makes the row
+// write at the caller's sequence, so Dispatch refuses it ISSUE_CHANGED rather than the daemon
+// writing over a change its caller did not see, and that refusal comes back as Dispatch's refusal
+// of the write (callWriteRefused, decision 12 of dispatch://INFRA-4730): the record takes back
+// what it counted and the caller is told. It reports whether the row's run is done, as it is once
+// it wrote at the caller's sequence, whatever Dispatch answered.
+func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (bool, error) {
+	issue, err := r.dispatch.GetIssue(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("read Dispatch issue %s before the status write at its caller's reading: %w", row.Issue, err)
+	}
+	if issue.LastSeq == payload.ObservedSeq {
+		return false, nil
+	}
+	if overtaken, err := r.readingOvertaken(ctx, row, payload, issue); err != nil || !overtaken {
+		return false, err
+	}
+	if !payload.HasOption() {
+		written, err := r.dispatch.SetStatusAt(ctx, dispatch.Issue{Key: row.Issue, LastSeq: payload.ObservedSeq}, payload.Status)
+		r.logCallWrite(row, payload, payload.ObservedSeq, err)
+		if err == nil {
+			return true, r.applyOwnWrite(ctx, row, written)
+		}
+		return true, r.callWriteRefused(ctx, row, payload, rule, err)
+	}
+	// The status-change route takes the write under a request key of its own attempt, recorded
+	// with the body before it is sent (changeStatus): a run that ends before Dispatch answers sends
+	// the same attempt again.
+	attempt, err := r.attemptOf(ctx, row)
+	if err != nil {
+		return false, err
+	}
+	change := statusChangeBody{Status: payload.Status, ExpectedSequence: payload.ObservedSeq,
+		IncludeChildren: payload.IncludeChildren, UnlinkChildren: payload.UnlinkChildren, IncludeParent: payload.IncludeParent}
+	body, err := json.Marshal(change)
+	if err != nil {
+		return false, fmt.Errorf("encode the status change of %s at its caller's reading: %w", row.Issue, err)
+	}
+	attempt = record.OutboxAttempt{Number: attempt.Number + 1, Body: body}
+	if err := r.putAttempt(ctx, row, attempt); err != nil {
+		return false, err
+	}
+	key := attemptKey(row, attempt.Number)
+	result, err := r.dispatch.ChangeStatus(ctx, row.Issue, dispatch.StatusChange{Status: change.Status, ExpectedSequence: change.ExpectedSequence,
+		IncludeChildren: change.IncludeChildren, UnlinkChildren: change.UnlinkChildren, IncludeParent: change.IncludeParent, IdempotencyKey: key})
+	r.logCallWrite(row, payload, payload.ObservedSeq, err)
+	if err == nil {
+		return true, r.applyEntries(ctx, row, key, result.Changed)
+	}
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || sentAgain(err, refusal) {
+		return true, fmt.Errorf("change Dispatch issue %s to %s under %s at its caller's reading %d: %w", row.Issue, payload.Status, key, payload.ObservedSeq, err)
+	}
+	attempt.Body = nil
+	if err := r.putAttempt(ctx, row, attempt); err != nil {
+		return true, err
+	}
+	if err := r.applyEntries(ctx, row, key, refusal.Changed); err != nil {
+		return true, err
+	}
+	return true, r.callWriteRefused(ctx, row, payload, rule, err)
+}
+
+// readingOvertaken says whether someone other than the daemon changed row's issue after its
+// caller's reading (callFence), the issue as Dispatch shows it now: a caller's sequence above the
+// issue's last_seq is no sequence of the issue, and otherwise any event after it whose author is
+// not the daemon (intake.StatusChangeOf), a comment among them, overtook the reading.
+func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	if issue.LastSeq < payload.ObservedSeq {
+		return true, nil
+	}
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
+	if err != nil {
+		return false, fmt.Errorf("read the Dispatch events of %s after its caller's reading %d: %w", row.Issue, payload.ObservedSeq, err)
+	}
+	for _, raw := range events {
+		change, err := intake.StatusChangeOf(raw)
+		if err != nil {
+			return false, fmt.Errorf("read a Dispatch event of %s after its caller's reading %d: %w", row.Issue, payload.ObservedSeq, err)
+		}
+		if !change.DaemonActor {
+			r.log.Info("outbox status write of a status call: someone other than the daemon changed its issue after its caller's reading, so the write goes at that reading",
+				"row", row.ID, "issue", row.Issue, "call", payload.Call, "sequence", payload.ObservedSeq, "event", change.Seq, "actor", change.Actor.Name())
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// callWriteRefused answers Dispatch's refusal err of a status call's write at its caller's reading
+// (callFence). ISSUE_CHANGED is Dispatch's refusal of the write (decision 12 of
+// dispatch://INFRA-4730), applied as the StatusRefused fact under the row's own refusal id
+// (parentRuleFactID), so the settle of the row's end finds it applied: it takes back the count on
+// the row's issue and on each issue its option moves that Dispatch shows unmoved (movedToUndo), and
+// tells the caller, the controller for set_status and the issue's architect for the architect
+// routes. The refusals the row answers itself (statusRefusal) are answered so, and any other is the
+// row's failure, finished as every status row's refusal is.
+func (r *outbox) callWriteRefused(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, err error) error {
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+		if answered, err := r.statusRefusal(ctx, row, payload, rule, err); answered {
+			return err
+		}
+		return &statusWriteFailure{err: fmt.Errorf("set Dispatch issue %s to %s at its caller's reading %d: %w", row.Issue, payload.Status, payload.ObservedSeq, err)}
+	}
+	if r.pool == nil {
+		return fmt.Errorf("outbox row %d: Dispatch refused the write of %s on %s with %s, and this outbox has no store to record it in", row.ID, payload.Status, row.Issue, refusal.Code)
+	}
+	var undo []record.MovedStatus
+	if payload.Moved != nil {
+		var err error
+		if undo, err = r.movedToUndo(ctx, row, *payload.Moved); err != nil {
+			return fmt.Errorf("outbox row %d: Dispatch refused the write of %s on %s with %s, which is applied once the issues its option moved are read: %w",
+				row.ID, payload.Status, row.Issue, refusal.Code, err)
+		}
+	}
+	fact := intake.StatusRefused{Issue: row.Issue, Code: refusal.Code, Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns,
+		Status: payload.Status, Seq: payload.ObservedSeq, Call: payload.Call, Controller: payload.Controller, Undo: undo}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", parentRuleFactID(row), fact, r.handlers...); err != nil {
+		return fmt.Errorf("apply Dispatch's refusal of the write of %s on %s: %w", payload.Status, row.Issue, err)
+	}
+	r.log.Warn("outbox status write of a status call refused by Dispatch at its caller's reading; the row ends and its caller is told",
+		"row", row.ID, "issue", row.Issue, "status", payload.Status, "call", payload.Call, "sequence", payload.ObservedSeq, "code", refusal.Code, "unmoved", undo)
+	return nil
+}
+
+// logCallWrite leaves the log line of one write of a status call's row (intake.StatusWriteLanded,
+// intake.StatusWriteNotLanded; daemon API contract entry 20261129202346), err being Dispatch's
+// answer to the write fenced on seq: the route, the issue, the status, the caller and the
+// sequence, and for a write Dispatch did not take its code, DISPATCH_FAILED for one that failed
+// before Dispatch answered, and its error. A row no status call queued leaves none.
+func (r *outbox) logCallWrite(row record.OutboxRow, payload record.StatusWrite, seq int64, err error) {
+	if payload.Call == "" {
+		return
+	}
+	named := []any{"route", payload.Call, "issue", row.Issue, "status", payload.Status, "caller", payload.Caller, "sequence", seq, "row", row.ID}
+	if err == nil {
+		r.log.Info(intake.StatusWriteLanded, named...)
+		return
+	}
+	code := "DISPATCH_FAILED"
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Code != "" {
+		code = refusal.Code
+	}
+	r.log.Warn(intake.StatusWriteNotLanded, append(named, "code", code, "error", err.Error())...)
 }
 
 // The request-key layer's codes (packages/envoy/internal/dispatch/api/request_keys.go): a repeat

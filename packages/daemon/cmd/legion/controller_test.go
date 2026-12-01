@@ -146,6 +146,18 @@ type controllerDaemonOptions struct {
 	// its writes (api.StatusCallResponse); a request the route refused before it is answered as the
 	// route answered it.
 	statusAnswer string
+	// statusRefusal, set, is what POST /legion/v1/issues/status answers in place of statusAnswer,
+	// at the same point of the route: a refusal of the status call's own, which a route that read
+	// Dispatch and decided the call over the workflow's store would answer (a 409 ISSUE_CHANGED of
+	// a reading the daemon's copy of Dispatch shows overtaken).
+	statusRefusal *statusRefusal
+}
+
+// statusRefusal is a refusal controllerDaemonOptions.statusRefusal answers: its status and its
+// coded body.
+type statusRefusal struct {
+	status  int
+	failure api.Failure
 }
 
 // servesOneOf is the `served` predicate of a daemon serving repos (api.Options.Served): whether
@@ -254,10 +266,16 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 				code = opts.stateStatus
 			}
 		}
-		if opts.statusAnswer != "" && r.Method == http.MethodPost && r.URL.Path == "/legion/v1/issues/status" {
+		if (opts.statusAnswer != "" || opts.statusRefusal != nil) && r.Method == http.MethodPost && r.URL.Path == "/legion/v1/issues/status" {
 			var refused api.Failure
 			if code == http.StatusInternalServerError && json.Unmarshal(answer, &refused) == nil && refused.Code == "DISPATCH_UNAVAILABLE" {
 				code, answer = http.StatusOK, []byte(opts.statusAnswer)
+				if opts.statusRefusal != nil {
+					code = opts.statusRefusal.status
+					if answer, err = json.Marshal(opts.statusRefusal.failure); err != nil {
+						t.Errorf("encode the status refusal: %v", err)
+					}
+				}
 			}
 		}
 		d.mu.Lock()

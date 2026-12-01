@@ -71,7 +71,7 @@
 -- last word because of its version; this file stands above it. Main's 20261126110259,
 -- 20261126163320, 20261126164240 and 20261129041016 stand above this file, and this branch leaves
 -- each as main wrote it, without retention_end. The merge's 20261128030241 names the same kinds as
--- this list, and the merge's 20261130080806, which stands above every other migration that writes
+-- this list, and the merge's 20261201151355, which stands above every other migration that writes
 -- the kind check, names them all but merge_holds_changed, so its list is applied last on every
 -- database. None of main's four refuses a row of this file's kind: a database main migrated at or
 -- after one's version recorded it before this file and never applies it again, and one main
@@ -189,7 +189,7 @@
 --   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
 --   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
 -- -- The keys this release adds to the payloads of the kinds the release before reads.
--- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus'
+-- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller'
 --   where kind = 'dispatch_status' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation' - 'entry' - 'to'
 --   where kind in ('notice', 'controller_notice') and split_part(issue, '-', 1) = '<PROJECT>';

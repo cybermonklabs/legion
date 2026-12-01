@@ -97,7 +97,7 @@ func TestSetStatusTakesAChildrenArgument(t *testing.T) {
 				r.quiet(parent.Key, child.Key)
 
 				status, body := r.d.request(http.MethodPost, "/legion/v1/issues/status",
-					api.IssueStatusRequest{GrantID: grant, Issue: parent.Key, Status: "backlog", Children: tc.children}, false)
+					api.IssueStatusRequest{GrantID: grant, Issue: parent.Key, Status: "backlog", ExpectedSequence: r.issue(parent.Key).LastSeq, Children: tc.children}, false)
 				switch tc.children {
 				case "":
 					refusedWith(t, status, body, "CHILDREN_ARGUMENT_REQUIRED", child.Key)
@@ -142,7 +142,7 @@ func TestATodoUnderAParentNotInWorkTakesAParentArgument(t *testing.T) {
 				r.quiet(parent.Key, child.Key)
 
 				status, body := r.d.request(http.MethodPost, "/legion/v1/issues/status",
-					api.IssueStatusRequest{GrantID: grant, Issue: child.Key, Status: "todo", Parent: tc.argument}, false)
+					api.IssueStatusRequest{GrantID: grant, Issue: child.Key, Status: "todo", ExpectedSequence: r.issue(child.Key).LastSeq, Parent: tc.argument}, false)
 				if tc.argument == "" {
 					refusedWith(t, status, body, "PARENT_ARGUMENT_REQUIRED", parent.Key+" (backlog)")
 					if shown, _ := r.dispatchView(child.Key); shown != "backlog" {

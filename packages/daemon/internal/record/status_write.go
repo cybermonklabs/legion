@@ -113,7 +113,23 @@ type StatusWrite struct {
 	// (dispatch://INFRA-3178 R3). A row with zero, which an earlier release queued, writes as that
 	// release wrote it. That release decodes a payload strictly, so a rollback removes the key
 	// first (the way back of migration 20261120012547).
+	//
+	// On the ordinary row of a status call (Call), it is the sequence of the reading its caller
+	// decided the status on (daemon API contract entry 20261129202346): set_status's
+	// expectedSequence, and the route's own reading of the issue for release_children and
+	// rerun_child. The row's write is fenced on it, so Dispatch refuses it ISSUE_CHANGED when
+	// anyone but the daemon changed the issue after that reading (the daemon's callFence), and the
+	// refusal is told to the caller as Dispatch's refusal of the write (decision 12 of
+	// dispatch://INFRA-4730).
 	ObservedSeq int64 `json:"observedSeq,omitempty"`
+	// Call and Caller name the status call that queued the write, empty for every other row: the
+	// route's operation (set_status, release_children or rerun_child) and who it was made for, as
+	// the route names a caller (`operator`, `controller session <session>` or `architect claim
+	// <token>`), which the row's log lines of its write name (intake.StatusWriteLanded). The
+	// release before decodes a payload strictly, so a rollback removes both keys first (the way
+	// back of migration 20261122154645).
+	Call   string `json:"call,omitempty"`
+	Caller string `json:"caller,omitempty"`
 	// DispatchStatus is the status the record of an ordinary row's issue (OrdinaryStatusRow) last
 	// saw Dispatch show (Issue.DispatchStatus) when the row was queued: the last Dispatch move the
 	// daemon applied before it. NewFencedRow stamps it, as it stamps the fence, on every ordinary row
@@ -171,6 +187,12 @@ type DroppedStatusWrite struct {
 // that takes them (StatusWrite.IncludeChildren).
 func (w StatusWrite) HasOption() bool {
 	return w.IncludeChildren || w.UnlinkChildren || w.IncludeParent
+}
+
+// CallFenced says whether the write is a status call's ordinary row fenced on its caller's reading
+// (StatusWrite.Call, StatusWrite.ObservedSeq).
+func (w StatusWrite) CallFenced() bool {
+	return w.Kind == OrdinaryStatusRow && w.Call != "" && w.ObservedSeq > 0
 }
 
 // Includes says whether the write carries include_children or include_parent, the options that

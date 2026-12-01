@@ -21,7 +21,7 @@ const mergeHoldsChangedVersion = 20261126110259
 // merge_forward, design_changes, phase_ended, pending_basis_seed and reparent_seed among them,
 // since the migration rewrites the list whole and a kind left out would stop its own effect. The
 // list is main's, which names no retention_end, the kind 20261122154645 adds:
-// 20261128030241 and 20261130080806, applied after it on every database, name it again (each
+// 20261128030241 and 20261201151355, applied after it on every database, name it again (each
 // file says why). A kind that is none is still refused, and so is a kind of the merge the daemon
 // no longer submits.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {

@@ -356,11 +356,8 @@ func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatc
 func (d *pilotDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *pilotDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *pilotDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
-}
-func (d *pilotDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *pilotDispatch) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
 	return dispatch.StatusChangeResult{}, errors.New("pilotDispatch takes no status change")
@@ -435,11 +432,8 @@ func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []s
 func (d *filteringDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *filteringDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
+func (d *filteringDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
-}
-func (d *filteringDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
-	return d.SetStatus(ctx, issue.Key, status)
 }
 func (d *filteringDispatch) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
 	return dispatch.StatusChangeResult{}, errors.New("filteringDispatch takes no status change")

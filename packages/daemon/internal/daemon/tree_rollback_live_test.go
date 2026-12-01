@@ -117,13 +117,6 @@ func (h *treeHiddenParent) ListIssues(ctx context.Context, project string, statu
 	return slices.DeleteFunc(issues, func(issue dispatch.IssueSummary) bool { return h.hidden(issue.Key) }), err
 }
 
-func (h *treeHiddenParent) SetStatus(ctx context.Context, key, status string) (dispatch.Issue, error) {
-	if err := h.refused(key); err != nil {
-		return dispatch.Issue{}, err
-	}
-	return h.Client.SetStatus(ctx, key, status)
-}
-
 func (h *treeHiddenParent) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	if err := h.refused(issue.Key); err != nil {
 		return dispatch.Issue{}, err

@@ -53,7 +53,7 @@ func TestSetStatusTakesAChildrenArgument(t *testing.T) {
 				}
 				grant := controllerGrant(t, h)
 				recorder := h.request(http.MethodPost, "/legion/v1/issues/status",
-					IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: status, Children: children}, nil)
+					IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: status, ExpectedSequence: 3, Children: children}, nil)
 				if children == "" {
 					message := refused(t, recorder, http.StatusConflict, "CHILDREN_ARGUMENT_REQUIRED")
 					if !strings.Contains(message, statusChild+" (in_progress)") {
@@ -101,7 +101,7 @@ func TestSetStatusNamesAChildInWorkTheDaemonDoesNotRecord(t *testing.T) {
 	}
 	grant := controllerGrant(t, h)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "backlog"}, nil)
+		IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "backlog", ExpectedSequence: 3}, nil)
 	message := refused(t, recorder, http.StatusConflict, "CHILDREN_ARGUMENT_REQUIRED")
 	for _, child := range []string{statusChild + " (in_progress)", unrecorded + " (testing)"} {
 		if !strings.Contains(message, child) {
@@ -138,7 +138,7 @@ func TestATodoUnderAParentNotInWorkTakesAParentArgument(t *testing.T) {
 				if op == "set_status" {
 					grant := controllerGrant(t, h)
 					recorder = h.request(http.MethodPost, "/legion/v1/issues/status",
-						IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "todo", Parent: parent}, nil)
+						IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "todo", ExpectedSequence: shown.LastSeq, Parent: parent}, nil)
 				} else {
 					recorder = h.request(http.MethodPost, "/legion/v1/children/rerun",
 						RerunChildRequest{GrantID: architect.grant(t), Issue: statusChild, Parent: parent}, nil)

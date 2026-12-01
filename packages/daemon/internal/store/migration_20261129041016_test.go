@@ -28,7 +28,7 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds main's outbox lanes run: the kinds of record.OutboxLanes but
 // dispatch://INFRA-4730's retention_end, which this file, as main wrote it, does not name, and
-// which 20261130080806, applied after it on every database, adds (its file says why). No kind
+// which 20261201151355, applied after it on every database, adds (its file says why). No kind
 // main's release queues is refused, and no kind this release cannot run is admitted. Its way back,
 // the last paragraph of the migration's header (migrations.WayBack), writes the check again with
 // merge_holds_changed, which the release before queues at each change of the document, and

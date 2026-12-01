@@ -15,8 +15,8 @@ const kindsAfterTheStateEventsVersion = 20261128030241
 // check again with every kind of 20261126163320's list, and its version stands above main's state
 // events (20261126163320), run retros (20261126164240) and design gate verdict (20261127204213), so
 // migrating through it moves the store's schema version (SchemaVersion) past main's design gate
-// verdict (20261130080806 stands above 20261129140936 and is the version the first boot announces;
-// 20261130080806's file says why). The negative control is the version read before the migration,
+// verdict (20261201151355 stands above 20261129140936 and is the version the first boot announces;
+// 20261201151355's file says why). The negative control is the version read before the migration,
 // 20261127204213's own. The list before it is main's 20261126164240, which names no retention_end,
 // the kind dispatch://INFRA-4730's 20261122154645 adds, so a retention_end row is refused before
 // the migration. A row of each of that list's kinds, a state row and a retro_bound among them,

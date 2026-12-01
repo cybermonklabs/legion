@@ -89,6 +89,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingCheckLook", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ServingRetroRun", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},
 		Reason: "the process the claim runs, which says whether one runs at all and which incarnation a report is of"},

@@ -22,11 +22,11 @@ type Client interface {
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
 	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	GetIssue(ctx context.Context, key string) (Issue, error)
-	SetStatus(ctx context.Context, key, status string) (Issue, error)
-	// SetStatusAt is SetStatus on the issue's sequence as the caller read it, so a change Dispatch
-	// recorded since that read is refused rather than overwritten: the daemon's own queued writes
-	// (the outbox's status row) go through it, while a route that writes a status on a person's or
-	// an architect's command takes SetStatus, having read nothing to be overtaken.
+	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
+	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
+	// ISSUE_CHANGED rather than written over. It is the daemon's status write of a status row with
+	// no option of the status-change route (ChangeStatus): the outbox's status row, which every
+	// route that writes a status for its caller (set_status, release_children, rerun_child) queues.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	// ChangeStatus writes a status through Dispatch's status-change route, the one route that
 	// takes the options a PATCH does not: what happens to the open issues under the issue and to

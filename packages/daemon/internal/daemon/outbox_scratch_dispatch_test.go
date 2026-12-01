@@ -433,7 +433,7 @@ func readEachStatusChangeAnswer(t *testing.T, d *scratchDispatch, ruleOn bool) {
 	}
 	move := func(key, status string) {
 		t.Helper()
-		if _, err := client.SetStatus(ctx, key, status); err != nil {
+		if _, err := client.SetStatusAt(ctx, read(key), status); err != nil {
 			t.Fatalf("move %s to %s: %v", key, status, err)
 		}
 	}

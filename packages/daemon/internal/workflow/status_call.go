@@ -46,10 +46,14 @@ func (e *Engine) statusCall(ctx context.Context, tx pgx.Tx, call intake.StatusCa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	shown, err := copySeqs(ctx, tx, e.store, keys)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	writes := make([]callWrite, 0, len(call.Issues))
 	written := map[string]bool{}
 	for _, issue := range call.Issues {
-		write, refusal, err := e.judgeCallIssue(ctx, tx, chains, call, issue, written)
+		write, refusal, err := e.judgeCallIssue(ctx, tx, chains, call, issue, shown[issue.Key], written)
 		if err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal}, err
 		}
@@ -101,12 +105,18 @@ type movedWrite struct {
 }
 
 // judgeCallIssue decides issue of call over chains, the copy as this transaction reads it, before
-// anything of the call is written. written is the issues of the call judged before it that the
-// call writes. It answers the write, or the refusal that refuses the whole call.
+// anything of the call is written. shown is the sequence the copy holds of the issue
+// (record.DispatchIssueRow.Seq, copySeqs), and written is the issues of the call judged before it
+// that the call writes. It answers the write, or the refusal that refuses the whole call.
 //
 // A chain the copy cannot show to its top is refused CHAIN_UNKNOWN, and an architect's call is held
 // to the ownership rule (intake.CallRefusal): rerun_child and release_children take only an issue under
-// the caller's own on the Dispatch chain. Then, by call:
+// the caller's own on the Dispatch chain. A copy that shows the issue past the reading the call
+// was decided on (issue.Seq: set_status's expectedSequence, the route's own reading for the
+// architect routes) is refused 409 ISSUE_CHANGED (intake.StatusCallChanged, daemon API contract
+// entry 20261129202346): someone changed the issue after that reading, so the caller reads it
+// again and decides again. A change the copy does not hold yet is the queued write's to meet, which
+// is fenced on the same reading (record.StatusWrite.ObservedSeq). Then, by call:
 //   - rerun_child runs again an issue the daemon records that is out of Legion's work, which it
 //     writes todo: a child Dispatch shows in backlog or icebox, whoever wrote that status, opens a
 //     new run (decision 8), and any other returns to work as a person's todo would (backInWork). An
@@ -127,8 +137,15 @@ type movedWrite struct {
 // work or one the same call writes before it (PARENT_NOT_RELEASED). A write with children include
 // moves each issue in work under the issue with it (movedUnder), and one with parent include each
 // ancestor those refusals name (movedAbove).
+//
+// rerun_child's reading that shows another status than the Dispatch status the child's record
+// took is a move the daemon has not taken yet, which a rerun would write over: it is refused 409
+// ISSUE_CHANGED naming both statuses (rerunUntaken). A call issue that names no reading (issue.Seq
+// 0) is judged over the copy alone and its write fenced on the row's own read, as a call was
+// before the entry; every route names one, and refuses a write it would fence on none (api's
+// STATUS_WRITE_UNFENCED).
 func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.Chains, call intake.StatusCall, issue intake.StatusCallIssue,
-	written map[string]bool) (callWrite, *intake.Refusal, error) {
+	shown int64, written map[string]bool) (callWrite, *intake.Refusal, error) {
 	key := issue.Key
 	switch call.Op {
 	case intake.RerunChildCall, intake.ReleaseChildrenCall:
@@ -143,6 +160,14 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 		if chain := chains.Chain(key); !chain.Known() {
 			return callWrite{}, intake.ChainUnknown(key, chain), nil
 		}
+	}
+	if issue.Seq > 0 && shown > issue.Seq {
+		wanted := issue.Status
+		if call.Op == intake.ReleaseChildrenCall {
+			wanted = "todo"
+		}
+		return callWrite{}, &intake.Refusal{Status: 409, Code: "ISSUE_CHANGED", Message: intake.StatusCallChanged(call.Op, key, issue.Seq, shown),
+			Write: &intake.RefusedWrite{Issue: key, Status: wanted, Seq: issue.Seq}}, nil
 	}
 	observed, _ := chains.Status(key)
 	write := callWrite{issue: issue, observed: observed}
@@ -193,6 +218,10 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 			}
 			return callWrite{}, &intake.Refusal{Status: 409, Code: "CHILD_UNDER_ACCEPTED_PARENT", Message: ChildUnderAcceptedParent(key, ancestor, again)}, nil
 		}
+	}
+	if call.Op == intake.RerunChildCall && observed != write.record.DispatchStatus {
+		return callWrite{}, &intake.Refusal{Status: 409, Code: "ISSUE_CHANGED", Message: rerunUntaken(*write.record, observed),
+			Write: &intake.RefusedWrite{Issue: key, Status: write.status, Seq: issue.Seq}}, nil
 	}
 	if write.status != "todo" {
 		return write, nil, nil
@@ -360,6 +389,9 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, chains *record.C
 	payload.IncludeParent = write.issue.Parent == intake.IncludeArgument
 	payload.Controller = call.Op == intake.SetStatusCall
 	payload.After = rows[write.follows]
+	if write.issue.Seq > 0 {
+		payload.ObservedSeq, payload.Call, payload.Caller = write.issue.Seq, string(call.Op), call.Caller
+	}
 	if len(write.moved) > 0 {
 		moved := make([]record.MovedStatus, len(write.moved))
 		for i, m := range write.moved {
@@ -561,4 +593,34 @@ func childRunning(child record.Issue, shown string) string {
 	return fmt.Sprintf("%s is in phase %s at status %s, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. "+
 		"Write backlog on %s first (dispatch issue-update --issue %s --status backlog). Then call rerun_child again when read_record shows %s at status backlog.",
 		child.Key, child.Phase, child.Status, child.Key, child.Key, child.Key)
+}
+
+// rerunUntaken is rerun_child's 409 ISSUE_CHANGED for a child whose reading in the request shows
+// another status (shown) than the Dispatch status its record took (record.Issue.DispatchStatus): a
+// move the daemon has not taken yet, which a rerun would write over (daemon API contract entry
+// 20261129202346). It stands while Dispatch's status and the record's differ: it clears once the
+// record takes the move from its Dispatch event, or once Dispatch shows the record's status again.
+// read_record withholds the record's Dispatch status, so the text names what the architect can
+// read, the child in Dispatch, and when the same call is refused.
+func rerunUntaken(child record.Issue, shown string) string {
+	return fmt.Sprintf("Dispatch shows %[1]s %[2]s, but the daemon's record took %[3]s: a move that the daemon has not taken yet. Nothing was queued. "+
+		"The daemon takes that move from its Dispatch event. Read %[1]s in Dispatch (dispatch read --issue %[1]s), decide on what it shows, "+
+		"and call rerun_child again once the daemon has taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ.",
+		child.Key, shown, child.DispatchStatus)
+}
+
+// copySeqs is the sequence the copy of Dispatch's issues holds of each of keys
+// (record.DispatchIssueRow.Seq, the highest of any reading its row took), by key, read once for a
+// status call after the Mirror wrote the call's own readings: what each issue's reading is held
+// to (judgeCallIssue). A key the copy holds no row of is absent.
+func copySeqs(ctx context.Context, tx pgx.Tx, store record.Store, keys []string) (map[string]int64, error) {
+	rows, err := store.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	seqs := make(map[string]int64, len(keys))
+	for _, row := range rows {
+		seqs[row.Key] = row.Seq
+	}
+	return seqs, nil
 }

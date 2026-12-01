@@ -94,7 +94,6 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 		if child := recordedChild(t, h, statusChild); child == nil || record.InLegionsWork(*child) {
 			t.Fatalf("the child after a person's backlog = %#v, want it out of Legion's work: this case proves nothing", child)
 		}
-		statuses.reads = nil
 		recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)

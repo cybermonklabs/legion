@@ -1287,8 +1287,8 @@ Exposure checks: kept-pod drops from the launch log; the date any arm left the f
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake` and `legion issue status <issue> <status>` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
+  from an operator's shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2040,11 +2040,23 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 From an operator's shell, `legion issue status` sets an issue's Dispatch status through the daemon, as
 the controller does through its `legion` tool's `set_status`, and prints each status write the
-daemon queued:
+daemon queued. Read the issue first, decide on that reading, and pass its `last_seq` as
+`--sequence`:
 
 ```sh
-legion issue status WIDGETS-12 backlog --config legion.yaml --operator-token-file operator-token
+dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
+
+The daemon queues the write at that sequence, so it does not write over a change that Dispatch
+recorded after your reading, such as a person's move. `--sequence` is required and at least 1:
+without it the command exits 2 and sends nothing. When the daemon's copy of Dispatch already shows
+the issue changed after your reading, the daemon answers `409 ISSUE_CHANGED`, queues nothing, and
+the command exits 1: read the issue again, decide again, and run the command with the new
+`last_seq`. A change that reaches the daemon only after it answered is Dispatch's refusal of the
+queued write: the daemon takes back what it counted of the write and tells the controller. An
+issue of another Dispatch project is refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is
+queued.
 
 An issue on the backlog or in icebox stops: its agents are suspended and its slot goes to the next
 issue in line, and an issue under it stops only where the move takes it along. Dispatch keeps an

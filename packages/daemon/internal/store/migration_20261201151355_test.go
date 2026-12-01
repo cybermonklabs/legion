@@ -17,15 +17,15 @@ const (
 	// the newest migration main at a4e7a55b embeds.
 	claimReviewLaunchVersion = 20261130050204
 	// kindsAfterTheMergeHoldsVersion is the version of the migration this file tests, standing
-	// above main's 20261129140936 and 20261130050204 so the first boot announces a newer schema
-	// version than main's and every upgraded database ends with the 37-kind list.
-	kindsAfterTheMergeHoldsVersion = 20261130080806
+	// above main's 20261129140936, 20261130050204 and 20261130114611 so the first boot announces a
+	// newer schema version than main's and every upgraded database ends with the 37-kind list.
+	kindsAfterTheMergeHoldsVersion = 20261201151355
 )
 
-// 20261130080806 writes outbox_kind_check again above main's 20261129140936 and 20261130050204
-// with main's 20261129041016 list and dispatch://INFRA-4730's retention_end (37 kinds, without
-// merge_holds_changed). Migrating through it moves the store's schema version from main's
-// 20261130050204 to 20261130080806. Before it the check is main's 20261129041016 list, which
+// 20261201151355 writes outbox_kind_check again above main's 20261129140936, 20261130050204 and
+// 20261130114611 with main's 20261129041016 list and dispatch://INFRA-4730's retention_end (37
+// kinds, without merge_holds_changed). Migrating through it moves the store's schema version from
+// main's 20261130114611 to 20261201151355. Before it the check is main's 20261129041016 list, which
 // refuses retention_end, the negative control; every pending row of that list's 36 kinds is kept
 // through it, and after it the check admits exactly record.OutboxLanes(), retention_end among them,
 // and refuses merge_holds_changed and unknown kinds.
@@ -34,8 +34,8 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != claimReviewLaunchVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's claim review launch %d", version, err, claimReviewLaunchVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != claimStartWorkVersion {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's claim start work %d", version, err, claimStartWorkVersion)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {

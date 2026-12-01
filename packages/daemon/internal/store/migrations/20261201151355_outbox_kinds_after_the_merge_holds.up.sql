@@ -1,6 +1,7 @@
--- 20261130080806_outbox_kinds_after_the_merge_holds.up.sql — the outbox's kind check once more,
--- above main's removal of the project merge holds (20261129041016, #6207) and main's pull request
--- conflict notice (20261129140936, #6233), with main's list of 20261129041016 and
+-- 20261201151355_outbox_kinds_after_the_merge_holds.up.sql — the outbox's kind check once more,
+-- above main's removal of the project merge holds (20261129041016, #6207), main's pull request
+-- conflict notice (20261129140936, #6233), main's claim review launch (20261130050204, #6377) and
+-- main's claim start work (20261130114611, #6451), with main's list of 20261129041016 and
 -- dispatch://INFRA-4730's retention_end.
 --
 -- The check is one list, so the migration that sets it names every kind: thirty-seven, the
@@ -27,17 +28,20 @@
 -- newest migration it recorded (store.SchemaVersion), which each boot's state event carries
 -- (stateevent.Boot), and Dispatch reads a daemon whole at a boot whose schema version differs from
 -- the one it read last (its state intake's movesSchema). A database main migrated at 73fb109d
--- records 20261129140936_pull_request_conflict_notice as its newest, and one main migrated at
--- a4e7a55b records #6377's 20261130050204_claim_review_launch, each above this branch's earlier
--- 20261128030241 and 20261129055642. Standing above both makes this version the schema version
--- the first boot announces on every database this release upgrades, so Dispatch reads the daemon
--- whole on that boot and holds the chain's trees (record.ObservedTrees, R22 of
--- dispatch://INFRA-3320) from then on.
+-- records 20261129140936_pull_request_conflict_notice as its newest, one main migrated at
+-- a4e7a55b records #6377's 20261130050204_claim_review_launch, and one main migrated at d85a26a3
+-- records #6451's 20261130114611_claim_start_work, each above this branch's earlier
+-- 20261128030241 and 20261129055642. Standing above all three makes this version the schema
+-- version the first boot announces on every database this release upgrades, so Dispatch reads the
+-- daemon whole on that boot and holds the chain's trees (record.ObservedTrees, R22 of
+-- dispatch://INFRA-3320) from then on. The merge of main d85a26a3 gave this file its version for
+-- that reason, above 20261130114611.
 --
--- It carries no way back: main's releases at 73fb109d and a4e7a55b write no kind this list leaves
--- out. A rollback to either keeps this version recorded, so the earlier daemon's boot announces
--- 20261130080806 still and Dispatch reads it whole at no boot; the guide's way back says how its
--- trees are read again (docs/kubernetes.md, "Rolling back the release that stores no tree").
+-- It carries no way back: main's releases at 73fb109d, a4e7a55b and d85a26a3 write no kind this
+-- list leaves out. A rollback to any of them keeps this version recorded, so the earlier daemon's
+-- boot announces 20261201151355 still and Dispatch reads it whole at no boot; the guide's way back
+-- says how its trees are read again (docs/kubernetes.md, "Rolling back the release that stores no
+-- tree").
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

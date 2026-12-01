@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// newIssueStatusCommand is `legion issue status <issue> <status>`, the operator's: Dispatch moves
-// the issue to one of the three statuses a controller sets, through the daemon's issue status
-// route, which takes a controller grant. --children and --parent are the two arguments of
+// newIssueStatusCommand is `legion issue status <issue> <status> --sequence <n>`, the operator's:
+// Dispatch moves the issue to one of the three statuses a controller sets, through the daemon's
+// issue status route, which takes a controller grant. --sequence, required and at least 1, is the
+// last_seq of the operator's newest reading of the issue, sent as the request's expectedSequence:
+// the sequence the status was decided on. --children and --parent are the two arguments of
 // Dispatch's parent rule the route takes, as the controller's set_status sends them (R24 of
 // dispatch://INFRA-3320): --children include or unlink with a backlog or icebox that would leave
 // a child in work under the issue, and --parent include with a todo that would put the issue in
@@ -25,29 +27,35 @@ import (
 // it, and its answer, each status write the call queued, is printed as it came.
 func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "status <issue> todo|backlog|icebox [--children include|unlink] [--parent include] --operator-token-file <file>",
+		Use:   "status <issue> todo|backlog|icebox --sequence <last_seq> [--children include|unlink] [--parent include] --operator-token-file <file>",
 		Short: "set an issue's Dispatch status to todo, backlog or icebox, as a controller does",
 		Args:  exactWords(2, "the issue and its status, todo, backlog or icebox"),
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer, which mints the controller grant (required)", stdout, stderr)
 	var children, parent string
+	sequence := cmd.Flags().Int64("sequence", 0,
+		"last_seq of your newest reading of the issue (dispatch api --path /api/v1/issues/<issue>), the sequence the status was decided on (required, at least 1)")
 	cmd.Flags().StringVar(&children, "children", "", "with backlog or icebox: include moves each open issue under the issue with it, unlink takes each open child out from under it")
 	cmd.Flags().StringVar(&parent, "parent", "", "with todo: include moves each issue above the issue that is not in work to in_progress with it")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
-		return runIssueStatus(ctx, c, api.IssueStatusRequest{Issue: args[0], Status: args[1], Children: children, Parent: parent})
+		return runIssueStatus(ctx, c, api.IssueStatusRequest{Issue: args[0], Status: args[1], ExpectedSequence: *sequence, Children: children, Parent: parent})
 	})
 	return cmd
 }
 
 // runIssueStatus sends req, its grant minted here, once its words are ones the route takes: the
 // route's own refusal of a status, a children or a parent argument (api.IssueStatusRequest.Invalid)
-// is a usage error here, before the daemon is reached (issueStatusUsage).
+// is a usage error here, before the daemon is reached (issueStatusUsage), and so is a --sequence
+// below 1.
 func runIssueStatus(ctx context.Context, c *operatorCall, req api.IssueStatusRequest) int {
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
 	if refusal := req.Invalid(); refusal != api.NoStatusRefusal {
 		return refuse(c.cmd, "%s", issueStatusUsage(req, refusal))
+	}
+	if req.ExpectedSequence < 1 {
+		return refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", req.Issue, req.Issue)
 	}
 	op, ok := c.connect()
 	if !ok {

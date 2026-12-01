@@ -33,7 +33,7 @@
 -- version the earlier daemon announced; this version stood above 20261127204213 for that reason.
 -- Main's 20261129041016_drop_merge_holds and 20261129140936_pull_request_conflict_notice now stand
 -- above this version and above 20261129055642_idle_release_declines_work_key, and
--- 20261130080806_outbox_kinds_after_the_merge_holds stands above all of them: it writes the final
+-- 20261201151355_outbox_kinds_after_the_merge_holds stands above all of them: it writes the final
 -- kind check without merge_holds_changed and with retention_end, and is the schema version the
 -- first boot announces. Dispatch reads a daemon whole at a boot whose schema version differs from
 -- the one it read last (its state intake's movesSchema), and at no other boot. The earlier
@@ -43,8 +43,8 @@
 -- from that read on.
 --
 -- It carries no way back: the earlier release writes no kind this list leaves out. A rollback to
--- that release keeps this version, 20261129055642 and 20261130080806 recorded, so the earlier
--- daemon's boot announces 20261130080806 still and Dispatch reads it whole at no boot; the guide's
+-- that release keeps this version, 20261129055642 and 20261201151355 recorded, so the earlier
+-- daemon's boot announces 20261201151355 still and Dispatch reads it whole at no boot; the guide's
 -- way back says how its trees are read again (docs/kubernetes.md, "Rolling back the release that
 -- stores no tree").
 alter table outbox drop constraint if exists outbox_kind_check;

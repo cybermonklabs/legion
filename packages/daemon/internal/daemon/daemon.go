@@ -310,6 +310,11 @@ type overrides struct {
 	// so a test can act on Dispatch between the two and release the call by returning. nil, in
 	// production, tells no one.
 	gateRegistrationRead func(ctx context.Context, issue string)
+	// statusWriteRead is api.Options.StatusWriteRead: told of each issue a status call of
+	// set_status, release_children or rerun_child names once the route holds the reading its write
+	// is queued at and before the call is applied, on the route's goroutine, so a test can act on
+	// Dispatch between the two and release the call by returning. nil, in production, tells no one.
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// dropConsumedEvent answers whether the workflow's handlers skip a fact the intake consumers
 	// delivered (workflowRuntime.consumerHandlers): the event is acknowledged and recorded as
 	// applied (processed_events), as every delivered event is, and nothing of the workflow acts
@@ -1449,7 +1454,7 @@ type plan struct {
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
-	phaseHolds           func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
@@ -1598,13 +1603,15 @@ type plan struct {
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
-	// holdOutbox, beforeStartTask, statusRowChecked, statusRowRead, gateRegistrationRead and
-	// dropConsumedEvent are the overrides of those names; nil holds, runs, tells and drops nothing.
+	// holdOutbox, beforeStartTask, statusRowChecked, statusRowRead, gateRegistrationRead,
+	// statusWriteRead and dropConsumedEvent are the overrides of those names; nil holds, runs,
+	// tells and drops nothing.
 	holdOutbox           func(record.OutboxRow) bool
 	beforeStartTask      func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	statusRowChecked     func(ctx context.Context, row record.OutboxRow)
 	statusRowRead        func(ctx context.Context, row record.OutboxRow, seq int64)
 	gateRegistrationRead func(ctx context.Context, issue string)
+	statusWriteRead      func(ctx context.Context, route, issue string)
 	dropConsumedEvent    func(intake.Fact) bool
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -1794,8 +1801,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, statusRowChecked: o.statusRowChecked,
-		statusRowRead: o.statusRowRead, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
-		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		statusRowRead: o.statusRowRead, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead,
+		dropConsumedEvent: o.dropConsumedEvent,
+		streamWaitBegan:   o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		totalsClock: totalsClock,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -3676,8 +3684,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged: roleHoldersChanged,
 		ReleaseRecords:     st,
 		ClaimActivity:      st,
-		// A test's seam alone (overrides.gateRegistrationRead); nil in production.
+		// Tests' seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead); nil in
+		// production.
 		GateRegistrationRead: p.gateRegistrationRead,
+		StatusWriteRead:      p.statusWriteRead,
 		Pause:                pauses,
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
 	})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -71,13 +72,25 @@ func (r *factRecorder) recorded() []intake.Fact {
 	return append([]intake.Fact(nil), r.facts...)
 }
 
+// statusWrite is one status write Dispatch took: the issue, the status, and the issue's sequence
+// the write was made at. A write (SetStatusAt) lands only at the sequence of the reading it names,
+// which Dispatch holds to the issue's last_seq, so a person's move since the caller's read refuses
+// it.
 type statusWrite struct {
 	issue  string
 	status string
+	seq    int64
 }
 
 type statusRecorder struct {
+	// err, when set, is every status write's answer instead, Dispatch's trouble.
+	err    error
 	writes []statusWrite
+	// before maps an issue key to a person's act in Dispatch that lands between the route's read
+	// of the issue and its status write of it: it runs once, at the start of the next status write
+	// of that issue, before Dispatch's fence compares the write's sequence, as interleaving does for
+	// the outbox's status row (internal/daemon).
+	before map[string]func()
 	// taken is every other Dispatch write the fake took, in order, as `<method> <issue or
 	// project>`: a message, a document upload, a role-holder publication, and a write of the
 	// gated steps, the design gates, a step, a step's rating, a step's experiment or a plan. It
@@ -188,28 +201,62 @@ func (r *statusRecorder) GetIssue(_ context.Context, key string) (dispatch.Issue
 	return issue, nil
 }
 
-// SetStatus answers as Dispatch's PATCH does: the issue as the write left it, its sequence moved on
-// by the one event every status write makes, the issue's own status included. The fake keeps the
-// written issue, so a later read sees the write.
-func (r *statusRecorder) SetStatus(_ context.Context, issue, status string) (dispatch.Issue, error) {
-	r.writes = append(r.writes, statusWrite{issue: issue, status: status})
-	written, ok := r.issues[issue]
-	if !ok {
-		written = dispatch.Issue{Key: issue}
+// SetStatusAt answers as Dispatch's PATCH with expected_sequence does: a write whose reading is
+// not at the issue's last_seq is refused 409 ISSUE_CHANGED and changes nothing, since Dispatch
+// compares the two for equality (packages/envoy/internal/dispatch/api/issue_patch.go); any other
+// is written at the issue's sequence. It first takes the issue's before act, a person's move
+// between the caller's read and its write.
+func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	r.actBefore(reading.Key)
+	if r.err != nil {
+		return dispatch.Issue{}, r.err
 	}
+	if reading.LastSeq != r.issues[reading.Key].LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	return r.write(reading.Key, status), nil
+}
+
+// actBefore runs the act a case gave key's next status write (before), once.
+func (r *statusRecorder) actBefore(key string) {
+	if act, ok := r.before[key]; ok {
+		delete(r.before, key)
+		act()
+	}
+}
+
+// write is a status write Dispatch took, at the sequence the issue stands at: it answers the issue
+// as the write left it, its sequence moved on by the one event every status write makes, the
+// issue's own status included. The fake keeps the written issue, so a later read sees the write.
+func (r *statusRecorder) write(key, status string) dispatch.Issue {
+	written, ok := r.issues[key]
+	if !ok {
+		written = dispatch.Issue{Key: key}
+	}
+	r.writes = append(r.writes, statusWrite{issue: key, status: status, seq: written.LastSeq})
 	written.Status = status
 	written.LastSeq++
 	if r.issues == nil {
 		r.issues = map[string]dispatch.Issue{}
 	}
-	r.issues[issue] = written
-	return written, nil
+	r.issues[key] = written
+	return written
 }
 
-// SetStatusAt is the fenced write, which no architect route makes: the daemon's own queued writes
-// take it, and they run in the outbox.
-func (r *statusRecorder) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, errors.New("the architect routes write no status at a sequence")
+// moved is a person's move of key to status in Dispatch: the one event it makes moves the issue's
+// sequence on by one.
+func (r *statusRecorder) moved(key, status string) {
+	issue := r.issues[key]
+	issue.Status, issue.LastSeq = status, issue.LastSeq+1
+	r.issues[key] = issue
+}
+
+// eventWithoutStatus is an event of key in Dispatch that leaves its status as it is, a comment or
+// a role-holder change: it moves the issue's sequence on by one, and no status event follows it.
+func (r *statusRecorder) eventWithoutStatus(key string) {
+	issue := r.issues[key]
+	issue.LastSeq++
+	r.issues[key] = issue
 }
 
 // ChangeStatus is the status-change route, which no architect route calls.
@@ -366,7 +413,8 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
-// one step spec.
+// one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
+// (serverLog).
 func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -389,6 +437,7 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 		Record:          record.NewStore(),
 		Handlers:        []intake.Handler{facts},
 		Dispatch:        statuses,
+		Log:             slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	return h, facts, statuses
 }

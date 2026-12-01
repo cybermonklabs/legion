@@ -1314,7 +1314,7 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
-	pause, held, drop := &registrationPause{}, &outboxHold{}, &consumerDrop{}
+	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
 	r := newPersonHandoverRig(t, 80)
 	r.tune = func(o *overrides) {
 		o.gateRegistrationRead = pause.hook
@@ -1532,8 +1532,8 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// The approval inside the registration's window.
 	window := r.pendingWorld([]string{"Reservoir level gauge", "Upland water security"}, pendingOptions{place: ancestorLive})
 	held.hold(window.root.Key, record.OutboxKindPendingBasisSeed)
-	reached, release := pause.arm(window.root.Key)
-	answered := r.gateCallAsync(basisCall(window.grant(), window.root, window.rootVersion, window.parent.PrimaryArtifactID, window.basisVersion, basisReason))
+	reached, release := pause.arm(t, window.root.Key)
+	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(window.grant(), window.root, window.rootVersion, window.parent.PrimaryArtifactID, window.basisVersion, basisReason))
 	select {
 	case <-reached:
 	case answer := <-answered:
@@ -1584,8 +1584,8 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 
 	// From P approved at v3: a changes request on v3 inside the registration's window.
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
-	reached, release = pause.arm(inside.root.Key)
-	answered = r.gateCallAsync(basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
+	reached, release = pause.arm(t, inside.root.Key)
+	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
 	select {
 	case <-reached:
 	case answer := <-answered:

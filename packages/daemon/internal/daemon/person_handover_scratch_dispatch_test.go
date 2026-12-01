@@ -216,6 +216,34 @@ func (e scratchEvent) version() int {
 // factID is the event as the daemon's processed_events names it.
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
+// scratchIssueOf is key as the scratch Dispatch at baseURL shows it now.
+func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
+	t.Helper()
+	var read scratchIssue
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	return read
+}
+
+// movedByPerson moves key to status as the person at the dashboard does, and answers the issue as
+// Dispatch shows it after the move, its last_seq the sequence of the event the move made.
+func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
+	t.Helper()
+	var moved scratchIssue
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
+	if moved.Status != status {
+		t.Fatalf("Dispatch answered the person's move of %s to %s with %s", key, status, moved.Status)
+	}
+	return moved
+}
+
+// scratchEventsOf is key's whole Dispatch event log, oldest first, read with the agent token.
+func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
+	t.Helper()
+	var events []scratchEvent
+	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
+	return events
+}
+
 // scratchReview is one review of a document as Dispatch's review routes serve it, with Dispatch's
 // time of it (created_at), which the approval read's at and the review's event share.
 type scratchReview struct {
@@ -532,12 +560,10 @@ func (r *personHandoverRig) create(identity scratchIdentity, title string, field
 	return created
 }
 
-// issue reads key as Dispatch shows it now.
+// issue reads key as Dispatch shows it now (scratchIssueOf).
 func (r *personHandoverRig) issue(key string) scratchIssue {
 	r.t.Helper()
-	var read scratchIssue
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
-	return read
+	return scratchIssueOf(r.t, r.baseURL, key)
 }
 
 // patch edits key through Dispatch's API as identity and answers the issue as Dispatch shows it
@@ -559,14 +585,11 @@ func (r *personHandoverRig) addLabel(key string, identity scratchIdentity, label
 	return patched
 }
 
-// setStatus moves key as the person at the dashboard does, and answers the issue after the move.
+// setStatus moves key as the person at the dashboard does, and answers the issue after the move
+// (movedByPerson).
 func (r *personHandoverRig) setStatus(key, status string) scratchIssue {
 	r.t.Helper()
-	patched := r.patch(key, asPerson, map[string]any{"status": status})
-	if patched.Status != status {
-		r.t.Fatalf("Dispatch answered the move of %s to %s with %s", key, status, patched.Status)
-	}
-	return patched
+	return movedByPerson(r.t, r.baseURL, key, status)
 }
 
 // comment comments on key as the person, as a note at the dashboard is: an event of the issue that
@@ -1035,12 +1058,11 @@ func (r *personHandoverRig) carriedReview(artifactID string, from int) scratchRe
 	return newest
 }
 
-// issueEvents is key's whole Dispatch event log, oldest first, read with the agent token.
+// issueEvents is key's whole Dispatch event log, oldest first, read with the agent token
+// (scratchEventsOf).
 func (r *personHandoverRig) issueEvents(key string) []scratchEvent {
 	r.t.Helper()
-	var events []scratchEvent
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
-	return events
+	return scratchEventsOf(r.t, r.baseURL, key)
 }
 
 // newestEvent is the newest event of kind on key, which the log must hold; want, when not nil,

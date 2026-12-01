@@ -40,8 +40,17 @@ const (
 // chain (daemon/workflow.go: the mirror, the engine, admission), with no Dispatch event consumer:
 // whatever moves the record moves it inside the route's own request. The tree LEGION-208 is live
 // (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch event
-// sequence 4. Each of configure sets an option of the server first, such as a test's seam.
+// sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
+// (serverLog). Each of configure sets an option of the server first, such as a test's seam.
 func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
+	t.Helper()
+	return statusHarnessOver(t, nil, configure...)
+}
+
+// statusHarnessOver is statusHarness whose server takes its Dispatch from over, which is given the
+// fake the harness fills: a Dispatch that answers some of its calls elsewhere, as the real client
+// against a stand-in (wireDispatch). A nil over serves the fake itself.
+func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -49,11 +58,16 @@ func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intak
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
 	handlers := []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
 	statuses := &statusRecorder{}
+	var served dispatch.Client = statuses
+	if over != nil {
+		served = over(statuses)
+	}
 	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: handlers, Dispatch: statuses, PrepareRepository: testRepositories.prepare, Trees: h.store, Releaser: h.runtime,
+		Handlers: handlers, Dispatch: served, PrepareRepository: testRepositories.prepare, Trees: h.store, Releaser: h.runtime,
+		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	for _, set := range configure {
 		set(&opts)
@@ -369,7 +383,7 @@ func TestTodoOnARootWithAFailedArchitectRestartsThatClaim(t *testing.T) {
 	before := starts()
 
 	grant := controllerGrant(t, h)
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "todo"}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusRoot, Status: "todo", ExpectedSequence: 3}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -394,7 +408,7 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 	h, handlers, statuses := statusHarness(t)
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog"}, nil)
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -426,19 +440,19 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 }
 
 // The controller's set_status naming an issue of another Dispatch project, whose events the
-// consumer drops, is refused before anything is read or queued: 422 ISSUE_OF_ANOTHER_PROJECT,
-// whose sentence names that project, and no outbox row keyed by the issue, since only that
-// project's daemon writes its status. Should Dispatch's answer to a write of a foreign issue reach
-// the daemon all the same, intake.ApplyOwnStatusWrite applies nothing of it (intake's
-// TestAForeignIssuesOwnWriteAppliesNothing).
+// consumer drops, is refused before anything is read or queued: 403 ISSUE_OF_ANOTHER_PROJECT
+// (daemon API contract entry 20261129202346), whose sentence names that project, and no outbox
+// row keyed by the issue, since only that project's daemon writes its status. Should Dispatch's
+// answer to a write of a foreign issue reach the daemon all the same, intake.ApplyOwnStatusWrite
+// applies nothing of it (intake's TestAForeignIssuesOwnWriteAppliesNothing).
 func TestControllerStatusOnAnotherProjectsIssueRecordsNothing(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	const foreign = "OTHER-12"
 	statuses.issues[foreign] = dispatch.Issue{Key: foreign, ResolvedRepo: "acme/widgets", Title: foreign, Status: "backlog", Labels: []string{"legion"}, HandedOver: true, LastSeq: 7}
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: "todo"}, nil)
-	if text := refused(t, recorder, http.StatusUnprocessableEntity, "ISSUE_OF_ANOTHER_PROJECT"); !strings.Contains(text, "project OTHER") {
+	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: foreign, Status: "todo", ExpectedSequence: 7}, nil)
+	if text := refused(t, recorder, http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT"); !strings.Contains(text, "project OTHER") {
 		t.Fatalf("the refusal of set_status on %s says %q, want it to name project OTHER", foreign, text)
 	}
 	if rows := outboxRows(t, h, foreign); len(rows) != 0 || len(statuses.writes) != 0 {

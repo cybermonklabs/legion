@@ -976,11 +976,21 @@ func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSum
 
 // applyStatusCall applies a route's status call (intake.StatusCall) and answers its refusal. It
 // reports the call's result, and true, once the call committed with no refusal, for the route to
-// answer.
+// answer. A test's seam (Options.StatusWriteRead) is told of each issue the call names between the
+// route's reading and the call's apply. A refusal of a write the call would have queued
+// (intake.Refusal.Write: ISSUE_CHANGED, rerun_child's ISSUE_CHANGED) leaves the write's log line
+// (intake.StatusWriteNotLanded), naming the route, the issue, the status, the caller, the sequence
+// and the refusal's code and text; a write the call queued leaves its line where its row's write
+// ends (the daemon's outbox).
 func (s *server) applyStatusCall(w http.ResponseWriter, r *http.Request, route string, call intake.StatusCall) (intake.Result, bool) {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return intake.Result{}, false
+	}
+	if s.statusWriteRead != nil {
+		for _, issue := range call.Issues {
+			s.statusWriteRead(r.Context(), string(call.Op), issue.Key)
+		}
 	}
 	if s.callJudged != nil && call.Architect != "" {
 		keys := make([]string, len(call.Issues))
@@ -995,10 +1005,30 @@ func (s *server) applyStatusCall(w http.ResponseWriter, r *http.Request, route s
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the call")
 		return intake.Result{}, false
 	case result.Refusal != nil:
+		if write := result.Refusal.Write; write != nil {
+			s.log.Warn(intake.StatusWriteNotLanded, "route", string(call.Op), "issue", write.Issue, "status", write.Status, "caller", call.Caller,
+				"sequence", write.Seq, "code", result.Refusal.Code, "error", result.Refusal.Message)
+		}
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return intake.Result{}, false
 	}
 	return result, true
+}
+
+// unfencedWrite refuses a status write the route would queue for its caller at reading, its own
+// reading of the issue, where that reading names no sequence to fence the write on (a listing's
+// summary read with none): 500 STATUS_WRITE_UNFENCED, and nothing is queued (daemon API contract
+// entry 20261129202346), since Dispatch takes a write with no expected_sequence as unfenced. The
+// refusal leaves the write's log line (intake.StatusWriteNotLanded). It reports whether it refused.
+func (s *server) unfencedWrite(w http.ResponseWriter, r *http.Request, op intake.StatusCallOp, caller string, reading dispatch.Issue, status string) bool {
+	if reading.LastSeq >= 1 {
+		return false
+	}
+	message := fmt.Sprintf("the status write of %s to %s names no Dispatch reading to fence on (sequence %d), so nothing was queued", reading.Key, status, reading.LastSeq)
+	s.logFailure(intake.StatusWriteNotLanded, "route", string(op), "issue", reading.Key, "status", status, "caller", caller,
+		"sequence", reading.LastSeq, "code", "STATUS_WRITE_UNFENCED", "error", message)
+	s.writeFailure(w, r, http.StatusInternalServerError, "STATUS_WRITE_UNFENCED", message)
+	return true
 }
 
 // waveRelease releases children under the architect's own issue into Legion's work (R19 of
@@ -1018,6 +1048,16 @@ func (s *server) applyStatusCall(w http.ResponseWriter, r *http.Request, route s
 // answered by enterTodoChild. The ownership rule is asked of the wave before any view is readied
 // (callOwned), so a wave naming a child its caller does not take readies none and spends no GitHub
 // read on it; the call still answers the refusal the workflow judges where it commits.
+//
+// First every named key is taken through the project step (issueOfOwnProject): a key that is no
+// issue key, or an issue of another Dispatch project, refuses the whole wave before any child is
+// read (daemon API contract entry 20261129202346). Each child's todo is queued at the sequence of
+// the request's own reading of it (intake.StatusCallIssue.Seq): the wave is refused 409
+// ISSUE_CHANGED, queuing nothing, where the copy shows a child past that reading, a reading at no
+// sequence of a child the release would write is refused 500 STATUS_WRITE_UNFENCED
+// (unfencedWrite), and a change the copy did not hold yet is Dispatch's refusal of that child's
+// queued write, which its architect is told of (decision 12), the other children's writes
+// standing.
 func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	var req WaveReleaseRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -1045,8 +1085,7 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		return twice
 	})
 	for _, issue := range req.Issues {
-		if !claim.IsIssueKey(issue) {
-			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issues must contain issue keys")
+		if !s.issueOfOwnProject(w, r, issue) {
 			return
 		}
 	}
@@ -1059,6 +1098,15 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		}
 		children = append(children, releasedChild{view: view})
 	}
+	caller := callerOf(grant)
+	for _, child := range children {
+		switch child.view.Status {
+		case "triage", "backlog", "icebox":
+			if s.unfencedWrite(w, r, intake.ReleaseChildrenCall, caller, child.view, "todo") {
+				return
+			}
+		}
+	}
 	// The records are read before anything is written, so releaseOutcome counts a child the
 	// release started as one this request started.
 	if err := s.readReleasedBefore(r.Context(), children); err != nil {
@@ -1066,9 +1114,9 @@ func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ordered := releaseOrder(children)
-	call := intake.StatusCall{Op: intake.ReleaseChildrenCall, Architect: grant.Claim, Readings: reads.readings(r.Context(), req.Issues)}
+	call := intake.StatusCall{Op: intake.ReleaseChildrenCall, Architect: grant.Claim, Caller: caller, Readings: reads.readings(r.Context(), req.Issues)}
 	for _, child := range ordered {
-		call.Issues = append(call.Issues, intake.StatusCallIssue{Key: child.view.Key})
+		call.Issues = append(call.Issues, intake.StatusCallIssue{Key: child.view.Key, Seq: child.view.LastSeq})
 	}
 	// A view is readied for a child with no record alone, so a wave of recorded children asks the
 	// rule nothing here.
@@ -1578,6 +1626,16 @@ func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 // daemon records: a child Dispatch shows in backlog or icebox, whoever wrote that status, opens a
 // new run (R20), whose slot starts the first step of its plan, the newest plan its owner gave or
 // the project's default steps, and any other returns to work as a person's todo would.
+//
+// After the architect's grant it takes the project step (issueOfOwnProject, daemon API contract
+// entry 20261129202346): an issue of another Dispatch project is refused 403
+// ISSUE_OF_ANOTHER_PROJECT before it is read. The todo is queued at the sequence of the request's
+// own reading of the child (intake.StatusCallIssue.Seq): a reading at no sequence is refused 500
+// STATUS_WRITE_UNFENCED (unfencedWrite); the call is refused 409 ISSUE_CHANGED where the copy
+// shows the child past that reading, or where the reading shows another status than the Dispatch
+// status the child's record took, naming both (the workflow's rerunUntaken); and a change the
+// copy did not hold yet is Dispatch's refusal of the queued write, which the architect is told of
+// (decision 12).
 func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 	var req RerunChildRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1596,16 +1654,24 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.issueOfOwnProject(w, r, req.Issue) {
+		return
+	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return
 	}
 	reads := s.dispatchReads()
-	if _, ok := reads.issue(w, r, req.Issue); !ok {
+	reading, ok := reads.issue(w, r, req.Issue)
+	if !ok {
 		return
 	}
-	if result, ok := s.applyStatusCall(w, r, "children/rerun", intake.StatusCall{Op: intake.RerunChildCall, Architect: grant.Claim,
-		Issues:   []intake.StatusCallIssue{{Key: req.Issue, Status: "todo", Parent: req.Parent}},
+	caller := callerOf(grant)
+	if s.unfencedWrite(w, r, intake.RerunChildCall, caller, reading, "todo") {
+		return
+	}
+	if result, ok := s.applyStatusCall(w, r, "children/rerun", intake.StatusCall{Op: intake.RerunChildCall, Architect: grant.Claim, Caller: caller,
+		Issues:   []intake.StatusCallIssue{{Key: req.Issue, Status: "todo", Parent: req.Parent, Seq: reading.LastSeq}},
 		Readings: reads.readings(r.Context(), []string{req.Issue})}); ok {
 		s.writeAnswer(w, r, AnswerStatusCall, http.StatusOK, StatusCallResponse{Queued: queuedOf(result)})
 	}

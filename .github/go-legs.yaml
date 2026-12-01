@@ -148,6 +148,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
       - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s

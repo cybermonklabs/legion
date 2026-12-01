@@ -92,39 +92,49 @@ func (r *personHandoverRig) registerBasis(grant string, root scratchIssue, versi
 	}
 }
 
-// gateAnswer is what one register_gate call sent off the test's goroutine came to.
-type gateAnswer struct {
+// routeAnswer is the daemon's answer to a request sendHeld sent.
+type routeAnswer struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// gateCallAsync sends body to register_gate on a goroutine of its own, with a bound long enough
-// for a proof to hold the call between its reads and its commit (registrationPause), and answers
-// what the call comes to.
-func (r *personHandoverRig) gateCallAsync(body map[string]any) <-chan gateAnswer {
-	r.t.Helper()
+// refused requires the answer to be the daemon's refusal of what with status and code, and answers
+// its text.
+func (a routeAnswer) refused(t *testing.T, what string, status int, code string) string {
+	t.Helper()
+	if a.err != nil {
+		t.Fatalf("%s: %v", what, a.err)
+	}
+	return refusedAs(t, what, a.status, a.body, status, code)
+}
+
+// sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
+// answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
+// the route waits at a held call (callHold). The request ends with testwait.Context rather than
+// the harness client's ten seconds, since a held call outlasts those, and a stop of the Dispatch
+// process can happen inside it.
+func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
+	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		r.t.Fatalf("encode the registration: %v", err)
+		t.Fatalf("encode the request to %s: %v", path, err)
 	}
-	client := &http.Client{Transport: r.d.transport, Timeout: 2 * time.Minute}
-	answered := make(chan gateAnswer, 1)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, d.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatalf("build the request to %s: %v", path, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	answered := make(chan routeAnswer, 1)
 	go func() {
-		request, err := http.NewRequest(http.MethodPost, r.d.base+"/legion/v1/gates/register", bytes.NewReader(encoded))
+		response, err := (&http.Client{Transport: d.transport}).Do(request)
 		if err != nil {
-			answered <- gateAnswer{err: err}
-			return
-		}
-		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
-		if err != nil {
-			answered <- gateAnswer{err: err}
+			answered <- routeAnswer{err: err}
 			return
 		}
 		defer response.Body.Close()
 		read, err := io.ReadAll(response.Body)
-		answered <- gateAnswer{status: response.StatusCode, body: read, err: err}
+		answered <- routeAnswer{status: response.StatusCode, body: read, err: err}
 	}()
 	return answered
 }
@@ -636,40 +646,57 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// registrationPause holds the register_gate call of one issue between its Dispatch reads and its
-// fact (overrides.gateRegistrationRead) until the proof releases it.
-type registrationPause struct {
+// callHold holds one call of the daemon's at a seam of its own until the test, which acts on
+// Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
+// (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
+// set_status, release_children or rerun_child between the route's reading and its write
+// (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
+// call of the key armed, and every other call passes at once.
+type callHold struct {
 	mu      sync.Mutex
-	issue   string
+	key     string
 	reached chan struct{}
 	release chan struct{}
 }
 
-// arm holds the next registration of issue: reached closes when it is held, and release lets it go.
-func (p *registrationPause) arm(issue string) (<-chan struct{}, func()) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.issue, p.reached, p.release = issue, make(chan struct{}), make(chan struct{})
-	release := p.release
+// arm holds the next call of key: reached closes once the call is held, and release lets it go.
+// The test's end releases it too, before the daemon stops, so a test that fails while it holds a
+// call leaves no route waiting.
+func (h *callHold) arm(t *testing.T, key string) (<-chan struct{}, func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.key, h.reached, h.release = key, make(chan struct{}), make(chan struct{})
+	release := h.release
 	var once sync.Once
-	return p.reached, func() { once.Do(func() { close(release) }) }
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	return h.reached, let
 }
 
-func (p *registrationPause) hook(ctx context.Context, issue string) {
-	p.mu.Lock()
-	if p.issue == "" || p.issue != issue {
-		p.mu.Unlock()
+// hook holds the call of key when key is armed, until the test releases it or ctx ends.
+func (h *callHold) hook(ctx context.Context, key string) {
+	h.mu.Lock()
+	if h.key == "" || h.key != key {
+		h.mu.Unlock()
 		return
 	}
-	reached, release := p.reached, p.release
-	p.issue = ""
-	p.mu.Unlock()
+	reached, release := h.reached, h.release
+	h.key = ""
+	h.mu.Unlock()
 	close(reached)
 	select {
 	case <-release:
 	case <-ctx.Done():
 	}
 }
+
+// statusWriteHook is hook for the status write of route on issue, keyed by statusWriteKey.
+func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
+	h.hook(ctx, statusWriteKey(route, issue))
+}
+
+// statusWriteKey is the key callHold holds the status write of route on issue by.
+func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 // outboxHold holds the outbox rows of one kind of an issue (overrides.holdOutbox) until the proof
 // releases them.
@@ -756,7 +783,7 @@ func insertAtEnd(markdown string) map[string]string {
 //     on it is refused BASIS_NOT_APPROVED; R's step stays unregistered, R stays admitted, and R
 //     holds no new message. The person approves that version.
 //  5. R's architect registers on P's approved version with a reason. The call is held after its
-//     Dispatch reads (registrationPause): R's step is still unregistered and no fact applied. Its
+//     Dispatch reads (callHold): R's step is still unregistered and no fact applied. Its
 //     gate seed is held as well (outboxHold). Released, the call answers 200 and the step opens
 //     before its seed runs, while R stays admitted: R stands under P in Legion's work, so it
 //     waits for P's own gate too (R19 of dispatch://INFRA-3320), which P's architect has not
@@ -797,7 +824,7 @@ func insertAtEnd(markdown string) map[string]string {
 // stopped before it has a child.
 func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
-	pause, held := &registrationPause{}, &outboxHold{}
+	pause, held := &callHold{}, &outboxHold{}
 	r := newPersonHandoverRig(t, 8)
 	r.tune = func(o *overrides) {
 		o.gateRegistrationRead = pause.hook
@@ -850,8 +877,8 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 
 	// 5. R's registration on P's approved version, held after its reads, its gate seed held.
 	held.hold(root.Key, record.OutboxKindGateSeed)
-	reached, release := pause.arm(root.Key)
-	answered := r.gateCallAsync(basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
+	reached, release := pause.arm(t, root.Key)
+	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
 	select {
 	case <-reached:
 	case answer := <-answered:
@@ -865,7 +892,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 			root.Key, step, r.gateFacts(root.Key), body)
 	}
 	release()
-	var answer gateAnswer
+	var answer routeAnswer
 	select {
 	case answer = <-answered:
 	case <-time.After(time.Minute):

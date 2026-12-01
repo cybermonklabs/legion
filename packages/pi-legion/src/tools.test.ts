@@ -346,6 +346,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     round: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     children: { type: "string", enum: ["include", "unlink"] },
     parent: { type: "string", enum: ["include"] },
     phase: { type: "string", enum: [...LEGION_PHASES] },
@@ -385,6 +386,13 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "rerun_child",
     "issue",
     "parent",
+  ],
+  sequence: [
+    "set_status",
+    "last_seq",
+    "legion",
+    "dispatch api --path /api/v1/issues/<KEY>",
+    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
   ],
   children: ["set_status", "backlog", "icebox", "include", "unlink", "CHILDREN_ARGUMENT_REQUIRED"],
   parent: [
@@ -634,7 +642,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       ],
     });
     await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo" })
+      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
@@ -2933,14 +2941,18 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", undefined]]);
   expect(minted).toEqual([]);
 
-  await expect(run({ op: "set_status", issue: "LEGION-208", status: "backlog" })).resolves.toEqual({
+  // The status write names the last_seq of the reading it was decided on, which the request
+  // carries as expectedSequence: the daemon writes the status at that sequence.
+  await expect(
+    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+  ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog" },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -2968,12 +2980,20 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a role no claim
-  // is on — the controller's own among them — and every operation of a claim.
+  // Refused before any mint: a status the board does not have, a missing issue, a missing
+  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
+  // operation of a claim.
   const before = calls.length;
+  const noSequence =
+    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [{ op: "set_status", issue: "LEGION-208", status: "done" }, "todo, backlog, icebox"],
-    [{ op: "set_status", status: "todo" }, "set_status requires issue"],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
+      "todo, backlog, icebox",
+    ],
+    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
@@ -3042,12 +3062,12 @@ test("set_status children", async () => {
     ["backlog", "include"],
     ["icebox", "unlink"],
   ] as const) {
-    await expect(run({ op: "set_status", issue: "LEGION-208", status, children })).resolves.toEqual(
-      { content: [{ type: "text", text: JSON.stringify(queued) }], details: queued }
-    );
+    await expect(
+      run({ op: "set_status", issue: "LEGION-208", status, sequence: 10, children })
+    ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(queued) }], details: queued });
     expect(calls.at(-1)).toEqual([
       "issueStatus",
-      { grantId: "controller-grant-1", issue: "LEGION-208", status, children },
+      { grantId: "controller-grant-1", issue: "LEGION-208", status, expectedSequence: 10, children },
     ]);
   }
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
@@ -3055,11 +3075,11 @@ test("set_status children", async () => {
   const before = calls.length;
   for (const [parameters, text] of [
     [
-      { op: "set_status", issue: "LEGION-208", status: "backlog", children: "keep" },
+      { op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10, children: "keep" },
       "set_status's children must be include or unlink",
     ],
     [
-      { op: "set_status", issue: "LEGION-208", status: "todo", children: "include" },
+      { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10, children: "include" },
       "set_status's children goes with backlog or icebox, which move an issue out of work",
     ],
   ] as const) {
@@ -3083,28 +3103,34 @@ test("set_status parent", async () => {
     tool.execute("", parameters, undefined, undefined, context("ses_controller"));
 
   await expect(
-    run({ op: "set_status", issue: "LEGION-209", status: "todo", parent: "include" })
+    run({ op: "set_status", issue: "LEGION-209", status: "todo", sequence: 10, parent: "include" })
   ).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(queued) }],
     details: queued,
   });
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-209", status: "todo", parent: "include" },
+    {
+      grantId: "controller-grant-1",
+      issue: "LEGION-209",
+      status: "todo",
+      expectedSequence: 10,
+      parent: "include",
+    },
   ]);
-  await run({ op: "set_status", issue: "LEGION-209", status: "todo" });
+  await run({ op: "set_status", issue: "LEGION-209", status: "todo", sequence: 10 });
   const [, plain] = calls.at(-1) ?? [];
-  expect(Object.keys(plain ?? {}).sort()).toEqual(["grantId", "issue", "status"]);
+  expect(Object.keys(plain ?? {}).sort()).toEqual(["expectedSequence", "grantId", "issue", "status"]);
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
 
   const before = calls.length;
   for (const [parameters, text] of [
     [
-      { op: "set_status", issue: "LEGION-209", status: "todo", parent: "unlink" },
+      { op: "set_status", issue: "LEGION-209", status: "todo", sequence: 10, parent: "unlink" },
       "set_status's parent must be include",
     ],
     [
-      { op: "set_status", issue: "LEGION-209", status: "icebox", parent: "include" },
+      { op: "set_status", issue: "LEGION-209", status: "icebox", sequence: 10, parent: "include" },
       "set_status's parent goes with todo, which moves an issue into work",
     ],
   ] as const) {

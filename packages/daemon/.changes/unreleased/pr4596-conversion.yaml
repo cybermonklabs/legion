@@ -15,7 +15,7 @@ body: |-
   `attempt_number`, `attempt_body` and `returns` (the count its issue stood at when the row was
   queued, which the insert trigger `outbox_returns` writes), the outbox kind `retention_end`, and
   the design-news reads keyed by an issue's gate root on the Dispatch chain.
-  `20261130080806_outbox_kinds_after_the_merge_holds` writes the outbox's kind check last, with
+  `20261201151355_outbox_kinds_after_the_merge_holds` writes the outbox's kind check last, with
   every kind.
   `20261122154644_issue_holds_gate` adds `issues.holds_gate`. The old tree columns stay written,
   so the release before can run again: `docs/kubernetes.md`, "Rolling back the release that stores

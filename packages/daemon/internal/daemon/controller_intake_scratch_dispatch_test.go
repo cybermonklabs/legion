@@ -43,7 +43,7 @@ func TestControllerSetStatusTodoAdmitsAnUnrecordedLabelledIssue(t *testing.T) {
 	issue := r.create(asPerson, title, nil)
 	r.addLabel(issue.Key, asPerson, "legion")
 
-	status, body := r.d.request(http.MethodPost, "/legion/v1/issues/status", api.IssueStatusRequest{GrantID: r.controllerGrant(), Issue: issue.Key, Status: "todo"}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/issues/status", api.IssueStatusRequest{GrantID: r.controllerGrant(), Issue: issue.Key, Status: "todo", ExpectedSequence: r.issue(issue.Key).LastSeq}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the controller's set_status todo of %s = %d %s, want 200", issue.Key, status, body)
 	}

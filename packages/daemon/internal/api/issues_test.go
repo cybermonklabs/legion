@@ -18,7 +18,7 @@ func TestIssueStatusAppliesTheControllersCallAndWritesNothingInTheRequest(t *tes
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	grant := controllerGrant(t, h)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "backlog", Children: intake.UnlinkArgument,
+		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "backlog", Children: intake.UnlinkArgument, ExpectedSequence: 7,
 	}, nil)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("issue status = %d: %s", recorder.Code, recorder.Body)
@@ -36,8 +36,8 @@ func TestIssueStatusAppliesTheControllersCallAndWritesNothingInTheRequest(t *tes
 		t.Fatalf("facts = %#v, want the one status call", recorded)
 	}
 	call, ok := recorded[0].(intake.StatusCall)
-	want := []intake.StatusCallIssue{{Key: "LEGION-208", Status: "backlog", Children: intake.UnlinkArgument}}
-	if !ok || call.Op != intake.SetStatusCall || call.Architect != "" || !reflect.DeepEqual(call.Issues, want) {
+	want := []intake.StatusCallIssue{{Key: "LEGION-208", Status: "backlog", Children: intake.UnlinkArgument, Seq: 7}}
+	if !ok || call.Op != intake.SetStatusCall || call.Architect != "" || call.Caller != "operator" || !reflect.DeepEqual(call.Issues, want) {
 		t.Fatalf("fact = %#v, want the controller's set_status of %+v", recorded[0], want)
 	}
 	if len(call.Readings) != 1 || call.Readings[0].Key != "LEGION-208" || call.Readings[0].Seq != 7 {
@@ -60,7 +60,7 @@ func TestIssueStatusRefusesAnArgumentOfTheOtherMove(t *testing.T) {
 		{IssueStatusRequest{Status: "icebox", Parent: intake.IncludeArgument}, "INVALID_PARENT"},
 		{IssueStatusRequest{Status: "todo", Parent: "unlink"}, "INVALID_PARENT"},
 	} {
-		tc.request.GrantID, tc.request.Issue = grant.GrantID, "LEGION-208"
+		tc.request.GrantID, tc.request.Issue, tc.request.ExpectedSequence = grant.GrantID, "LEGION-208", 7
 		refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", tc.request, nil), http.StatusBadRequest, tc.code)
 	}
 	if len(facts.recorded()) != 0 || len(statuses.reads) != 0 {
@@ -74,6 +74,6 @@ func TestIssueStatusReportsAnExpiredControllerGrant(t *testing.T) {
 	grant := controllerGrant(t, h)
 	now = now.Add(time.Minute)
 	refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo",
+		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
 	}, nil), http.StatusForbidden, "GRANT_EXPIRED")
 }

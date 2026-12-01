@@ -422,7 +422,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		grant := controllerGrant(t, statuses)
 
 		got := statuses.request(http.MethodPost, "/legion/v1/issues/status",
-			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo"}, nil)
+			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo", ExpectedSequence: 4}, nil)
 		if got.Code != http.StatusOK {
 			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
 		}

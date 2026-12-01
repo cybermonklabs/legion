@@ -365,15 +365,23 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
    * what ends the reminding of a session whose provider refuses a turn with a status that cannot
    * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
-   * their pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its
-   * cause goes to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no
-   * answer within 3000ms`.
+   * their pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase
+   * of its own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so
+   * that answer is given here and nothing is asked. An answer that could not be read is
+   * `UNREAD_CHECK`: it reminds no one, and its cause goes to the log (`logUnread`). The cause of a
+   * read past the bound is `withBound`'s, `no answer within 3000ms`.
    */
   const owedCheck = async (): Promise<OwedCheck> => {
     const claim = deps.claim();
     if (claim === undefined) {
       logUnread(undefined, "no claim yet");
       return UNREAD_CHECK;
+    }
+    if (claim.role === "architect") {
+      deps.log.debug("legion: an architect's claim owes no phase's work; no reminder is sent", {
+        issue: claim.issue,
+      });
+      return { reminds: false };
     }
     let answer: LegionOwed;
     try {

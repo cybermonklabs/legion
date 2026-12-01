@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
 // `legion issue status <issue> <status>` is the operator's: without --operator-token-file it is a
@@ -80,7 +81,7 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Setenv("LEGION_DAEMON_URL", "http://127.0.0.1:1")
 
-	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 0 || errb != "" {
 		t.Fatalf("legion issue status = %d, stderr %q; want 0", code, errb)
 	}
@@ -102,8 +103,8 @@ func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T)
 	}
 	status, sent := statusRequest(t, d)
 	if status.authorization != "" || status.status != http.StatusOK ||
-		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "backlog"}) {
-		t.Fatalf("status request auth %q body %+v → %d; want the minted grant, no bearer, and no argument", status.authorization, sent, status.status)
+		sent != (api.IssueStatusRequest{GrantID: minted.GrantID, Issue: "LEGSMOKE-3", Status: "backlog", ExpectedSequence: 5}) {
+		t.Fatalf("status request auth %q body %+v → %d; want the minted grant, no bearer, expectedSequence 5 and no argument", status.authorization, sent, status.status)
 	}
 }
 
@@ -118,15 +119,15 @@ func TestStatusSendsTheChildrenAndParentArguments(t *testing.T) {
 		args []string
 		want api.IssueStatusRequest
 	}{
-		{[]string{"backlog", "--children", "include"}, api.IssueStatusRequest{Status: "backlog", Children: "include"}},
-		{[]string{"icebox", "--children", "unlink"}, api.IssueStatusRequest{Status: "icebox", Children: "unlink"}},
-		{[]string{"todo", "--parent", "include"}, api.IssueStatusRequest{Status: "todo", Parent: "include"}},
+		{[]string{"backlog", "--children", "include"}, api.IssueStatusRequest{Status: "backlog", ExpectedSequence: 5, Children: "include"}},
+		{[]string{"icebox", "--children", "unlink"}, api.IssueStatusRequest{Status: "icebox", ExpectedSequence: 5, Children: "unlink"}},
+		{[]string{"todo", "--parent", "include"}, api.IssueStatusRequest{Status: "todo", ExpectedSequence: 5, Parent: "include"}},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			queued := `{"queued":[{"issue":"LEGSMOKE-3","status":"` + tc.want.Status + `","row":7}]}`
 			d := statusDaemon(t, queued)
 			args := append([]string{"LEGSMOKE-3"}, tc.args...)
-			code, out, errb := issueStatus(t, append(args, "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))...)
+			code, out, errb := issueStatus(t, append(args, "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")...)
 			if code != 0 || errb != "" || out != queued+"\n" {
 				t.Fatalf("legion issue status %v = %d, stdout %q, stderr %q; want 0 and the daemon's answer", args, code, out, errb)
 			}
@@ -144,7 +145,7 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 	t.Parallel()
 	d := statusDaemon(t, `{"queued":[{"issue":"LEGSMOKE-3","status":"icebox","row":41}]}`)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--config", legionConfig(t, "DEMO", d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "icebox", "--operator-token-file", tokenFile, "--config", legionConfig(t, "DEMO", d.port), "--sequence", "5")
 	if code != 0 {
 		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
 	}
@@ -153,18 +154,63 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 	}
 }
 
-// The wrong bearer is the daemon's refusal, printed as every operator command prints one; no
-// status request follows.
+// The wrong bearer is the daemon's refusal, printed as every operator command prints one: the
+// grants route's refusal is coded, so its code stands beside the status. No status request
+// follows.
 func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", "not-the-operator-token\n")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
-	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden: Invalid operator token\n" {
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
+	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token\n" {
 		t.Fatalf("legion issue status = %d, stderr %q; want the 403 refusal", code, errb)
 	}
 	if requests := d.requests(); len(requests) != 1 || requests[0].path != "/legion/v1/grants" {
 		t.Fatalf("requests = %d, want only the refused grant request", len(requests))
+	}
+}
+
+// A status write whose reading the daemon's copy of Dispatch shows overtaken is refused, and the
+// line the command prints names the refusal's code beside its status, as it names every coded
+// refusal's: the operator read the issue at 7 and the copy shows it at 8, so the route answers 409
+// ISSUE_CHANGED naming the issue and both sequences, and nothing is queued. A script that reads
+// last_seq again and writes again on that refusal reads `(ISSUE_CHANGED)` here, and not the
+// sentence, whose words are the route's to change.
+func TestIssueStatusAtAnOvertakenSequencePrintsTheRefusalsCode(t *testing.T) {
+	t.Parallel()
+	changed := intake.StatusCallChanged(intake.SetStatusCall, "LEGSMOKE-3", 7, 8)
+	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateRootIssues.Steps(),
+		statusRefusal: &statusRefusal{status: http.StatusConflict, failure: api.Failure{Code: "ISSUE_CHANGED", Error: changed}}})
+	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
+	code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+	want := "legion issue status: the daemon answered 409 Conflict (ISSUE_CHANGED): " + changed + "\n"
+	if code != 1 || out != "" || errb != want {
+		t.Fatalf("legion issue status --sequence 7 = %d, stdout %q, stderr %q; want 1 and the one line %q", code, out, errb, want)
+	}
+	if requests := d.requests(); len(requests) != 2 || requests[1].path != "/legion/v1/issues/status" || requests[1].status != http.StatusConflict {
+		t.Fatalf("requests = %+v, want the grant and the refused status request", requests)
+	}
+}
+
+// refusal names a code only where the body carries one: a coded body prints its code beside the
+// status, and a sentence-only body, a body that is not JSON, one whose members are not the coded
+// shape's and an empty one print the status and the sentence or the body alone.
+func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"coded", `{"code":"ISSUE_CHANGED","error":"Dispatch refused the status write"}`, "the daemon answered 409 Conflict (ISSUE_CHANGED): Dispatch refused the status write"},
+		{"sentence only", `{"error":"resume refused: the claim is launching"}`, "the daemon answered 409 Conflict: resume refused: the claim is launching"},
+		{"not JSON", "upstream connect error\n", "the daemon answered 409 Conflict: upstream connect error"},
+		{"not the coded shape", `{"code":"ISSUE_CHANGED","error":7}`, `the daemon answered 409 Conflict: {"code":"ISSUE_CHANGED","error":7}`},
+		{"empty", "", "the daemon answered 409 Conflict"},
+	} {
+		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
+			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
+		}
 	}
 }
 
@@ -174,7 +220,7 @@ func TestStatusRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
 	absent := filepath.Join(t.TempDir(), "absent")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || !strings.Contains(errb, "--operator-token-file names a file that could not be read: it does not exist") || strings.Contains(errb, absent) {
 		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
 	}
@@ -192,7 +238,7 @@ func TestStatusRefusesAGroupReadableOperatorTokenFile(t *testing.T) {
 	if err := os.Chmod(tokenFile, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port))
+	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if want := "--operator-token-file " + tokenFile + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || !strings.Contains(errb, want) {
 		t.Fatalf("legion issue status = %d, stderr %q; want 1 and %q", code, errb, want)
 	}
@@ -229,5 +275,55 @@ func TestStatusIssueUsage(t *testing.T) {
 	}
 	if n := len(d.requests()); n != 0 {
 		t.Fatalf("%d requests reached the daemon, want none", n)
+	}
+}
+
+// The operator's `legion issue status` sends the sequence of the reading it was given, --sequence,
+// as the request's expectedSequence, so the daemon queues the status at that sequence and a move
+// made since the operator's reading is refused rather than written over. --sequence is required
+// and is at least 1: a run with none, or with 0, is a usage error, and the daemon is never
+// reached. The request is read as the JSON the daemon took, not as the Go type that encodes it.
+func TestIssueStatusSendsTheSequenceItIsGiven(t *testing.T) {
+	t.Parallel()
+	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
+	t.Run("--sequence 7", func(t *testing.T) {
+		d := statusDaemon(t, `{"queued":[{"issue":"LEGSMOKE-3","status":"backlog","row":41}]}`)
+		code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "7")
+		if code != 0 || errb != "" {
+			t.Fatalf("legion issue status --sequence 7 = %d, stderr %q; want 0", code, errb)
+		}
+		requests := d.requests()
+		if len(requests) != 2 || requests[1].path != "/legion/v1/issues/status" {
+			t.Fatalf("%d requests reached the daemon, want the grant and the status", len(requests))
+		}
+		var sent map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(requests[1].body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&sent); err != nil {
+			t.Fatalf("the status request's body %s: %v", requests[1].body, err)
+		}
+		if sent["expectedSequence"] != json.Number("7") || sent["issue"] != "LEGSMOKE-3" || sent["status"] != "backlog" {
+			t.Fatalf("the status request's body = %s, want expectedSequence 7 for LEGSMOKE-3 backlog", requests[1].body)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"no --sequence", nil},
+		{"--sequence 0", []string{"--sequence", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newControllerDaemon(t)
+			args := append([]string{"LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port)}, tc.args...)
+			code, out, errb := issueStatus(t, args...)
+			if code != 2 || out != "" || !strings.HasPrefix(errb, "legion issue status: ") || !strings.Contains(errb, "--sequence") ||
+				strings.Contains(errb, "unknown flag") {
+				t.Fatalf("legion issue status %v = %d, stdout %q, stderr %q; want a usage error of the command's own that names --sequence", args, code, out, errb)
+			}
+			if n := len(d.requests()); n != 0 {
+				t.Fatalf("%d requests reached the daemon, want none", n)
+			}
+		})
 	}
 }

@@ -249,7 +249,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
 // decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatus), the state the event carries, at the event's sequence, and its actor
+// (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
 // later than this one, then finds its fence.
@@ -1738,26 +1738,63 @@ type CloseRefused struct {
 
 func (f CloseRefused) namedIssue() (string, bool) { return f.Issue, true }
 
-// StatusRefused is Dispatch's refusal, with PARENT_STATUS_CONFLICT, of a status write the daemon
-// queued that is no close (decision 12 of dispatch://INFRA-4730; a refused close is CloseRefused):
-// the run (Generation), the phase entry (Entry) and the count of its issue's returns (Returns,
-// record.Fence.Returns) the row was queued at, the status it wrote
-// (Status), the issues Dispatch's refusal named, each as "KEY (status)", whether the controller
-// asked for the write (Controller, its set_status), whom the refusal is told to rather than the
-// issue's architect, and each issue the write's option moves that the outbox read unmoved in
-// Dispatch before it applied the refusal (Undo, as MovedSettled names them), with the status the
-// record counted for it. The record counted the write before its echo (R16 of
+// StatusRefused is Dispatch's refusal of a status write the daemon queued that is no close
+// (decision 12 of dispatch://INFRA-4730; a refused close is CloseRefused): its code (Code),
+// PARENT_STATUS_CONFLICT, or ISSUE_CHANGED for the row of a status call (record.StatusWrite.Call)
+// whose caller's reading (Seq) someone other than the daemon overtook; the run (Generation), the
+// phase entry (Entry) and the count of its issue's returns (Returns, record.Fence.Returns) the row
+// was queued at, the status it wrote (Status), the status call that asked for it (Call, "" for the
+// daemon's own write), the issues Dispatch's refusal named, each as "KEY (status)", whether the
+// controller asked for the write (Controller, its set_status), whom the refusal is told to rather
+// than the issue's architect, and each issue the write's option moves that the outbox read
+// unmoved in Dispatch before it applied the refusal (Undo, as MovedSettled names them), with the
+// status the record counted for it. The record counted the write before its echo (R16 of
 // dispatch://INFRA-3320), so the fact undoes it, on the row's issue and on each of Undo, so the
 // refusal settles the row's moved issues itself. Its one sender is the outbox's status executor.
 type StatusRefused struct {
 	Issue      string
+	Code       string
 	Generation uint64
 	Entry      int64
 	Returns    int64
 	Status     string
+	Seq        int64
+	Call       string
 	Issues     []string
 	Controller bool
 	Undo       []record.MovedStatus
+}
+
+// StatusWriteLanded and StatusWriteNotLanded are the two lines a status call's write leaves in
+// the log (daemon API contract entry 20261129202346), one for each write: the first where Dispatch
+// took the write the call queued (the daemon's outbox), the second where it did not, because the
+// route refused it before anything was queued (api's applyStatusCall: ISSUE_CHANGED over the copy,
+// STATUS_WRITE_UNFENCED) or Dispatch refused the queued write. Each names the route, the issue,
+// the status, the caller and the sequence the write is fenced on, and the second its code and its
+// error. A production check reads the first by its message. Neither holds an apostrophe, so a
+// log filter quotes it plainly.
+const (
+	StatusWriteLanded    = "api: a route wrote an issue status in Dispatch for its caller"
+	StatusWriteNotLanded = "api: a route did not write an issue status in Dispatch for its caller"
+)
+
+// StatusCallChanged is a status call's 409 ISSUE_CHANGED of key, whose reading at sequence read
+// the daemon's copy of Dispatch shows overtaken, at sequence shown (daemon API contract entry
+// 20261129202346): someone changed key after the reading the call was decided on, so the call
+// queued nothing, and its text says what the caller of op does next. A change the copy does not
+// hold yet when the call commits is Dispatch's refusal of the queued write instead, which the
+// caller is told of (StatusRefused).
+func StatusCallChanged(op StatusCallOp, key string, read, shown int64) string {
+	switch op {
+	case ReleaseChildrenCall:
+		return fmt.Sprintf("%[1]s changed in Dispatch after this release read it at sequence %[2]d: the daemon's copy of Dispatch shows it at sequence %[3]d, so this release queued nothing, for none of its children. "+
+			"Read %[1]s again (dispatch read --issue %[1]s), decide again, and call release_children again with the same wave.", key, read, shown)
+	case RerunChildCall:
+		return fmt.Sprintf("%s changed in Dispatch after this rerun read it at sequence %d: the daemon's copy of Dispatch shows it at sequence %d, so nothing was queued. Read it again and call rerun_child again.",
+			key, read, shown)
+	}
+	return fmt.Sprintf("%[1]s changed in Dispatch after the reading at sequence %[2]d: the daemon's copy of Dispatch shows it at sequence %[3]d, so nothing was queued. "+
+		"Read %[1]s again (dispatch api --path /api/v1/issues/%[1]s), decide again, and call with its last_seq.", key, read, shown)
 }
 
 func (f StatusRefused) namedIssue() (string, bool) { return f.Issue, true }
@@ -1816,10 +1853,13 @@ const (
 // act (the architect claim Architect, "" for the controller), the chain, and the arguments
 // Dispatch's parent rule asks for. It queues each write as a status row on the issue's lane, in
 // the order of Issues, and counts it on the record of an issue the daemon records before Dispatch
-// echoes it (R16 of dispatch://INFRA-3320). A refusal writes nothing.
+// echoes it (R16 of dispatch://INFRA-3320). A refusal writes nothing. Caller is who the call was
+// made for, as the route names a caller (`operator`, `controller session <session>`, `architect
+// claim <token>`), which each queued row carries (record.StatusWrite.Caller).
 type StatusCall struct {
 	Op        StatusCallOp
 	Architect claim.Token
+	Caller    string
 	Issues    []StatusCallIssue
 	Readings  []IssueStatus
 }
@@ -1837,12 +1877,16 @@ func (f StatusCall) namedIssue() (string, bool) {
 // view of an issue release_children names that the daemon does not record, readied as its event
 // would be (api's PrepareRepository): the workflow records such a child under its parent at
 // work from it, at its own todo (workflow's recordChildUnderParentAtWork), as it records a child
-// from the event of a todo, nil for every other issue.
+// from the event of a todo, nil for every other issue. Seq is the Dispatch sequence of the
+// reading the caller decided the issue's status on (daemon API contract entry 20261129202346):
+// set_status's expectedSequence, and the route's own reading of the issue for release_children
+// and rerun_child; its write is queued fenced on it (record.StatusWrite.ObservedSeq).
 type StatusCallIssue struct {
 	Key      string
 	Status   string
 	Children string
 	Parent   string
+	Seq      int64
 	View     *DispatchIssue
 }
 
@@ -2435,15 +2479,28 @@ type QueuedWrite struct {
 	Row    int64
 }
 
+// RefusedWrite is the status write a status call refused before it queued it (Refusal.Write): its
+// issue, the status it would have written, and the sequence of the caller's reading it would have
+// been fenced on (StatusCallIssue.Seq).
+type RefusedWrite struct {
+	Issue  string
+	Status string
+	Seq    int64
+}
+
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
 // Reasons is set on a refused plan alone (PlanRefused): the reasons of its causes, each naming
 // its task where it has one, which the route writes beside the code; every other refusal is its
-// code and its sentence, and carries none.
+// code and its sentence, and carries none. Write is set on a status call's refusal of a status
+// write it would have queued (ISSUE_CHANGED, STATUS_WRITE_UNFENCED): the issue, the status and
+// the sequence of the caller's reading, which the route's log line of the write names
+// (StatusWriteNotLanded); nil on every other refusal.
 type Refusal struct {
 	Status  int
 	Code    string
 	Message string
 	Reasons []plan.Refusal
+	Write   *RefusedWrite
 }
 
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:

@@ -11,7 +11,7 @@ Read your own issue (`read_record`), its criteria, its children and their handof
 
 Release a child a person created at once and as it is: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
 The answer names `released`, `started` and `held`, each held child with what it waits on.
-A release refused with a code below writes nothing: release the rest again without the child it names.
+A release refused with a code in the list below writes nothing: release the rest again without the child it names.
 
 - `CHILD_NOT_ADOPTABLE`: it runs or ran as a tree of its own.
   Leave it where it stands.
@@ -20,8 +20,15 @@ A release refused with a code below writes nothing: release the rest again witho
 
 - `ISSUE_NOT_OWNED`: the issue is another architect's; send the move to the architect above you.
 
+- `ISSUE_OF_ANOTHER_PROJECT`: the issue is of another Dispatch project, whose status this daemon does not write.
+  Release the rest without it.
+
 - `CHILD_UNDER_ACCEPTED_PARENT`: the daemon has already accepted an ancestor's head, the head its task's last step passed.
   Release again once it has closed, unless it is the tree's root.
+
+A release refused with `ISSUE_CHANGED` names the child that the daemon's copy of Dispatch shows changed after the release read it, and queues nothing of the wave.
+A change that reaches the daemon only after the release answered is Dispatch's refusal of that child's queued write, which the daemon tells you of with a `message-refused` notice; the other children's writes stand.
+Read the child again (`dispatch read --issue <KEY>`) and call `release_children` again with the same wave.
 
 ## Creating children
 

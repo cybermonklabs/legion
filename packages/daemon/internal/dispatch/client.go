@@ -186,10 +186,16 @@ func deref(value *string) string {
 	return *value
 }
 
-// SetStatus updates an issue through PATCH /api/v1/issues/{key} and returns the issue as Dispatch
-// answers the write: as the write left it, at the sequence of the event the write made
-// (issue.updated, or issue.closed for done). Dispatch appends that event for every status it is
-// sent, the issue's own status included.
+// SetStatusAt updates an issue's status through PATCH /api/v1/issues/{key}, fenced on the issue's
+// sequence as the caller read it (expected_sequence), as HandOver fences its own write: Dispatch
+// refuses the write with ISSUE_CHANGED when anything was recorded on the issue since that read,
+// rather than writing over it. Every event moves the sequence, the daemon's own messages among
+// them, so a refusal says only that the read is stale: the caller reads the issue again and decides
+// from what it then shows (the outbox's status row), or, for a row a route queued at its caller's
+// reading (set_status, release_children, rerun_child), tells that caller of the refusal. It returns
+// the issue as Dispatch answers the write: as the write left it, at the sequence of the event the
+// write made (issue.updated, or issue.closed for done). Dispatch appends that event for every
+// status it is sent, the issue's own status included.
 //
 // On a Legion issue, one that carries the legion label or is under an issue of its own project
 // that carries it, a Dispatch whose DISPATCH_LEGION_STATUS_SCOPE is on takes the daemon's write
@@ -202,25 +208,6 @@ func deref(value *string) string {
 // packages/envoy/internal/cipher/exchange/exchange.go), so the token that passes proves the
 // session legion-daemon:<PROJECT> (DaemonSession) and holds legion-status. No bearer that
 // dispatch_token_file names holds the scope (model.ScopeLegionStatus).
-func (c *HTTPClient) SetStatus(ctx context.Context, key, status string) (Issue, error) {
-	var response issueResponse
-	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), daemonWrite{
-		Status: status,
-		Actor:  c.actor(key),
-	}, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
-}
-
-// SetStatusAt is SetStatus fenced on the issue's sequence as the caller read it
-// (expected_sequence), as HandOver fences its own write: Dispatch refuses the write with
-// ISSUE_CHANGED when anything was recorded on the issue since that read, rather than writing over
-// it. Every event moves the sequence, the daemon's own messages among them, so a refusal says only
-// that the read is stale: the caller reads the issue again and decides from what it then shows
-// (the outbox's status row). It is refused 403 LEGION_STATUS_SCOPE_REQUIRED as SetStatus is: on
-// a Legion issue, Dispatch takes it only on a token that proves the session
-// legion-daemon:<PROJECT> and holds the legion-status scope.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{

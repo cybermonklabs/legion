@@ -1357,12 +1357,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	onQ := r.daemonCall("PostMessage on "+r.qIssue, false, func() error {
 		return client.PostMessage(ctx, r.qIssue, "The daemon's notice on an issue of another project.")
 	})
-	// The other writes of a daemon that runs a claim on the issue of Q: its status, and its
-	// records with the values daemonScript writes.
-	var writtenOnQ dispatch.Issue
-	statusOnQ := r.daemonCall("SetStatus on "+r.qIssue, false, func() error {
+	// The other writes of a daemon that runs a claim on the issue of Q: its status, at the sequence
+	// of its read of the issue, and its records with the values daemonScript writes.
+	var shownQ, writtenOnQ dispatch.Issue
+	readOfQ := r.daemonCall("GetIssue on "+r.qIssue, true, func() error {
 		var err error
-		writtenOnQ, err = client.SetStatus(ctx, r.qIssue, "in_progress")
+		shownQ, err = client.GetIssue(ctx, r.qIssue)
+		return err
+	})
+	statusOnQ := r.daemonCall("SetStatusAt on "+r.qIssue, false, func() error {
+		var err error
+		writtenOnQ, err = client.SetStatusAt(ctx, shownQ, "in_progress")
 		return err
 	})
 	stepID, step := uuid.NewString(), daemonStep(r.qIssue, time.Now().UTC())
@@ -1378,12 +1383,17 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	holdersOnQ := r.daemonCall("PutRoleHolders on "+r.qIssue, false, func() error {
 		return client.PutRoleHolders(ctx, r.qIssue, []dispatch.RoleHolder{})
 	})
-	// A status on the daemon's own issue of P, and the event logs of both issues, which the
-	// daemon's intake decodes below.
-	var writtenOnP dispatch.Issue
-	statusOnP := r.daemonCall("SetStatus on "+r.pDaemon, false, func() error {
+	// A status on the daemon's own issue of P, at the sequence of its read of the issue, and the
+	// event logs of both issues, which the daemon's intake decodes below.
+	var shownP, writtenOnP dispatch.Issue
+	readOfP := r.daemonCall("GetIssue on "+r.pDaemon, true, func() error {
 		var err error
-		writtenOnP, err = client.SetStatus(ctx, r.pDaemon, "in_progress")
+		shownP, err = client.GetIssue(ctx, r.pDaemon)
+		return err
+	})
+	statusOnP := r.daemonCall("SetStatusAt on "+r.pDaemon, false, func() error {
+		var err error
+		writtenOnP, err = client.SetStatusAt(ctx, shownP, "in_progress")
 		return err
 	})
 	var eventsOfP, eventsOfQ []json.RawMessage
@@ -1433,7 +1443,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	}
 
 	report.say("The daemon's client of project %s, with dispatch_token_broker on: its pod identity is the rig's DaemonExchangeAccount, traded at the broker %s; Dispatch is reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not.", rigP, r.broker.URL, r.url, r.outside)
-	report.writes("The setting on", []rigWrite{boot, onP, onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP, readP, readQ, outside}, time.Time{})
+	report.writes("The setting on", []rigWrite{boot, onP, onQ, readOfQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, readOfP, statusOnP, readP, readQ, outside}, time.Time{})
 	report.say("The daemon's intake, for project %s, decodes the status event at sequence %d of %s, the daemon's own issue, as %s.", rigP, writtenOnP.LastSeq, r.pDaemon, decodedFact(factOfP, errOfP))
 	report.say("It decodes each event of %s, an issue of %s, the status event of the daemon's write at sequence %d among them: %s.", r.qIssue, rigQ, writtenOnQ.LastSeq, strings.Join(decodesOfQ, "; "))
 	report.say("`dispatch whoami` in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s (%s):", role.session, rigP, whoamiOn.outcome())
@@ -1450,6 +1460,11 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	for _, write := range []rigWrite{onQ, statusOnQ, stepOnQ, ratingOnQ, planOnQ, holdersOnQ, statusOnP} {
 		if write.err != nil || len(write.records) != 1 || write.records[0].Scheme != "DPoP" || write.records[0].Status/100 != 2 {
 			t.Errorf("under the setting the daemon's %s = %s; the proxy recorded %+v; want one request under DPoP, answered 2xx", write.write, write.outcome, write.records)
+		}
+	}
+	for _, read := range []rigWrite{readOfQ, readOfP} {
+		if read.err != nil {
+			t.Errorf("under the setting the daemon's %s = %s, want the issue its status write is fenced on", read.write, read.outcome)
 		}
 	}
 	for _, read := range []rigWrite{readP, readQ} {
@@ -1815,7 +1830,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fourteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its thirteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token. The step
 // record PutStep writes is a fresh one at each run of the script, the first write of its run
@@ -1847,8 +1862,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
 	})
-	call("SetStatus", false, func() error { _, err := client.SetStatus(ctx, issueKey, "todo"); return err })
-	call("GetIssue", true, readIssue)
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
 	call("GetIssue", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
@@ -1895,7 +1908,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 
 // statusScopeScript is R26's control through the daemon's client: on the daemon's issue of P, a
 // Legion issue, each write R26 judges, each status one the issue does not hold as it is sent:
-// SetStatus to todo, SetStatusAt to backlog, ChangeStatus to todo under a request key of its own
+// SetStatusAt to backlog, ChangeStatus to todo under a request key of its own
 // and fenced at the read before it, and PutRoleHolders, with the reads that fence them. It
 // answers the writes and the issue as the client read it before the first write and after the
 // last.
@@ -1915,8 +1928,6 @@ func (r *dispatchBrokerRig) statusScopeScript(client *dispatch.HTTPClient) ([]ri
 	}
 	call("GetIssue", true, readIssue)
 	before := issue
-	call("SetStatus", false, func() error { _, err := client.SetStatus(ctx, r.pDaemon, "todo"); return err })
-	call("GetIssue", true, readIssue)
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "backlog"); return err })
 	call("GetIssue", true, readIssue)
 	call("ChangeStatus", false, func() error {
@@ -1962,7 +1973,7 @@ func (r *dispatchBrokerRig) statusScopeScript(client *dispatch.HTTPClient) ([]ri
 // legion-daemon:<P> (isLegionDaemon in packages/envoy/internal/cipher/exchange/exchange.go), so
 // each of those rows must be 2xx and carry the daemon's DPoP token.
 //
-// R26's control: the four writes R26 judges through the daemon's client under
+// R26's control: the three writes R26 judges through the daemon's client under
 // dispatch_token_file, the shared token, which can hold no legion-status (statusScopeScript). With
 // the setting on, each status write is refused 403 LEGION_STATUS_SCOPE_REQUIRED and the
 // publication 403 ROLE_HOLDER_FORBIDDEN, and Dispatch shows the issue as it stood. Then Dispatch
@@ -2070,7 +2081,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// Each status write of the daemon's issue, a Legion issue, and its role-holder publication are
 	// the writes Dispatch takes only from the daemon's own broker token (R26), so under the broker
 	// each must carry the daemon's DPoP token, not only be answered 2xx.
-	judged := []string{"SetStatus", "SetStatusAt", "HandOver", "ChangeStatus", "PutRoleHolders"}
+	judged := []string{"SetStatusAt", "HandOver", "ChangeStatus", "PutRoleHolders"}
 	for _, write := range withP {
 		if write.client != "the daemon's client" || !slices.Contains(judged, write.write) {
 			continue
@@ -2090,7 +2101,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// Legion issue, only from a token that holds legion-status, which the control's does not. R26's
 	// control with the setting on refuses the shared token's writes with the same codes.
 	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": roleHolderForbiddenCode,
-		"SetStatus": statusScopeCode, "SetStatusAt": statusScopeCode, "HandOver": statusScopeCode, "ChangeStatus": statusScopeCode}
+		"SetStatusAt": statusScopeCode, "HandOver": statusScopeCode, "ChangeStatus": statusScopeCode}
 	for _, write := range scopeOn {
 		if write.read {
 			if !write.ok {

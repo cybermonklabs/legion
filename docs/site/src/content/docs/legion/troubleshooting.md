@@ -981,7 +981,8 @@ stands:
   and the tree carries on at the generation and phase it stands at.
 
   ```sh
-  legion issue status <KEY> todo --config legion.yaml --operator-token-file operator-token
+  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  legion issue status <KEY> todo --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
 - **Its root is out of Legion's work** (parked, or `done` by a person's move): leave the claim as
@@ -1005,10 +1006,12 @@ prints each one it retried, and exits 1 naming each it refused: run it once the 
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is retired rather than failed, so name that one with `--claim`.
 
-A held issue has one more release, and it costs nothing. `legion issue status <KEY> todo` on the
-held issue releases the hold: the issue returns to the phase `heldFrom` names, that phase's
-worker starts with its task, and the generation, the review rounds, the pod and the issue's place in
-the admission line stay as they were. A person's move of the issue to `todo` in the Dispatch
+A held issue has one more release, and it costs nothing. `legion issue status <KEY> todo
+--sequence <last_seq>` on the held issue, with its `last_seq` from `dispatch api --path
+/api/v1/issues/<KEY>` read right before it, releases the hold: the issue returns to the phase
+`heldFrom` names, that phase's worker starts with its task, and the generation, the review rounds,
+the pod and the issue's place in the admission line stay as they were. A person's move of the
+issue to `todo` in the Dispatch
 dashboard and the controller's own `set_status` do the same, since all three write the one status
 the daemon reads. A `todo` on a held issue out of Legion's work brings it back and releases the
 hold the same way, and a `todo` on an issue at `phase: done` starts a new run.

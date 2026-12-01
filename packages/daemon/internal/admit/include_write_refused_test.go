@@ -13,11 +13,11 @@ import (
 )
 
 // includeRow is the status row with an option of Dispatch's status-change route that the outbox
-// holds for key, decoded with the run and the phase entry it is fenced at, failing the test where
-// it holds no such row or more than one.
+// holds for key, decoded with the run, the phase entry and the count of returns it is fenced at,
+// failing the test where it holds no such row or more than one.
 func (r *ownerRig) includeRow(key string) record.StatusWrite {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
+	rows, err := r.pool.Query(context.Background(), `select kind, issue, payload, returns from outbox where kind = $1 and issue = $2 order by id`,
 		string(record.OutboxKindDispatchStatus), key)
 	if err != nil {
 		r.t.Fatalf("read the status rows of %s: %v", key, err)
@@ -26,7 +26,7 @@ func (r *ownerRig) includeRow(key string) record.StatusWrite {
 	var found []record.StatusWrite
 	for rows.Next() {
 		var row record.OutboxRow
-		if err := rows.Scan(&row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.Kind, &row.Issue, &row.Payload, &row.Returns); err != nil {
 			r.t.Fatalf("scan a status row of %s: %v", key, err)
 		}
 		payload, err := record.DecodeOutboxPayload(row)
@@ -57,7 +57,7 @@ func (r *ownerRig) refuseIncludeRow(key, named string) {
 	if write.Moved == nil {
 		r.t.Fatalf("premise: the write of %s on %s names no issue its option moves", write.Status, key)
 	}
-	refused := intake.StatusRefused{Issue: key, Generation: write.Generation, Entry: write.Entry, Status: write.Status,
+	refused := intake.StatusRefused{Issue: key, Generation: write.Generation, Entry: write.Entry, Returns: write.Returns, Status: write.Status,
 		Issues: []string{named}, Controller: write.Controller, Undo: *write.Moved}
 	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", fmt.Sprintf("status-refused:%s:%s", key, write.Status), refused,
 		r.engine, r.admission); err != nil || result.Refusal != nil {

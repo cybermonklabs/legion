@@ -304,6 +304,14 @@ type Options struct {
 	// run and its phase entry. It is a test's seam alone, to move a Dispatch chain or stop an
 	// issue between a call's decision and its commit; nil, the daemon's, tells no one.
 	CallJudged func(ctx context.Context, op string, issues []string)
+	// StatusWriteRead is told of each status write a route queues for its caller (set_status,
+	// release_children, rerun_child: applyStatusCall) once the route holds the reading it writes
+	// at and before its status call is applied: the route's name and the issue, once for each issue
+	// the call names, on the route's own context and goroutine, so the call waits for it to
+	// return. set_status's reading is the request's own expectedSequence; each architect route's is
+	// its own read of the issue in the request. It is a test's seam alone, to act on Dispatch
+	// between a route's reading and the queued write; nil, the daemon's, tells no one.
+	StatusWriteRead func(ctx context.Context, route, issue string)
 	// Pause is the project's pause service (internal/pause's Service), which the four pause and
 	// resume routes act through and whose flag the claim routes read to refuse a turn while the
 	// project is paused (refusedWhilePaused). Nil is a daemon with no workflow, which has no pause:
@@ -420,8 +428,9 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead.
-	gateRead func(ctx context.Context, issue string)
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead.
+	gateRead        func(ctx context.Context, issue string)
+	statusWriteRead func(ctx context.Context, route, issue string)
 	// callJudged is Options.CallJudged.
 	callJudged func(ctx context.Context, op string, issues []string)
 	// pause is Options.Pause, nil for a daemon with no workflow.
@@ -517,6 +526,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		releaseRecordStore: opts.ReleaseRecords,
 		claimActivity:      opts.ClaimActivity,
 		gateRead:           opts.GateRegistrationRead,
+		statusWriteRead:    opts.StatusWriteRead,
 		callJudged:         opts.CallJudged,
 		pause:              opts.Pause,
 		p0BoundConfigured:  opts.P0BoundConfigured,
