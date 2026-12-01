@@ -94,6 +94,9 @@ import (
 // for the issue's claims and its pod as for an issue with no check.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
+		return err
+	}
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
@@ -291,6 +294,9 @@ func leaveState(w Walk, status string) record.TaskState {
 // waiting root's while the operator runs a tree under its key (leaveUnderOperator). issue is the
 // caller's record, which it writes with any field it set, and which stands as written after.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+		return err
+	}
 	w, err := e.walk(ctx, tx, *issue)
 	if err != nil {
 		return err

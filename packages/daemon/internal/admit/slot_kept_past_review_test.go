@@ -35,6 +35,13 @@ func slottedRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phas
 		if err := record.NewStore().PutSlot(context.Background(), tx, slot); err != nil {
 			t.Fatalf("put the slot of %s: %v", key, err)
 		}
+		if record.PastReviewSlotPhase(stands) {
+			binding := record.SlotBinding{Tree: key, Generation: 1, Task: "default", PullRequest: 42,
+				ReviewEntry: 1, Head: "approved-head", ApprovedAt: keptAdmittedAt}
+			if err := record.NewStore().BindSlot(t.Context(), tx, key, binding); err != nil {
+				t.Fatalf("bind the approved slot of %s: %v", key, err)
+			}
+		}
 	})
 	return slot
 }

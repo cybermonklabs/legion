@@ -60,6 +60,7 @@ type factRuns struct {
 	closed   map[string]bool
 	unrested []string
 	settled  bool
+	owesSlot bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -116,6 +117,20 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	return e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil)
+}
+
+// SlotOwedInFact reports whether the fact may owe a slot. Admission still reads the binding:
+// the pass may already have accounted for it, or another move may have ended it.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := factRunsOf(ctx)
+	return runs != nil && runs.owesSlot
+}
+
+// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
+func noteSlotOwed(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = true
+	}
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.

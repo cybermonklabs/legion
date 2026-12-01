@@ -287,6 +287,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			written.started = written.started || task.Place.Started()
 		}
 	}
+	if given.issue != nil {
+		if binding := given.issue.LiveSlotBinding(); binding != nil &&
+			(slices.Contains(given.changed, binding.Task) || slices.Contains(removed, binding.Task)) {
+			if err := e.endSlotBinding(ctx, tx, given.issue); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
 	if len(removed) > 0 {
 		if err := e.store.DeleteTasks(ctx, tx, fact.Issue, fact.Generation, removed); err != nil {
 			return writtenVersion{}, err

@@ -511,8 +511,24 @@ func (a *Admission) OpenFact(ctx context.Context) context.Context {
 	return a.engine.OpenFact(ctx)
 }
 
+// SettleFact also restores a slot the workflow owes after settling, before its start is claimable.
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	return a.engine.SettleFact(ctx, tx)
+	if err := a.engine.SettleFact(ctx, tx); err != nil {
+		return err
+	}
+	if !workflow.SlotOwedInFact(ctx) {
+		return nil
+	}
+	read, err := a.readPass(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var moves passMoves
+	if _, err := a.restoreOwedSlots(ctx, tx, read.issues, read.slots, read.facts, &moves); err != nil {
+		return err
+	}
+	a.logPassMoves(ctx, &moves)
+	return nil
 }
 
 // applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
@@ -1933,6 +1949,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
+	oldBinding := stored.LiveSlotBinding()
 	// A member leaving another tree gets that tree's suspend for every role before the member's new
 	// generation is written. The outbox decides whether each claim still stands in the old tree.
 	if oldTree != stored.Key {
@@ -2071,6 +2088,14 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// where it stood; an orphan that ran before plans has none, and the carry writes nothing.
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		if oldBinding != nil {
+			if err := a.store.MoveSlotBinding(ctx, tx, stored.Key, oldTree, oldGeneration, stored.Tree, stored.Generation); err != nil {
+				return err
+			}
+			moved := *oldBinding
+			moved.Tree, moved.Generation = stored.Tree, stored.Generation
+			stored.SlotBinding = &moved
 		}
 		// The record of the carried run's start and its retro goes with it, so the orphan's close
 		// reads that run as started, and as having had its retro where it had one.
@@ -2725,6 +2750,62 @@ func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int
 	store.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
 }
 
+// grantSlot gives an issue a slot using the next index, and clears its place in the waiting
+// line for a slot it had given back. The caller accounts for the new holder.
+func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue, slots []record.Slot, now time.Time) (record.Slot, error) {
+	slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(slots), AdmittedAt: now}
+	if err := a.store.PutSlot(ctx, tx, slot); err != nil {
+		return record.Slot{}, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
+	}
+	if issue.ReleasedForWaitAt != nil {
+		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
+			return record.Slot{}, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
+		}
+	}
+	return slot, nil
+}
+
+// restoreOwedSlots accounts for each live approval that owes this project a slot. It leaves an
+// existing slot unchanged, grants outside the cap, and clears the owed mark even when the issue
+// needs no slot now, as for a parent parked while its children work.
+func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts, moves *passMoves) (bool, error) {
+	var live map[string]struct{}
+	var held map[string]bool
+	var inUse int
+	restored := false
+	var now time.Time
+	for _, issue := range issues {
+		if b := issue.LiveSlotBinding(); issue.Project != a.project || b == nil || !b.Owed {
+			continue
+		}
+		if live == nil {
+			now = a.now()
+			live = record.LiveRoots(issues, facts)
+			held = make(map[string]bool, len(slots))
+			for _, slot := range record.OwnSlots(issues, slots) {
+				held[slot.Issue] = true
+				inUse++
+			}
+		}
+		_, running := live[issue.Tree]
+		if !held[issue.Key] && facts.NeedsSlot(issue, facts.Roots[issue.Tree], running) {
+			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
+			if err != nil {
+				return false, err
+			}
+			slots = append(slots, slot)
+			inUse++
+			restored = true
+			a.logSlot(ctx, "taken", issue.Key, inUse)
+			moves.giveBy(issue.Key, record.GivenApprovalRestore, inUse)
+		}
+		if err := a.store.ClearSlotOwed(ctx, tx, issue.Key); err != nil {
+			return false, err
+		}
+	}
+	return restored, nil
+}
+
 // logOnCommit writes one Info line once the transaction commits (store.OnCommit), for a line that
 // says what the transaction wrote: a pass rolled back writes none, and one retried after a failed
 // commit writes it once.
@@ -2959,6 +3040,22 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		a.judged(read, rows, facts, line, dropped)
 	}
+	// A deciding approval or a retro just released by childrenWaits may owe a slot. Restore
+	// that slot after the releases and before promotion counts the project's holders.
+	restored, err := a.restoreOwedSlots(ctx, tx, issues, slots, facts, &moves)
+	if err != nil {
+		return 0, released, err
+	}
+	if restored {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return 0, released, err
+		}
+		issues, slots = read.issues, read.slots
+		if rows, facts, line, dropped, err = blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), read.facts, rows, a.now()); err != nil {
+			return 0, released, err
+		}
+		a.judged(read, rows, facts, line, dropped)
+	}
 	// Each holder that waits on another issue while it keeps its slot has the moment its wait
 	// began written beside its slot, which the slots reading dates the holder state `issue` by,
 	// and the mark goes once its waits end (markSlotWaits). It is judged here, after the releases
@@ -3169,18 +3266,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// row and still owes a start both as a return and as a first phase, but every owed
 				// start names a worker phase, and finishFencedStarts ends each one whose phase is
 				// not the issue's own before the line is built, so none is left owed at admitted.
-				slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(slots), AdmittedAt: now}
-				if err := a.store.PutSlot(ctx, tx, slot); err != nil {
-					return admitted, released, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
-				}
-				// The mark of a release for a wait goes with the row's return: an issue holding
-				// a row has its place against the cap back, and a mark left standing would say
-				// it gave that place up (record.Issue.ReleasedForWaitAt). Only an issue that
-				// carries the mark is written, so an ordinary grant costs no statement.
-				if issue.ReleasedForWaitAt != nil {
-					if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
-						return admitted, released, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
-					}
+				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
+				if err != nil {
+					return admitted, released, err
 				}
 				slots, own = append(slots, slot), append(own, slot)
 				held.Add(issue)

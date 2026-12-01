@@ -198,7 +198,9 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // (Hold.Since), read off issue_holds, which only the engine's three moves into held write
 // (MarkHoldBegan: a failed claim's hold, the stop of a task and a parent's hold before its retro);
 // scanIssue keeps it for a held issue alone, so the lookup runs for a held issue alone too.
-const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end`
+const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end,
+	slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry,
+	slot_binding_head, slot_binding_at, slot_binding_owed`
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
@@ -400,7 +402,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		}
 		childrenWaitChildren = issue.ChildrenWait.Children
 	}
-	// Fourteen columns are named nowhere in the update set, so a copy of the issue read before a
+	// The following columns are named nowhere in the update set, so a copy of the issue read before a
 	// write of any of them never writes the stored value back: repo, default_branch and
 	// github_repo; repo_before and repo_corrected_at, which are CorrectIssueRepository's alone;
 	// repo_change_pending and repo_change_reason, which are NoteIssueRepositoryChange's and which
@@ -430,6 +432,8 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
 	// leaves them at whatever the draw before this release left, and a row it inserts takes the
 	// columns' defaults.
+	// The slot binding is also named in neither half: only the approval and the end or carry of
+	// its task can write its identity, and no PutIssue can put back an owed mark already cleared.
 	// ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
 	// and the columns are left as the rows hold them so a rollback to a daemon that still reads
 	// them finds its data. awaiting_slot_notice_at is named nowhere because the column is gone
@@ -835,6 +839,11 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft []byte
+	var bindingTree, bindingTask, bindingHead *string
+	var bindingGeneration, bindingEntry *int64
+	var bindingPR *int
+	var bindingAt *time.Time
+	var bindingOwed *bool
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -844,7 +853,8 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&claimLeft, &heldSince); err != nil {
+		&claimLeft, &heldSince, &bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
+		&bindingHead, &bindingAt, &bindingOwed); err != nil {
 		return nil, err
 	}
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
@@ -872,6 +882,11 @@ func scanIssue(row scanner) (*Issue, error) {
 	if releasedForWaitAt != nil {
 		utc := releasedForWaitAt.UTC()
 		issue.ReleasedForWaitAt = &utc
+	}
+	// The all-or-none check makes the tree's presence sufficient.
+	if bindingTree != nil {
+		issue.SlotBinding = &SlotBinding{Tree: *bindingTree, Generation: uint64(*bindingGeneration), Task: *bindingTask,
+			PullRequest: *bindingPR, ReviewEntry: *bindingEntry, Head: *bindingHead, ApprovedAt: bindingAt.UTC(), Owed: *bindingOwed}
 	}
 	if generation < 0 {
 		return nil, fmt.Errorf("issue %s has negative generation %d: %w", issue.Key, generation, ErrIssueUnreadable)
@@ -2149,17 +2164,17 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, nil
 }
 
-// ClearGeneration empties one issue's generation-scoped facts: a merged or closed pull request,
-// the counters of one still open, its design gates, what its holders took of the approved design
-// and its recorded handoffs, once forget has been run over the decisions kept on it and the
-// changes requests queued on it (forgetKept), and answers the issues whose gates it emptied
-// (clearGates): issue itself where it held a gate, else none.
+// ClearGeneration empties one issue's generation-scoped facts: its admission slot binding,
+// a merged or closed pull request, the counters of one still open, its design gates, what its
+// holders took of the approved design and its recorded handoffs, once forget has been run over
+// the decisions kept on it and the changes requests queued on it (forgetKept), and answers the
+// issues whose gates it emptied (clearGates): issue itself where it held a gate, else none.
 func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, "key = $1", issue.Key, describe)
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
@@ -2170,7 +2185,7 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedTree, tree, describe)
+	return s.clearGeneration(ctx, tx, clearedTree, "tree = $1", tree, describe)
 }
 
 // The issues a clear covers, as the where clause of a statement over a table keyed by issue, with
@@ -2319,7 +2334,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 // one-time rename pass moves it to a configured rename's new name with the issue's other rows, and
 // where it merges the moved row into one the new name already holds, that row names the moved
 // row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, issueWhere, key, describe string) ([]string, error) {
 	tag, err := tx.Exec(ctx, `with cleared as (
 			delete from pull_requests where `+where+` and state <> 'open' returning issue, repo, number, head_updated_at)
 		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
@@ -2332,6 +2347,7 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, d
 	}
 	noteRowsWritten(ctx, tag)
 	for _, statement := range []string{
+		clearSlotBindingSQL + issueWhere + " and slot_binding_tree is not null",
 		// An open pull request is kept across a new generation, but the last one's reading of it is
 		// not: its checks settlement is of a head nobody has judged since, and the
 		// review round's decision goes with the phases below, and so does its head run, whose
@@ -3984,8 +4000,8 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // pendingPhaseStart is an issue's queued start of a phase worker: the supervise start row that
 // names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
 // refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
-// one of per wait, so it is what EnqueueStart takes out; the slot mark alone cannot do that work,
-// since a start of accepting, retro or merging carries none (SlotRule.PhaseKeepsSlot).
+// one of per wait, so it is what EnqueueStart takes out. The slot mark alone cannot do that
+// work: the start of an unbound issue in accepting, retro or merging carries none.
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
@@ -4011,24 +4027,23 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // at its own generation and at one entry, which is the pair the held phase's retry writes
 // (workflow's restart sends the entry its row already names, marked ResendEntry) while the
 // first start is still queued. While every start of a phase worker was marked for the slot, the
-// mark could stand for the row's shape; a start of accepting, retro or merging carries none, so the
-// shape is read from the row itself, and a retro's or a merger's retry is written over the
-// queued row as an implementer's is.
+// mark could stand for the row's shape; some starts of accepting, retro or merging carry none,
+// so the shape is read from the row itself, and a retro's or a merger's retry is written over
+// the queued row as an implementer's is.
 //
 // The mark is part of what the row must match, because a start that waits for a slot and one
 // that waits for none are two different waits and neither may be taken out for the other. A
 // start that waits for a slot takes its place in the waiting line from the row it replaces —
-// the line is ordered by that row's created_at (OwedStart) — and a start of a phase past its
-// review stands in no line at all (OwedStarts lists a marked row alone), so an issue would wait
+// the line is ordered by that row's created_at (OwedStart) — and an unmarked start stands in
+// no line at all (OwedStarts lists a marked row alone), so an issue would wait
 // from the moment a row it never waited on was queued, ahead of issues that came to wait before
 // it. The other way round, a start that waits for nothing is claimable at once, so taking out a
 // row that is waiting would move the start ahead of anything its lane has still to run behind
 // that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
-// start behind that suspend, so the worker comes back after the stop rather than before it). Two
-// rows can stand together only where they were written for different phases — the mark is read
-// from the phase (SlotRule.PhaseKeepsSlot) and every caller writes the phase on the record before
-// it calls — so the issue stands in the newer row's phase and the outbox's phase fence finishes
-// the older without acting, as admission's repair does where that row waits in the line.
+// start behind that suspend, so the worker comes back after the stop rather than before it).
+// If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
+// The outbox's phase, generation and entry fences end stale starts, as admission's repair
+// does where a row waits in the line.
 //
 // The row written carries the replaced row's created_at because the waiting line is ordered on
 // created_at before id (OwedStart): the issue queued when its work first came back, and a second

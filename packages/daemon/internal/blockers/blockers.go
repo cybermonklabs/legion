@@ -376,7 +376,7 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // places it in a record.LineWaitingOnIssue entry the promotion passes over, since its slot comes
 // back with the cover's end and never from the line.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	if !facts.KeepsSlot(issue) {
+	if record.PastReviewSlotPhase(record.StandsAt(issue)) || !facts.KeepsSlot(issue) {
 		return nil
 	}
 	if _, covered := facts.Covers[issue.Key]; covered {

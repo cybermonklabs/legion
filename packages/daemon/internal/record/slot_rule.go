@@ -30,9 +30,9 @@ type SlotRule struct {
 	// Commit is the commit of cybermonklabs/legion the rule's choices come from, so a reader of a
 	// replay's result can read the code that made them.
 	Commit string
-	// KeepsSlotIn is every phase in which an issue the daemon has started keeps its slot
+	// KeepsSlotIn is every phase in which an issue the daemon has started can keep its slot
 	// (SlotRule.PhaseKeepsSlot). A phase it leaves out holds none, and the start of that phase's
-	// worker waits for no slot (workflow.StartOrOwe).
+	// worker waits for no slot (workflow.StartOrOwe). KeepsSlotAt reads the issue as well.
 	KeepsSlotIn []phase.Phase
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf).
@@ -235,8 +235,10 @@ const (
 )
 
 // MainRule is the daemon's own rule, the one it is built with: a slot is kept from the start
-// through the review and in held, and none past the review nor in awaiting_children; a link wait
-// and a children wait give the slot back at the pass that finds them, with no grace; an open
+// through the review and in held, except a parent held before its retro. In accepting, retro
+// and merging, the issue keeps a slot only with a live approval binding. A parent in
+// awaiting_children keeps none. A link wait or a children-first wait gives the slot back at the
+// pass that finds it, with no grace, except in accepting, retro and merging; an open
 // Dispatch child of a started parent stops the phase under way and moves the parent into
 // awaiting_children, and holds its acceptance with a root resting on its approval
 // (OpenChildHoldsAcceptance), both since cybermonklabs/legion#4592; the line stands by priority
@@ -256,7 +258,7 @@ var MainRule = SlotRule{
 	Name:   "main",
 	Commit: "0d3786da536722f2eb26a793ab1b9827b6e90f47",
 	KeepsSlotIn: []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
-		phase.Reviewing, phase.Held},
+		phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held},
 	LinkWaitGivesBack:        true,
 	ChildrenWaitGivesBack:    true,
 	WaitGrace:                0,
@@ -282,23 +284,23 @@ func (r SlotRule) OrMain() SlotRule {
 	return r
 }
 
-// PhaseKeepsSlot says whether an issue standing at at keeps its slot under r (KeepsSlotIn).
-// MainRule's list, the daemon's own, is the phases that hold one of the cap's slots: admitted,
-// where a root's architect writes its design and a started child waits to be entered again;
-// awaiting_person; the four phases a step's worker runs besides the owner's acceptance —
-// planning, implementing, testing and reviewing; and held, which is reached here only where the
-// record names no earlier phase for the hold (StandsAt). Every other phase holds none: accepting,
-// retro and merging (in the default steps, the phases after the review); done, which has
-// finished; and awaiting_children, a parent waiting on its open children, which work under slots
-// of their own (the spec of #4592, R11). A step after accepting whose phase keeps a slot waits
-// for one again (workflow.StartOrOwe).
+// PhaseKeepsSlot says whether r lists at as a phase that can keep its slot (KeepsSlotIn).
+// MainRule's list, the daemon's own, starts with admitted, where a root's architect writes its
+// design and a started child waits to be entered again; awaiting_person; the four phases a
+// step's worker runs besides the owner's acceptance — planning, implementing, testing and
+// reviewing; and held, which is reached here only where the record names no earlier phase for
+// the hold (StandsAt). It also lists accepting, retro and merging, which require a live binding
+// (KeepsSlotAt). Every other phase holds none, including done, which has finished, and
+// awaiting_children, a parent waiting on its open children, which work under slots of their
+// own (the spec of #4592, R11). A step after accepting whose phase keeps a slot waits for one
+// (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry
-// and every reader of the rule moves with it. Two read it, and a phase in one and not the other
-// would be a deadlock: the cap's own half (KeepsSlot) and the mark a start of a phase worker
-// carries for the slot it waits for (workflow.StartOrOwe), whose row the outbox holds unclaimable
-// while the issue holds no slot. InSlotlessPhase is the complement of the working phases a rule
-// refuses, for the repair that must reach an issue holding no row.
+// and every reader of the rule moves with it. Two read it through KeepsSlotAt, and a difference
+// between them would be a deadlock: the cap's own half (KeepsSlot) and the mark a start of a
+// phase worker carries for the slot it waits for (workflow.StartOrOwe), whose row the outbox
+// holds unclaimable while the issue holds no slot. InSlotlessPhase is the complement of KeepsSlot
+// over the working phases, for the repair that must reach an issue holding no row.
 func (r SlotRule) PhaseKeepsSlot(at phase.Phase) bool {
 	return slices.Contains(r.OrMain().KeepsSlotIn, at)
 }
@@ -351,26 +353,44 @@ func (r SlotRule) conflictPath() ConflictPath {
 	return cmp.Or(r.OrMain().Conflict, ConflictMergeForward)
 }
 
+// pastReviewSlotPhases is the set of phases whose slots depend on an approval binding.
+var pastReviewSlotPhases = [...]phase.Phase{phase.Accepting, phase.Retro, phase.Merging}
+
+// PastReviewSlotPhase reports whether at is one of the phases whose slot needs an effective
+// review approval.
+func PastReviewSlotPhase(at phase.Phase) bool {
+	return slices.Contains(pastReviewSlotPhases[:], at)
+}
+
+// KeepsSlotAt is the slot rule for an issue at a given phase. Accepting, retro and merging
+// require a live binding. A parent held before its retro doesn't keep a slot while held.
+// Both a worker's start mark and KeepsSlot use this rule.
+func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
+	return r.PhaseKeepsSlot(at) && (!PastReviewSlotPhase(at) || issue.LiveSlotBinding() != nil) &&
+		!(at == phase.Retro && HeldForChildren(issue))
+}
+
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
-// daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, in a
-// phase r keeps a slot in.
+// daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, where
+// r keeps a slot (KeepsSlotAt). A failed claim's hold stands at the phase it failed in.
 func (r SlotRule) KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && r.PhaseKeepsSlot(StandsAt(issue))
+	return InWorkflow(issue) && r.KeepsSlotAt(issue, StandsAt(issue))
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's
 // NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
-// it keeps a slot where it stands (KeepsSlot).
+// it keeps a slot where it stands (KeepsSlot), including any required binding.
 func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 	return live && !root.Lingers() && r.KeepsSlot(issue)
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue
-// stands, as StandsAt reads it, in a phase of phase.Order that r keeps no slot in, so it holds
-// none of the cap's slots there while its work goes on. Under MainRule those phases are
-// accepting, retro and merging (the package's InSlotlessPhase); under a rule that keeps a slot in
-// one of them, or keeps none in a working phase before them, it names the working phases that
-// rule leaves without one, whatever their place in the workflow.
+// stands, as StandsAt reads it, in a phase of phase.Order where KeepsSlot says no. Under
+// MainRule this is accepting, retro and merging without a live binding, and a parent held before
+// its retro; the package's InSlotlessPhase reads those three phases alone, with no binding, for
+// the readers that mean the phases after the review whatever slot the issue holds. Under any
+// rule, it names the working phases that rule leaves without a slot for this issue, whatever
+// their place in the workflow.
 //
 // It is what the two readers of "holds no slot because its phase keeps none" ask: the repair of
 // a worker with no task, whose own domain is the slot holders and which must reach such an issue
@@ -382,7 +402,7 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 // conflict path alone (Conflict).
 func (r SlotRule) InSlotlessPhase(issue Issue) bool {
 	at := StandsAt(issue)
-	return slices.Contains(phase.Order, at) && !r.PhaseKeepsSlot(at)
+	return slices.Contains(phase.Order, at) && !r.KeepsSlot(issue)
 }
 
 // ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and

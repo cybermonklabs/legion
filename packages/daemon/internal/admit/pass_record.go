@@ -31,7 +31,12 @@ type passMoves struct {
 
 // give records the slot issue took as an entry of kind, after which the project held inUse.
 func (m *passMoves) give(issue string, kind record.LineKind, inUse int) {
-	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind.String()})
+	m.giveBy(issue, kind.String(), inUse)
+}
+
+// giveBy records the slot issue took by the path kind names.
+func (m *passMoves) giveBy(issue, kind string, inUse int) {
+	m.given = append(m.given, record.SlotGiven{Issue: issue, Kind: kind})
 	m.slots = inUse
 }
 

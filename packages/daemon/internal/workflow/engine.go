@@ -3165,6 +3165,18 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stops {
 		return e.stopUnreturned(ctx, tx, issue, w, endOfTransition(w, trigger, record.StandsAt(issue), "", handoff))
 	}
+	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil {
+		rule := e.cfg.SlotRule
+		if rule.PhaseKeepsSlot(phase.Accepting) || rule.PhaseKeepsSlot(phase.Retro) || rule.PhaseKeepsSlot(phase.Merging) {
+			binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
+				PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now(), Owed: true}
+			if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
+				return err
+			}
+			issue.SlotBinding = &binding
+			noteSlotOwed(ctx)
+		}
+	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
 	// backward move. The pass tells each pass through a phase from the last

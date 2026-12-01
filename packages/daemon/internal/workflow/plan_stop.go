@@ -276,6 +276,9 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if !w.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", w.Task, issue.Key, w.Line)
 	}
+	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
+		return err
+	}
 	if w.State != record.TaskWaiting {
 		counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, w.Task)
 		if err != nil {
