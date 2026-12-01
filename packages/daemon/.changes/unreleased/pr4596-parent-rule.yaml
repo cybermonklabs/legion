@@ -7,9 +7,14 @@ body: |-
   `include_parent` writes on each issue it moves as soon as it queues the write, as it counts the
   named issue's own. When the write ends, whether it landed, was refused, was overtaken by a later
   move or was never sent, the daemon reads each of those issues from Dispatch and takes each one
-  that Dispatch did not move back to the status Dispatch shows. On a refusal by Dispatch's parent
-  rule it reads them before it takes anything back, and takes them back with the named issue at
-  once; a failed read leaves the write to be sent again. A later move that takes the named issue
+  that Dispatch did not move back to the status Dispatch shows. When Dispatch refuses an
+  `include_children` or `include_parent` write for good, whether or not it moves an issue the
+  daemon records, the same step takes the named issue back to the status Dispatch shows too, so no
+  issue stands in work under one the daemon counts out of work, and the architect's notice says
+  so. On a
+  refusal by Dispatch's parent rule it reads them before it takes anything back, and takes them
+  back with the named issue at once; a failed read leaves the write to be sent again. A later move
+  that takes the named issue
   out of the workflow, by a person or by the controller, drops the write with every other status
   write the daemon queued for that issue, and at once takes each issue the write moved, where its
   record still holds the status the write counted, back to the status Dispatch shows. When that

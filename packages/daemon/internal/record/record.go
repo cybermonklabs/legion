@@ -3639,6 +3639,11 @@ type Store interface {
 	PutOutboxAttempt(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, attempt OutboxAttempt) error
 	// OutboxQueued says whether the outbox still holds row id.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
+	// QueuedStatusWrite is the Dispatch status write of issue that outbox row id still holds,
+	// whatever its lease or its next_at, and false where the outbox holds no such row: one finished,
+	// or dropped with the issue's other status writes (DropStatusWrites). Workflow's movedSettled
+	// reads the write Dispatch refused for good from it.
+	QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string) (StatusWrite, bool, error)
 	// AdvanceSeenSeq moves the cursor of the Dispatch events key's record has seen up to seq,
 	// forward only and for a recorded issue alone (Issue.SeenSeq).
 	AdvanceSeenSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) error

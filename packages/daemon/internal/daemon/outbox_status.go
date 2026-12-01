@@ -451,11 +451,13 @@ func (r *outbox) statusRefusal(ctx context.Context, row record.OutboxRow, payloa
 // A write that names issues its option moves (record.StatusWrite.Moved) reads them first
 // (movedToUndo), and the one fact takes back the named issue's count and each moved issue's that
 // Dispatch did not move, so the refusal and the settle of the row's end are one (settleMoved
-// finds the fact applied). A read that fails applies nothing and is the row's error: the row runs
-// again and Dispatch decides the write again, which stays consistent, since the record still
-// counts it. Applied before the reads, the refusal would undo the named issue, and the write it
-// refused would then be sent again; Dispatch taking it would leave the named issue at a status
-// the record had taken back, its echo held back by its own queued row.
+// finds the fact applied). Any other refusal for good of an include write, whether it names
+// moved issues or none (record.StatusWrite.Includes), takes back the same counts in the settle's
+// own fact (settleMoved, intake.MovedSettled.Kept). A read that fails applies nothing and is the
+// row's error: the row runs again and Dispatch decides the write again, which stays consistent,
+// since the record still counts it. Applied before the reads, the refusal would undo the named
+// issue, and the write it refused would then be sent again; Dispatch taking it would leave the
+// named issue at a status the record had taken back, its echo held back by its own queued row.
 func (r *outbox) parentRuleRefused(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, refusal *dispatch.Error) error {
 	if r.pool == nil {
 		return fmt.Errorf("outbox row %d: Dispatch refused the write of %s on %s with %s, and this outbox has no store to record it in", row.ID, payload.Status, row.Issue, refusal.Code)
@@ -802,7 +804,9 @@ func (r *outbox) applyUnrecordedWrite(ctx context.Context, row record.OutboxRow,
 // rule, or the reverse, would bring back the silence the kinds exist to end: the half nobody wrote
 // is lent to the row by whichever branch it falls through to, so the row is judged by a rule
 // written for another kind and nothing says so. What a permanent refusal leaves behind is the same
-// for every kind (statusRefusalTold), so no kind is asked it.
+// for every kind, so no kind is asked it: an include write (record.StatusWrite.Includes) has its
+// own issue's count taken back with those of the issues it moves (settleMoved), and the architect
+// is told (statusRefusalTold).
 type statusRowRule interface {
 	// firstAttempt settles what this kind has to settle before the row's first write, against
 	// the issue as Dispatch shows it, and says whether that write is still to be made. A rule

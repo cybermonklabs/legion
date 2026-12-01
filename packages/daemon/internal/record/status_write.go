@@ -131,16 +131,19 @@ type StatusWrite struct {
 	// from Dispatch and takes back the count of each that Dispatch shows on the other side of the
 	// edge of the workflow (the daemon's settleMoved, workflow's movedSettled; on a refusal under
 	// Dispatch's parent rule, before the refusal's own fact, which takes them back with the row's
-	// issue: parentRuleRefused, statusRefused). A later move that takes the row's issue out of the
-	// workflow drops the row with every other status write of the issue (Store.DropStatusWrites),
-	// and the drop takes back in its own transaction each count the row put on them, since a
-	// dropped row writes none of them (workflow's dropStatusWrites), but where the move is a write
-	// of the daemon's own whose option moves the same issue again: that write keeps the count and
-	// names the issue itself (workflow's applyCallWrite). Nil for a write that moves no recorded
-	// issue but its own. It is a pointer so that a StatusWrite stays a comparable value,
-	// as the readers that look one up among the queued rows take it (slices.Contains). Only a
-	// write with an option names any, and the way back of migration 20261122154645 deletes such a
-	// row before a rollback.
+	// issue: parentRuleRefused, statusRefused). At any other refusal for good of an include write's
+	// status (Includes), whether it names any moved issue or none, the settle's one fact takes back
+	// the row's own issue's count too, to the status Dispatch shows of it, before theirs (workflow's
+	// undoRefusedRow), as the parent rule's refusal does; at every other end the row's issue keeps
+	// its count. A later move that takes the row's issue out of the workflow drops the row with
+	// every other status write of the issue (Store.DropStatusWrites), and the drop takes back in its
+	// own transaction each count the row put on them, since a dropped row writes none of them
+	// (workflow's dropStatusWrites), but where the move is a write of the daemon's own whose option
+	// moves the same issue again: that write keeps the count and names the issue itself (workflow's
+	// applyCallWrite). Nil for a write that moves no recorded issue but its own. It is a pointer
+	// so that a StatusWrite stays a comparable value, as the readers that look one up among the
+	// queued rows take it (slices.Contains). Only a write with an option names any, and the way
+	// back of migration 20261122154645 deletes such a row before a rollback.
 	Moved *[]MovedStatus `json:"moved,omitempty"`
 }
 
@@ -164,6 +167,14 @@ type DroppedStatusWrite struct {
 // that takes them (StatusWrite.IncludeChildren).
 func (w StatusWrite) HasOption() bool {
 	return w.IncludeChildren || w.UnlinkChildren || w.IncludeParent
+}
+
+// Includes says whether the write carries include_children or include_parent, the options that
+// move other issues with the row's own: an include write, whose end the outbox settles
+// (StatusWrite.Moved; the daemon's settleMoved), its own issue's count taken back at a refusal for
+// good whether its option moves a recorded issue or none.
+func (w StatusWrite) Includes() bool {
+	return w.IncludeChildren || w.IncludeParent
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

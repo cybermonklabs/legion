@@ -4838,6 +4838,29 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, id int64) (bool,
 	return queued, nil
 }
 
+// QueuedStatusWrite reads outbox row id where it is a Dispatch status write of issue, whatever its
+// lease or its next_at, and decodes its payload as the outbox does (DecodeOutboxPayload); false
+// where the outbox holds no such row.
+func (s *Postgres) QueuedStatusWrite(ctx context.Context, tx pgx.Tx, id int64, issue string) (StatusWrite, bool, error) {
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1 and kind = $2 and issue = $3`,
+		id, string(OutboxKindDispatchStatus), issue))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StatusWrite{}, false, nil
+	}
+	if err != nil {
+		return StatusWrite{}, false, fmt.Errorf("read status row %d of %s: %w", id, issue, err)
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return StatusWrite{}, false, fmt.Errorf("read status row %d of %s: %w", id, issue, err)
+	}
+	write, ok := payload.(StatusWrite)
+	if !ok {
+		return StatusWrite{}, false, fmt.Errorf("read status row %d of %s: its payload is a %T, not a status write", id, issue, payload)
+	}
+	return write, true, nil
+}
+
 // AdvanceSeenSeq moves key's cursor of the Dispatch events the daemon has seen (Issue.SeenSeq) up
 // to seq: forward only, and only for an issue the daemon records, since an unrecorded issue has no
 // write of the daemon's to hold.

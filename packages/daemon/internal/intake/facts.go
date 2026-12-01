@@ -1760,18 +1760,30 @@ type StatusRefused struct {
 
 func (f StatusRefused) namedIssue() (string, bool) { return f.Issue, true }
 
-// MovedSettled is the end of a status write whose option moves other issues
-// (record.StatusWrite.Moved), whose statuses the record counted when the write was queued (R16 of
-// dispatch://INFRA-3320): the row's issue (Issue), the outbox row (Row), and each moved issue
-// Dispatch shows on the other side of the edge of the workflow from the status the record counted
-// (Undo), each with that counted status. A moved issue's count stands only where Dispatch moved
-// it, so the fact undoes each of Undo. Its one sender is the outbox, which reads each moved issue
-// from Dispatch once the row's run ends it: a landed write, a superseded or late row, a refusal for
-// good. Dispatch's refusal under its parent rule settles them in its own fact (StatusRefused.Undo).
+// MovedSettled is the end of an include write (record.StatusWrite.Includes), whose option moves
+// other issues with the row's own, the record counting their statuses when the write was queued
+// beside the row's own issue's (R16 of dispatch://INFRA-3320; record.StatusWrite.Moved): the row's
+// issue (Issue), the outbox row (Row), and each moved issue Dispatch shows on the other side of
+// the edge of the workflow from the status the record counted (Undo), each with that counted
+// status. A moved issue's count stands only where Dispatch moved it, so the fact undoes each of
+// Undo. Its one sender is the outbox, which reads each moved issue from Dispatch once the row's
+// run ends it: a landed write, a superseded or late row, a refusal for good. At a refusal for good
+// of the row's status the count on the row's own issue stands where Dispatch did not move it, so
+// the fact undoes it too, before Undo's, whether the write names moved issues or none, as
+// Dispatch's refusal under its parent rule does (decision 12 of dispatch://INFRA-4730), reading
+// the status and the fence the record counted from the row, which the outbox finishes after the
+// fact; and in the same transaction, so no pass reads one of them in work under another the record
+// still counts out of work. Dispatch's refusal under its parent rule settles them in its own fact
+// (StatusRefused.Undo).
 type MovedSettled struct {
 	Issue string
 	Row   int64
 	Undo  []record.MovedStatus
+	// Kept says the row's own issue keeps the count the record put on it: every end but a
+	// refusal for good of the row's status, where it stands at the status Dispatch moved it to
+	// (landed, or refused only the reason posted beside the status) or where the record has moved
+	// it since (superseded or late). False is that refusal, whose fact undoes the row's issue too.
+	Kept bool
 }
 
 func (f MovedSettled) namedIssue() (string, bool) { return f.Issue, true }
