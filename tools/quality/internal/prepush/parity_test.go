@@ -3,6 +3,8 @@ package prepush
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -263,5 +265,34 @@ func TestLabelsAtReadsEveryPage(t *testing.T) {
 	got, err := labelsAt(context.Background(), gh, "acme/repo", 7, "2026-11-23T00:00:00Z")
 	if err != nil || !slices.Equal(got, []string{"full-ci"}) {
 		t.Fatalf("labels %v, %v; want [full-ci] from the second page", got, err)
+	}
+}
+
+// A step that differs from CI because the recorded run cannot be replayed is UNKNOWN, naming why,
+// never a failure: it read GitHub's state the records do not hold (main's tip through the API, as
+// it is now), or the recorded tree's script fetches the local merge from GitHub (the helper this
+// branch fixed to read it from the workspace).
+func TestAStepTheRecordsCannotReplayIsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	for name, log := range map[string]string{
+		"live.log":  "::error::could not read version.go on the base, the tip of main: gh api exited 1 (UNKNOWN: no record of gh api repos/o/r/contents/x?ref=main)\n",
+		"merge.log": "fatal: remote error: upload-pack: not our ref 0f3e3c38390b6588115be68b1e02f9def2390227\n",
+		"real.log":  "lint: a real finding\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ci := CIStep{Number: 3, Name: "Check", Conclusion: "success"}
+	for log, want := range map[string]string{
+		"live.log":  "UNKNOWN: lint: Check: it read GitHub's state the records do not hold",
+		"merge.log": "UNKNOWN: lint: Check: the recorded tree's script fetches the local merge from GitHub",
+		"real.log":  "lint: Check: failed here and success on CI",
+	} {
+		r := run.StepResult{Name: "lint/Check", Status: run.StepFailed, Log: filepath.Join(dir, log)}
+		got := verdictFinding("lint: Check", r, ci)
+		if len(got) != 1 || !strings.HasPrefix(got[0], want) {
+			t.Errorf("%s: %v, want %q", log, got, want)
+		}
 	}
 }

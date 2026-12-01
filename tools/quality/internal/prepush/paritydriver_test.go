@@ -191,9 +191,32 @@ func verdictFinding(name string, r run.StepResult, ci CIStep) []string {
 		return nil
 	}
 	if (r.Status == run.StepPassed) != (ci.Conclusion == "success") {
+		if why := unreplayable(r); why != "" {
+			return []string{fmt.Sprintf("UNKNOWN: %s: %s, so the recorded run cannot be replayed for it (%s here, %s on CI)", name, why, r.Status, ci.Conclusion)}
+		}
 		return []string{fmt.Sprintf("%s: %s here and %s on CI", name, r.Status, ci.Conclusion)}
 	}
 	return nil
+}
+
+// unreplayable is why a step's log shows the recorded run cannot be replayed for it, or "": it
+// read GitHub's state the records do not hold (state as it is now, such as main's tip through the
+// API), or the recorded tree's script fetched the local merge from GitHub, which does not hold it.
+func unreplayable(r run.StepResult) string {
+	if r.Log == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(r.Log)
+	if err != nil {
+		return ""
+	}
+	switch log := string(raw); {
+	case strings.Contains(log, "UNKNOWN: no record of gh "):
+		return "it read GitHub's state the records do not hold"
+	case strings.Contains(log, "upload-pack: not our ref"):
+		return "the recorded tree's script fetches the local merge from GitHub"
+	}
+	return ""
 }
 
 // sameStep reports whether CI's record of a step is the local step: the same name where the
