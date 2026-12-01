@@ -158,6 +158,10 @@ export function Chip({
     >
       {tooltips && !wraps ? (
         <TruncatedText title={title}>{children}</TruncatedText>
+      ) : !tooltips && pageShape !== "chip" ? (
+        // The composer's kind chip spaces its glyph and its word with its own `gap-1`, so they
+        // stay two items of its row.
+        children
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
       )}

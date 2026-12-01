@@ -105,7 +105,8 @@ test("a chip whose words wrap draws no ellipsis and no title, and a warning chip
 });
 
 // The issue page composer's kinds: inside `NoTooltips` the shape its host picks draws the
-// composer's own classes, outlined in the kind's colour at rest and filled while pressed.
+// composer's own classes, outlined in the kind's colour at rest and filled while pressed. Its
+// glyph and its word stay two items of the button's row, which its `gap-1` spaces apart.
 test("inside NoTooltips the composer's kind shape draws the composer's classes for its kind", () => {
   const kind = (selected: boolean) => (
     <NoTooltips>
@@ -115,7 +116,8 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
         pageShape={{ composerKind: "ask" }}
         selected={selected}
       >
-        Question
+        <span aria-hidden="true">?</span>
+        <span>Question</span>
       </Chip>
     </NoTooltips>
   );
@@ -124,6 +126,7 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
     const chip = screen.getByRole("button", { name: "Question", pressed: false });
     expect(chip).toHaveAttribute("data-composer-kind", "ask");
     expect(chip).toHaveAttribute("data-control", "chip");
+    expect([...chip.children].map((child) => child.textContent)).toEqual(["?", "Question"]);
     expect(tokens(chip.className).sort()).toEqual(
       tokens(`${pageComposer.chip} ${pageComposerControl} ${pageComposer.chipOff.ask}`).sort()
     );
