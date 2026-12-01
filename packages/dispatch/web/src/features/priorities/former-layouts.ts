@@ -1,5 +1,5 @@
 import { moveTableStore, renameStoredColumns } from "../../components/table-storage";
-import { tableStorageKey } from "../project/issues-table-model";
+import { tableStorageKey } from "../project/issues-table-action-storage";
 import { BACKLOG_LAYOUT_KEY, PRIORITY_FORMER_IDS, PRIORITY_LAYOUT_KEY } from "./priorities-model";
 
 /** The key the list of priority work in backlog or icebox kept its layout under in the release
