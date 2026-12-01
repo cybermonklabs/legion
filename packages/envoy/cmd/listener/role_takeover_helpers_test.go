@@ -732,6 +732,19 @@ func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOpt
 	return append([]bus.ConnectOption{bus.WithRequestWait(time.Until(end))}, options...)
 }
 
+// heldClient is answeredClient with the client's own bounds held as well (bus.WithClock on a
+// heldBounds of its own, newHeldBounds), for a bus client whose calls a row needs answered: its
+// publish bound, its KV requests' bound, the hang guard of a bucket it opens and the deadline of a
+// recovery arm on a clock nothing moves, where on the machine's clock a loaded runner could pass
+// them and fail a correct row. Its pauses, and the wait between two tries, are heldBounds' timers
+// on the real clock: a wait delays a row and decides nothing. A JetStream request nobody answers
+// still ends at the give-up its request wait sets; a call bounded only by the client's own bound,
+// such as Publish, ends only when the server answers or the binary's -timeout ends the run.
+func heldClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
+	t.Helper()
+	return answeredClient(t, append([]bus.ConnectOption{bus.WithClock(newHeldBounds())}, options...)...)
+}
+
 // holdDeliveryBounds puts cfg's own bounds on a heldBounds of its own (newHeldBounds) and
 // returns it. It builds cfg's role forward again over cfg's client on that clock
 // (startRoleForward), so each forward's window is held too; a configuration with no client keeps

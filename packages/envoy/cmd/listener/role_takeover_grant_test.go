@@ -173,7 +173,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	var clock stateClock
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
+		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}

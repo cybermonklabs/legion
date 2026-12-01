@@ -67,7 +67,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	// so the heartbeat is stamped since before that clock's moment. The clock stands still, so the
 	// record is since old whenever the delivery reads it.
 	sessionClock := clocktest.New(time.Now())
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, answeredClient(t)...), session.WithSessionClock(sessionClock.Now))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, heldClient(t)...), session.WithSessionClock(sessionClock.Now))
 	holdHarnessDeliveryBounds(t, &harness)
 	storeSessionHeartbeat(t, harness.client, holder, sessionClock.Now().Add(-since))
 	if _, err := harness.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: holder, MachineID: "test-machine", Role: role}); err != nil {
@@ -257,7 +257,7 @@ func TestCoreRoleDeliverySkipsAHolderThatStoppedHeartbeating(t *testing.T) {
 func TestAPublishWithKeepFalseToAnUnclaimedRoleIsRefusedAndKeepsNothing(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, answeredClient(t)...))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, heldClient(t)...))
 	// The bounds of the configuration the publish route keeps and drains on hold on a clock
 	// nothing moves, set before the route's deps copy it (publishDeps), and the route's own window
 	// and budget the same way (holdRouteBounds).

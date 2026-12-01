@@ -62,7 +62,7 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -736,7 +736,7 @@ type relayBench struct {
 func newRelayBench(b *testing.B) *relayBench {
 	b.Helper()
 	url := testnats.URL(b)
-	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(b, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(b, bus.WithReplicas(1))...)
 	if err != nil {
 		b.Fatalf("connect the listener: %v", err)
 	}

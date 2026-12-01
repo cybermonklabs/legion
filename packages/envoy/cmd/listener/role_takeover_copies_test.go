@@ -112,7 +112,7 @@ type copiesRig struct {
 func newCopiesRig(t *testing.T) *copiesRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

@@ -47,7 +47,7 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // clock, so the time it stored each of those forwards is read on the row's clock (storedAt). The
 // session registry keeps the real clock, so a session the row registered stays live whatever the
 // row does to the listener's clock. The listener's bus client waits for each request it needs
-// answered until the test's give-up (answeredClient).
+// answered until the test's give-up, with its own bounds held (heldClient).
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -134,7 +134,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	for _, option := range options {
 		option(&settings)
 	}
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, answeredClient(t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -266,7 +266,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t, answeredClient(rig.t)...)).config
+	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t, heldClient(rig.t)...)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax

@@ -131,7 +131,7 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 		bare   = "ses_claims_holder_without_record"
 		target = "ses_claims_target"
 	)
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	registry, sessions := setupSessionsTest(t,
 		map[string][]string{stale: {contracts.RoleTopicPrefix + "reviewer"}, holder: nil, target: nil},
 		[]string{stale, holder, bare, target})
@@ -189,7 +189,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		sender = "ses_claims_view_sender"
 		target = "ses_claims_view_target"
 	)
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	registry, sessions := setupSessionsTest(t,
 		map[string][]string{sender: nil, target: nil},
 		[]string{sender, target})
@@ -382,7 +382,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		holder = "ses_timed_out_view_holder"
 		target = "ses_timed_out_view_target"
 	)
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	registry, sessions := setupSessionsTest(t,
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
@@ -446,7 +446,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		// many holds.
 		holdPoints = 10
 	)
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	// The session rows and the interest rows are setupSessionsTest's. The routes read a registry
 	// of the test's own on the same account, whose role claim watcher arms no stream probe, and
 	// whose first read of the interest bucket takes both rows into its copy.

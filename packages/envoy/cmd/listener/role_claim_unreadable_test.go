@@ -34,7 +34,7 @@ var unreadableRoleClaims = []struct {
 // holdDeliveryBounds).
 func openUnreadableRoleClaim(t *testing.T, role, record string) (*listenerDeps, *store.Registry) {
 	t.Helper()
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	if _, err := registryRoleKV(t, registry).Put(role, []byte(record)); err != nil {
 		t.Fatalf("store the claim record %q: %v", record, err)
@@ -162,7 +162,7 @@ func TestASoftClaimOfAnUnreadableClaimRecordIsAServerErrorAndNotClaimedAgain(t *
 // store.ErrMalformedRoleClaim.
 func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
 	// The lookup weighs no moment the claim carries (it reads the holder's state from the holder's

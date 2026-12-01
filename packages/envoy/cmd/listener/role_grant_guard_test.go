@@ -52,7 +52,7 @@ type grantGuardRig struct {
 // (testwait.Context).
 func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	t.Helper()
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	clock := &listenerClock{now: time.Now()}
 	reads := &kvwatchtest.Waits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),

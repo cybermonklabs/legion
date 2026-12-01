@@ -452,7 +452,7 @@ func wantIf(want bool, eventIDs ...string) []string {
 // claim where both sessions registered on no credential, as the claim's own does, which stands.
 func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	// The store's clock, which stamps each record it writes and judges every record by; a record
 	// the row writes itself is stamped on it too.
 	storeClock := clocktest.Held()
@@ -545,7 +545,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 // one where the successor registered as another, which does not, with no error.
 func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, answeredClient(t)...)
+	client := setupPublishTestClient(t, heldClient(t)...)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const previous, successor, stranger = "ses_gate_stands_previous", "ses_gate_stands_successor", "ses_gate_stands_stranger"
 	registerAs(t, known, "service:example-fleet", previous, successor)
