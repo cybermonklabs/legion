@@ -449,7 +449,7 @@ leak_guard() {
     else
       dir=$(mktemp -d)
       on_exit_remove "$dir"
-      curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+      curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
         --output "$dir/gitleaks.tar.gz" "$leak_engine_url" ||
         fail_error "$setup $leak_engine_url could not be fetched"
       printf '%s  %s\n' "$leak_engine_sha256" "$dir/gitleaks.tar.gz" > "$dir/SHA256SUMS"
