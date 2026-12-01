@@ -179,7 +179,7 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
 					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
 				}
-				reviewer := phaseRowIn(t, after.Phases, claim.RoleReviewer)
+				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
 				}
@@ -298,7 +298,7 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 				if pr := after.PR; pr == nil || pr.ReviewSeen.ID != 7 {
 					t.Fatalf("LEGION-209's pull request = %+v, want the review it has seen recorded as 7", pr)
 				}
-				reviewer := phaseRowIn(t, after.Phases, claim.RoleReviewer)
+				reviewer := snapshotPhaseRow(t, after.Phases, claim.RoleReviewer)
 				if reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 					t.Fatalf("the reviewer's row = %+v, want its round decided by an approval of head", reviewer)
 				}
@@ -343,9 +343,9 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	}
 }
 
-// phaseRowIn is role's row among rows, which a snapshot already read; handoff_test.go's
+// snapshotPhaseRow is role's row among rows, which a snapshot already read; handoff_test.go's
 // phaseRowOf reads the record itself.
-func phaseRowIn(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
+func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
 	t.Helper()
 	for _, row := range rows {
 		if row.Role == role {

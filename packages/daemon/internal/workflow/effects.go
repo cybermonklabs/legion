@@ -186,19 +186,17 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 // a silence only the store can answer: false for a phase its terminating fact has met
 // (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
 // phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
-// role's row now (record.PhaseRowOf). It answers that row too, an empty row naming the issue and
-// role where the record holds none, so the silence repair reads it once.
+// role's row now (phaseRowIn). It answers that row too, an empty row naming the issue and role
+// where the record holds none, so the silence repair reads it once.
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	rows, err := store.Phases(ctx, tx, issue.Key)
+	row, err := phaseRowIn(ctx, store, tx, issue.Key, role)
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue.Key, role
 	return row, row.CompletedAt.IsZero(), nil
 }
 

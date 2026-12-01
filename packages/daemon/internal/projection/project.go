@@ -691,11 +691,8 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 		rows := phases[issue.Key]
 		for i := range rows {
 			row := &rows[i]
-			if now := record.PhaseRowOf(rows, row.Role); now.StepTask != row.StepTask || now.StepPlace != row.StepPlace {
-				continue
-			}
 			shown, live := byToken[row.Claim]
-			if !live {
+			if !live || record.PhaseRowIndex(rows, row.Role) != i {
 				continue
 			}
 			if row.Role == claim.RoleArchitect {

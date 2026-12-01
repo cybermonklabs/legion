@@ -567,16 +567,13 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return s.issuesWhere(ctx, tx, "project = $1 and repo <> '' and github_repo = ''", project, "with no GitHub spelling of their repository")
 }
 
-// HandedOffWithoutOpenOrMergedPullRequest reads each issue of project in implementing whose
-// implementer's row now holds a handoff commit and that has no open or merged pull request. The
-// row is the implementer's row now, as PhaseRowOf picks it (phaseRowNowOrder: the highest entry,
-// then the later step), so the statement reads one row of the role where rows hold several.
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest. The
+// implementer's row now is the first of its rows in phaseRowNowOrder.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, "select "+issueColumns+", implementer.handoff_commit from issues"+
-		" join (select distinct on (issue) issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"'"+
-		" order by issue, "+phaseRowNowOrder+")"+
-		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key and implementer.handoff_commit <> ''"+
+		" join lateral (select handoff_commit from phases where issue = issues.key and role = '"+string(claim.RoleImplementer)+"'"+
+		" order by "+phaseRowNowOrder+" limit 1) implementer on implementer.handoff_commit <> ''"+
 		" where project = $1 and github_repo <> '' and phase = '"+string(phase.Implementing)+"'"+
 		" and key not in (select issue from pull_requests where state = any($2))"+
 		" order by key", project, implementationMoveSQLStates)
@@ -853,8 +850,11 @@ const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, 
 // phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
 // PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
 // The statements that pick that row among many issues' rows order each issue's rows of a role by
-// it (PhaseEntries, HandedOffWithoutOpenOrMergedPullRequest).
-const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
+// it (PhaseEntries, HandedOffWithoutOpenOrMergedPullRequest). The task is compared in the "C"
+// collation, which is Go's byte order, the order rowAbove compares two tasks in: the database's
+// own collation (en_US.utf8 in CI) passes over a hyphen at its first level, so it would put `a-c`
+// above `ab` where Go puts it below, and the statements and PhaseRowOf would pick different rows.
+const phaseRowNowOrder = `entry desc, step_task collate "C" desc, step_place desc`
 
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
 	rows, err := tx.Query(ctx, `select `+phaseColumns+` from phases

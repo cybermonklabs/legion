@@ -2,6 +2,7 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2739,7 +2740,9 @@ type Store interface {
 	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
 	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
 	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect.
+	// the architect. The handoff is read off the implementer's row now, as PhaseRowOf picks it (the
+	// highest entry, then the later step), so rows that hold several of the role list an issue once,
+	// at that row's commit.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
@@ -3987,11 +3990,19 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 // Store.HandedOffWithoutOpenOrMergedPullRequest are built from), so a change of the rule changes
 // rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
-	var now PhaseRow
-	found := false
-	for _, row := range rows {
-		if row.Role == role && (!found || rowAbove(row, now)) {
-			now, found = row, true
+	if i := PhaseRowIndex(rows, role); i >= 0 {
+		return rows[i]
+	}
+	return PhaseRow{}
+}
+
+// PhaseRowIndex is the index in rows of role's row now (PhaseRowOf), and -1 where rows hold no row
+// of role. Of rows that stand level by rowAbove, the first is the row now.
+func PhaseRowIndex(rows []PhaseRow, role claim.Role) int {
+	now := -1
+	for i := range rows {
+		if rows[i].Role == role && (now < 0 || rowAbove(&rows[i], &rows[now])) {
+			now = i
 		}
 	}
 	return now
@@ -4000,14 +4011,8 @@ func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 // rowAbove says whether row stands above than among one role's rows: a higher entry, or the same
 // entry and a later step, by step task and then step place. It is the order phaseRowNowOrder
 // states for the statements that pick a role's row now (PhaseRowOf).
-func rowAbove(row, than PhaseRow) bool {
-	switch {
-	case row.Entry != than.Entry:
-		return row.Entry > than.Entry
-	case row.StepTask != than.StepTask:
-		return row.StepTask > than.StepTask
-	}
-	return row.StepPlace > than.StepPlace
+func rowAbove(row, than *PhaseRow) bool {
+	return cmp.Or(cmp.Compare(row.Entry, than.Entry), cmp.Compare(row.StepTask, than.StepTask), cmp.Compare(row.StepPlace, than.StepPlace)) > 0
 }
 
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
