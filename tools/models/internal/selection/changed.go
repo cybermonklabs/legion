@@ -119,11 +119,14 @@ func Changed(ctx context.Context, root string, models []Model, changed []string,
 				// replacements apply, so a target Go never reads selects the
 				// model too: a selection too many, never one missed. Go reads
 				// no replacement in the go.mod of a module it reached through
-				// one, so a replacement there selects nothing. No module of
-				// the workspace is under a linked directory (the walk refuses
-				// one), but a pin may be a link, which Go reads at its target:
-				// that target selects the model too, with each link on the
-				// way, which Resolve adds to the inputs.
+				// one, so a replacement there selects nothing. No member of
+				// the workspace is under a linked directory: validation refuses
+				// one, so select and run stop before selection, and the walk
+				// refuses one where selection runs without validation. The rule
+				// covers members only; a replacement target may be reached
+				// through links. A pin may be a link too, which Go reads at its
+				// target: that target selects the model too, with each link on
+				// the way, which Resolve adds to the inputs.
 				pins, err := workspacePins(&workspace)
 				if err != nil {
 					noteUnknown(stderr, model.ID, err)

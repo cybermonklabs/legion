@@ -269,7 +269,7 @@ Otherwise, the template matches a decimal shard number from `0` through `shards-
 The text on either side of the shard number must match the template.
 For example, with 16 shards, `data/{shard}.json` matches `data/3.json` but not `data/16.json`.
 Changes to the family's repository generator program or files named by arguments without `{shard}` also select its model.
-Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules. A Go test whose workspace has a module under a linked directory is refused (see [Scratch trees](#scratch-trees)); selection cannot read its workspace, so any change selects its model, with the refusal printed.
+Changes to a Go test's module pins, package, compiled repository-local dependencies or embedded files also select its model, including dependencies in local replacement modules. Manifest validation refuses a Go test whose workspace has a member (its module, the `tools` module or a module the root `go.work` uses) under a symbolic link (see [Scratch trees](#scratch-trees)), so `select` and `run` exit `2` before they select anything, naming the module and the link. The rule covers members only: a local replacement target may be reached through links.
 A change to a local replacement's declared path, any symlink used to resolve it, or a directory that a `..` in link text goes up from also selects the model.
 Changes to the PostgreSQL service settings select models with a PostgreSQL Go test.
 Changes to root `go.work` or `go.work.sum` select all matching models.
