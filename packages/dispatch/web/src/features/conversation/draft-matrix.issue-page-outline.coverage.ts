@@ -209,7 +209,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[4],
   }),
   ...answers(
-    "IssueOutlinePage | IssueOutline | key | <IssueOutline key={route.key}>",
+    "IssueOutlinePage | IssueOutline | key | <IssuePageReadProvider key={route.key}>",
     cells(`${HOST} · issue left, then back`),
     cells(`${EDITING} · issue left, then Edit again`)
   ),
