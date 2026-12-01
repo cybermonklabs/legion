@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -126,7 +126,7 @@ func resultBody(check, verdict, commit string, fields map[string]any) map[string
 func recordResult(t *testing.T, handler http.Handler, issue string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	role, _ := body["role"].(string)
-	if !slices.Contains(legionagents.Roles, role) {
+	if !slices.Contains(legionclaim.Roles, role) {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
 	}
 	session := "ses-" + role

@@ -58,7 +58,7 @@ type shapeRule struct {
 
 // shapeTable is what a rule reads of the whole table beside one row.
 type shapeTable struct {
-	// keys are the keys each resource's rows declare.
+	// keys are the declared keys of each resource, including parents with no collection or item.
 	keys map[string]map[string]bool
 	// topItems is each resource whose item stands at the top level, /<resource>/<key> (an id
 	// unique across Dispatch, R1.2's departure), at that path.
@@ -69,6 +69,9 @@ type shapeTable struct {
 
 func newShapeTable(routes []apiRoute) shapeTable {
 	table := shapeTable{keys: map[string]map[string]bool{}, topItems: map[string]string{}, projectCollections: map[string]bool{}}
+	// Dispatch addresses a GitHub repository by owner and name. No route declares its key
+	// because Dispatch serves neither the repository collection nor a repository item.
+	table.keys["repositories"] = map[string]bool{"{owner}/{repo}": true}
 	for _, route := range routes {
 		if route.Key != "" {
 			if table.keys[route.Resource] == nil {

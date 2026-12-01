@@ -570,8 +570,11 @@ var keyedUploads = map[string]bool{
 }
 
 // keyLease is how long a keyed request holds its key without a renewal before a repeat presumes
-// its process died.
+// its process died (IdempotencyLease; requestKeyLease in a test).
 func (s *server) keyLease() time.Duration {
+	if s.requestKeyLease > 0 {
+		return s.requestKeyLease
+	}
 	return contracts.IdempotencyLease
 }
 

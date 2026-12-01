@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -693,7 +694,7 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 // The wait's one bound is the test binary's deadline less testwait's margin.
 func awaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) broadcastResponse {
 	t.Helper()
-	return testwait.UntilPolling(t, 20*time.Millisecond, "every recipient of the broadcast to hold a settled attempt (the broadcast last read)", func() (broadcastResponse, bool) {
+	return testwait.Until(t, "every recipient of the broadcast to hold a settled attempt (the broadcast last read)", func() (broadcastResponse, bool) {
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/"+id, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read broadcast: status=%d body=%s", read.Code, read.Body.String())
@@ -716,7 +717,7 @@ func awaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) bro
 // no attempt at all, with nothing to recover them.
 func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, releaseSends := heldUntilReleased(t)
 	var listenerState struct {
 		sync.Mutex
 		sends int
@@ -737,14 +738,19 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	testcleanup.Add(t, listener.Close)
+	// The server's clock is held, so the listener client's window on each held send never ends:
+	// a send answers only once the test releases it, however long the steps before that take.
+	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
 	// Every listener send is blocked, so a handler that delivered inside the request could not
-	// answer at all.
-	response := postBroadcast(t, handler, map[string]any{
-		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
-	}, "alice")
+	// answer at all, and the wait for the create's answer fails naming it.
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, "the create to answer while every listener send is held", func() {
+		response = postBroadcast(t, handler, map[string]any{
+			"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
+		}, "alice")
+	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -771,7 +777,7 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		}
 	}
 
-	close(release)
+	releaseSends()
 	delivered := awaitBroadcastDeliveries(t, handler, created.ID)
 	if len(delivered.Recipients) != 2 {
 		t.Fatalf("recipients = %#v", delivered.Recipients)
@@ -793,7 +799,7 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 // the same session.
 func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, releaseRead := heldUntilReleased(t)
 	// The worker announces itself when it parks, so the takeover below happens while it is
 	// held rather than at a moment this test guessed.
 	parked := make(chan struct{}, 1)
@@ -834,8 +840,12 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer listener.Close()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	testcleanup.Add(t, listener.Close)
+	// The server's clock is held, so the listener client's window on the worker's held read never
+	// ends: the read answers only once the test releases it, after the takeover.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(),
+	})
 
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner"},
@@ -857,7 +867,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	if change.Code != http.StatusCreated {
 		t.Fatalf("mode change: status=%d body=%s", change.Code, change.Body.String())
 	}
-	close(release)
+	releaseRead()
 
 	// The broadcast's delivery runs as the server's detached work (broadcasts.go): once that has
 	// returned, the worker has done all it will, a send of an attempt it wrongly opened included.

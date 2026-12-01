@@ -329,7 +329,10 @@ type Deps struct {
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
 	// each listener lookup of a comment's route and mentions (resolveMentionTarget's
-	// mentionLookupTimeout), the read of a role's holder (roleHolderMayBe), the listener client's
+	// mentionLookupTimeout), the read of a role's holder (roleHolderMayBe), the bound on
+	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
+	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
+	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
 	// window, the take-over's tries (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
@@ -341,11 +344,8 @@ type Deps struct {
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record and
 	// retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
-	// nearCopyRecordTimeout). Two listener lookups bound themselves on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
-	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
-	// broadcast's resolution of its recipients (resolveBroadcastSessions,
-	// broadcastResolveAllowance). The deploy routes (POST /api/v1/deploys and POST
+	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
+	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
 	// Clock's now (recordDeploy, which both call), and each route that takes an
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
@@ -758,10 +758,13 @@ type server struct {
 	// place under the id a create will write, as a refusal whose insert landed but whose answer the
 	// server never read.
 	nearCopyRowID func() string
-	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under;
-	// zero, which every server the deployment builds leaves it, means broadcastResolveTimeout.
-	// Only a test sets it, so a budget that ends before every selected session is read is the
-	// test's choice rather than a race against five seconds of wall clock (INFRA-249).
+	// broadcastResolveBudget overrides the budget a broadcast's recipient resolution runs under,
+	// on the server's clock (Deps.Clock); zero, which every server the deployment builds leaves it,
+	// means broadcastResolveTimeout. Only a test sets it, for a budget already over when the
+	// resolution first looks at it, as
+	// TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree needs:
+	// no clock a test moves can give that, since a fake fires a positive budget only once the test
+	// moves it, and the resolution looks before any move can.
 	broadcastResolveBudget time.Duration
 	// searchFallbackBudget overrides the budget the keyword fallback after a meaning timeout runs
 	// under (runMeaningSearchWithFallback); zero, which every server the deployment builds leaves
@@ -841,13 +844,23 @@ type server struct {
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	detached backgroundWork
-	// requestKeyRenewal and requestKeyRunLimit replace how often a running handler renews its key's
-	// lease (keyedLeaseRenewal) and how long a handler runs (keyedHandlerLimit); zero, which every
-	// server the deployment builds leaves them, keeps those. Both timers run on the server's clock
+	// requestKeyLease, requestKeyRenewal and requestKeyRunLimit replace a keyed request's lease
+	// (IdempotencyLease, a minute), how often a running handler renews it (keyedLeaseRenewal) and
+	// how long a handler runs (keyedHandlerLimit); zero, which every server the deployment builds
+	// leaves them, keeps those. The renewal and the run bound run on the server's clock
 	// (Deps.Clock), so a test that needs a renewal or the bound moves that clock. Only a test sets
 	// these: one that ages a lease in the database itself sets the renewal past the run, so no
-	// renewal lands between its aging and the read it makes.
-	requestKeyRenewal, requestKeyRunLimit time.Duration
+	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
+	// lease however long the machine takes sets the lease to the run's time left or past it.
+	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
+	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
+	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt
+	// out for (owedMessageAttempt); zero, which every server the deployment builds leaves it, keeps
+	// that. Only a test sets it, so a claim staged at the database's now() stays live for a span
+	// the test chose rather than one a loaded machine can outrun, and a claim staged past that
+	// span reads as lapsed.
+	messageClaimLapse time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
 	// the deployment builds leaves it, means time.Now. Only a test sets it, so a read past the span
@@ -2946,6 +2959,27 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// messageClaimLapseInterval is the lapse of a sender's claim on a targeted message's delivery
+// attempt as a Postgres interval literal in whole seconds: model.DeliveryClaimLapseInterval, or
+// messageClaimLapse's on a server a test set it on.
+func (s *server) messageClaimLapseInterval() string {
+	if s.messageClaimLapse > 0 {
+		return fmt.Sprintf("interval '%d seconds'", int64(s.messageClaimLapse/time.Second))
+	}
+	return model.DeliveryClaimLapseInterval
+}
+
+// messageClaimFreeSQL is model.DeliveryClaimFreeSQL under this server's lapse of a targeted
+// message's delivery claim (messageClaimLapseInterval): true of an attempt no sender holds, never
+// claimed or claimed more than that lapse ago. Every read of a message_deliveries claim in this
+// package judges it so; a comment_deliveries claim is judged by model.DeliveryClaimFreeSQL itself.
+func (s *server) messageClaimFreeSQL() string {
+	if s.messageClaimLapse > 0 {
+		return model.DeliveryClaimFreeAfterSQL(s.messageClaimLapseInterval())
+	}
+	return model.DeliveryClaimFreeSQL
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
