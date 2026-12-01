@@ -1459,7 +1459,7 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
-			return secrets.Minted{Value: "token", LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
+			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
 		},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")

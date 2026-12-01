@@ -28,10 +28,12 @@ type callerTimeout struct {
 // the timeout of every one of its callers, each read from the constant that caller's client is
 // built with. A route with no bound, or with one too close to a caller's timeout, ends a store
 // or an upstream that stalls as that caller's leaving, context.Canceled, which writes no failure
-// line, so a store that stalls on every request would leave none at all.
+// line, so a store that stalls on every request would leave none at all. Each row of routes()
+// that carries a bound has its callers listed here, so no bound goes unchecked against them.
 //
 // The named reverts: take bounded off one of the listed rows, or raise wire.ReleaseDeadline to 30
-// seconds, and this fails naming the route.
+// seconds, and this fails naming the route; bound a row this table does not list, and this fails
+// naming the row.
 func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	t.Parallel()
 	// The Go clients: agent-secrets and agent-secrets-helper, whose HTTP clients carry
@@ -56,7 +58,11 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	}
 	table := map[string]routeHandler{}
 	for _, route := range routes() {
-		table[route.Method+" "+route.Pattern] = route.Handler
+		pattern := route.Method + " " + route.Pattern
+		table[pattern] = route.Handler
+		if _, listed := callers[pattern]; route.Handler.bound > 0 && !listed {
+			t.Errorf("%s is bounded to %s and has no entry in callers: its bound is checked against no caller's timeout", pattern, route.Handler.bound)
+		}
 	}
 	for pattern, timeouts := range callers {
 		handler, ok := table[pattern]

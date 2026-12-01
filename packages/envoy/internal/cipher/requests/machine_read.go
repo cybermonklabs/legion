@@ -892,8 +892,7 @@ func withoutCaller(ctx context.Context) (context.Context, context.CancelFunc) {
 // noteLeftOut logs what one release of the GitHub profile name, which minted token for scope,
 // changed of the entries this machine has logged as left out (Machine.permissionsLeftOut), and
 // records the change; a release that changes nothing writes nothing. For each account the
-// release minted for (token.Accounts, and any account token.LeftOut names, since LeftOut names
-// accounts minted for alone), an entry token.LeftOut names that is not logged is logged as
+// release minted for (token.Accounts), an entry token.LeftOut names that is not logged is logged as
 // ProfilePermissionLeftOutMessage, and a logged entry it no longer names as
 // ProfilePermissionNoLongerLeftOutMessage, unless the release did not ask for what the entry
 // names (asksFor) while the profile, as the live policy serves it, still does: a read-only
@@ -908,18 +907,11 @@ func (m *Machine) noteLeftOut(name string, scope *secrets.GitHubScope, token sec
 	if len(token.LeftOut) == 0 && len(logged) == 0 {
 		return
 	}
-	accounts := slices.Clone(token.Accounts)
-	for account := range token.LeftOut {
-		if !slices.Contains(accounts, account) {
-			accounts = append(accounts, account)
-		}
-	}
-	slices.Sort(accounts)
 	// The profile's own permissions are read once, and only for a logged entry the release no
 	// longer names and did not ask for.
 	var profile map[string]string
 	profileRead := false
-	for _, account := range accounts {
+	for _, account := range token.Accounts {
 		left := token.LeftOut[account]
 		was := logged[account]
 		var started, stopped []string

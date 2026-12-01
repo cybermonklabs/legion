@@ -684,8 +684,8 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 // of class. Its outcome is read from the two (outcomeOf). It is the one rule of
 // broker_answers_total's labels: Middleware counts by it each answer a handler of the API port or
 // of the edge writes but one whose caller had gone (NoteCallerEnded), and the airlock's proxy port
-// each answer it writes itself. An answer net/http writes before any handler runs is counted by
-// neither.
+// each answer it writes itself but one of 500 and above whose caller had gone (CountCallerEnded).
+// An answer net/http writes before any handler runs is counted by neither.
 func Count(answers *metrics.Counter, status int, answerCode, class string) {
 	countAt(answers, status, answerCode, class, "")
 }
