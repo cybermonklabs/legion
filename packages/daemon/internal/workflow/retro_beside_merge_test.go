@@ -438,3 +438,39 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 		}
 	}
 }
+
+// The merger's return keeps the run's one retro open until the next pass of the task's last step
+// (dispatch://INFRA-6539/spec, "One retro for each run of one task, which a return of the merger
+// keeps open until the next pass of the last step"), so that the run that merges has one retro and
+// that retro reads the whole run. A round after the return that outlasts the 24-hour bound of the
+// first give, while the retro's task waits for nobody (record.RetroTaskHolds), must not end that
+// retro at its bound: the next sign-off gives the open retro its task again, beside the merger.
+func TestTheRetroBesideTheMergeOutlastsALongRoundAfterTheMergersReturn(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := newRetroRig(t)
+	r.root(t, phase.Admitted)
+	r.runTo(t, key, phase.Merging)
+
+	r.at(time.Hour)
+	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+	issueStandsIn(t, r.pool, key, phase.Implementing)
+
+	r.at(RetroAfterCloseBound + 2*time.Hour)
+	_, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1}, r.engine, admissionStub{})
+	if err != nil && !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the first give's bound row while the issue stands in implementing = %v", err)
+	}
+	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+		t.Fatalf("the run_retros row past the first give's bound while the issue stands in implementing = %+v, want the retro still open, its task waiting for the next pass of the last step", row)
+	}
+
+	again := r.mark(t)
+	r.walkTo(t, key, phase.Merging)
+	if retros := retroStartsOf(supervisesSince(t, r.pool, key, again)); len(retros) != 1 || retros[0].RetroRun != 1 {
+		t.Fatalf("starts of the retro at the next sign-off = %+v, want the implementer's one, of run 1", retros)
+	}
+}
