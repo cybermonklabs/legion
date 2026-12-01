@@ -1364,9 +1364,10 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 		}
 	}
 
+	beforeTake := rig.clockBeforeTake(t)
 	resume := rig.stopAfterStep(t, write, key, 0)
 	held := write.String() + " again while the first holder runs"
-	rig.renewHeldLease(t, key)
+	rig.renewHeldLease(t, key, beforeTake)
 	inFlight := rig.keyedStatusChange(t, write, key)
 	var body map[string]any
 	if err := json.Unmarshal(inFlight.Body.Bytes(), &body); err != nil {
@@ -1520,9 +1521,10 @@ func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 		namedStep := wantChange{named, "todo", "", seq[named], seq[named] + 1}
 		want := wantAnswer(namedStep, namedStep, wantChange{child, "todo", named, seq[child], seq[child] + 2})
 
+		beforeTake := rig.clockBeforeTake(t)
 		resume := rig.stopAfterStep(t, write, key, 0)
 		label(t, named, "touched-while-the-call-is-held")
-		rig.renewHeldLease(t, key)
+		rig.renewHeldLease(t, key, beforeTake)
 		inFlight := rig.keyedStatusChange(t, write, key)
 		expect(t, write.String()+" again while the first run holds the key", inFlight, http.StatusConflict,
 			wantRefusal(contracts.IdempotencyKeyInFlight, fmt.Sprintf(
@@ -2042,11 +2044,13 @@ func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 }
 
 // repeatRig is a status change rig, the rule on, whose keyed calls a test stops as a process that
-// died leaves them: a stopped holder never renews its lease, and the test lapses it itself
-// (lapse). The lease is the product's (contracts.IdempotencyLease, on the database's clock): just
-// before a repeat that must meet a held run, the test renews that run's lease at the database's
-// now() (renewHeldLease), as keyed_detached_test.go's setRequestKeyLeaseAge does at age 0, so the
-// product's lease decides whether that repeat finds the run in flight. The renewal is pastTheRun
+// died leaves them: a stopped holder never renews its lease, and the test lapses it itself (lapse).
+// The lease is the product's (contracts.IdempotencyLease, on the database's clock): just before a
+// repeat that must meet a held run, the test checks the leased_at the run's take wrote against the
+// database's clock before that take (clockBeforeTake) and renews it at now() (renewHeldLease), as
+// TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed does (requestKeyLeasedAt, then
+// setRequestKeyLeaseAge at age 0), so the product's written lease is checked and its lease length
+// decides whether the repeat finds the run in flight. The renewal is pastTheRun
 // (requestKeyRenewal), so no renewal moves a lease the test renewed or lapsed; a drained repeat's
 // body is read for pastTheRun (drainReadLimit), so a body sent late is read and judged rather than
 // cut off (body_drain_test.go's rows hold the drain to production's bound). The server runs on
@@ -2160,11 +2164,34 @@ func (rig repeatRig) stopAfterStep(t *testing.T, write ruleWrite, key string, st
 	}
 }
 
-// renewHeldLease sets the lease of key, which a held run holds and never renews, to the database's
-// now(), as the product's renewal (renewRequestKey) leaves a live holder's, so the repeat sent next
-// finds the run in flight for the product's lease however long the run took to get there.
-func (rig repeatRig) renewHeldLease(t *testing.T, key string) {
+// clockBeforeTake reads the database's clock (clock_timestamp()) as a mark before a held run's
+// take: renewHeldLease holds the leased_at that take wrote to it.
+func (rig repeatRig) clockBeforeTake(t *testing.T) time.Time {
 	t.Helper()
+	var mark time.Time
+	if err := rig.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()`).Scan(&mark); err != nil {
+		t.Fatalf("read the database clock before a held run's take: %v", err)
+	}
+	return mark
+}
+
+// renewHeldLease first reads the leased_at that key's take wrote and fails unless it is set and at
+// or after takenAfter, so the lease the product wrote is checked. It then sets the lease of key,
+// which a held run holds and never renews, to the database's now(), as the product's renewal
+// (renewRequestKey) leaves a live holder's, so the repeat sent next finds the run in flight for the
+// product's lease however long the run took to get there.
+func (rig repeatRig) renewHeldLease(t *testing.T, key string, takenAfter time.Time) {
+	t.Helper()
+	var leasedAt *time.Time
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select leased_at from request_keys where idempotency_key = $1 and status is null
+	`, key).Scan(&leasedAt); err != nil {
+		t.Fatalf("read the leased_at the take of %s wrote: %v", key, err)
+	}
+	if leasedAt == nil || leasedAt.Before(takenAfter) {
+		t.Fatalf("the take's leased_at for %s = %v, want a timestamp at or after %v, the database's clock before the take",
+			key, leasedAt, takenAfter)
+	}
 	tag, err := rig.database.Pool.Exec(context.Background(), `
 		update request_keys set leased_at = now() where idempotency_key = $1 and status is null and leased_at is not null
 	`, key)
@@ -2867,8 +2894,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.file(t, "Child of the running call", "backlog", named)
 		const key = "repeat-in-flight"
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
+		beforeTake := rig.clockBeforeTake(t)
 		resume := rig.stopAfterStep(t, write, key, 0)
-		rig.renewHeldLease(t, key)
+		rig.renewHeldLease(t, key, beforeTake)
 		repeat := rig.keyedStatusChange(t, write, key)
 		if repeat.Code != http.StatusConflict || refusalCode(repeat.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
 			t.Errorf("a repeat inside the lease answered %d %s, want 409 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
@@ -2924,6 +2952,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				t.Fatal(err)
 			}
 			firstAnswer := make(chan keyedAnswered, 1)
+			beforeTake := rig.clockBeforeTake(t)
 			// The first request carries the shared wait's bound itself, as body_drain_test.go's
 			// first requests do (testwait.Context).
 			ctx := testwait.Context(t)
@@ -2932,7 +2961,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				firstAnswer <- keyedAnswered{status: status, body: body, err: err}
 			}()
 			testwait.Receive(t, "the first run to reach its first step", reached)
-			rig.renewHeldLease(t, key)
+			rig.renewHeldLease(t, key, beforeTake)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			releaseOnce()
@@ -2953,8 +2982,9 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			seq := rig.seqs(t, named, child)
 			const key = "repeat-drained-freed"
 			write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
+			beforeTake := rig.clockBeforeTake(t)
 			resume := rig.stopAfterStep(t, write, key, 0)
-			rig.renewHeldLease(t, key)
+			rig.renewHeldLease(t, key, beforeTake)
 			repeat, body := sendRepeat(t, write, key)
 			awaitFound(t)
 			rig.lapse(t, key)
