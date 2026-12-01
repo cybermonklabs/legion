@@ -8,6 +8,7 @@ import type {
   AskUrgency,
   Comment,
   CreateCommentInput,
+  OpenAskOwner,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -104,6 +105,9 @@ export interface AskCardProps {
   /** The reply a deep link named: the Conversation marks that reply and opens the card's
    *  collapsed thread over it. No other surface lands on a reply. */
   currentReplyId?: string;
+  /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
+   *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
+  threadOn?: OpenAskOwner | null;
 }
 
 /** The urgency notch's text colour, matching the urgency badge of the same level. */
@@ -181,6 +185,7 @@ export function AskCard({
   markRead = false,
   unread,
   currentReplyId,
+  threadOn,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -303,6 +308,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         thread={threadQuery}
+        threadOn={threadOn}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
       />

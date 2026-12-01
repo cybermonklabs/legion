@@ -13,6 +13,7 @@ package cipherclient
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"sync"
@@ -87,9 +88,9 @@ func (c *waitingClock) Waits() []time.Duration {
 }
 
 // waitForRegistration runs a pod's renewal loop against a broker that refuses its session
-// refusals times as unregistered and then answers it, and reports the token the loop handed its
-// caller, the error it ended with, every trade the broker saw, the waits between them, and what
-// the loop logged.
+// refusals times as unregistered and then answers it, on a transport of t's own, and reports the
+// token the loop handed its caller, the error it ended with, every trade the broker saw, the waits
+// between them, and what the loop logged.
 func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubRequest, []time.Duration, []slog.Record) {
 	t.Helper()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -104,7 +105,7 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 	logged := &logtest.Recorder{}
 	client, err := New(Config{
 		BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), Session: registeredSession,
-		Log: slog.New(logged), Now: clock.Now, After: clock.After,
+		Log: slog.New(logged), Now: clock.Now, After: clock.After, HTTP: &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -144,6 +145,7 @@ const unregisteredLogLine = "the secrets broker has no registration for this pod
 // loop trades again after each refusal, 15 s doubling to its 5-minute cap, hands its caller the
 // token the eighth trade lands, and logs the wait once, naming the session.
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
+	t.Parallel()
 	const refusals = 7
 	landed, err, trades, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil || landed.AccessToken != landedToken {
@@ -185,6 +187,7 @@ const registeredLogLine = "the secrets broker answered this pod's session once i
 // TestTheEndOfAWaitForARegistrationIsLoggedOnce: the wait is said once when it starts and once
 // when the token lands, naming the session and how long it waited, and nothing else is said of it.
 func TestTheEndOfAWaitForARegistrationIsLoggedOnce(t *testing.T) {
+	t.Parallel()
 	const refusals = 3
 	landed, err, _, _, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil {
@@ -216,6 +219,7 @@ func TestTheEndOfAWaitForARegistrationIsLoggedOnce(t *testing.T) {
 // and again 30 minutes after that — three lines across seventeen refusals and 3765 s, rather than
 // one per trade or one for ever.
 func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
+	t.Parallel()
 	const refusals = 17
 	landed, err, _, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil {
@@ -252,6 +256,7 @@ func waitedOf(record slog.Record) time.Duration {
 // error_description, and every other refusal reads as it did — the same words under another
 // code, the words anywhere but at the start, and every other refusal the broker answers.
 func TestEveryOtherRefusalStaysPermanent(t *testing.T) {
+	t.Parallel()
 	_, unregistered := unregisteredAnswer(registeredSession)
 	description := unregistered["error_description"].(string)
 	for _, tc := range []struct {
