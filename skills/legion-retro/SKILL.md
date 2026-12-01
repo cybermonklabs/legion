@@ -1,13 +1,13 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon gives you, the implementer, the retro of an issue: a task of no phase beside its merge or after its close, or a task naming `Phase: retro`."
+description: "Use when the Legion daemon gives you, the implementer, an issue's retro: before or beside its merge, or after its close."
 ---
 
 # Legion retro
 
 The task's last step, the architect's acceptance only where the task names `acceptance:owner`, starts the merger and the retro together: you get the retro as a task with no phase, in your own session.
 The retro moves no work back and holds neither the merge nor the close.
-A run that started before this release keeps the retro before the merge, as `Phase: retro`.
+A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its task never says `This issue is not closed`.
 Every step below holds there too, and in the retro after a close.
 `<issue>` is your `LEGION_ISSUE`.
 Run every step, even on a mechanical change.

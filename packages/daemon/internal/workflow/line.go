@@ -114,9 +114,11 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 // (record.RunRetro.RetroBesideMerge): its steps then merging, with the retro beside the merge
 // (record.LineBesideMerge), or its steps then the retro and the merge (record.Line).
 func (w *Walk) walkLine(besideMerge bool) {
-	w.RetroBesideMerge, w.Line = besideMerge, record.Line(w.Steps)
+	w.RetroBesideMerge = besideMerge
 	if besideMerge {
 		w.Line = record.LineBesideMerge(w.Steps)
+	} else {
+		w.Line = record.Line(w.Steps)
 	}
 }
 

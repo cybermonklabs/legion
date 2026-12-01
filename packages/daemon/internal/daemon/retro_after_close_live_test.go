@@ -1731,7 +1731,7 @@ func (r *retroLive) openPullRequest(key string) {
 // pullRequestOf is the number of key's pull request.
 func (r *retroLive) pullRequestOf(key string) int {
 	r.t.Helper()
-	for place, answer := range r.github.pullRequests() {
+	for place, answer := range r.github.pullRequests(false) {
 		var pull struct {
 			Number int `json:"number"`
 			Head   struct {

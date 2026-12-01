@@ -1889,10 +1889,8 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
-		case r.Method == http.MethodGet && isRepository && rest == "/pulls" && r.URL.Query().Get("state") == "open":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.openPullRequests(), ","))
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(), ","))
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
 		case r.Method == http.MethodGet && isRepository && known && !reviews:
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
@@ -1954,25 +1952,14 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request as GitHub answers it now, in the order they were opened.
-func (g *stepRecordsGitHub) pullRequests() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	answers := make([]string, len(g.pulls))
-	for place, pull := range g.pulls {
-		answers[place] = pull.answer()
-	}
-	return answers
-}
-
-// openPullRequests is each pull request GitHub's list of state open answers now, the ones not
-// merged, in the order they were opened.
-func (g *stepRecordsGitHub) openPullRequests() []string {
+// pullRequests is each pull request as GitHub answers it now, in the order they were opened: where
+// openOnly, only the ones not merged, as GitHub's list of state open answers.
+func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var answers []string
 	for _, pull := range g.pulls {
-		if !pull.merged {
+		if !openOnly || !pull.merged {
 			answers = append(answers, pull.answer())
 		}
 	}

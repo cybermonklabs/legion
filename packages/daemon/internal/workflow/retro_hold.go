@@ -40,27 +40,25 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
 // first of the three holds on its acceptance, holds it: the move that entered the hold, the pass of
-// its task's last step or, where movedBack, a move back out of merging; each issue of that hold, in
-// the words of the sign-off's refusal of it (acceptanceHold.holding); what that refusal tells the
-// owner to do about them (holdTexts.retro); and what starts the retro
-// (intake.HeldParentRetroStarts). On the line of the retro beside the merge (besideMerge) it holds
-// the parent before its merge and its retro, which start together, and says so. A notice of the
-// issues beneath it or of its open Dispatch children ends with the sentence on a write the daemon
-// has not taken yet and that write's rules word for word (endChildWords), as the pr-merged notice
-// does (waitingForTree); a resting root is a tree of its own, which no status write of this
-// architect ends. It names the retro and the implementer whose work the hold keeps, as the held
-// notice of any hold names the phase it is from (HeldNotice).
-func retroHeldNotice(parent string, held acceptanceHold, movedBack, besideMerge bool) record.Notice {
+// its task's last step or, where movedBack, a move back out of merging; what the hold holds the
+// parent before, by from, the phase it is from (intake.HeldParentWaitsBefore: on the line of the
+// retro beside the merge, from merging, its merge and its retro, which start together); each issue
+// of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
+// refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
+// (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
+// children ends with the sentence on a write the daemon has not taken yet and that write's rules
+// word for word (endChildWords), as the pr-merged notice does (waitingForTree); a resting root is
+// a tree of its own, which no status write of this architect ends. It names the retro and the
+// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
+// (HeldNotice).
+func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
 	if movedBack {
 		entered = "%[1]s moved back from merging"
 	}
-	before := "its retro"
-	if besideMerge {
-		before = "its merge and its retro"
-	}
-	reason := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts, before)
+	reason := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts,
+		intake.HeldParentWaitsBefore(from))
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
@@ -92,11 +90,11 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack, besideMerge 
 // tells them nothing again, and tells only a hold of the other two that comes to hold the parent.
 func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Issue, w Walk, held acceptanceHold, entry TriggerKind) error {
 	place, _ := w.PlaceOf(w.afterSteps())
-	retro, err := e.store.StepStarts(ctx, tx, parent.Key, place.StepPlace(w.Task))
+	starts, err := e.store.StepStarts(ctx, tx, parent.Key, place.StepPlace(w.Task))
 	if err != nil {
 		return err
 	}
-	run := fmt.Sprintf("%s:%d:%s:%d", parent.Key, parent.Generation, w.Task, retro.Starts)
+	run := fmt.Sprintf("%s:%d:%s:%d", parent.Key, parent.Generation, w.Task, starts.Starts)
 	movedBack := entry == TriggerBackward
 	if entry != "" {
 		if _, err := e.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
@@ -121,7 +119,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, w.RetroBesideMerge))
+	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, record.StandsAt(parent)))
 }
 
 // heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,
@@ -154,9 +152,9 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 // tree runs nothing yet (intake.RetryOfHeldParentUntilTreeRuns).
 func (w heldParentWait) refusal() *intake.Refusal {
 	if w.held.code != "" {
-		return intake.RetryOfHeldParent(w.parent.Key, w.held.holding())
+		return intake.RetryOfHeldParent(w.parent.Key, record.StandsAt(w.parent), w.held.holding())
 	}
-	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.parent.Tree, w.lingers)
+	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, record.StandsAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // reason is the reason posted beside the status a todo on the held root is set back to, which the
@@ -166,9 +164,9 @@ func (w heldParentWait) refusal() *intake.Refusal {
 // which only the architect's retro-held notice gives (retroHeldNotice).
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
-		return intake.HeldParentWaitsForChildren(w.parent.Key, w.held.holding())
+		return intake.HeldParentWaitsForChildren(w.parent.Key, record.StandsAt(w.parent), w.held.holding())
 	}
-	return intake.HeldParentWaitsForTree(w.parent.Key, w.parent.Tree, w.lingers)
+	return intake.HeldParentWaitsForTree(w.parent.Key, record.StandsAt(w.parent), w.parent.Tree, w.lingers)
 }
 
 // releaseHeldParents is where a parent held before its retro (record.HoldForChildren) is released
@@ -296,7 +294,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.store.MarkIssueMoved(ctx, tx, parent.Key, e.now()); err != nil {
 		return false, err
 	}
-	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and its retro starts", "issue", parent.Key, "tree", parent.Tree,
+	started := "its retro starts"
+	if w.RetroBesideMerge {
+		started = "its merge and its retro start"
+	}
+	e.logOnCommit(ctx, "workflow: nothing holds a parent held before its retro any longer, and "+started, "issue", parent.Key, "tree", parent.Tree,
 		"task", w.Task, "act", "children_done", "from", phase.Held, "to", into, "status", parent.Status)
 	// The parent now stands in its retro or its merge, so it is accepted (record.Accepted) as the
 	// pass of its last step makes it, and every step of another root that waits on it as an
@@ -308,23 +310,10 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.clearHandoff(ctx, tx, parent.Key, role); err != nil {
 		return false, err
 	}
-	if !w.RetroBesideMerge {
-		if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {
-			return task(parent, at, last, pr, "")
-		}, phase.Held, false); err != nil {
-			return false, err
-		}
-		// The release moves the parent into its retro as the pass into the retro would have
-		// (transition), so it queues the reconcile of its tree's news as that pass does
-		// (queueMovedNews). It asks nothing of the merge forward, as the hold before it asked
-		// nothing (holdBeforeRetro): the retro is where the merge comes next
-		// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry).
-		return true, e.queueMovedNews(ctx, tx, parent)
-	}
-	// The release moves the parent into merging as the pass of its last step would have
-	// (transition): the merger, or the merge GitHub already made, and the retro beside it, then the
-	// reconcile of its tree's news and the merge forward of a move into merging, which asks the
-	// merger (mergeForwardOnEntry), and the close of a merge already made.
+	// The release starts the worker the pass of the last step would have started (transition): the
+	// implementer in its retro on the line of the release before, where nothing is merged in that
+	// phase (record.MergedInMerging), and the merger on the line of the retro beside the merge, or,
+	// on a pull request GitHub already merged, the merge step alone.
 	mergedAlready := record.MergedInMerging(pr, into)
 	if mergedAlready {
 		if err := e.startStandingStep(ctx, tx, parent, w); err != nil {
@@ -335,6 +324,18 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	}, phase.Held, false); err != nil {
 		return false, err
 	}
+	if !w.RetroBesideMerge {
+		// The release moves the parent into its retro as the pass into the retro would have
+		// (transition), so it queues the reconcile of its tree's news as that pass does
+		// (queueMovedNews). It asks nothing of the merge forward, as the hold before it asked
+		// nothing (holdBeforeRetro): the retro is where the merge comes next
+		// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry).
+		return true, e.queueMovedNews(ctx, tx, parent)
+	}
+	// The release moves the parent into merging as the pass of its last step would have
+	// (transition): the retro beside the merger, or beside the merge GitHub already made, then the
+	// reconcile of its tree's news and the merge forward of a move into merging, which asks the
+	// merger (mergeForwardOnEntry), and the close of a merge already made.
 	if err := e.giveRetroBesideMerge(ctx, tx, parent, w, pr); err != nil {
 		return false, err
 	}

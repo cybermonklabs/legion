@@ -1623,11 +1623,8 @@ func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
 	case phase.Retro, phase.Merging:
 		return true
 	case phase.Accepting:
-		for at, p := range line {
-			if p == phase.Accepting {
-				return at+1 < len(line) && (line[at+1] == phase.Retro || line[at+1] == phase.Merging)
-			}
-		}
+		steps := record.LineSteps(line)
+		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
 	}
 	return false
 }

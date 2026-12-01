@@ -65,15 +65,17 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
 // its close, and where its issue stands in merging at the retro's own run, the retro beside the
-// merge. Anywhere else it is dropped: the merger sent the work back and the issue stands in
-// implementing, it is held from merging, or a todo took it into a later run.
+// merge, held from merging included: a merger whose claim failed leaves the retro going on.
+// Anywhere else it is dropped: the merger sent the work back and the issue stands in implementing,
+// or is held from there, or a todo took it into a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
-		issue := Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
-		if at == phase.Held {
-			issue.Hold = &Hold{From: phase.Merging}
-		}
-		return issue
+		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
+	}
+	heldFrom := func(from phase.Phase, status string, generation uint64) Issue {
+		held := issue(phase.Held, status, generation)
+		held.Hold = &Hold{From: from}
+		return held
 	}
 	for _, tc := range []struct {
 		name  string
@@ -83,7 +85,9 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"closed, the retro after its close", issue(phase.Done, DoneStatus, 2), true},
 		{"in merging at the retro's run, the retro beside the merge", issue(phase.Merging, "retro", 2), true},
 		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
-		{"held from merging", issue(phase.Held, "retro", 2), false},
+		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
+		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
+		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
 		{"in the retro phase of the release before", issue(phase.Retro, "retro", 2), false},
 	} {

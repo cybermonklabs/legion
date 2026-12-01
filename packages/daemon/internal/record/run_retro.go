@@ -81,11 +81,12 @@ type RunRetro struct {
 // that the run's retro was held. It does not say the retro was after a close.
 func (r RunRetro) RetroHad() bool { return r.RetroStartedAt != nil }
 
-// AfterClose is whether the row carries a retro Legion opened after the issue's close.
+// AfterClose is whether the row carries a retro of no phase Legion opened, after the issue's close
+// or beside its merge (OpenRetroAfterClose opens both).
 func (r RunRetro) AfterClose() bool { return r.OpenedAt != nil }
 
-// Open is whether the retro after the close is open: opened and not ended. The pod gate, the
-// linger and the completion route all ask it.
+// Open is whether the retro of no phase, after the close or beside the merge, is open: opened and
+// not ended. The pod gate, the linger and the completion route all ask it.
 func (r RunRetro) Open() bool { return r.OpenedAt != nil && r.EndedAt == nil }
 
 // EndedHow is how the retro after a close of an ended row ended, as a refusal of a report that
@@ -178,13 +179,14 @@ func (s *Postgres) MoveRetroBound(ctx context.Context, tx pgx.Tx, issue string, 
 
 // RetroTaskHolds is whether issue, as the record holds it now, still takes the task of the open
 // retro of its run run, a task of no phase: out of the workflow, the retro after its close; or
-// standing in merging, not held, at that run's generation, the retro beside the merge. Anywhere
-// else the task waits for nobody: the merger sent the work back, so the retro stays open and the
-// next pass of the task's last step gives it its task again, or a todo took the issue into a new
-// run, which ended the retro. The outbox's fence of the retro's start and the send's fence of its
-// task both read it.
+// standing in merging at that run's generation (StandsAt), the retro beside the merge, held from
+// merging included: a merger whose claim failed holds the issue there until a retry starts the
+// merger again, and the retro beside it goes on. Anywhere else the task waits for nobody: the
+// merger sent the work back, so the retro stays open and the next pass of the task's last step
+// gives it its task again, or a todo took the issue into a new run, which ended the retro. The
+// outbox's fence of the retro's start and the send's fence of its task both read it.
 func RetroTaskHolds(issue Issue, run uint64) bool {
-	return !InWorkflow(issue) || issue.Phase == phase.Merging && issue.Generation == run
+	return !InWorkflow(issue) || StandsAt(issue) == phase.Merging && issue.Generation == run
 }
 
 // EndRetroAfterClose ends the open retro after a close with outcome and cause. It answers the

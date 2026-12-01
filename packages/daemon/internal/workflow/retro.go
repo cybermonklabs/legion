@@ -43,6 +43,12 @@ import (
 // last open retro (lingerExpired, closeTreeAfterRetros).
 const RetroAfterCloseBound = 24 * time.Hour
 
+// retroBoundFrom is the bound of a retro of no phase that counts from at: RetroAfterCloseBound
+// later, truncated to the microsecond the record keeps.
+func retroBoundFrom(at time.Time) time.Time {
+	return at.Add(RetroAfterCloseBound).Truncate(time.Microsecond)
+}
+
 // LingerEventID is the event id a tree's linger expiry is applied under, with source "outbox"
 // (intake.LingerExpired, the linger_close row of root at generation): applied once, it closes the
 // tree, and the store keeps the id as processed. The end of the last retro after a close of a tree
@@ -225,7 +231,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		}
 		retroStart = *run.RetroStartedAt
 	}
-	bound := retroStart.Add(RetroAfterCloseBound).Truncate(time.Microsecond)
+	bound := retroBoundFrom(retroStart)
 	if err := e.store.OpenRetroAfterClose(ctx, tx, issue.Key, plan.run, issue.Tree, e.now().Truncate(time.Microsecond), bound, plan.agent, plan.entry); err != nil {
 		return err
 	}
@@ -308,7 +314,7 @@ func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue reco
 	if !run.Open() {
 		return e.openRetroOn(ctx, tx, issue, plan, w, pr)
 	}
-	bound := e.now().Add(RetroAfterCloseBound).Truncate(time.Microsecond)
+	bound := retroBoundFrom(e.now())
 	if err := e.store.MoveRetroBound(ctx, tx, issue.Key, run.Generation, bound); err != nil {
 		return err
 	}

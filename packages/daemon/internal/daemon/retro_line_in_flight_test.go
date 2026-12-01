@@ -138,10 +138,10 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	merger := r.tokenOf(issue, claim.RoleMerger)
-	launched := r.launchCount(merger)
+	launched := len(launchesOf(r.rt, merger))
 	r.accept()
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+string(merger)+" at the sign-off of "+issue, func() bool {
-		return r.launchCount(merger) > launched
+		return len(launchesOf(r.rt, merger)) > launched
 	})
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -293,7 +293,7 @@ func (r *retroLineRig) admitted(title string, number int) string {
 func (r *retroLineRig) nextRun(issue *inFlightIssue, number int) int {
 	r.t.Helper()
 	r.waitLingerEnded(1)
-	architects, implementers := r.launchCount(r.tokenOf(issue.key, claim.RoleArchitect)), r.launchCount(r.tokenOf(issue.key, claim.RoleImplementer))
+	architects, implementers := len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleArchitect))), len(launchesOf(r.rt, r.tokenOf(issue.key, claim.RoleImplementer)))
 	r.todoAgain()
 	r.waitStands(issue.key, 2, phase.Admitted)
 	r.comesBack(issue, claim.RoleArchitect, architects)
@@ -333,7 +333,7 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 	t.Helper()
 	token := r.tokenOf(issue.key, role)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a launch of %s past its %d", token, launched), func() bool {
-		return r.launchCount(token) > launched
+		return len(launchesOf(r.rt, token)) > launched
 	})
 	c, ok := r.claims[token]
 	if !ok {
@@ -349,17 +349,6 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 		t.Fatalf("the daemon launched %s again with the session file %q, want a resume of its own session %s", token, file, c.session)
 	}
 	c.relaunched()
-}
-
-// launchCount is how many launches of token's claim the running daemon has made.
-func (r *retroLineRig) launchCount(token claim.Token) int {
-	count := 0
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			count++
-		}
-	}
-	return count
 }
 
 // runWalked says whether the record of issue's run generation (record.RunRetro) names the line the
