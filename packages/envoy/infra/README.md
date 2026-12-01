@@ -4588,11 +4588,33 @@ No other answer grants bucket access.
 
 The held daemon makes no stream or key-value call.
 Its create subjects name the consumer or probe and its one filter.
-Its info, pull and acknowledgement calls name one of the five durables for a listed project.
+Its info, pull and acknowledgement calls name one of the five durables for a listed project, or the one generation of one of them its connection is named for ([the generation grant](#the-generation-grant)).
 Its only delete is `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<P>-dispatch-server` for each listed project.
 Both daemon answers allow only `_INBOX.<account-token>.>` for replies.
 Upgrade the daemon before switching it to a service token.
 An earlier daemon uses the default inboxes and cannot receive replies through this auth service.
+
+#### The generation grant
+
+A Legion daemon on fresh consumer names makes every call on one generation of a consumer, `legion-go-<P>-<kind>~<generation>`, on a connection named `legion-go-<P>-<kind>/<generation>` (`natsgrant.DaemonGenerationConnection`).
+It names a generation of a Dispatch consumer's probe the same way: `<probe>~<generation>`, on a connection named `<probe>/<generation>`.
+The auth service hands the CONNECT's connection name into the held grant (`natsgrant.WithinProjects`), for a generation of 22 letters and digits of a consumer of a listed project's table.
+A consumer's generation gets its filtered create, its info, its pull and its acknowledgements, and no probe.
+A probe's generation gets its create on its consumer's filter alone.
+Any other connection name adds nothing.
+`natsgrant/daemon_generation_live_test.go` checks it on the hub's image behind the auth service.
+
+The grant bounds a generation's connection to one consumer, not a daemon to a number of them, and not the replicas of the consumer it creates.
+One held daemon token can create one durable for each connection it names for a new generation, with the replicas it chooses, and the durables outlive their connections.
+Every tenant shares `ENVOY_NOTIFICATIONS`'s `max_consumers` of 24000 (`streamMaxConsumers`): at the cap the listener refuses every new session with 503 `consumer_limit`.
+The auth service sets no count of its own on this.
+A daemon working normally keeps one generation of each durable and retires the others it makes, so filling the cap takes a held daemon's own token.
+A deployment watches the count instead, with an alert below the cap on the hub exporter's `nats_stream_consumer_count` (prometheus-nats-exporter's `-jsz=all`, [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md`).
+That series is each server's own count, of the consumers with a copy on it, while the cap counts every consumer once across the cluster.
+A consumer with fewer copies than the stream, such as one created with `Replicas: 1`, adds to some servers' counts and not others, so the highest server's count can stay below the cap's count: an alert on it opens late when such consumers spread over the servers.
+Only the hub's own exporters count, matched by project, cluster and namespace, since another NATS deployment in the same metrics scope can serve a stream of the same name.
+The reference deployment's alert is its policy `hub-stream-consumers` (`envoy-cluster/hubalerts.go`, from its pull request 5890): the highest count a hub server reports for `ENVOY_NOTIFICATIONS`, above a line set well below the cap, for 5 minutes, with that file's own reasoning for the line and for the one-copy consumers it leaves open.
+No deployment lists a daemon entry with `-` until such an alert is applied (`scopeGrant`'s precondition, `internal/cipher/natscallout/scope.go`).
 
 #### What stays outside the hold
 

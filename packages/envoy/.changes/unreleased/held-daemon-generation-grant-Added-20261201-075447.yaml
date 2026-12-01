@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The NATS auth service passes the CONNECT's connection name to a Legion daemon's grant held to its projects (`natsgrant.WithinProjects`, read as `Request.Name`).
+  A connection named `<name>/<generation>`, for a consumer `<name>` of a listed project's table (`natsgrant.DaemonConsumers`) and a generation of 22 letters and digits (`natsgrant.DaemonGenerationConnection`), is granted that consumer's fresh name `<name>~<generation>`: its create on its consumer's filter, its info, its pull and its acknowledgements.
+  A connection named `<probe>/<generation>`, for the probe of a Dispatch consumer of that table, is granted the create of `<probe>~<generation>` on that consumer's filter and no other call on it.
+  Any other connection name adds nothing to the held grant.
+  The grant bounds each connection, not the daemon: a held daemon's token can create one such durable per connection name, and the durables outlive their connections, on the stream whose 24000 consumers every tenant shares.
+  A deployment must apply an alert on `ENVOY_NOTIFICATIONS`'s consumer count below that cap before it holds a daemon entry to projects (`scopeGrant`'s precondition, `internal/cipher/natscallout/scope.go`); the reference deployment's is its `hub-stream-consumers` policy (`infra/README.md`, the generation grant).
+time: 2026-12-01T07:54:47Z
+custom:
+    Issue: held-daemon-generation-grant
