@@ -23,14 +23,17 @@
  *  and `./two-builds-routes`'s route paths, which is a module of data that imports nothing, and
  *  `./users` reaches no further than `./api` and the harness ports, so both are safe.
  *
- *  ONE SEED FOR THE WHOLE FILE. No row resets the database and no row seeds it: the corpus every
- *  baseline was taken against is the one the host wrote once. What that asks of a row is that its
- *  page write nothing, since a write would be seen by every row after it, so each row signs in and
- *  navigates afresh, and the seed writes first each read mark a page of the shot set writes as it
- *  draws - the broadcast page's read of its replies and the Spec tab's read of the spec
- *  (`e2e/review-seed.ts`) - so a page's own write changes nothing any row compares. Every other
- *  write a row's page tries, to the API or on a document socket, is stopped before it reaches the
- *  corpus and fails that row by name (`guardSharedCorpus`, `e2e/visual-guard.ts`).
+ *  ONE SEED FOR THE WHOLE FILE. No row resets the database or seeds it. Every row draws the
+ *  corpus the host wrote once, so a write could change what later rows draw. Each row signs in
+ *  and navigates afresh. The seed writes the broadcast page's read of its replies and the Spec
+ *  tab's read of the spec first, so repeating either mark changes nothing (`e2e/review-seed.ts`).
+ *  The guard stops other writes to `/api/` and `/auth/` and records them (`guardSharedCorpus`,
+ *  `e2e/visual-guard.ts`). It drops document socket frames that would change the document or
+ *  that it cannot read. It counts repeats and changes to derived attributes instead of naming
+ *  them as writes.
+ *  On the live socket it drops and records frames other than subscribes and unsubscribes.
+ *  It also drops subscribes of unlisted view kinds and records those kinds. The row fails if the
+ *  guard records a stopped write or finds an unlisted API read, sign-in read or live view kind.
  *
  *  WHAT WOULD DRIFT BETWEEN TWO RUNS OF ONE PAGE, and what is done about each:
  *
@@ -171,7 +174,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
   }
   const seed = readVisualSeed(seedPath);
   await withAlice(browser, async (page) => {
-    // Before the first navigation, so every write the page tries is stopped and named.
+    // Install the guard before navigation so it sees the page's first requests and socket frames.
     const writes = await guardSharedCorpus(page, seed.readMarks);
     // The page's clock, pinned a minute after the corpus was written. Every relative label
     // these pages draw - "just now", "2 minutes ago", "0m", "Updated just now" - is that

@@ -87,11 +87,15 @@ engine="$work/legion"
 # The stand-in shared check: it clears every write, so the rule file is the only thing that can
 # refuse one here. PUBLIC_LEAK_CHECK is the first place the guard looks (leakguard's Resolve).
 export PUBLIC_LEAK_CHECK="$work/public-leak-check.sh"
+# The stand-in matches no deployment's manifest digest: under a pod's, the guard refuses each write.
+unset LEGION_LEAK_CHECKER_MANIFEST_SHA256
 printf '#!/usr/bin/env bash\nexit 0\n' > "$PUBLIC_LEAK_CHECK"
 chmod +x "$PUBLIC_LEAK_CHECK"
 # A local path as the push's URL names no GitHub repository, so the guard reads the destination as
 # public (its fail-closed answer) and scans, without a gh call.
 remote_url="$work/remote.git"
+# The guard reads what the destination already holds.
+git init --quiet --bare "$remote_url"
 # The engine's private-name rules: the rule file this suite compares against, named as a
 # deployment names its own (the header says why every run needs it). The path is absolute, since
 # the engine runs from each fixture's own directory.
