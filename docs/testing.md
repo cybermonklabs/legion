@@ -1280,6 +1280,37 @@ A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): 
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
 
+## The row-security differential and metamorphic runs
+
+Two generated tests hold Dispatch's row security (dispatch://INFRA-3862, R3) to the visibility rule
+of R2 against a real Postgres (dispatch://INFRA-7193).
+`TestRowSecurityAnswersTheVisibilityRuleOnEveryReadPath` (`packages/envoy/internal/dispatch/store`)
+writes generated access worlds and rows of every secured table. It records each row's projects as
+it writes the row, and holds every read path of package store, under every caller, to the rule.
+The test writes that rule itself, apart from the policies and from the access package.
+`TestAHiddenProjectChangesNoAnswerOfAReadRoute` (`packages/envoy/internal/dispatch/api`) replays
+every GET route of the route table. It replays each route as viewers who do not see a hidden
+project, against two copies of one world, one of them with the hidden project's rows.
+It passes a difference only through a residual channel that INFRA-3862's spec accepts.
+
+Two environment variables change what the runs read:
+
+- `ROW_SECURITY_SEEDS` names the differential run's seeds: a comma-separated list (`1,7,42`), or
+  `fresh:<n>` for n seeds drawn from the clock, which the run prints so that a failure can be run
+  again with its seed. Unset, the run takes its fixed seeds, which CI runs; a deep run sets
+  `fresh:40` or more.
+- `ROW_SECURITY_GENERATOR=empty` makes both runs generate nothing. Each must then fail with
+  UNKNOWN and name each thing it enumerated none of. A run that passes with it set cannot see what
+  it reads.
+
+A table that a migration adds fails the differential run until `rsProjectRows` writes a row of
+it. An exported function or method that package store gains fails the run until
+`row_security_paths_test.go` classes it: as a read path that a reader of
+`row_security_readers_test.go` calls, or as no read path, with the reason.
+The planted faults that show each run can fail are in each package's
+`testdata/row_security_faults`. Each `.patch` applies with `git apply` from the repository's root,
+in a scratch copy of the tree.
+
 ## A test reads a lock wait from pg_locks
 
 A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it
