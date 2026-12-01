@@ -2,15 +2,17 @@ import type { ReactNode } from "react";
 
 import {
   bgTransparent,
-  focusVisibleRing,
-  primaryButtonBg,
   primaryButtonDisabled,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonDisabledText,
   surfaceMutedHoverBg,
   tableFilterActive,
-  textSecondaryOnCanvas,
 } from "../theme/classes";
+import {
+  focusVisibleRing,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
+  secondaryButtonDisabledText,
+  textSecondaryOnCanvas,
+} from "../theme/shell-classes";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
 
 /**

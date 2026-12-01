@@ -5,7 +5,7 @@ import {
   focusVisibleRing,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 
 export function EmptyState({
   action,

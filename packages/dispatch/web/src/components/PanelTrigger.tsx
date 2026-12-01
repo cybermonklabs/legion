@@ -1,6 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/classes";
+import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";

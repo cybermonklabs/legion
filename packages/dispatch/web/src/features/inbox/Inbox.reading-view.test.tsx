@@ -24,7 +24,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { focusVisibleRing } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";

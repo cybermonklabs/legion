@@ -16,7 +16,7 @@ import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { projectIssuesQuery, userStateQuery } from "../../api/queries";
+import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { useOpenedGroups } from "../../components/CappedGroup";
@@ -29,27 +29,31 @@ import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
+  cardHoverBorder,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   borderStrong,
   card,
-  cardHoverBorder,
   focusVisibleRing,
   linkHoverText,
   linkText,
-  selectedCardBorder,
   surfaceMutedBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { closeRefPreview, referenceTriggerProps } from "../refs/RefPreview";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { closeRefPreview } from "../refs/RefPreview";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
@@ -79,7 +83,7 @@ import {
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
-import { projectIssuesQueryKey, useIssueFilters } from "./issue-filters";
+import { useIssueFilters } from "./issue-filters";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread, UnreadDot } from "./UnreadDot";
 

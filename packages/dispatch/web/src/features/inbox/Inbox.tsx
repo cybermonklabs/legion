@@ -1,4 +1,8 @@
-import { awaitsDecision, INBOX_DISMISSED_PAGE, INBOX_THREAD_KINDS } from "@legion/contracts";
+import {
+  awaitsDecision,
+  INBOX_DISMISSED_PAGE,
+  INBOX_THREAD_KINDS,
+} from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -46,6 +50,7 @@ import {
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -56,11 +61,9 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { declineRefusal } from "../ask-body/DeclineControl";
@@ -72,15 +75,13 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { ANSWERS_PATH, INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  ANSWERS_PATH,
   buildReferencePath,
-  INBOX_FILTER_FIELDS,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
-  type InboxFilterField,
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
@@ -116,6 +117,7 @@ import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
@@ -155,7 +157,7 @@ import {
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
+import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";

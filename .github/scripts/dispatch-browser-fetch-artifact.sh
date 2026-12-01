@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
-# The second read of the binaries artifact in the shard and alone jobs of
-# .github/workflows/dispatch-browser.yaml, run when actions/download-artifact's first read did
-# not complete within its step's limit.
+# The second read of an artifact a job of .github/workflows/dispatch-browser.yaml downloads from
+# its own run, run when actions/download-artifact's first read of it did not complete within its
+# step's limit. Two artifacts are read this way: the binaries the shard and alone jobs run, and
+# the dashboard (packages/dispatch/web/dist) the dashboard job builds once per workflow call,
+# which the shard, alone, two-process, embedder and visual jobs serve.
 #
 # Who runs it, and what it takes:
 #
-#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>
+#   GH_TOKEN=<token> .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
 #
 # <out-dir> is the directory the artifact's files are unzipped into, which the step after it
-# copies from. <job> is the id of the job that calls the workflow, its `${{ inputs.job }}`: the
-# artifact is `<job>-binaries`, as the build job names it. Each caller reads its own artifact,
-# even when several callers share a run. GH_TOKEN is the run's own `${{ github.token }}`, a key
-# of the step's `env:` and
-# never an argument: an argument is on the process's command line, which every process of the
-# runner can read in /proc, so the token reaches curl through a header file this script writes
-# with mode 0600. The runner sets the other three names it reads for every step:
-# GITHUB_API_URL, GITHUB_REPOSITORY and GITHUB_RUN_ID.
+# places where the job reads them. It must be absent or empty, so that no file another attempt
+# left there mixes with the artifact's own: one that holds anything is refused before any
+# request. <artifact-name> is the artifact's exact name, as the job that uploads it names it:
+# `${{ inputs.job }}-binaries` or `${{ inputs.job }}-dashboard`, `${{ inputs.job }}` being the id
+# of the job that calls the workflow. Each caller reads its own artifact, even when several
+# callers share a run. The name goes into the artifact list's query and into a file name, so
+# only a name of ASCII letters, digits, `_` and `-` that does not start with `-` is read.
+# GH_TOKEN is the run's own `${{ github.token }}`, a key of the step's `env:` and never an
+# argument: an argument is on the process's command line, which every process of the runner can
+# read in /proc, so the token reaches curl through a header file this script writes with mode
+# 0600. The runner sets the other three names it reads for every step: GITHUB_API_URL,
+# GITHUB_REPOSITORY and GITHUB_RUN_ID.
 #
 # Why a script and not the action a second time:
 # .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script. In short:
@@ -31,25 +37,38 @@
 # what speed, the bytes on disk against the artifact's size, and the TCP segments this network
 # namespace retransmitted during it (/proc/net/snmp), so a stalled read says whether the
 # connection was silent or slow and whether packets were lost. The finished zip is held to the
-# artifact's own sha256 digest before it is unzipped.
+# artifact's own sha256 digest before it is unzipped. An artifact whose record carries no sha256
+# digest is refused before any byte of it is read, since nothing could then show that the bytes
+# read are the bytes uploaded; each of the 56 artifacts of run 46566060205, its binaries and its
+# dashboard among them, carries one.
 #
 # The step's `timeout-minutes` bounds the whole read; DISPATCH_BROWSER_FETCH_ATTEMPTS (8) attempts
 # of at most DISPATCH_BROWSER_FETCH_SPEED_TIME (10) seconds of a slow connection fit in it. The
 # three names are read for .github/scripts/dispatch-browser-fetch-binaries.test.sh, which runs
 # them at a stand-in server's scale; the workflow sets none of them.
 #
-# Run from anywhere: .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>
-# CI runs it in dispatch-browser.yaml's shard and alone jobs, at the step "Download the binaries
-# again, after a first attempt that did not complete", and its tests in ci.yaml's test job.
+# Run from anywhere: .github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>
+# CI runs it in dispatch-browser.yaml at the step "Download the binaries again, after a first
+# attempt that did not complete" of the shard and alone jobs, and at the step "Download the
+# dashboard again, after a first attempt that did not complete" of each job that serves the
+# dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
-  echo "::error::dispatch-browser-fetch-binaries.sh takes the directory to unzip into and the calling job's" \
-    "id, and was given $# argument(s): .github/scripts/dispatch-browser-fetch-binaries.sh <out-dir> <job>"
+  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
+    "artifact's exact name, and was given $# argument(s):" \
+    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>"
   exit 1
 fi
 out=$1
-name=$2-binaries
+name=$2
+# Matched in the C locale, where each range holds ASCII characters alone whatever locale the
+# runner sets.
+if ! (LC_ALL=C && [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]); then
+  echo "::error::dispatch-browser-fetch-artifact.sh reads an artifact whose name is ASCII letters," \
+    "digits, '_' and '-' and does not start with '-', and was given $(printf '%q' "$name")"
+  exit 1
+fi
 api=${GITHUB_API_URL:?GITHUB_API_URL must name the REST API}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
 run=${GITHUB_RUN_ID:?GITHUB_RUN_ID must name this run}
@@ -62,6 +81,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$work/auth")
 mkdir -p "$out"
+if [ -n "$(find "$out" -mindepth 1 -print -quit)" ]; then
+  echo "::error::$out already holds files, and this read unzips only into an empty directory," \
+    "so that no file another attempt left there mixes with the artifact's own"
+  exit 1
+fi
 
 # TCP segments this network namespace has retransmitted so far, or `unknown` where /proc gives
 # no count. A job in a container has a namespace of its own, so the count is the leg's.
@@ -72,7 +96,7 @@ retransmitted() {
 }
 
 # The artifact actions/download-artifact reads under the name: the one with the highest id among
-# the run's artifacts of that name. A re-run uploads the binaries again under the same name, and
+# the run's artifacts of that name. A re-run uploads the artifact again under the same name, and
 # the first read, given a name and no run id, lists the run's artifacts of that name and takes
 # the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
 # held three by its attempt 3. This read takes that same artifact, and its address, size and
@@ -98,8 +122,13 @@ fi
 url=$(jq -r '.archive_download_url' "$work/artifact.json")
 size=$(jq -r '.size_in_bytes' "$work/artifact.json")
 digest=$(jq -r '.digest // ""' "$work/artifact.json")
+if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
+  echo "::error::the newest artifact named $name in run $run, id $id, carries no sha256 digest," \
+    "so nothing could show that the bytes read are the bytes uploaded; it is not read"
+  exit 1
+fi
 echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
-  "digest ${digest:-none given}"
+  "digest $digest"
 
 zip="$work/$name.zip"
 done=false
@@ -133,7 +162,7 @@ for attempt in $(seq 1 "$attempts"); do
     continue
   fi
   [ "$have" -eq "$size" ] || continue
-  if [ -n "$digest" ] && [ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" != "$digest" ]; then
+  if [ "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" != "$digest" ]; then
     echo "attempt $attempt read all $size bytes, and their sha256 is not the artifact's $digest;" \
       "the next attempt starts again from byte 0"
     rm -f "$zip"

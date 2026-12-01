@@ -15,7 +15,7 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
 

@@ -851,11 +851,20 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 // readingEngine is the engine of these tests (mergingEngineAt, at the first conflicting read) with
 // a reader of GitHub's merge state, which appends the issue of each read the engine asks for to
 // asked once the fact's transaction commits: a read of one pull request (Config.ReadMergeState),
-// and each issue of a base push's batch (Config.ReadBaseMergeStates).
+// and each issue of a base push's batch (Config.ReadBaseMergeStates), followed by " once" when
+// the batch owes it one read rather than a ladder (classify.MergeStateReadOnce).
 func readingEngine(asked *[]string) *Engine {
 	engine := mergingEngineAt(firstConflictRead)
 	engine.cfg.ReadMergeState = func(issue string) { *asked = append(*asked, issue) }
-	engine.cfg.ReadBaseMergeStates = func(_, _ string, issues []string) { *asked = append(*asked, issues...) }
+	engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) {
+		for _, read := range reads {
+			issue := read.Issue
+			if read.Once {
+				issue += " once"
+			}
+			*asked = append(*asked, issue)
+		}
+	}
 	return engine
 }
 
@@ -1113,6 +1122,7 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 // A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
 // request while it computes that (dispatch://INFRA-4374 R0, R4). So a base push reads the merge
 // state of each open pull request on that base whose issue is still in the workflow.
+// In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
 // The control is an issue out of the workflow, parked at backlog in done: the push records the base
 // it moved to and reads nothing for it, so the gate, not the walk of the base, decides.
 func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
@@ -1125,6 +1135,7 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 		{phase.Testing, "testing", []string{"LEGION-208"}},
 		{phase.Reviewing, "needs_review", []string{"LEGION-208"}},
 		{phase.Accepting, "needs_review", []string{"LEGION-208"}},
+		{phase.Merging, "retro", []string{"LEGION-208 once"}},
 		{phase.Implementing, "in_progress", []string{"LEGION-208"}},
 		{phase.Done, "backlog", []string{}},
 	} {

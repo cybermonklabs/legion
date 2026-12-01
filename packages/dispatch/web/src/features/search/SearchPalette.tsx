@@ -1,6 +1,6 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import {
   Fragment,
@@ -26,37 +26,35 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import type { ViewPanelProps } from "../../components/ViewPanel";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  backdrop50,
   badgeLow,
-  borderDefault,
-  card,
-  inputClasses,
-  kbdHint,
   searchHitBg,
   searchHitText,
   selectedCardBg,
   selectedCardBorder,
-  surfaceMutedBg,
   textMutedOnSelectedCard,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
+import {
+  backdrop50,
+  borderDefault,
+  card,
+  inputClasses,
+  kbdHint,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { referenceTriggerProps } from "../refs/RefPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  type DispatchReferenceRoute,
-  nodeRouteFromHref,
-} from "../refs/routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";

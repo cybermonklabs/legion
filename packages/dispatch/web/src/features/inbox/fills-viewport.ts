@@ -1,7 +1,7 @@
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { inboxEntryState } from "./entry-state";
 import { parseInboxSearch } from "./inbox-route";
-import { inboxEntryState } from "./pane-selection";
 
 /**
  * Whether the Inbox page fills the viewport, rather than scrolling as one document, for the

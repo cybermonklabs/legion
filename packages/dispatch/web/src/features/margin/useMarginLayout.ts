@@ -1,7 +1,7 @@
 import { useLocation } from "react-router-dom";
 
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
-import { routeHasMargin } from "../refs/routes";
+import { routeHasMargin } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
 

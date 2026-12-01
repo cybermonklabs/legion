@@ -14,7 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";

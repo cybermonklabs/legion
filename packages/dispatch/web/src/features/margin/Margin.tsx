@@ -1,19 +1,17 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
-  detailsBackdrop25,
   focusVisibleRing,
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";

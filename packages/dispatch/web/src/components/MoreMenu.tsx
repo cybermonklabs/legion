@@ -1,12 +1,12 @@
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
+import { surfaceMutedHoverBg } from "../theme/classes";
 import {
   focusVisibleRing,
   secondaryButtonDisabledText,
-  surfaceMutedHoverBg,
   textSecondaryOnCanvas,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { type BarActionProps, PanelAction } from "./BarAction";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";

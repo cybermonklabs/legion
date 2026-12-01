@@ -16,19 +16,18 @@ import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
+import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   dangerText,
-  primaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";

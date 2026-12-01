@@ -2,14 +2,12 @@ import type { ReactNode } from "react";
 
 import {
   bgTransparent,
-  focusVisibleRing,
-  surfaceBg,
-  surfaceMutedBg,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
   textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
+import { focusVisibleRing, surfaceBg, surfaceMutedBg } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 
 /** One part of the switch, as the page names it. */

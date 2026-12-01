@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
+import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 
 /** A square control of the Inbox's two phone bars, the list's bar (`PhoneInboxBar`) and an opened
  *  item's strip (`PhoneReadingView`): 44 px, a shape and no word. Its `text-xl` is the size of the

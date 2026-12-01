@@ -1,4 +1,5 @@
-import { DISPATCH_EVENT_BODY_MAX, dispatchWritingBox } from "@legion/contracts";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useRef, useState } from "react";
 
@@ -11,28 +12,30 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  borderDefault,
-  card,
   cardHoverBorder,
-  dangerText,
   focusBorder,
   pageFailedText,
   pageHairBorder,
+  pagePaperBg,
+  primaryButtonDisabled,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
   primaryButtonBg,
-  primaryButtonDisabled,
   primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import type { AskPress } from "../inbox/ask-writes";
 import {

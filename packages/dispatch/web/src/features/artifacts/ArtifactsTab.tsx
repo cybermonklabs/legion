@@ -1,4 +1,4 @@
-import { graphNodeKey, issueReferenceSections } from "@legion/contracts";
+import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -13,31 +13,33 @@ import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
+import { badgePrimary } from "../../theme/classes";
 import {
-  badgePrimary,
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { PlainText } from "../refs/plain-text";
-import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
   buildIssuePath,
   buildProjectPath,
+  parseIssuePath,
+  unknownToShell,
+} from "../refs/page-routes";
+import { PlainText } from "../refs/plain-text";
+import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import {
   buildReferencePath,
   documentRoute,
   isAgentArtifact,
-  parseIssuePath,
   parseNodeReference,
   referenceHref,
-  unknownToShell,
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";

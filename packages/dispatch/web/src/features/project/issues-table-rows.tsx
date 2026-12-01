@@ -8,20 +8,22 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import {
-  borderDefault,
-  focusVisibleRing,
   issueStatusScale,
-  linkHoverText,
-  linkText,
   selectedCardBg,
-  surfaceBg,
-  surfaceMutedBg,
   surfaceMutedHoverBg,
   textMutedOnCanvas,
+} from "../../theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
-import { buildIssuePath } from "../refs/routes";
+} from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 

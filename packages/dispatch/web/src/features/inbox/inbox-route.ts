@@ -11,13 +11,12 @@ import {
   useNavigationState,
   usePageAddress,
 } from "../../lib/page-address";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  INBOX_FILTER_FIELDS,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
-  type InboxFilterField,
   type InboxGroupBy,
   type InboxSort,
 } from "../refs/routes";

@@ -2,7 +2,7 @@ import type { Column } from "@tanstack/react-table";
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 
-import { focusVisibleRing, linkHoverText, linkText } from "../theme/classes";
+import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 import { Chip } from "./Chip";
 import { type ControlSize, glyphTarget } from "./control-names";
 

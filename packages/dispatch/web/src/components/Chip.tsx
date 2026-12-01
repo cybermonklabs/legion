@@ -1,26 +1,27 @@
 import type { ReactNode, Ref } from "react";
-
 import {
   askBlockPill,
-  borderDefault,
-  borderStrong,
-  borderTransparent,
-  dangerText,
-  focusVisibleRing,
   forcedColorsPressedOutline,
   pageComposer,
   pageComposerControl,
   pageHairBorder,
   pageInkBorder,
+  pagePaperBg,
+  surfaceMutedStrongBg,
+} from "../theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  borderTransparent,
+  dangerText,
+  focusVisibleRing,
   pageInkFill,
   pageMutedText,
-  pagePaperBg,
   secondaryButtonHoverBorder,
   surfaceMutedBg,
-  surfaceMutedStrongBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../theme/classes";
+} from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";

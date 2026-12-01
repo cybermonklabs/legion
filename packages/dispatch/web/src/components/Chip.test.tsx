@@ -3,7 +3,8 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { dangerText, pageComposer, pageComposerControl } from "../theme/classes";
+import { pageComposer, pageComposerControl } from "../theme/classes";
+import { dangerText } from "../theme/shell-classes";
 import { Chip } from "./Chip";
 
 /** The class tokens of `className`. */

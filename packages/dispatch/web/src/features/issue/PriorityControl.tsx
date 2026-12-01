@@ -4,14 +4,8 @@ import type { IssuePriority } from "../../api/types";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import {
-  badgeLow,
-  pageInkText,
-  pageLabelChip,
-  pagePaneBg,
-  pageQuietText,
-  priorityBadge,
-} from "../../theme/classes";
+import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
