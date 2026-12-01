@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch results --at <commit>` leads a check CI proves with the result that commit's read names,
+  else the first result `pass_stands` names, not the newest derived result of any head. It prints
+  each other result `pass_stands` names on a line of its own, and prints the read's detail only
+  where neither the commit's read nor `pass_stands` names a result (`- <block> (before_merge): no
+  result: No CI run named <job> is on <sha> ...`).
+time: 2026-11-30T18:25:00Z
+custom:
+    Issue: named-commit-headline

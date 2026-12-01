@@ -164,6 +164,37 @@ func (c *HTTPClient) GetIssue(ctx context.Context, key string) (Issue, error) {
 	return response.issue(), nil
 }
 
+// IssueResults reads GET /api/v1/issues/{key}/results, with no query: Dispatch's computed state of
+// each check of the issue's Verification document, at what Dispatch compares each check with.
+func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, "")
+}
+
+// IssueResultsAt reads GET /api/v1/issues/{key}/results?at=<commit>: the same states, each check
+// compared with the one commit alone. A read that names no commit is refused before it is sent.
+func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
+	if commit == "" {
+		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
+	}
+	return c.issueResults(ctx, key, commit)
+}
+
+// issueResults is the results read of key, at commit where one is named.
+func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
+	if commit != "" {
+		path += "?" + url.Values{"at": {commit}}.Encode()
+	}
+	var response IssueResults
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return IssueResults{}, err
+	}
+	if response.Issue != key {
+		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
+	}
+	return response, nil
+}
+
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether
 // Dispatch's GitHub App, the one GitHub sends repo's webhook events through to Envoy, is installed
 // on repo (owner/name). A Dispatch older than the route answers 404, an *Error Missing reports.

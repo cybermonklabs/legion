@@ -330,29 +330,46 @@ function headsWithoutPassText(pass: CheckPassStands | undefined): string {
 }
 
 /** The case of the run that derived `result`, read at the result's own head. `ci` is the read at
- *  the newest head alone, and pass_stands carries the read at each head, each naming the result it
- *  derived. A server that names no commit in `ci` read one head, so its case is the result's. */
+ *  one head — the newest, or on a read at a named commit (`at`) that commit's — and pass_stands
+ *  carries the read at each head, each naming the result it derived. Where no read names this
+ *  result, an older server's answer for one head names no commit in `ci` and its state is the
+ *  result's verdict, so its case is the result's; a `ci` that names no commit because it reached
+ *  no head derived no result, so it lends its case to none. */
 function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): string | undefined {
   const reads = [ci, ...(check.pass_stands?.subjects ?? []).map((subject) => subject.ci)];
   const own = reads.find((read) => read?.result === result.id);
   if (own !== undefined) return own.case;
-  return ci.commit === undefined || ci.commit === result.commit_sha ? ci.case : undefined;
+  return ci.commit === undefined && ci.state === result.verdict ? ci.case : undefined;
 }
 
 /** A check CI proves, which Dispatch marks with `ci`: no role records its result, so the check and
  *  its one result read as one line. A derived result names its verdict, its commit, the producer
  *  `ci`, the run and its conclusion at that commit, and where that commit stands, as a recorded
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
- *  The check's words end the line. Whether a pass stands follows, from the same `pass_stands` and
- *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
- *  where it does not stand it names each head that keeps it from standing (headsWithoutPassText):
- *  `ci` is the newest head's read alone, so a check read at two heads can pass at one and not the
- *  other. The pull-request body line Dispatch wrote for the check follows, which the implementer
- *  copies, and then the run's reading: its conclusion, output and URL. */
-function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
+ *  A read at a named commit (`at`) headlines the result that commit's `ci` names, or where it names
+ *  none the result `pass_stands` names (the first), then each other result `pass_stands` names on a
+ *  line of its own with its reading, and `ci.detail` where neither names one, never `results[0]`,
+ *  the newest derived result of any head, which may be another head's. The check's words end the
+ *  line. Whether a pass stands follows, from the same `pass_stands` and in the same words as a
+ *  recorded check's head line, so the gate reads both kinds alike, and where it does not stand it
+ *  names each head that keeps it from standing (headsWithoutPassText): `ci` is the newest head's
+ *  read, or on a read at a named commit that commit's read, so a check read at two heads can
+ *  pass at one and not the other. The pull-request body line Dispatch wrote for the check follows,
+ *  which the implementer copies, and then the run's reading: its conclusion, output and URL. */
+function ciCheckLines(
+  check: CheckBlock,
+  ci: CheckCI,
+  brief: boolean,
+  at: string | undefined
+): string[] {
   const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
-  const derived = check.results?.[0];
+  const results = check.results ?? [];
+  const named = at === undefined ? results[0] : results.find((result) => result.id === ci.result);
+  const passStandsResults = (check.pass_stands?.results ?? [])
+    .map((id) => results.find((result) => result.id === id))
+    .filter((result): result is CheckResult => result !== undefined);
+  const derived = at === undefined ? named : (named ?? passStandsResults[0]);
   if (derived === undefined) {
     return [
       `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
@@ -360,6 +377,8 @@ function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] 
       pullRequestLine,
     ];
   }
+  const others =
+    at === undefined ? [] : passStandsResults.filter((result) => result.id !== derived.id);
   const stands = commitStandsText(derived.commit_stands, undefined);
   const outcome = derivedCase(check, ci, derived);
   const runText = outcome === undefined ? `CI run ${ci.run}` : `CI run ${ci.run}, ${outcome}`;
@@ -368,6 +387,7 @@ function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] 
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
+    ...others.flatMap((result) => resultLines(check, result, brief, undefined)),
   ];
 }
 
@@ -393,9 +413,10 @@ function checkLines(
   check: CheckBlock,
   brief: boolean,
   asOf: string | undefined,
+  at: string | undefined,
   repository?: string
 ): string[] {
-  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief);
+  if (check.ci !== undefined) return ciCheckLines(check, check.ci, brief, at);
   const compared = comparedText(check, asOf);
   const results = check.results ?? [];
   return [
@@ -419,17 +440,21 @@ function checkLines(
  *  check with no result says so, and an issue with no Verification document says that instead of
  *  printing an empty list: Dispatch answers `verification_artifact_id` "" for such an issue, never
  *  null, so that is what is compared. At a cut (`asOf`) what GitHub and the deploys say now is
- *  left out. */
+ *  left out. A read at a named commit (`at`) headlines the result that commit's read names, or
+ *  where it names none the first result `pass_stands` names, not the newest derived result of any
+ *  head (`ciCheckLines`). */
 export function formatCheckResults(
   results: IssueCheckResults,
   {
     brief = false,
     repositories,
     asOf,
+    at,
   }: {
     brief?: boolean;
     repositories?: Readonly<Record<string, string>>;
     asOf?: string | undefined;
+    at?: string | undefined;
   } = {}
 ): string {
   if (results.verification_artifact_id === "") {
@@ -440,7 +465,7 @@ export function formatCheckResults(
     return `${results.issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key]).join("\n")
   );
   return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
 }
