@@ -698,19 +698,54 @@ test("on a phone the reading view answers a decision block, steps and approves a
   }
 });
 
-// SLOW(>=2s): six Inbox items are seeded, then the approval and its reviews are read.
+// SLOW(>=2s): a project, its issue with a spec, and one approval request are seeded.
 test("on a phone the strip of an approval of one document keeps its chip, which opens the document's reviews @phone @phone-only", async ({
   browser,
 }) => {
-  const seed = await seedInbox();
+  const project = "SOLODOCS";
+  await createProject({ key: project, name: "Single-document approval" });
+  const issue = await createIssue({
+    project,
+    spec: "# Spec\n\nOne document to approve.\n",
+    title: "One document under one request",
+  });
+  expect(issue.key, "the seeded key is not ten characters long").toHaveLength(10);
+  const spec = issue.primary_artifact_id;
+  const askId = withOpenedAsk(await requestApproval(spec, {}, session)).ask.id;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.setViewportSize({ height: 664, width: 390 });
     await page.goto(INBOX);
-    await selectRow(page, seed.approvalAskId);
+    await selectRow(page, askId);
     const strip = readingView(page).locator("[data-inbox-reading-bar]");
     const chip = strip.locator('button[aria-haspopup="dialog"]');
     await expect(chip).toHaveText("Awaiting approval");
+    // The selected row is open and its approval chip has reached its waiting state.
+    const keyUnderChip = await strip.evaluate((bar) => {
+      const title = bar.querySelector("[data-inbox-reading-title]");
+      const mark = bar.querySelector('button[aria-haspopup="dialog"]');
+      if (title === null || mark === null) throw new Error("the strip lost its title or chip");
+      const key = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode();
+      if (key === null) throw new Error("the strip's title draws no key");
+
+      // The right edge of every box between the key and the strip that clips what it holds.
+      let clipRight = Number.POSITIVE_INFINITY;
+      for (let box = key.parentElement; box !== null && box !== bar; box = box.parentElement) {
+        if (getComputedStyle(box).overflowX !== "visible") {
+          clipRight = Math.min(clipRight, box.getBoundingClientRect().right);
+        }
+      }
+      const range = document.createRange();
+      range.selectNodeContents(key);
+      const chipLeft = mark.getBoundingClientRect().left;
+      return [...range.getClientRects()].some(
+        (rect) => rect.width > 0 && Math.min(rect.right, clipRight) > chipLeft + 0.5
+      );
+    });
+    expect
+      .soft(keyUnderChip, "at 390 px the strip's approval chip covers the item's key")
+      .toBe(false);
     await expect(strip.locator("[data-request-awaits]")).toHaveCount(0);
     await chip.click();
     await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
