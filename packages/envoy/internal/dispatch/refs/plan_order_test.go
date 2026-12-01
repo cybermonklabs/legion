@@ -855,7 +855,7 @@ func cycleNames(answer TreeOrder) [][]OrderNode {
 // HANG-2 holds the rule to the order of a comment's hangs: a comment that answers nothing and is
 // on the text of a block states a part_of to that block (graphstore.AnchorTuples), which places it
 // there, and its issue's hang, after its part_of hang, takes no comment that holds a part_of
-// (planHang.untakenSQL). HANG-2's plan writes the tasks a and b, a comment of the issue is on a's
+// (untakenSQL). HANG-2's plan writes the tasks a and b, a comment of the issue is on a's
 // text, b moves under the comment, and a is marked overtaken. The rule answers the comment's parent
 // as a alone, and the read answers a and b overtaken and no plan node at a position. The fault - an
 // issue's hang that takes a comment whatever part_of it holds - answers the comment's parents as a
