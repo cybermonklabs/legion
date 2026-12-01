@@ -238,7 +238,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	}
 }
 
-func TestAStackedMergeNoticeWithNoCheckSaysHowTheChangeReachesTheDefaultBranch(t *testing.T) {
+func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "ACME-1", Tree: "ACME-0", DefaultBranch: "main", Phase: phase.Merging}
 	pr := record.PullRequest{Number: 43, Base: "legion/ACME-2"}
