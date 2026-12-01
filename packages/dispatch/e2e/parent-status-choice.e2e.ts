@@ -968,3 +968,37 @@ test("parent-status-choice: a card let go where it stands while its closed quest
     await context.close();
   }
 });
+
+// The question gives the focus back to the control the reader came from as it closes
+// (`ParentStatusDialog`), and it closes while a chosen change is out too: the reader presses Close
+// with the change held at the route, and the focus goes back to Close issue, from which the
+// question opened, rather than to the page's body. The focus assertion fails where the focus
+// drops onto the body as the question closes, whichever way out the reader takes.
+// SLOW(>=2s): a seeded tree of four issues, the question's dry runs, and the held change's landing.
+test("parent-status-choice: Close while the chosen change is out gives the focus back to Close issue", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Focus");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await page.goto(`/issues/${parent}`);
+    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
+    const closeIssue = page.getByRole("button", { name: "Close issue", exact: true });
+    await closeIssue.click();
+    const closing = question(page, parent, "done");
+    await closing.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await closing.getByRole("button", { exact: true, name: WAY_OUT_LABELS.close }).click();
+    await expect(closing).toHaveCount(0);
+    await expect(closeIssue, "the focus dropped onto the page's body").toBeFocused();
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("done");
+  } finally {
+    await context.close();
+  }
+});
