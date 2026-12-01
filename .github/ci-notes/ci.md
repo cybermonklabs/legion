@@ -167,11 +167,12 @@ that starts the step:
   check and the pull request's text check. A local run's steps read GitHub through the caller's
   own gh, making only the reads the repository's CI scripts make (gh api rate_limit, reads of the
   repository, and the GraphQL queries the tool ships); the priority-conflict check reads the
-  queue's priority pull requests that way. The text check reads what exists before the push:
-  the title (the open pull request's, else the head commit's subject, which the squash makes
-  main's commit subject), the branch name and the commits from git, and, with a pull request
-  open, its body, issue comments, reviews and review comments from GitHub. With none open, it
-  says that it read no body, comments or reviews, since those exist only once it is.
+  queue's priority pull requests that way. The text check reads what exists before the push: the
+  commits from git, and, with a pull request open, its title, branch name, body, issue comments,
+  reviews and review comments from GitHub; with none open, the head commit's subject (which the
+  squash makes main's commit subject) and the branch name. With none open, it says that it read no
+  body, comments or reviews, since those exist only once it is, and the run's result keeps that
+  note beside the step's verdict (a line a step writes to `$QUALITY_PREPUSH_NOTES`).
 * `# prepush: prepare`: a tool setup or an input a check needs, which it runs before its job's
   checks. For a remote action (`actions/setup-go`, `oven-sh/setup-bun`, `actions/setup-node`,
   `dorny/paths-filter`, `actions/upload-artifact`, `actions/download-artifact`) it runs its own

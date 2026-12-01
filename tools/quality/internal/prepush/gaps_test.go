@@ -140,6 +140,41 @@ func TestProvisioningRefusalIsIncompleteWhateverTheExit(t *testing.T) {
 	}
 }
 
+// A line in the file QUALITY_PREPUSH_NOTES names is a part a step did not read that decides no
+// verdict: the step's result keeps each line, and the summary prints them under the step, passed
+// or not, so a passed check says what it left out.
+func TestAStepsNotesReachItsResultAndTheSummary(t *testing.T) {
+	job := routerWorkflow + `  lint:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: A gate that read part of its input
+        run: |
+          echo "the body is not read: no pull request is open" >> "$QUALITY_PREPUSH_NOTES"
+          echo "the reviews are not read" >> "$QUALITY_PREPUSH_NOTES"
+      # prepush: check
+      - name: A gate that read all of it
+        run: "true"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": job})
+	res := execute(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, nil, 2)
+	want := []string{"the body is not read: no pull request is open", "the reviews are not read"}
+	if r := result(t, res, "A gate that read part of its input"); r.Status != run.StepPassed || !slices.Equal(r.Notes, want) {
+		t.Fatalf("the gate is %+v, want passed with notes %q", r, want)
+	}
+	if r := result(t, res, "A gate that read all of it"); len(r.Notes) != 0 {
+		t.Fatalf("the gate with no notes is %+v", r)
+	}
+	var out bytes.Buffer
+	summary(&out, res)
+	for _, n := range want {
+		if !strings.Contains(out.String(), "A gate that read part of its input\n               note: "+n) && !strings.Contains(out.String(), "               note: "+n+"\n") {
+			t.Errorf("the summary does not print the note %q under its step:\n%s", n, out.String())
+		}
+	}
+}
+
 // The image runner's refusal reaches that file, and its tool is recorded.
 func TestImageRunnerRefusalNamesItselfIncomplete(t *testing.T) {
 	dir := t.TempDir()

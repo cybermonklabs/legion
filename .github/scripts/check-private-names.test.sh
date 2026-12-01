@@ -477,10 +477,11 @@ local_run() {
       head: {ref: $branch, sha: $head}, base: {ref: "main", sha: $target}},
       quality_prepush: {local: true}}' > "$work/event.json"
   : > "$work/calls"
+  : > "$work/notes"
   set +e
   out=$(GITHUB_EVENT_PATH="$work/event.json" GITHUB_REPOSITORY=example/repo GITHUB_WORKSPACE="$repo" \
     GITHUB_SERVER_URL="file://$work/remote" PR_TEXT_TEST_DIR="$work" PATH="$work/bin:$PATH" \
-    "$pr_text_script" 2>&1)
+    QUALITY_PREPUSH_NOTES="$work/notes" "$pr_text_script" 2>&1)
   status=$?
   set -e
 }
@@ -489,6 +490,8 @@ check "a clean local run passes" "$(is "$status" 0)"
 check "it reads nothing from GitHub with no pull request" "$(is "$(grep -c -v '^api rate_limit' "$work/calls")" 0)"
 check "it names what it did not read" \
   "$(contains "$out" '^check-pr-text: a local run before the push, with no pull request yet, reads the title, the branch name and 1 commit from git; a body, issue comments, reviews and review comments exist only once the pull request does, so they are not read$')"
+check "and says so in the run's result, which a passed step's log alone does not" \
+  "$(is "$(< "$work/notes")" "the pull request's body, issue comments, reviews and review comments are not read: no pull request is open yet")"
 local_run "Keep the inbox order" fix/keep-the-order "fix: keep the order"
 check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
 check "says the title must be one" \
@@ -514,7 +517,8 @@ check "names the body" "$(contains "$out" 'body:1: names the company')"
 check "reads the pull request through GraphQL" "$(contains "$(< "$work/calls")" '^graphql PrText ')"
 check "but not its commits, which are git's" "$(is "$(contains "$(< "$work/calls")" '"commits":true')" false)"
 check "it says what it read from where" \
-  "$(contains "$out" '^check-pr-text: a local run before the push reads the title, body, issue comments, reviews and review comments of #7 from GitHub, and the branch name and 1 commit from git$')"
+  "$(contains "$out" '^check-pr-text: a local run before the push reads the title, branch name, body, issue comments, reviews and review comments of #7 from GitHub, and 1 commit from git$')"
+check "and leaves no part unread for the run's result" "$(is "$(wc -c < "$work/notes")" 0)"
 clean_pr
 items 101 "a comment as $company_proper Labs found" > "$work/comments.1"
 local_run "fix(dispatch): keep the inbox order" fix/keep-the-order "fix: keep the order" "" "" 7

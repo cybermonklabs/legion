@@ -23,13 +23,15 @@ import (
 // defaultJobMinutes is GitHub's job timeout when a job names none.
 const defaultJobMinutes = 360
 
-// The two files a step's tools write besides GitHub's file commands, each named by an
+// The three files a step's tools write besides GitHub's file commands, each named by an
 // environment variable of this name: a line in IncompleteFile is a tool the step could not
 // provision (the image runner's refusal, a missing loader), which makes the step incomplete
-// whatever its exit; a name=version line in ToolsFile is a tool it ran, for its result.
+// whatever its exit; a name=version line in ToolsFile is a tool it ran, for its result; a line
+// in NotesFile is a part the step did not read that decides no verdict, for its result.
 const (
 	IncompleteFile = "QUALITY_PREPUSH_INCOMPLETE"
 	ToolsFile      = "QUALITY_PREPUSH_TOOLS"
+	NotesFile      = "QUALITY_PREPUSH_NOTES"
 	// RunIncompleteFile names the run's own file, which a tool writes `<job id>\t<why>` to when a
 	// step's background work (a harness) could not provision it after its step ended: the
 	// job's failed steps are then incomplete.
@@ -692,7 +694,7 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 		return stepEffect{outcome: ResultCancelled, reason: res.Reason}
 	}
 	fileCmd := map[string]string{}
-	for _, name := range []string{"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE", IncompleteFile, ToolsFile} {
+	for _, name := range []string{"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE", IncompleteFile, ToolsFile, NotesFile} {
 		p := filepath.Join(files, strings.ToLower(name))
 		if err := os.WriteFile(p, nil, 0o644); err != nil {
 			res.Status, res.Reason = StepIncomplete, err.Error()
@@ -750,6 +752,15 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	}
 	if tools, err := ReadKeyValues(fileCmd[ToolsFile]); err == nil {
 		effect.tools = tools
+	} else if ferr == nil {
+		ferr = err
+	}
+	if notes, err := os.ReadFile(fileCmd[NotesFile]); err == nil {
+		for _, l := range strings.Split(string(notes), "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				res.Notes = append(res.Notes, l)
+			}
+		}
 	} else if ferr == nil {
 		ferr = err
 	}

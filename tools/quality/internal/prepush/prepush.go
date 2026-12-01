@@ -577,6 +577,9 @@ func summary(w io.Writer, res run.CIResult) {
 		if r.Status != run.StepPassed && r.Reason != "" {
 			line += "\n               " + r.Reason
 		}
+		for _, n := range r.Notes {
+			line += "\n               note: " + n
+		}
 		lines = append(lines, line)
 	}
 	slices.Sort(lines)

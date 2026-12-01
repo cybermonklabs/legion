@@ -225,6 +225,9 @@ type StepResult struct {
 	Seconds    float64           `json:"seconds,omitempty"`
 	Log        string            `json:"log,omitempty"`
 	Tools      map[string]string `json:"tools,omitempty"`
+	// Notes are the parts the step did not read that decide no verdict, each a line its tools
+	// wrote to the file NotesFile names.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // CIResult is one run: its inputs, every step's result and the verdict.

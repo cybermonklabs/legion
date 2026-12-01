@@ -151,12 +151,14 @@ derive_cutoff() {
 
 # A LOCAL RUN. quality prepush (go -C tools run ./quality/cmd/quality prepush) runs this script
 # before the push, with a payload GitHub never writes (.quality_prepush.local), its head H and
-# target T the commits it will push and push onto. It reads what exists before the push: the
-# title (the open pull request's, else H's subject, which the squash makes main's commit
-# subject), the branch name and T..H's commits, from git, as they will be pushed; with a pull
-# request open, its body, issue comments, reviews and review comments from GitHub, as THE READ
-# reads them; the diffs the issue-key rule reads, from git; and its marker commit from T's history.
-# It says what it did not read. Everything after the reads is the pull request's run's.
+# target T the commits it will push and push onto. It reads what exists before the push: T..H's
+# commits, from git, as they will be pushed; with a pull request open, its title, branch name,
+# body, issue comments, reviews and review comments from GitHub, as THE READ reads them, and with
+# none, H's subject (which the squash makes main's commit subject) and the branch name from the
+# payload; the diffs the issue-key rule reads, from git; and its marker commit from T's history.
+# What it did not read it says in its log, and in the file QUALITY_PREPUSH_NOTES names, which the
+# run's result keeps beside the step's verdict. Everything after the reads is the pull request's
+# run's.
 local_run=false
 if jq -e '.quality_prepush.local == true' "$event" > /dev/null 2>&1; then local_run=true; fi
 workspace=${GITHUB_WORKSPACE:-.}
@@ -438,54 +440,54 @@ if [ "$local_run" = true ]; then
   commit_words="$commit_count commit"
   [ "$commit_count" = 1 ] || commit_words+=s
   if [ "$number" -gt 0 ]; then
-    echo "check-pr-text: a local run before the push reads the title, body, issue comments, reviews" \
-      "and review comments of #$number from GitHub, and the branch name and $commit_words from git"
+    echo "check-pr-text: a local run before the push reads the title, branch name, body, issue" \
+      "comments, reviews and review comments of #$number from GitHub, and $commit_words from git"
   else
     echo "check-pr-text: a local run before the push, with no pull request yet, reads the title, the" \
       "branch name and $commit_words from git; a body, issue comments, reviews and review comments" \
       "exist only once the pull request does, so they are not read"
+    if [ -n "${QUALITY_PREPUSH_NOTES:-}" ]; then
+      echo "the pull request's body, issue comments, reviews and review comments are not read: no" \
+        "pull request is open yet" >> "$QUALITY_PREPUSH_NOTES"
+    fi
   fi
 elif [ -n "$broken" ]; then
   echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
     "so they cannot all be checked" >&2
   exit 1
-fi
-compare_read=local
-if [ "$local_run" = false ]; then
+else
   compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
     else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
-fi
-if [ "$compare_read" = local ]; then
-  :
-elif [ "$compare_read" = whole ]; then
-  jq '[.commits.nodes[] | {sha: .oid, message, author: (.author // {} | {name, email}),
-      committer: ((.committer // {} | {name, email}) + {date: .committedDate}),
-      parents: (.parents.totalCount // 0)}]' \
-    "$reads" > "$commits_json"
-else
-  echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
-    "commits, so the compare route reads them instead"
-  # GitHub limits this route to 250 commits for a call with no paging parameter: `?per_page=100`
-  # is that parameter, and asks for the largest page GitHub serves; `--paginate` then reads every
-  # page it creates, printing one JSON object per page, each repeating total_commits.
-  compare_json="$work/compare.json"
-  gh_wait_reset gh api "repos/$repository/compare/$base...$head?per_page=100" --paginate \
-    > "$compare_json"
-  total_commits=$(jq -s '.[0].total_commits // empty' "$compare_json")
-  if ! [[ $total_commits =~ ^[0-9]+$ ]]; then
-    echo "::error::the compare route's answer for $base...$head names no whole-number" \
-      "total_commits, so the commit list cannot be checked against it" >&2
-    exit 1
+  if [ "$compare_read" = whole ]; then
+    jq '[.commits.nodes[] | {sha: .oid, message, author: (.author // {} | {name, email}),
+        committer: ((.committer // {} | {name, email}) + {date: .committedDate}),
+        parents: (.parents.totalCount // 0)}]' \
+      "$reads" > "$commits_json"
+  else
+    echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
+      "commits, so the compare route reads them instead"
+    # GitHub limits this route to 250 commits for a call with no paging parameter: `?per_page=100`
+    # is that parameter, and asks for the largest page GitHub serves; `--paginate` then reads every
+    # page it creates, printing one JSON object per page, each repeating total_commits.
+    compare_json="$work/compare.json"
+    gh_wait_reset gh api "repos/$repository/compare/$base...$head?per_page=100" --paginate \
+      > "$compare_json"
+    total_commits=$(jq -s '.[0].total_commits // empty' "$compare_json")
+    if ! [[ $total_commits =~ ^[0-9]+$ ]]; then
+      echo "::error::the compare route's answer for $base...$head names no whole-number" \
+        "total_commits, so the commit list cannot be checked against it" >&2
+      exit 1
+    fi
+    listed_commits=$(jq -s '[.[].commits[]] | length' "$compare_json")
+    if [ "$listed_commits" -ne "$total_commits" ]; then
+      echo "::error::the compare route reports $total_commits commits from the pull request's base to" \
+        "$head but listed $listed_commits, so not every commit can be checked" >&2
+      exit 1
+    fi
+    jq -s '[.[].commits[] | {sha, message: .commit.message, author: (.commit.author | {name, email}),
+        committer: (.commit.committer | {name, email, date}), parents: (.parents // [] | length)}]' \
+      "$compare_json" > "$commits_json"
   fi
-  listed_commits=$(jq -s '[.[].commits[]] | length' "$compare_json")
-  if [ "$listed_commits" -ne "$total_commits" ]; then
-    echo "::error::the compare route reports $total_commits commits from the pull request's base to" \
-      "$head but listed $listed_commits, so not every commit can be checked" >&2
-    exit 1
-  fi
-  jq -s '[.[].commits[] | {sha, message: .commit.message, author: (.commit.author | {name, email}),
-      committer: (.commit.committer | {name, email, date}), parents: (.parents // [] | length)}]' \
-    "$compare_json" > "$commits_json"
 fi
 jq -r '.[] | .message, .author.name, .author.email, .committer.name, .committer.email' "$commits_json" |
   tr -d '\000' > "$text/commits"
