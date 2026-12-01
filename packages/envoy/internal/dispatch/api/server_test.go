@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -310,6 +311,10 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// privateBucket builds the server's bucket envoy_private_projects (Deps.PrivateBucket) on its
+	// system store, which the bucket settles on; nil is access.NoBucket, which writes nothing, as
+	// every test but the ones that write the bucket on a hub of their own runs.
+	privateBucket func(system *store.Store) *access.Bucket
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -452,6 +457,10 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.system != nil {
 		stores.System = options.system
 	}
+	var privateBucket *access.Bucket
+	if options.privateBucket != nil {
+		privateBucket = options.privateBucket(stores.System)
+	}
 	deps, err := NewDeps(DepsInput{
 		Store:            stores.Store,
 		System:           stores.System,
@@ -492,6 +501,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		AgentSecretsTokenFile:  agentSecretsTokenFile,
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
+		PrivateBucket:          privateBucket,
 		Embedder:               options.embedder,
 		Answerer:               options.answerer,
 		Files:                  options.files,

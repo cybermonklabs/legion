@@ -185,4 +185,30 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	if second := otherRequests.Load(); second != asked {
 		t.Fatalf("the refused switch asked the broker for %s's count: %d requests, want %d as before", other, second, asked)
 	}
+
+	// A private project the owner does not see names a channel too: VEILED, which bob owns and
+	// lists nobody else. The switch of BACK naming VEILED's channel runs as dispatch_app under the
+	// owner's viewer, resolved now that projects are private, which row security hides VEILED from;
+	// it is refused all the same, naming no project, and asks the broker nothing.
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility, slack_channels)
+		values ('VEILED', 'Veiled', $1, 'private', '{C0HIDDEN01}')`, member.ID); err != nil {
+		t.Fatalf("add the private project VEILED: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = '{C0HIDDEN01}' where key = $1`, other); err != nil {
+		t.Fatalf("name VEILED's Slack channel on %s: %v", other, err)
+	}
+	unseen := personViewer(t, database, by.ID)
+	if unseen.SeesProject("VEILED") || !unseen.AnyPrivate {
+		t.Fatalf("the owner's viewer %+v sees VEILED, or reads no private project", unseen)
+	}
+	asked = otherRequests.Load()
+	expectRefusal(t, "switch "+other+" naming the Slack channel of VEILED, which its owner does not see",
+		switchPrivate(store.WithViewer(ctx, unseen), other, by), http.StatusConflict, "SLACK_CHANNEL_SHARED",
+		"C0HIDDEN01 is listed by a closing or private project you cannot see")
+	if readClosing(other, model.ProjectPublic) != nil {
+		t.Fatalf("the refused switch left %s closing", other)
+	}
+	if second := otherRequests.Load(); second != asked {
+		t.Fatalf("the refused switch asked the broker for %s's count: %d requests, want %d as before", other, second, asked)
+	}
 }

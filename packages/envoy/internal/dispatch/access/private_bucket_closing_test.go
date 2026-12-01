@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // closingSeed adds, to the bucket's seed, CLOSE, a public project olga owns that names C0CLOSE001
@@ -322,6 +325,47 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		// Control: a channel no other closing or private project names.
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("the start of CLOSE, whose channel no other closing or private project names: %v", err)
+		}
+	})
+
+	// The start as a request runs it: as dispatch_app, under a viewer that sees every project but
+	// PRIV, the private project that names CLASH's channel, so row security hides PRIV from the
+	// request's own reads. The start reads every project's channels all the same and refuses
+	// CLASH's, naming no project, and names PRIV to a viewer who sees it.
+	t.Run("shared_channel_refused_as_request_role", func(t *testing.T) {
+		r := hub.rig(t)
+		r.closingSeed()
+		requests := storetest.Request(t, r.database)
+		hidden := model.Viewer{Person: erin, Open: true, Sees: []string{"CLASH", "CLASH2", "CLOSE", "PUB", "SHUT"}, AnyPrivate: true}
+		seeing := hidden
+		seeing.Sees = []string{"CLASH", "CLASH2", "CLOSE", "PRIV", "PUB", "SHUT"}
+		var seen []string
+		if err := requests.Pool.QueryRow(store.WithViewer(r.ctx, hidden), `select array(select key from projects order by key)`).Scan(&seen); err != nil {
+			t.Fatalf("read the projects under the viewer who does not see PRIV: %v", err)
+		}
+		if slices.Contains(seen, "PRIV") {
+			t.Fatalf("the viewer who does not see PRIV reads projects %v, PRIV among them", seen)
+		}
+		for _, row := range []struct {
+			name   string
+			viewer model.Viewer
+			want   string
+		}{
+			{"a viewer who does not see PRIV", hidden, "C0PRIV0001 is listed by a closing or private project you cannot see"},
+			{"a viewer who sees PRIV", seeing, "C0PRIV0001 is listed by PRIV, a closing or private project; " + ErrSlackChannelShared.Error()},
+		} {
+			viewing := store.WithViewer(r.ctx, row.viewer)
+			err := WriteWithBucket(viewing, requests.Pool.Begin, r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
+				_, _, err := StartClosing(viewing, tx, w, r.broker, "CLASH", r.by)
+				return err
+			})
+			if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {
+				t.Fatalf("the start of CLASH as dispatch_app, under %s = %v, want ErrSlackChannelShared reading %q", row.name, err, row.want)
+			}
+			if _, since := r.closingState("CLASH"); since != nil {
+				t.Fatalf("CLASH is closing after its refused start under %s", row.name)
+			}
+			r.requireValue("after the refused start under "+row.name, "CLASH", nil)
 		}
 	})
 }

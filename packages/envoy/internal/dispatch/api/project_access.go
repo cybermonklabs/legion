@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -70,6 +71,16 @@ func (s *server) putProjectAccessFrom(w http.ResponseWriter, r *http.Request, by
 		if input.Visibility != nil {
 			if *input.Visibility == model.ProjectPrivate {
 				return model.ProjectAccess{}, nil, errorf(apicode.PrivateProjectsOff, "a project cannot be made private until the private-project switch ships")
+			}
+			// OwnerAllowed takes the new owner's people row for share, which SetOwner's own check
+			// below takes again at once. It is taken here, before SetVisibility takes the bucket's
+			// lock, since every access write takes that lock after its row locks: a member-kind
+			// change of that person takes the row and then the bucket's lock, so the row taken
+			// after the bucket's lock would wait on that change while it waited on this write.
+			if input.Owner != nil {
+				if _, err := access.OwnerAllowed(ctx, tx, *input.Owner); err != nil {
+					return model.ProjectAccess{}, nil, err
+				}
 			}
 			written, event, err := access.SetVisibility(ctx, tx, bucket, s.deps.Events, key, *input.Visibility, by)
 			if err != nil {
@@ -341,13 +352,36 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 		{access.ErrGroupsPerOwnerFull, apicode.CapExceeded},
 		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
 		{access.ErrSlackChannelShared, apicode.SlackChannelShared},
-		{privatebucket.ErrValueTooLarge, apicode.PrivateBucketValueTooLarge},
-		{access.ErrBucketUnavailable, apicode.PrivateBucketUnavailable},
 	} {
 		if errors.Is(err, refusal.match) {
 			writeError(w, r, refusal.code, err.Error())
 			return
 		}
 	}
+	// The bucket's refusals name the key the write reached, and a value too large its size: a
+	// group's owner writes the key of a private project they need not see (writeAccessGroup), so
+	// the answer is a fixed sentence, and the whole error goes to the log.
+	for _, refusal := range []struct {
+		match   error
+		code    apicode.Code
+		message string
+	}{
+		{privatebucket.ErrValueTooLarge, apicode.PrivateBucketValueTooLarge, bucketValueTooLargeMessage},
+		{access.ErrBucketUnavailable, apicode.PrivateBucketUnavailable, bucketUnavailableMessage},
+	} {
+		if errors.Is(err, refusal.match) {
+			slog.Warn("dispatch: the bucket "+privatebucket.Bucket+" did not take an access write",
+				"code", refusal.code.Name(), "method", r.Method, "path", r.URL.Path, "error", err)
+			writeError(w, r, refusal.code, refusal.message)
+			return
+		}
+	}
 	s.writeHandlerError(w, r, err)
 }
+
+// bucketUnavailableMessage and bucketValueTooLargeMessage are the answers of the bucket's two
+// refusals (writeAccessError), which name no project.
+const (
+	bucketUnavailableMessage   = "the bucket " + privatebucket.Bucket + " did not take this access change, so nothing was changed; try again"
+	bucketValueTooLargeMessage = "this access change would leave a value of the bucket " + privatebucket.Bucket + " larger than the hub's max payload, so nothing was changed"
+)

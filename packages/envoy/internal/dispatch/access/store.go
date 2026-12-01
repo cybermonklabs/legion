@@ -705,14 +705,21 @@ func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
 }
 
 // refuseSharedSlackChannel answers ErrSlackChannelShared when a closing or private project other
-// than key lists one of channels, and nil when none does. Sound only under lockSlackChannels. The
-// refusal names that project only when viewer sees it (Sees, or All), the viewer the request resolved
-// before its transaction opened, so nothing is resolved here and no person's own sight stands in
-// for the credential's: an agent credential that lists no project sees only public ones, so it
-// never reads a private project's name here, whoever its person is. A nil viewer names nothing.
+// than key lists one of channels, and nil when none does. Sound only under lockSlackChannels. It
+// reads the projects as the owner (store.AsOwner): a request's transaction runs as dispatch_app
+// under its caller's viewer, whose row security hides each private project that viewer does not
+// see, and a channel such a project lists is just as taken. The refusal names that project only
+// when viewer sees it (Sees, or All), the viewer the request resolved before its transaction
+// opened, so nothing is resolved here and no person's own sight stands in for the credential's: an
+// agent credential that lists no project sees only public ones, so it never reads a private
+// project's name here, whoever its person is. A nil viewer names nothing.
 func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string, channels []string, viewer *model.Viewer) error {
-	channel, other, err := SharedSlackChannel(ctx, tx, key, channels)
-	if err != nil || channel == "" {
+	var channel, other string
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		var err error
+		channel, other, err = SharedSlackChannel(ctx, tx, key, channels)
+		return err
+	}); err != nil || channel == "" {
 		return err
 	}
 	refusal := slackChannelShared{channel: channel}
@@ -738,7 +745,8 @@ func (slackChannelShared) Unwrap() error { return ErrSlackChannelShared }
 // SharedSlackChannel answers the first of channels, by id, that a closing or private project other
 // than key lists (ClosedToDeveloperBoxesSQL), and that project, the first by key when several do;
 // "" for both when none does. A closing project counts as private, since its key is in the bucket
-// envoy_private_projects, whose values name each channel once.
+// envoy_private_projects, whose values name each channel once. It reads the projects q reads, so
+// q must read every project: refuseSharedSlackChannel runs it as the owner.
 func SharedSlackChannel(ctx context.Context, q Querier, key string, channels []string) (channel, other string, err error) {
 	err = q.QueryRow(ctx, `
 		select p.key, c from projects p, unnest(p.slack_channels) c

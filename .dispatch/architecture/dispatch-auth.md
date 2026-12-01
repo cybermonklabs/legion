@@ -23,6 +23,7 @@ A project's people are its owner, the people its access list names and the membe
 
 Each access write that changes what the bucket holds writes it before its transaction commits, and fails when that write fails.
 `StartClosing` writes the project's key before the statement that sets `closing_since`, so the switch's 60-second floor counts from after the key's write, and refuses a Slack channel another closing or private project lists (`ErrSlackChannelShared`).
+That check, which `SetSlackChannels` makes too for a closing or private project's list, reads every project as the owner (`store.AsOwner`), so a private project the request's viewer does not see counts as well, and the refusal names the other project only to a viewer who sees it.
 `SetVisibility` writes the key on a switch to private, and on a switch to public of a project that was closing or private records the key, which is deleted only after the commit, since a delete before it would widen access before the database did.
 `SetOwner` and `GiveOwnerless`, `AddPrincipal` and `RemovePrincipal`, `PutGroup` and `DeleteGroup`, and `SetSlackChannels` write the key of each closing or private project they change, and the first three pairs write `limited-members` too where a person they move, or a member of a group they move, is a limited member.
 `SetMemberKind` writes `limited-members` whenever a kind changes.

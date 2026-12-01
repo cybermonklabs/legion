@@ -245,6 +245,13 @@ func noKeyToDelete(puts bool, err error) error {
 	return err
 }
 
+// absentOrRefused reports whether err, a reconcile's failure to read the bucket, says the bucket
+// holds no key: the bucket does not exist (bus.BucketMissing), or the hub refuses it, which no
+// access write can have written either.
+func absentOrRefused(err error) bool {
+	return bus.BucketMissing(err) || errors.Is(err, bus.ErrPublishDenied)
+}
+
 // call is do, one call on the bucket, waited for within ctx and privatebucket.WriteTimeout
 // (bus.Bounded), and whether it may have reached the bucket: a call that answered, and one still
 // in flight when the wait ended, may have; one the hub refused, nats.go refused before sending it,
@@ -788,12 +795,6 @@ func (b *Bucket) reconcile(ctx context.Context, tx pgx.Tx) error {
 		}
 		return fmt.Errorf("the reconcile did not write the bucket %s, so a listener reads what it held before for projects %v and limited members %v: %w",
 			privatebucket.Bucket, slices.DeleteFunc(keys, func(key string) bool { return key == privatebucket.LimitedMembersKey }), people, err)
-	}
-	// absentOrRefused is a bucket that holds no key: one that does not exist, and one the hub
-	// refuses, which no access write can have written either (D15).
-	absentOrRefused := func(err error) bool {
-		return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) ||
-			errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, bus.ErrPublishDenied)
 	}
 	want := make([]privatebucket.Value, 0, len(projects)+1)
 	keys := make([]string, 0, len(projects)+1)

@@ -4302,8 +4302,9 @@ It writes each closing or private project's key it reaches even when the value d
 Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
 Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
 A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
-A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming both sizes.
-A switch to private's closing state refuses a Slack channel that another closing or private project lists, `409 SLACK_CHANNEL_SHARED`.
+A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
+Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
+A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
 A switch to public deletes the project's key only after its commit, and a write that did not commit after it wrote the bucket writes back what the committed tables hold, retrying in the background until it succeeds or the process stops.
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
 
@@ -8733,8 +8734,9 @@ Each item below names a status and code, then its meaning.
 - `503 PRIVATE_BUCKET_UNAVAILABLE`, `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, `409 SLACK_CHANNEL_SHARED`
 
   An access write needed the bucket of closing and private projects ("The bucket of closing and private projects") and the hub refused it, the server connects by an nkey seed, the hub did not answer within 5 seconds, or the server's bus is not connected;
-  the value it would write is larger than the hub's max payload, and the message names both sizes;
+  the value it would write is larger than the hub's max payload;
   or a switch to private names a Slack channel that another closing or private project lists, which the message names only to a caller who sees that project, respectively.
+  The message of the first two is a fixed sentence that names no project.
   The write is not made.
 
 - `400 QUERY_KEY_UNKNOWN`

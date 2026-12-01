@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -212,4 +213,30 @@ func TestDispatchRecreatesALostBucket(t *testing.T) {
 			t.Fatalf("after runs the hub took, the reconcile has logged %d ERROR and %d INFO lines, want one of each", errs, infos)
 		}
 	})
+}
+
+// TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey: a reconcile's failure to read the
+// bucket that says the bucket does not exist, in the words of either nats.go API, bare or wrapped
+// as a read of the bucket wraps it, and the hub's refusal of the bucket, read as a bucket holding no
+// key (absentOrRefused), so a reconcile with nothing closing, private or limited has nothing to do.
+// Controls: a bus that is not connected, and a call nothing answered, are failures.
+func TestAReconcileReadsAMissingOrRefusedBucketAsHoldingNoKey(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		err  error
+		want bool
+	}{
+		{natsgo.ErrBucketNotFound, true},
+		{jetstream.ErrBucketNotFound, true},
+		{natsgo.ErrStreamNotFound, true},
+		{jetstream.ErrStreamNotFound, true},
+		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, jetstream.ErrStreamNotFound), true},
+		{fmt.Errorf("%w: %w", ErrBucketUnavailable, seedRefusal{}), true},
+		{fmt.Errorf("%w: NATS is not connected", ErrBucketUnavailable), false},
+		{fmt.Errorf("%w: read its keys: %w", ErrBucketUnavailable, natsgo.ErrNoResponders), false},
+	} {
+		if got := absentOrRefused(row.err); got != row.want {
+			t.Errorf("absentOrRefused(%v) = %t, want %t", row.err, got, row.want)
+		}
+	}
 }

@@ -720,16 +720,15 @@ func forwardUnanswered(forward bool, err error) bool {
 // (contracts.InProjectForm): a public project's event as a window publishes any envelope
 // (bus.Sender.PublishAsync), and a closing or private one's on the private form of its topic,
 // with the envelope's own topic left S, as a role forward and a kept copy keep theirs. The private
-// copy goes under the id a publish of it on that subject carries, bus.ForwardMsgID of its dedupe
-// key and the private subject (every outbox envelope is Dispatch's, so its key names its event:
-// contracts.DedupeKeyNamesTheUpstreamEvent), so a retry of the copy keeps its id and the stream
-// stores it once.
+// copy goes under the id a publish of it on that subject carries (bus.EnvelopeMsgID, the rule the
+// public form's publish takes too), so a retry of the copy keeps its id and the stream stores it
+// once.
 func publishInForm(sender bus.Sender, item contracts.Envelope, private string) <-chan error {
 	if private == "" {
 		return sender.PublishAsync(item)
 	}
 	subject := contracts.PrivateSubject(private, item.Topic)
-	return sender.PublishStoredAsync(subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
+	return sender.PublishStoredAsync(subject, item, bus.EnvelopeMsgID(item, subject))
 }
 
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that
