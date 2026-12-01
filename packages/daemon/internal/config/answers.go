@@ -629,13 +629,13 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	return nil
 }
 
-// absoluteUnderConfig is the path an `answers` path key or runtime.tmux.session_dsn_file names, as
-// the load keeps it: an absolute path exactly as written, never cleaned, since
-// `<dir>/link/../models.yml`, where link is a symbolic link, names the file the kernel finds
-// through the link's target, and its cleaned form `<dir>/models.yml` another file; a relative one
-// resolved against configDir (underConfig), and against the working directory too where configDir
-// is relative, the file having been named by a relative path. key is the key a refusal names,
-// where the working directory cannot be read.
+// absoluteUnderConfig is the path an `answers` path key, runtime.tmux.session_dsn_file or an entry
+// of runtime.tmux.pi_config_files names, as the load keeps it: an absolute path exactly as written,
+// never cleaned, since `<dir>/link/../models.yml`, where link is a symbolic link, names the file
+// the kernel finds through the link's target, and its cleaned form `<dir>/models.yml` another
+// file; a relative one resolved against configDir (underConfig), and against the working directory
+// too where configDir is relative, the file having been named by a relative path. key is the key a
+// refusal names, where the working directory cannot be read.
 func absoluteUnderConfig(path, configDir, key string) (string, error) {
 	resolved := underConfig(path, configDir)
 	if filepath.IsAbs(resolved) {

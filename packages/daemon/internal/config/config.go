@@ -30,9 +30,10 @@
 // a key command names its program and its files by absolute path and takes its inputs as
 // arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
 // The load keeps `api_key_file`, as it keeps `answers.routes_file`,
-// `answers.conversation_store.dsn_file` and `runtime.tmux.session_dsn_file`, as an absolute path:
-// an absolute one as written, and a relative one resolved against the file's directory, and
-// against the working directory too where the file is named by a relative path.
+// `answers.conversation_store.dsn_file`, `runtime.tmux.session_dsn_file` and each entry of
+// `runtime.tmux.pi_config_files`, as an absolute path: an absolute one as written, and a relative
+// one resolved against the file's directory, and against the working directory too where the file
+// is named by a relative path.
 package config
 
 import (
