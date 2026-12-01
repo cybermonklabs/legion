@@ -833,9 +833,7 @@ func cutMergedChildren(body string) (string, bool) {
 		return body, false
 	}
 	var merged []mergedChild
-	for rest, more := list, true; more; {
-		var item string
-		item, rest, more = strings.Cut(rest, ", ")
+	for item := range strings.SplitSeq(list, ", ") {
 		key, number, _ := strings.Cut(item, mergedPullRequest)
 		number, _, _ = strings.Cut(number, ")")
 		pullRequest, err := strconv.Atoi(number)

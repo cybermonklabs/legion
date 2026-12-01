@@ -245,9 +245,7 @@ func TestAParentsTestingStartAfterTheWaitSendsTheLaterText(t *testing.T) {
 	r.awaitLaunch(r.token(claim.RoleTester))
 	holdsText(t, "stored tester", r.entryTask(claim.RoleTester), one, two)
 	r.editPlan(plan, map[string]any{"op": "replace", "find": one, "with": two}, 2)
-	if got, want := r.registeredRunning(plan, 2)["a"], []runningAct{{Kind: "step", Place: 2, Role: string(claim.RoleTester)}}; !slices.Equal(got, want) {
-		t.Fatalf("register_plan of version 2 names task a running at %+v, want %+v: step 2, the tester", got, want)
-	}
+	r.takesOne(plan, 2, "a", stepAt(2, claim.RoleTester))
 	release()
 	holdsTextThen(t, "tester", takeText(r.worker(claim.RoleTester)), two, baseMergeSentence, one)
 }
@@ -316,7 +314,8 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 	}
 	var owed int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = $2`, r.key, string(claim.RoleImplementer)).Scan(&owed); err != nil {
+		and payload->>'op' = 'start' and payload->>'role' = $2 and payload->>'phase' = $3`, r.key, string(claim.RoleImplementer),
+		string(phase.Implementing)).Scan(&owed); err != nil {
 		t.Fatalf("count the implementer's starts of %s: %v", r.key, err)
 	}
 	if owed != 1 {
