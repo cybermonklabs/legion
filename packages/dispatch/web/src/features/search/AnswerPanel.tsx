@@ -43,12 +43,14 @@ const RUN_FAILURES: Readonly<Record<string, string>> = {
  *  starts. */
 const FULL_ANSWER_STEP = "Ask for the full answer.";
 
-/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: its model calls took
- *  longer than four model calls of a background run may take (spec R16), which only a model
- *  service that does not reply reaches: a run whose server died ends with
- *  `GOING_ERROR_SERVER_RESTARTED`, and one that waited its window for a model-call slot with
- *  `GOING_ERROR_SERVER_BUSY`. The card says it in words of its own: a run's `MODEL_CALL_TIME`
- *  words say that one model call passed its own time. */
+/** Why a short answer ended with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`: Dispatch made a model call
+ *  and its reply did not come inside the run's window, as long as four model calls of a
+ *  background run may take (spec R16), which only a model service that does not reply reaches.
+ *  A run that made no model call never ends so, whatever its time: one that got no model-call
+ *  slot in its window, got one too late to leave its call enough of the window, or whose call the
+ *  quota's pacer could not fit into the time left ends with `GOING_ERROR_SERVER_BUSY`; and a run
+ *  whose server died ends with `GOING_ERROR_SERVER_RESTARTED`. The card says it in words of its
+ *  own: a run's `MODEL_CALL_TIME` words say that one model call passed its own time. */
 const NO_REPLY_WORDS = "The model did not reply.";
 
 /** The sentence of a short answer its server ended as it shut down
@@ -57,8 +59,9 @@ const NO_REPLY_WORDS = "The model did not reply.";
 const RESTARTED_WORDS = "Dispatch restarted while it answered. Ask again.";
 
 /** The sentence of a short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`): it
- *  waited its whole window for a model-call slot and asked the model nothing, and asking again
- *  answers it once a slot is free, so it offers no full answer. */
+ *  asked the model nothing, as it got no model-call slot in its window, got one too late to leave
+ *  its call enough of the window, or the quota's pacer could not fit its call into the time left;
+ *  asking again answers it once Dispatch has room for the call, so it offers no full answer. */
 const BUSY_WORDS = "Dispatch was too busy to answer. Ask again.";
 
 /** The sentence of a short answer a newer question of the same person replaced
@@ -81,8 +84,10 @@ const CARD_FAILURES: Readonly<Record<string, string>> = {
  *  page or tab (`GOING_ERROR_ANSWER_STOPPED`), once Dispatch took the stop. */
 const STOPPED_WORDS = "You stopped this answer.";
 
-/** The note of an answer the person stopped here whose cancel failed twice (`stopCancel`): the
- *  card no longer follows the answer, which Dispatch may still be writing. */
+/** The note of an answer the person stopped here whose stop did not reach Dispatch
+ *  (`stopCancel`): its cancel failed twice, or the request that starts its run failed with no
+ *  refusal of Dispatch's. The card no longer follows the answer, which Dispatch may still be
+ *  writing. */
 const STOP_LOST_WORDS = "Your stop did not reach Dispatch, so this answer may go on.";
 
 /**
@@ -140,7 +145,7 @@ function issueOf(href: string): string | undefined {
  * `Stop` (`onStop`) cancels its run, as Esc in the box does - on a `stale` card too, which shows
  * the answer typed past in that answer's place: the card keeps the text, links and block it drew,
  * settled, and says the person stopped it once Dispatch took the cancel, or that the stop did not
- * reach Dispatch where the cancel failed twice. Nothing the card draws writes anything or opens
+ * reach Dispatch where it did not (`stopCancel`). Nothing the card draws writes anything or opens
  * the panel by itself.
  *
  * The text is the stream's `text` frames drawn through the page's markdown renderer as plain

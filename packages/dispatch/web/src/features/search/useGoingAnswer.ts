@@ -130,9 +130,11 @@ export interface GoingAnswer {
    *  frame comes, and for a run that carries none. */
   readonly line: GoingLine | undefined;
   /** The cancel the person's stop of this answer sends (`stopAnswer`): `"out"` while Dispatch has
-   *  not answered it, and `"failed"` where it failed twice, so the stop did not reach Dispatch and
-   *  the answer may go on there. Undefined once Dispatch took it, for a stop Dispatch itself
-   *  reported (`GOING_ERROR_ANSWER_STOPPED`), and for an answer the person did not stop. */
+   *  not answered it, and `"failed"` where the stop did not reach Dispatch, so the answer may go
+   *  on there: its cancel failed twice, or the stop came while the request that starts the run
+   *  was out and that request failed with no refusal of Dispatch's (`ask`). Undefined once
+   *  Dispatch took it or refused that request, for a stop Dispatch itself reported
+   *  (`GOING_ERROR_ANSWER_STOPPED`), and for an answer the person did not stop. */
   readonly stopCancel: "out" | "failed" | undefined;
 }
 
@@ -258,9 +260,10 @@ interface OutRun {
  *  card draws. */
 export interface GoingAnswerHook {
   readonly answer: GoingAnswer | undefined;
-  /** The answer to words the person has typed past, as it stood at the keystroke, which the
-   *  panel keeps marked as theirs while `answer` has come to nothing of its own
-   *  (`answerArrived`); undefined while the box is empty, and never a replay. */
+  /** The answer to words the person has typed past, as it stood at the keystroke but for its
+   *  stop's cancel, which settles here as on `answer` (`stopAnswer`), and which the panel keeps
+   *  marked as theirs while `answer` has come to nothing of its own (`answerArrived`); undefined
+   *  while the box is empty, and never a replay. */
   readonly earlier: GoingAnswer | undefined;
   /** The person's stop of the answer to the words in the box, the card's Stop and Esc in the
    *  box: cancels its run on Dispatch and lets its stream go, as a keystroke does, and keeps
@@ -418,9 +421,11 @@ export function useGoingAnswer({
   }, [stop]);
 
   // The person's stop: the run is cancelled and let go as a keystroke lets it go, and the answer
-  // keeps what it drew, settled as `stopped`, its cancel `"out"` until Dispatch answers it: the
-  // cancel took, or failed twice, and the stop did not reach Dispatch. A run that ended has no
-  // answer left to stop.
+  // keeps what it drew, settled as `stopped`, its cancel `"out"` until Dispatch answers it - or
+  // answers the request that starts the run, where the stop came while that was out (`ask`): the
+  // stop took, or it did not reach Dispatch. The answer settles so, and so does the copy the panel
+  // keeps of it once the person typed on while the cancel was out (`keeping`), which would show
+  // neither note otherwise. A run that ended has no answer left to stop.
   const stopAnswer = useCallback(() => {
     const run = out.current;
     if (run === null || run.replayed) {
@@ -439,11 +444,15 @@ export function useGoingAnswer({
         return;
       }
       stopped.current = null;
-      setAnswer((current) =>
+      const settle = (current: GoingAnswer | undefined): GoingAnswer | undefined =>
         ours(current) && current.stopCancel === "out"
           ? { ...current, stopCancel: reached ? undefined : "failed" }
-          : current
-      );
+          : current;
+      setAnswer(settle);
+      setKeeping((kept) => {
+        const settled = settle(kept.answer);
+        return settled === kept.answer ? kept : { ...kept, answer: settled };
+      });
     });
   }, [stop]);
 
@@ -521,9 +530,12 @@ export function useGoingAnswer({
         },
         (error: unknown) => {
           if (out.current !== run) {
-            // Dispatch started no run of the request, so a stop that let it go has nothing left
-            // to stop.
-            run.told?.(true);
+            // A stop that let the run go while its request was out reached Dispatch only where
+            // Dispatch refused the request (an `ApiError` below 500), as it then started no run
+            // of it. Any other failure - a dropped connection (`NetworkError`), a silence past the
+            // deadline (`RequestTimeoutError`), a 5xx - may follow a request that landed, whose
+            // run goes on with no id to cancel it by, so the stop did not reach Dispatch.
+            run.told?.(error instanceof ApiError && error.status < 500);
             return;
           }
           run.ended = true;

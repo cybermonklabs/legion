@@ -846,10 +846,11 @@ test("the short answer is a card above the hits, its text at most 3 lines, with 
 });
 
 // An answer to words the person has typed past is no question any more: its card, drawn as it
-// stood, offers no button, so an old preview cannot submit an old query. The card of the words in
-// the box now does, and its button is the line Ask's Enter: one run, of the words typed now, with
-// the line "ask", and the conversation handed to the panel at the side, one run for a double press
-// too. Receiving the answer started no run and opened no panel.
+// stood, offers no Open in panel, so an old preview cannot submit an old query (its Stop, offered
+// once the pause asks the newer words, stops their run: AnswerPanel.stop.test.tsx). The card of
+// the words in the box now does, and its button is the line Ask's Enter: one run, of the words
+// typed now, with the line "ask", and the conversation handed to the panel at the side, one run
+// for a double press too. Receiving the answer started no run and opened no panel.
 test("Open in panel is offered only on the answer to the words in the box, and submits those words once", async () => {
   await warmMarkdownRenderer();
   const user = userOnFakeClock();
@@ -968,9 +969,10 @@ test("a failed short answer says why in words with its next step, and never its 
   }
 });
 
-// A short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`) waited its whole window
-// for a model-call slot and asked the model nothing: the card says Dispatch was too busy and to ask
-// again, with no full-answer step, and never the code.
+// A short answer Dispatch was too busy to give (`GOING_ERROR_SERVER_BUSY`) asked the model nothing:
+// it got no model-call slot in its window, got one too late to leave its call enough of the
+// window, or the quota's pacer could not fit its call into the time left. The card says Dispatch
+// was too busy and to ask again, with no full-answer step, and never the code.
 test("an answer Dispatch was too busy to give says so and to ask again, with no full-answer step", async () => {
   const user = userOnFakeClock();
   const bar = renderBar();

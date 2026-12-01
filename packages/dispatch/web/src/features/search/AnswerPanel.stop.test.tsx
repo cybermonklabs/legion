@@ -10,7 +10,13 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import type { api } from "../../api/client";
+import {
+  ApiError,
+  type api,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+  RequestTimeoutError,
+} from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   expectKeptFor,
@@ -371,6 +377,201 @@ test("a stop whose first cancel fails and whose second reaches Dispatch says the
     bar.unmount();
   }
 });
+
+/** Holds the request that starts the next run until the row settles it: resolved, it answers the
+ *  run `run-held`; rejected, it fails with the row's error. */
+function holdCreate() {
+  const held = Promise.withResolvers<void>();
+  createGoingRequest.mockImplementationOnce(async (input) => {
+    await held.promise;
+    return {
+      author: { id: "alice", kind: "user" },
+      created_at: new Date().toISOString(),
+      ends_at: new Date(Date.now() + 60_000).toISOString(),
+      id: "run-held",
+      project: input.project ?? "",
+      words: input.words,
+    };
+  });
+  return held;
+}
+
+/** Asks "astrolabe" and presses the card's Stop while the request that starts its run is out,
+ *  and answers the card, settled as stopped with neither note, and nothing cancelled yet. */
+async function stopWhileAsked(user: UserEvent): Promise<HTMLElement> {
+  await type(user, "astrolabe");
+  await tick(pauseRest);
+  await waitFor(() => expect(createGoingRequest).toHaveBeenCalledTimes(1));
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  const card = screen.getByTestId("going-answer");
+  await waitFor(() => expect(card).toHaveAttribute("data-state", "stopped"));
+  expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
+  expect(screen.queryByTestId("going-answer-stop-failed")).toBeNull();
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
+  return card;
+}
+
+// The person can stop the answer while the request that starts its run is still out: the card
+// settles as stopped at once, with neither note, and the run is cancelled the moment its id is
+// known, with no reason, a stop. Once Dispatch took that cancel the card says the person stopped
+// the answer, and no stream of the run is opened.
+test("a stop while the run's request is out cancels the run once its id is known, and the card says the person stopped it", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  const created = holdCreate();
+  try {
+    await stopWhileAsked(user);
+    await act(async () => created.resolve());
+    expect(await screen.findByTestId("going-answer-stopped")).toHaveTextContent(
+      "You stopped this answer."
+    );
+    expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual([
+      ["run-held", undefined],
+    ]);
+    expect(screen.queryByTestId("going-answer-stop-failed")).toBeNull();
+    expect(streams).toHaveLength(0);
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).toHaveBeenCalledTimes(1);
+});
+
+/** The failures of the request that starts a run which say nothing of whether Dispatch took it:
+ *  the connection dropped, Dispatch went silent past the deadline, or it answered a 5xx. */
+const CREATE_FAILURES: readonly (readonly [string, Error])[] = [
+  ["a NetworkError", new NetworkError("/api/v1/going/requests", new TypeError("Failed to fetch"))],
+  ["a RequestTimeoutError", new RequestTimeoutError("/api/v1/going/requests", REQUEST_DEADLINE_MS)],
+  ["a 503", new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" })],
+];
+
+// A stop while the run's request is out reaches no run where that request then fails in a way
+// that says nothing of whether Dispatch took it: the run may have started, and goes on with no id
+// to cancel it by. The card never says the person stopped the answer: it says the stop did not
+// reach Dispatch and that the answer may go on, and nothing is cancelled.
+for (const [failure, error] of CREATE_FAILURES) {
+  test(`a stop while the run's request is out, which then fails with ${failure}, says the stop did not reach Dispatch and the answer may go on`, async () => {
+    await warmMarkdownRenderer();
+    const user = userOnFakeClock();
+    const bar = renderBar();
+    const created = holdCreate();
+    try {
+      const card = await stopWhileAsked(user);
+      await act(async () => created.reject(error));
+      const lost = await screen.findByTestId("going-answer-stop-failed");
+      expect(lost.textContent).toBe("Your stop did not reach Dispatch, so this answer may go on.");
+      expect(lost).toHaveAttribute("role", "alert");
+      expect(card).toHaveAttribute("data-state", "stopped");
+      expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
+      expect(card.textContent).not.toContain("You stopped this answer.");
+      expect(screen.queryByTestId("going-answer-unreachable")).toBeNull();
+    } finally {
+      bar.unmount();
+    }
+    expect(cancelGoingRequest).not.toHaveBeenCalled();
+  });
+}
+
+// A stop while the run's request is out that Dispatch then refuses (a 4xx) took: Dispatch started
+// no run of the request, so nothing is left to cancel, and the card says the person stopped the
+// answer, with no failure of the request.
+test("a stop while the run's request is out, which Dispatch then refuses, says the person stopped the answer and cancels nothing", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  const created = holdCreate();
+  try {
+    await stopWhileAsked(user);
+    await act(async () =>
+      created.reject(new ApiError(400, { code: "CAP_EXCEEDED", error: "the words are too long" }))
+    );
+    expect(await screen.findByTestId("going-answer-stopped")).toHaveTextContent(
+      "You stopped this answer."
+    );
+    expect(screen.queryByTestId("going-answer-stop-failed")).toBeNull();
+    expect(screen.queryByTestId("going-answer-unreachable")).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+  expect(cancelGoingRequest).not.toHaveBeenCalled();
+});
+
+/** How the held cancel of a stop settles once the person typed on - Dispatch takes it, or it and
+ *  the one sent again both fail - and the note, by its test id and its words, the card owes. */
+const HELD_CANCELS: readonly (readonly [string, boolean, string, string])[] = [
+  ["reaches Dispatch", true, "going-answer-stopped", "You stopped this answer."],
+  [
+    "fails twice",
+    false,
+    "going-answer-stop-failed",
+    "Your stop did not reach Dispatch, so this answer may go on.",
+  ],
+];
+
+// A stop whose cancel is still out as the person types on settles the card the panel keeps for
+// the words typed past: drawn as it stood at the keystroke, with neither note while the cancel is
+// out, it says the person stopped the answer once Dispatch took the cancel, and that the stop did
+// not reach Dispatch and the answer may go on where both cancels failed.
+for (const [ending, reaches, note, words] of HELD_CANCELS) {
+  test(`a stop whose cancel ${ending} after the person typed on gives the card kept for the earlier words its note`, async () => {
+    await warmMarkdownRenderer();
+    const user = userOnFakeClock();
+    const bar = renderBar();
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    cancelGoingRequest
+      .mockImplementationOnce(async (id) => {
+        await first.promise;
+        return { cancelled_at: new Date().toISOString(), id };
+      })
+      .mockImplementationOnce(async (id) => {
+        await second.promise;
+        return { cancelled_at: new Date().toISOString(), id };
+      });
+    try {
+      await type(user, "astrolabe");
+      await tick(pauseRest);
+      await waitFor(() => expect(streams).toHaveLength(1));
+      send(streams[0], { data: { text: "The first answer" }, event: "text" });
+      await user.click(await screen.findByRole("button", { name: "Stop" }));
+      await waitFor(() =>
+        expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stopped")
+      );
+
+      // One more letter while the cancel is out: the card is kept for the words typed past, as it
+      // stood, with neither note yet.
+      await user.keyboard("s");
+      await expectKeptFor("astrolabe");
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stale");
+      expect(screen.queryByTestId("going-answer-stopped")).toBeNull();
+      expect(screen.queryByTestId("going-answer-stop-failed")).toBeNull();
+
+      if (reaches) {
+        await act(async () => first.resolve());
+      } else {
+        await act(async () => first.reject(new Error("Dispatch could not be reached.")));
+        await waitFor(() => expect(cancelGoingRequest).toHaveBeenCalledTimes(2));
+        await act(async () => second.reject(new Error("Dispatch could not be reached.")));
+      }
+      expect(await screen.findByTestId(note)).toHaveTextContent(words);
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stale");
+      expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer");
+      expect(
+        screen.queryByTestId(reaches ? "going-answer-stop-failed" : "going-answer-stopped")
+      ).toBeNull();
+      expect(cancelGoingRequest.mock.calls.map(([id, , reason]) => [id, reason])).toEqual(
+        reaches
+          ? [["run-1", undefined]]
+          : [
+              ["run-1", undefined],
+              ["run-1", undefined],
+            ]
+      );
+    } finally {
+      bar.unmount();
+    }
+  });
+}
 
 // A short answer its server ended as it shut down (`GOING_ERROR_SERVER_RESTARTED`) was stopped by
 // no person: the card keeps the words that streamed before, says Dispatch restarted and to ask
