@@ -84,8 +84,8 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // one costs one more cache read. The repository is the one the pod's workspace-init names, as
 // the walk listed the pod (fetchRepository), and the boot Secret records none: a launch that
 // moves the pod's Sandbox to another repository while a tick runs can have that tick write the
-// old repository's lease and cache token into the new boot Secret, as the lease write did before
-// this Secret held the cache token, and the next tick writes both keys for the new repository.
+// old repository's lease and cache token into the new boot Secret, and the next tick writes
+// both keys for the new repository.
 // A failed mint or an unreadable or malformed cache token is logged once per repository per
 // tick, and a missing cache Secret is skipped in silence.
 // Each available token is written independently of the other. The gh bundles are built once per
