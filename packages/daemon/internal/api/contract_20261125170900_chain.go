@@ -10,8 +10,8 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // with `todo`; `POST /legion/v1/children/rerun` (`api.RerunChildRequest`) takes `parent` the same
 // way, and `POST /legion/v1/waves/release` takes none. Each refuses with the new codes
 // `CHILDREN_ARGUMENT_REQUIRED`, `PARENT_ARGUMENT_REQUIRED` and `PARENT_NOT_RELEASED` where the rule
-// asks; set_status refuses an issue of another Dispatch project, whose own daemon alone writes its
-// status, with the new code `ISSUE_OF_ANOTHER_PROJECT` (422, naming the issue's project); and every
+// asks (an issue of another Dispatch project is main's entry 20261129202346's 403
+// `ISSUE_OF_ANOTHER_PROJECT`, on all three); and every
 // architect call refuses `CHAIN_UNKNOWN` where the copy cannot read the issue's chain to its top;
 // `ISSUE_OUTSIDE_TREE`, `CHILD_IN_OTHER_TREE`, `CHILD_NOT_ADOPTABLE`, `TREE_LINGERING`
 // and `CHILD_REQUIRED` are answered no more, and `ISSUE_NOT_OWNED`, `ROOT_REQUIRED` and

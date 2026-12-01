@@ -15,8 +15,10 @@ import (
 
 // statusRefused is Dispatch's refusal of a status write the daemon queued that is no close
 // (intake.StatusRefused; decision 12 of dispatch://INFRA-4730): PARENT_STATUS_CONFLICT, or
-// ISSUE_CHANGED of a status call's write fenced on its caller's reading, which someone other than
-// the daemon overtook (the daemon's callFence; daemon API contract entry 20261129202346). The
+// ISSUE_CHANGED of a status call's write fenced on its caller's reading, which a status move by
+// someone other than the daemon overtook (the daemon's callFence: the write lands after the route
+// answered, when a write made inside the route had already landed, so only a move it would write
+// over refuses it; daemon API contract entry 20261129202346). The
 // record counted the write before its echo (R16 of dispatch://INFRA-3320), so the write is undone
 // (undoRefusedStatus), and whoever asked for the write is told the code and the issues Dispatch
 // named, or for ISSUE_CHANGED the reading it was decided on (issueChangedReason): the issue's
@@ -94,7 +96,7 @@ func issueChangedReason(fact intake.StatusRefused, holds string) string {
 		again = "call set_status again with its last_seq"
 	}
 	return fmt.Sprintf("Dispatch refused the daemon's write of %[1]s on %[2]s at sequence %[3]d, the reading %[4]s was decided on, with ISSUE_CHANGED: "+
-		"someone other than the daemon changed %[2]s in Dispatch after that reading, so the write is not made, and %[5]s. "+
+		"someone other than the daemon moved the status of %[2]s in Dispatch after that reading, so the write is not made, and %[5]s. "+
 		"Read %[2]s again (dispatch read --issue %[2]s), decide again, and %[6]s.",
 		fact.Status, fact.Issue, fact.Seq, fact.Call, holds, again)
 }

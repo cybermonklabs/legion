@@ -115,8 +115,10 @@ type movedWrite struct {
 // was decided on (issue.Seq: set_status's expectedSequence, the route's own reading for the
 // architect routes) is refused 409 ISSUE_CHANGED (intake.StatusCallChanged, daemon API contract
 // entry 20261129202346): someone changed the issue after that reading, so the caller reads it
-// again and decides again. A change the copy does not hold yet is the queued write's to meet, which
-// is fenced on the same reading (record.StatusWrite.ObservedSeq). Then, by call:
+// again and decides again. Of a change the copy does not hold yet, the queued write, fenced on the
+// same reading (record.StatusWrite.ObservedSeq), meets only a status move by someone other than
+// the daemon, the one change a write made in the route would write over (the daemon's callFence).
+// Then, by call:
 //   - rerun_child runs again an issue the daemon records that is out of Legion's work, which it
 //     writes todo: a child Dispatch shows in backlog or icebox, whoever wrote that status, opens a
 //     new run (decision 8), and any other returns to work as a person's todo would (backInWork). An

@@ -194,8 +194,10 @@ func callerOf(grant credential.Grant) string {
 // backlog or icebox would leave a child in work under the issue (CHILDREN_ARGUMENT_REQUIRED) and
 // the parent argument where a todo would put it in work under a parent that is not
 // (PARENT_ARGUMENT_REQUIRED). The write is queued as a status row on the issue's lane, fenced on
-// expectedSequence, so Dispatch refuses it over a change the copy did not hold yet, which the
-// controller is told of (decision 12), and counted on the issue's record before Dispatch echoes
+// expectedSequence (the daemon's callFence), so Dispatch refuses it over a status move by someone
+// other than the daemon that the copy did not hold yet, which the controller is told of (decision
+// 12); any other event after that reading refuses nothing, since a write made inside the route
+// would have landed before it. The write is counted on the issue's record before Dispatch echoes
 // it (R16), and so is the status it writes on each issue the daemon records that its children or
 // parent include moves. A todo on an issue in Legion's work writes no status: on a root whose
 // architect claim failed it starts that claim again in its session, as on any issue in work it is

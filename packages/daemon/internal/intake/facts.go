@@ -1742,7 +1742,9 @@ func (f CloseRefused) namedIssue() (string, bool) { return f.Issue, true }
 // StatusRefused is Dispatch's refusal of a status write the daemon queued that is no close
 // (decision 12 of dispatch://INFRA-4730; a refused close is CloseRefused): its code (Code),
 // PARENT_STATUS_CONFLICT, or ISSUE_CHANGED for the row of a status call (record.StatusWrite.Call)
-// whose caller's reading (Seq) someone other than the daemon overtook; the run (Generation), the
+// whose caller's reading (Seq) a status move by someone other than the daemon overtook (the
+// daemon's callFence: the row writes after the route answered, when a write made inside the route
+// had landed, so only a move it would write over refuses it); the run (Generation), the
 // phase entry (Entry) and the count of its issue's returns (Returns, record.Fence.Returns) the row
 // was queued at, the status it wrote (Status), the status call that asked for it (Call, "" for the
 // daemon's own write), the issues Dispatch's refusal named, each as "KEY (status)", whether the

@@ -51,9 +51,10 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			return r.changeStatus(ctx, row, payload, rule, nil, attempt)
 		}
 	}
-	// A status call's row is held to its caller's reading first (callFence): a change someone else
-	// made after that reading is Dispatch's refusal of the write, told to the caller. The row goes
-	// on from the fence's own read of the issue, so it writes at the sequence the fence checked.
+	// A status call's row is held to its caller's reading first (callFence): a status move someone
+	// other than the daemon made after that reading is Dispatch's refusal of the write, told to the
+	// caller. The row goes on from the fence's own read of the issue, so it writes at the sequence
+	// the fence checked.
 	var issue dispatch.Issue
 	if payload.CallFenced() {
 		var done bool
@@ -680,21 +681,25 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 // callFence holds the row of a status call (record.StatusWrite.CallFenced: set_status,
 // release_children, rerun_child) to the reading its caller decided the status on
 // (record.StatusWrite.ObservedSeq; daemon API contract entry 20261129202346), before the row's
-// first write and again after each ISSUE_CHANGED of a later one. The rule: events after the
-// caller's sequence that are all the daemon's own (intake.StatusChange.DaemonActor: the claim
-// release the call's own stop queued before this row, the daemon's message posts) refuse nothing,
-// and the row goes on to write at the sequence of the newest of them, as every status row writes at
-// the read it has just made (writeStatus, changeStatus). Any event after the caller's sequence
-// that is not the daemon's own, or a caller's sequence above the issue's last_seq, makes the row
-// write at the caller's sequence, so Dispatch refuses it ISSUE_CHANGED rather than the daemon
-// writing over a change its caller did not see, and that refusal comes back as Dispatch's refusal
-// of the write (callWriteRefused, decision 12 of dispatch://INFRA-4730): the record takes back
-// what it counted and the caller is told. It reports the issue as it read it, which a row whose
-// run goes on writes at (status, writeStatus, changeStatus), so the write is sent at the sequence
-// this fence checked and an event after this read is the write's ISSUE_CHANGED rather than
-// missed; and whether the row's run is done, as it is once it wrote at the caller's sequence,
-// whatever Dispatch answered. A write on the status-change route leaves its log line as
-// changeStatus's do (sendAttempt).
+// first write and again after each ISSUE_CHANGED of a later one. The route checked that reading
+// when it was called, against the daemon's copy of Dispatch; this fence covers the time after the
+// route answered, in which a write made inside the route, as main makes it, had already landed. So
+// only a change that write would have written over refuses this one: a status move by someone
+// other than the daemon (readingOvertaken). Every other event after the caller's sequence refuses
+// nothing: the daemon's own (intake.StatusChange.DaemonActor: the claim release the call's own
+// stop queued before this row, the daemon's message posts), and a person's comment, reparent,
+// rename, label change, message or document, none of which moves the status. The row goes on to
+// write at the sequence of the newest of them, as every status row writes at the read it has just
+// made (writeStatus, changeStatus). A status move after the caller's sequence, or a caller's
+// sequence above the issue's last_seq, makes the row write at the caller's sequence, so Dispatch
+// refuses it ISSUE_CHANGED rather than the daemon writing over a move its caller did not see, and
+// that refusal comes back as Dispatch's refusal of the write (callWriteRefused, decision 12 of
+// dispatch://INFRA-4730): the record takes back what it counted and the caller is told. It reports
+// the issue as it read it, which a row whose run goes on writes at (status, writeStatus,
+// changeStatus), so the write is sent at the sequence this fence checked and an event after this
+// read is the write's ISSUE_CHANGED rather than missed; and whether the row's run is done, as it
+// is once it wrote at the caller's sequence, whatever Dispatch answered. A write on the
+// status-change route leaves its log line as changeStatus's do (sendAttempt).
 func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule) (dispatch.Issue, bool, error) {
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
@@ -741,21 +746,25 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 	return issue, true, r.callWriteRefused(ctx, row, payload, rule, answer)
 }
 
-// readingOvertaken says whether someone other than the daemon changed row's issue after its
+// readingOvertaken says whether a status move by someone other than the daemon overtook row's
 // caller's reading (callFence), the issue as Dispatch shows it now: a caller's sequence above the
-// issue's last_seq is no sequence of the issue, and otherwise any event after it whose author is
-// not the daemon (intake.StatusChangeOf), a comment among them, overtook the reading.
+// issue's last_seq is no sequence of the issue, and otherwise an event after it that is not the
+// daemon's own (intake.StatusChange.DaemonActor) and moved the status (intake.StatusChange.Changed:
+// an issue.closed, or an issue.updated whose changed holds status) overtook the reading. Any other
+// event after it, a person's comment, reparent, rename, label change, message or document among
+// them, overtakes nothing: a write made inside the route had landed before it, and the write does
+// not write over it.
 func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if issue.LastSeq < payload.ObservedSeq {
 		return true, nil
 	}
 	change, found, err := r.changeAfter(ctx, row, payload.ObservedSeq, "after its caller's reading %d", func(change intake.StatusChange) bool {
-		return change.DaemonActor
+		return change.DaemonActor || !change.Changed
 	})
 	if err != nil || !found {
 		return false, err
 	}
-	r.log.Info("outbox status write of a status call: someone other than the daemon changed its issue after its caller's reading, so the write goes at that reading",
+	r.log.Info("outbox status write of a status call: someone other than the daemon moved its issue's status after its caller's reading, so the write goes at that reading",
 		"row", row.ID, "issue", row.Issue, "call", payload.Call, "sequence", payload.ObservedSeq, "event", change.Seq, "actor", change.Actor.Name())
 	return true, nil
 }

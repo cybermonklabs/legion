@@ -118,9 +118,10 @@ type StatusWrite struct {
 	// decided the status on (daemon API contract entry 20261129202346): set_status's
 	// expectedSequence, and the route's own reading of the issue for release_children and
 	// rerun_child. The row's write is fenced on it, so Dispatch refuses it ISSUE_CHANGED when
-	// anyone but the daemon changed the issue after that reading (the daemon's callFence), and the
-	// refusal is told to the caller as Dispatch's refusal of the write (decision 12 of
-	// dispatch://INFRA-4730).
+	// anyone but the daemon moved the issue's status after that reading (the daemon's callFence),
+	// and the refusal is told to the caller as Dispatch's refusal of the write (decision 12 of
+	// dispatch://INFRA-4730). Any other event after that reading refuses nothing: the row writes
+	// after the route answered, when a write made inside the route had already landed.
 	ObservedSeq int64 `json:"observedSeq,omitempty"`
 	// Call and Caller name the status call that queued the write, empty for every other row: the
 	// route's operation (set_status, release_children or rerun_child) and who it was made for, as
