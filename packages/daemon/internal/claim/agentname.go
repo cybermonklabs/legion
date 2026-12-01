@@ -31,12 +31,9 @@ func NumberedAgentName(role Role, n int) Agent {
 // FirstAgentNumber), and false where it is none's: the rule read back, so a name an agent of an
 // issue's plan can take beside its role's own name is told from one no agent can take. Only a
 // role a claim of an issue can be on (IsRole) has agents of a plan: the controller's claim names
-// no agent of an issue, and no pod's role list holds the sub-owner. It is the rule that keeps a
-// role from being named so: the settings loader refuses a role of the deployment (config's
-// readRoles), and plan.Validate a role of a plan, whose name it reads as another role's, since an
-// agent of each role would then hold one claim token. It is also the rule that tells an
-// operator's pod volume named as such an agent's slot volume (sandbox.PodVolumeWarnings). A role
-// is no numbered agent of itself: a name that is one of roles is read as the numbered agent of
+// no agent of an issue, and no pod's role list holds the sub-owner. A role named so would share
+// its name with another role's agent, and an agent of each role would then hold one claim token. A
+// role is no numbered agent of itself: a name that is one of roles is read as the numbered agent of
 // another of them only.
 func NumberedAgentRole(name string, roles []Role) (Role, bool) {
 	cut := strings.LastIndexByte(name, '-')

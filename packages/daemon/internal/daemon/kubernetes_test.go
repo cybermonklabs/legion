@@ -868,11 +868,10 @@ current-context: legion-daemon
 }
 
 // A Kubernetes daemon refuses, before its boot, an operator pod that collides with Legion's own —
-// a mount at Legion's launcher token projection (the LEGION-270 plan's negative control), a volume
-// named as a volume of the slot of one of Legion's roles, a provider key or pod variable a launch
-// secret's pointer names (the Envoy bearer's, the NATS nkey seed's), and, under
-// dispatch_token_broker, a provider key named for the Dispatch token — so no pod is ever built
-// with it.
+// a mount at Legion's launcher token projection, a volume named as a volume of the slot of one of
+// Legion's roles, a provider key or pod variable a launch secret's pointer names (the Envoy
+// bearer's, the NATS nkey seed's), and, under dispatch_token_broker, a provider key named for the
+// Dispatch token — so no pod is ever built with it.
 func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1007,8 +1006,9 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 
 // At its boot the daemon takes an operator's pod volume named as the slot volume of an agent an
 // issue's plan can name beside its role's own, such as state-implementer-2: it logs a warning for
-// each such volume that names the volume and the form, and says that a later release refuses the
-// name. A volume no agent of a plan can collide with, such as gh-cache, is taken with no warning.
+// each such volume that names the volume, the form and the agent, and says that Kubernetes refuses
+// a pod with two volumes of one name. A volume no agent of a plan can collide with, such as
+// gh-cache, is taken with no warning.
 func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	t.Parallel()
 	boot := func(t *testing.T, names ...string) (string, error) {
@@ -1039,7 +1039,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			}
 		}
 		want := []string{
-			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one; a later release refuses this name, so rename the volume",
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
 		}
 		if !slices.Equal(warned, want) {
 			t.Errorf("the boot warned %q, want %q", warned, want)

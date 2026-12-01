@@ -23,10 +23,10 @@ func operatorVolumePod(name string) Pod {
 // that agent wherever a plan names it, which no check at the daemon's boot can see, since no plan
 // is known then. Such an agent is named `<role>-<n>`, from 2, the role cut so the name holds at
 // most 32 bytes (claim.NumberedAgentName), for a role that exists now, Legion's or one the
-// deployment defines. A configuration may already hold such a name, so this release takes it with
-// a warning that names the volume and the form and says a later release refuses it
-// (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's, with no
-// warning.
+// deployment defines. A configuration may already hold such a name, so the daemon takes it with a
+// warning that names the volume, the form and the agent, and says that Kubernetes refuses a pod
+// with two volumes of one name (PodVolumeWarnings). A name no agent can take, such as `gh-cache`,
+// stays the operator's, with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
 	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
@@ -54,7 +54,7 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
 		}
 		want := []string{"runtime.kubernetes.pod.volumes[0].name " + name + " has the form " + slot[0] + "-<slot> of a volume Legion gives each slot of a pod, and collides with the " +
-			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one; a later release refuses this name, so rename the volume"}
+			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume"}
 		if got := PodVolumeWarnings(operatorVolumePod(name), roles); !slices.Equal(got, want) {
 			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want %q", name, got, want)
 		}

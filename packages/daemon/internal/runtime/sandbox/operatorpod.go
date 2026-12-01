@@ -315,14 +315,10 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 // `state-implementer-2`. The slot of such an agent, which has the agent's name, would hold a volume
 // of that name beside the operator's, which Kubernetes refuses when it builds the pod, and no check
 // at the daemon's boot can see the plans that come later. An operator's configuration may already
-// hold such a name, so this release takes it with a warning, and a later release refuses it. A
-// name no agent can take, such as `gh-cache` where no role is `cache`, gets no warning, and neither
-// does a role's own slot volume, which CheckPod refuses for each role a launcher runs. Each warning
-// names the volume, the slot form it could collide with and the agent name whose slot it would
-// collide with, and says that the later release refuses the name. roles are the roles of an issue
-// the deployment defines, Legion's and its own (config.Config.IssueRoles). The daemon logs each
-// warning at its boot, and `legion config check` prints each (internal/daemon's
-// checkOperatorConfig).
+// hold such a name, so the daemon takes it with a warning. A name no agent can take, such as
+// `gh-cache` where no role is `cache`, gets no warning, and neither does a role's own slot volume,
+// which CheckPod refuses for each role a launcher runs. roles are the roles of an issue the
+// deployment defines, Legion's and its own.
 func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 	var warnings []string
 	for i, volume := range pod.Volumes {
@@ -330,7 +326,7 @@ func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 		if prefix == "" {
 			continue
 		}
-		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one; a later release refuses this name, so rename the volume",
+		warnings = append(warnings, fmt.Sprintf("runtime.kubernetes.pod.volumes[%d].name %s has the form %s-<slot> of a volume Legion gives each slot of a pod, and collides with the %s volume of the slot of an agent named %s wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
 			i, volume.Name, prefix, prefix, agent))
 	}
 	return warnings

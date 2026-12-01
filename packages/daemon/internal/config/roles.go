@@ -110,8 +110,7 @@ var legionNames = func() []claim.Role {
 // `role_types` in resolveRoles, once `role_types` is read too, wherever the file names it. Once
 // every name is read, a name that is the name Legion gives a second or later agent of another role
 // (claim.NumberedAgentRole), Legion's or one of `roles` before or after it, is refused naming
-// both: an agent of each role would hold one claim token, and so one slot and one session. A
-// plan's own roles are held to the same rule (plan.Validate).
+// both: an agent of each role would hold one claim token, and so one slot and one session.
 func readRoles(value *yaml.Node, key string) ([]Role, error) {
 	if value.Tag == "!!null" {
 		return nil, nil

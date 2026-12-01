@@ -83,9 +83,9 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 // where runtime.kubernetes.agent_secrets names an exchange_audience, and DISPATCH_TOKEN_BROKER only
 // under dispatch_token_broker. CheckPod refuses a provider key named DISPATCH_TOKEN or
 // DISPATCH_TOKEN_FILE with or without dispatch_token_broker, and under it gives the broker's
-// reason: a shared Dispatch token. A pod it takes can still hold a volume whose name a later
-// release refuses (sandbox.PodVolumeWarnings, over the roles of an issue the deployment defines):
-// it answers those warnings, which readBoot logs and `legion config check` prints.
+// reason: a shared Dispatch token. A pod it takes can still hold a volume that the daemon takes
+// and warns of (sandbox.PodVolumeWarnings, over the roles of an issue the deployment defines): it
+// answers those warnings.
 func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) ([]string, error) {
 	names := launchSecretNames(cfg, lookup)
 	for _, key := range cfg.ProviderKeys {

@@ -31,8 +31,8 @@ type bootReads struct {
 	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
 	tmux                                  tmuxReads         // runtime: tmux
 	sandbox                               sandboxReads      // runtime: kubernetes
-	// warnings are the lines of what the operator configured that this release takes and a later
-	// release refuses (checkOperatorConfig), which readBoot logs and CheckStart answers.
+	// warnings are the lines of what the operator configured that the daemon takes and warns of
+	// (checkOperatorConfig).
 	warnings []string
 }
 
@@ -318,8 +318,8 @@ type CheckedNATS struct {
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
 // (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
-// credential, and the warnings boot logs of what the operator configured that a later release
-// refuses (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
+// credential, and the warnings boot logs of what the operator configured that the daemon takes
+// and warns of (checkOperatorConfig). The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
 // leaves unset from the process's own PG* environment variables, whatever lookup holds, as it does
