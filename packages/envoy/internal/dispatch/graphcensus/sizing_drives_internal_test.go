@@ -31,8 +31,8 @@ import (
 )
 
 // The drives of the sites of the register of the store's writers that this package's own passes,
-// the architecture importer, graphstore's pointer writer and the rebuild of the references hold,
-// and that no drive before them runs (internalDrives).
+// the architecture importer and the rebuild of the references hold, and that no drive before them
+// runs (internalDrives).
 const (
 	versionBatchDrive          = "graphcensus/census_versions.go#writeVersionBatch"
 	missingVersionsDrive       = "graphcensus/census_versions.go#Queue, a block-index drain's"
@@ -47,7 +47,6 @@ const (
 	componentBatchDrive        = "graphcensus/census_components.go#writeComponentBatch"
 	componentDependsBatchDrive = "graphcensus/census_components.go#writeComponentDependsBatch"
 	memberBatchDrive           = "graphcensus/census_components.go#writeIssueComponentMemberBatch"
-	retargetDrive              = "graphstore/reasoning.go#Retarget"
 	rebuildDrive               = "refs/rebuild.go#replaceInTx"
 	importDrive                = "architecture/importer.go#stateComponents"
 	retireDrive                = "architecture/importer.go#RetireComponents"
@@ -69,9 +68,9 @@ const (
 var drivenAuthor = model.Actor{Kind: "user", ID: "alice"}
 
 // internalDrives are the drives of the register's sites the drives before them leave: the
-// backfill's passes over what a build before the store wrote (passDrives), a retarget of a lens's
-// has_kind and the rebuild of a document's references, over a database of their own, and the
-// architecture import and a source's removal over another (archDrives).
+// backfill's passes over what a build before the store wrote (passDrives) and the rebuild of a
+// document's references, over a database of their own, and the architecture import and a source's
+// removal over another (archDrives).
 func internalDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	return slices.Concat(passDrives(t), archDrives(t))
@@ -171,8 +170,8 @@ var (
 )
 
 // passDrives are the drives of the backfill's passes this package holds, each over the rows a
-// build before the store wrote and a drive's Ready stands up by SQL, and of the pointer and the
-// rebuild writers, over one database of their own. That database holds project DRIVE, its two
+// build before the store wrote and a drive's Ready stands up by SQL, and of the rebuild writer,
+// over one database of their own. That database holds project DRIVE, its two
 // issues, each its node and a row naming it, and alice's person node. Each pass
 // reads every row of its kind its marker does not mark, so the drives run in an order in which no
 // pass reads a row a drive before it stood up: the rebuild, which reads every document, comes
@@ -410,37 +409,6 @@ func passDrives(t *testing.T) []StoreDrive {
 		},
 		Drive:  drivenPass(database, backfillIssueComponentMembers),
 		Counts: map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleAffects}: {"component_relation"}},
-	}, {
-		// A retarget of a lens's has_kind from trade-off to inversion, two kinds the catalogue's
-		// seed holds, through graphstore.Retarget, which writes the move graphstore.PlanRetarget
-		// answers, as the pointer route (api's writeReasoningPointer) does: the retraction of
-		// trade-off and the assertion of inversion, which the term pointer_retarget counts.
-		Name: retargetDrive, Database: database,
-		Sites: []string{retargetDrive, "graphstore/write.go#Write"},
-		Ready: func(t *testing.T) {
-			drivenTx(t, database, "write a trade-off lens", func(tx pgx.Tx) error {
-				now := time.Now().UTC()
-				return graphstore.Write(ctx, tx, []graphstore.Node{{
-					Kind: graphstore.KindLens, ID: "driven-lens", Supertag: graphstore.KindLens,
-					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: drivenProject,
-					MadeAt: now, MadeBy: drivenAuthor, SourceEvent: graphstore.NoEvent,
-				}}, []graphstore.Tuple{{
-					FromKind: graphstore.KindLens, FromID: "driven-lens", Kind: graphstore.TupleHasKind,
-					ToKind: graphstore.KindLensKind, ToID: "trade-off",
-					At: now, Who: drivenAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
-				}})
-			})
-		},
-		Drive: func(t *testing.T) {
-			drivenTx(t, database, "retarget the lens's has_kind at inversion", func(tx pgx.Tx) error {
-				return graphstore.Retarget(ctx, tx, graphstore.Tuple{
-					FromKind: graphstore.KindLens, FromID: "driven-lens", Kind: graphstore.TupleHasKind,
-					ToKind: graphstore.KindLensKind, ToID: "trade-off",
-					At: time.Now().UTC(), Who: drivenAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
-				}, graphstore.KindLensKind, "inversion")
-			})
-		},
-		Counts: map[StoredKind][]string{{graphstore.KindLens, graphstore.TupleHasKind}: {"pointer_retarget"}},
 	}, {
 		// The rebuild of every reference source (refs.RebuildAll), as `envoy-dispatch
 		// rebuild-refs` runs it, over a document of DRIVE-1 whose one version cites DRIVE-2 and

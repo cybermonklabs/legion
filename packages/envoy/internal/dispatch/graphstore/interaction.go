@@ -117,8 +117,8 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // the lock a writer takes of the one node whose own facts it reads and then appends to, so two
 // such writes of one node queue at its row and the second reads what the first appended. Every
 // frame of a run takes its interaction's row so first, as do the sweep that states a run gone an
-// hour on and every backfill pass that writes a run's node (LockInteraction), and Retarget takes
-// the row of the node whose pointer it moves.
+// hour on and every backfill pass that writes a run's node (LockInteraction), and PlanRetarget
+// takes the row of the node whose pointer a retarget moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
 // LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and

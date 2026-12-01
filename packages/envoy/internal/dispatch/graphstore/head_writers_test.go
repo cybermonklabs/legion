@@ -21,8 +21,8 @@ import (
 // among them: each queues the head rows of what it wrote in its own batch, after its statements
 // (QueueHeads), since each statement of the write claims those rows kept (KeptHeadRows), so the
 // batch that makes the claim writes them, and a caller of either writes no head write of its own
-// for what it wrote. WriteState and Retarget write through Write.
-var headWriteFunctions = []string{"QueueHeads", "WriteHeads", "Write", "Caused", "WriteState", "Retarget"}
+// for what it wrote. WriteState writes through Write.
+var headWriteFunctions = []string{"QueueHeads", "WriteHeads", "Write", "Caused", "WriteState"}
 
 // headNoTree are the store writers (storeWriteCallSites) that write no node of an issue's tree and
 // name no head write, each beside why: every node they write, and the near end of every tuple they

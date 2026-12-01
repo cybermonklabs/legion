@@ -377,3 +377,57 @@ func blockedStatement(t *testing.T, database *store.Store, holderPID int, what s
 		return statement, err == nil
 	})
 }
+
+// TestOnlyAPointerOutOfANodeAQueryTakesMarksTheIssuesQueries writes a pointer out of each kind of
+// node the pointer route writes one out of, on an issue born converted, with the request's drain
+// held back (drainProbe's suppress), so a mark its batch took still stands once the route has
+// answered. A lens's has_kind retarget, a later lens's triggered_by and a risk's prevented_by leave
+// none: no query takes a lens or a risk, so no query's record holds a relation out of one
+// (graphstore.InQueryRecord). A requirement's constrained_by, which the spec query's record holds,
+// leaves the issue's mark.
+func TestOnlyAPointerOutOfANodeAQueryTakesMarksTheIssuesQueries(t *testing.T) {
+	handler, database, _, probe, _ := newDrainProbeServer(t)
+	rig := reasoningRigOn(t, handler, database)
+	lens := rig.invoke(rig.spec, "trade-off", "alice", nil)
+	later := rig.invoke(rig.spec, "trade-off", "alice", nil)
+	premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
+	risked := rig.post("/risks", map[string]any{
+		"lens": premortem.Address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
+	}, "alice")
+	if risked.Code != http.StatusCreated {
+		t.Fatalf("write a risk under the pre-mortem: status=%d body=%s", risked.Code, risked.Body.String())
+	}
+	risk := decodeBody[riskWritten](t, risked)
+	constrained := rig.post("/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice")
+	if constrained.Code != http.StatusCreated {
+		t.Fatalf("write a constraint: status=%d body=%s", constrained.Code, constrained.Body.String())
+	}
+	constraint := decodeBody[constraintRead](t, constrained)
+	// Whatever the writes above left owed is drained before the pointers are written.
+	probe.Service.DrainOwedQueries(context.Background(), rig.issue)
+	requireNoQueryMark(t, database, "before the pointer writes", rig.issue)
+	probe.suppress.Store(true)
+	for _, pointer := range []struct {
+		what, node string
+		body       map[string]any
+		marks      bool
+	}{
+		{"a lens's has_kind retarget", "lens/" + lens.ID,
+			map[string]any{"kind": graphstore.TupleHasKind, "action": pointerRetarget, "from": "trade-off", "to": "botec"}, false},
+		{"a lens's triggered_by append", "lens/" + later.ID,
+			map[string]any{"kind": graphstore.TupleTriggeredBy, "action": pointerAppend, "to": lens.Address}, false},
+		{"a risk's prevented_by append", "risk/" + risk.ID,
+			map[string]any{"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": rig.check}, false},
+		{"a requirement's constrained_by append", rig.requirementNode,
+			map[string]any{"kind": graphstore.TupleConstrainedBy, "action": pointerAppend, "to": constraint.Address}, true},
+	} {
+		written := rig.post(nodePath(pointer.node, "pointers"), pointer.body, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", pointer.what, written.Code, written.Body.String())
+		}
+		if mark, marked := readQueryMarkRow(t, database, rig.issue); marked != pointer.marks {
+			t.Errorf("%s leaves a mark of the queries of %s standing %t (greatest_seq %d), want %t",
+				pointer.what, rig.issue, marked, mark.seq, pointer.marks)
+		}
+	}
+}

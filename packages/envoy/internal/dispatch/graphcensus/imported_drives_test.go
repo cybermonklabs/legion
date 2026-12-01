@@ -905,7 +905,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(map[graphcensus.StoredKind][]string{{refs.BlockNodeKind, graphstore.TupleConstrainedBy}: {graphstore.KindConstraint}}, versionCounted, queryVersionCounted),
 	}, {
-		// The trade-off lens's has_kind moved to another kind of the catalogue (graphstore.PlanRetarget).
+		// The trade-off lens's has_kind moved to another kind of the catalogue: the retraction of
+		// trade-off and the assertion of botec (graphstore.PlanRetarget), which the term
+		// pointer_retarget counts. A lens is no node a query takes, so the write marks no query.
 		Name: "api/reasoning_write.go#writeReasoningPointer, a retarget", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
 		Drive: func(t *testing.T) {
@@ -913,7 +915,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec",
 			}, "alice", http.StatusOK)
 		},
-		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.TupleHasKind}: {graphstore.KindLens}},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.TupleHasKind}: {"pointer_retarget"}},
 	}, {
 		// The trade-off lens taken to overtaken.
 		Name: "api/reasoning_write.go#writeNodeState", Database: r.database,

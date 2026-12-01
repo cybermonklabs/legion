@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The pre-mortem conversion (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`) no
+  longer leaves the issue's queries owed a version once it answers. Before, its `moved_to` marked
+  them and the route never drained the mark, so it stood until the block-index tick drained it.
+  The pointer route (`POST /api/v1/issues/{key}/nodes/{id}/pointers`) marks the issue's queries
+  only for a pointer out of a node a query takes, a requirement's `constrained_by`: a lens's
+  `has_kind` or `triggered_by`, a lens kind's `constrained_by` and a risk's `prevented_by` are in
+  no query's record, and their marks made a drain lock the issue and render each query only to
+  write nothing. Each route drains what its write marked once it has committed, the conversion's
+  among them.
+time: 2026-12-01T08:55:32Z
+custom:
+    Issue: INFRA-1253

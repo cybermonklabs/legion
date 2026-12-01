@@ -221,8 +221,6 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, err)
 		return
 	}
-	if marked {
-		s.publish(ctx, s.deps.Docs.DrainOwedQueries(ctx, key)...)
-	}
+	s.publish(ctx, s.drainOwedQueries(ctx, marked)...)
 	WriteJSON(w, http.StatusOK, answer)
 }

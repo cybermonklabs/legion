@@ -219,7 +219,8 @@ func (r premortemRig) premortemMap() []PremortemEntry {
 }
 
 // convert runs ConvertPremortem in a transaction of its own as the server's own credential, and
-// commits it where it answered no error.
+// commits it where it answered no error. Its pointer goes out of a document, which no query takes,
+// so it answers no issue whose queries it marked.
 func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemReport, error) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -228,7 +229,7 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter, r.issue, r.slug, entries, dryRun)
+	report, events, marked, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter, r.issue, r.slug, entries, dryRun)
 	if err != nil {
 		return PremortemReport{}, err
 	}
@@ -236,6 +237,9 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 	if (!retired && len(events) != 0) || (retired && (len(events) != 1 || events[0].Type != model.DocumentRetiredEventType)) {
 		r.t.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
 			events, report)
+	}
+	if len(marked) != 0 {
+		r.t.Fatalf("the conversion answers %v as issues whose queries it marked owed, want none: its moved_to goes out of a document, which no query takes", marked)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		r.t.Fatalf("commit the conversion: %v", err)
@@ -597,4 +601,26 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 			append([]string{"6", "5"}, names...)...)
 		unchanged(name)
 	}
+}
+
+// TestThePremortemRouteLeavesNoQueryOwed converts the captured pre-mortem through its route, on an
+// issue born converted that owes no settlement and no query drain, and finds no mark of the issue's
+// queries standing once the route has answered: the conversion's moved_to goes out of the
+// document, which no query takes, so its write marks nothing, and the route drains whatever the
+// write answers after its COMMIT (server.drainOwedQueries), so nothing waits for the block-index
+// tick.
+func TestThePremortemRouteLeavesNoQueryOwed(t *testing.T) {
+	t.Parallel()
+	rig := newPremortemRig(t)
+	awaitNoSettlementOwed(t, rig.database)
+	requireNoQueryMark(t, rig.database, "before the conversion", rig.issue)
+	converted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+		map[string]any{"prevented_by": rig.premortemMap()}, "alice")
+	if converted.Code != http.StatusOK {
+		t.Fatalf("the conversion: status=%d body=%s", converted.Code, converted.Body.String())
+	}
+	if report := decodeBody[PremortemReport](t, converted); report.Lens.Address == nil || report.AlreadyConverted {
+		t.Fatalf("the conversion answers %+v, want the lens it wrote", report)
+	}
+	requireNoQueryMark(t, rig.database, "once the conversion's route answered", rig.issue)
 }

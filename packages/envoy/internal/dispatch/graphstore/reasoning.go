@@ -238,6 +238,54 @@ func PlacementKinds() []string {
 	return kinds
 }
 
+// InQueryRecord is whether the record of a query can hold pointer, a tuple a pointer write
+// appends, retracts or retargets out of a node (api's writeReasoningPointer): whether the node it
+// goes out of can be one a query takes (queryTakes), whose record holds the relations out of it
+// (docs' IssueTree.QueryRecord). The rule of the tuple's kind (pointerRules) names each end it lets
+// the tuple out of, a block by its type, so of the pointer tuples a requirement's constrained_by is
+// held, and a lens's has_kind and triggered_by, a lens kind's constrained_by and a risk's
+// prevented_by are not: no query takes a lens, a lens kind or a risk. A tuple of a kind no rule
+// names is judged by the kind of its near end, so the moved_to out of the document the pre-mortem
+// conversion retires is not held, since no query takes a document, and one out of a block, whose
+// type no rule names, may be.
+func InQueryRecord(pointer Tuple) bool {
+	ruled := false
+	for _, rule := range pointerRules {
+		if rule.kind != pointer.Kind {
+			continue
+		}
+		for _, end := range rule.from {
+			if end.kind != pointer.FromKind {
+				continue
+			}
+			ruled = true
+			if queriesTake(end) {
+				return true
+			}
+		}
+	}
+	return !ruled && queriesTake(pointerEnd{kind: pointer.FromKind})
+}
+
+// queriesTake is whether a query takes a node end names (queryTakes): a block of the end's type,
+// any block where the end names no type, and a node of another kind whose supertag is its kind,
+// as an ask's is.
+func queriesTake(end pointerEnd) bool {
+	if end.kind == blockKind && end.blockType == "" {
+		return true
+	}
+	taken := end.kind
+	if end.blockType != "" {
+		taken = end.blockType
+	}
+	for _, takes := range queryTakes {
+		if slices.Contains(takes, taken) {
+			return true
+		}
+	}
+	return false
+}
+
 // InvokedSeqSQL is where the lens whose id the SQL expression idExpr names stands in the order
 // lenses were invoked: the seq of its first part_of tuple (graph_tuples.seq, one order across
 // every node), asserted or since retracted, so neither a later write of its row nor a move to
@@ -392,7 +440,7 @@ var (
 )
 
 // ErrPointerNotHeld is a retarget of a pointer its node does not hold: there is no far end to move
-// it from (Retarget).
+// it from (PlanRetarget).
 var ErrPointerNotHeld = errors.New("the node holds no such pointer to retarget")
 
 // errPointerInArms refuses a relation pointerRules rules handed to WriteArms, a part_of at a node
@@ -470,35 +518,22 @@ func placesUnderAuthorOnly(kind, toKind, toID string) bool {
 	return admitted
 }
 
-// Retarget moves one pointer out of a node from the far end it holds to another, in the caller's
-// transaction: pointer is the asserted tuple as the node holds it - its near end, its kind and
-// the far end it is at - dated and signed by the write that moves it, and toKind and toID the far
-// end it moves to. It appends the retraction of the old far end and then the assertion of the new
-// one, both through Write, so the type rule of the pointer's kind holds the move as it holds any
-// other write: a lens's has_kind moves from one kind to another and stays one, and a pre-mortem's
-// is refused with ErrLensKindKept whatever hangs under it. It touches no part_of tuple, and
-// refuses to move one: a node moves to another parent through cybermonklabs/legion#4180's `/parent`.
-//
-// It reads first (PlanRetarget), taking the node's row before it reads the pointers the node
-// holds, and then writes the two tuples that read answers in one Write.
-func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
-	moved, err := PlanRetarget(ctx, tx, pointer, toKind, toID)
-	if err != nil || len(moved) == 0 {
-		return err
-	}
-	return Write(ctx, tx, nil, moved)
-}
-
-// PlanRetarget is the read phase of Retarget, which writes nothing: it first takes the node's
+// PlanRetarget is the read phase of the move of one pointer out of a node from the far end it
+// holds to another, in the caller's transaction, and writes nothing: pointer is the asserted tuple
+// as the node holds it - its near end, its kind and the far end it is at - dated and signed by the
+// write that moves it, and toKind and toID the far end it moves to. It first takes the node's
 // graph_nodes row `for no key update`, the one node row a retarget takes, so two retargets of one
 // node's pointers queue there and the second reads what the first moved, and then reads the
 // pointers the node holds. A node that does not hold pointer is ErrPointerNotHeld, and a move to
 // the far end it holds already answers no tuple. Otherwise it answers the retraction of the old
-// far end and the assertion of the new one, in that order, for the write that moves it. That both
-// far ends exist, are not gone and may be seen by the caller is the route's to check before it
-// calls this (pointerRules). A writer that writes the move in a batch beside other statements of
-// its own (api's writeReasoningPointer) queues the tuples it answers as Retarget's Write does:
-// QueueWrite, then the head rows of what they name (QueueHeads, HeadsOf).
+// far end and the assertion of the new one, in that order, for the write that moves it, which
+// queues them through QueueWrite and then the head rows of what they name (QueueHeads, HeadsOf):
+// the type rule of the pointer's kind holds the move as it holds any other write, so a lens's
+// has_kind moves from one kind to another and stays one, and a pre-mortem's is refused with
+// ErrLensKindKept whatever hangs under it. A part_of is refused: a node moves to another parent
+// through cybermonklabs/legion#4180's `/parent`. That both far ends exist, are not gone and may be
+// seen by the caller is the route's to check before it calls this (pointerRules). api's
+// writeReasoningPointer is the one writer of the move.
 func PlanRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Kind == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")

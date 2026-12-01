@@ -426,46 +426,52 @@ type reasoningPointer struct {
 // check before it calls this; a far end that stands under the issue is read again here.
 //
 // A relation out of a node a query takes - a requirement's constrained_by among them - is part of
-// that query's record (R14), so the batch that writes a tuple marks the issue's queries owed
-// (docs.QueueQueryMark), after the tuples and before the head row, and the write answers whether
-// it marked, for the route to drain after its COMMIT (docs.Service.DrainOwedQueries).
-func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointer) (bool, error) {
+// that query's record (R14), so the batch that writes such a tuple marks the issue's queries owed
+// (docs.QueueQueryMark), after the tuples and before the head row. A tuple out of a node no query
+// takes - a lens's has_kind or triggered_by, a risk's prevented_by, the moved_to out of a document -
+// is in no record, so its batch marks nothing (graphstore.InQueryRecord). The write answers the
+// issues its batch marked, none where it marked nothing or the issue has not converted, for its
+// caller to drain after its COMMIT (server.drainOwedQueries).
+func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointer) ([]string, error) {
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := refuseGoneNode(ctx, tx, storedEnd{kind: write.pointer.FromKind, id: write.pointer.FromID}.stored()); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := refuseGoneFarEnds(ctx, tx, write.issue, write.farEnds); err != nil {
-		return false, err
+		return nil, err
 	}
 	write.pointer.Changes = true
-	writeTuples := func(tuples []graphstore.Tuple) (bool, error) {
+	recorded := graphstore.InQueryRecord(write.pointer)
+	writeTuples := func(tuples []graphstore.Tuple) ([]string, error) {
 		marked := false
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.QueueWrite(b, nil, tuples)
-			docs.QueueQueryMark(b, write.issue, graphstore.NoEvent, &marked)
+			if recorded {
+				docs.QueueQueryMark(b, write.issue, graphstore.NoEvent, &marked)
+			}
 			graphstore.QueueHeads(b, graphstore.HeadsOf(nil, tuples))
 			return nil
-		}); err != nil {
-			return false, err
+		}); err != nil || !marked {
+			return nil, err
 		}
-		return marked, nil
+		return []string{write.issue}, nil
 	}
 	switch write.action {
 	case pointerRetarget:
 		moved, err := graphstore.PlanRetarget(ctx, tx, write.pointer, write.toKind, write.toID)
 		if err != nil || len(moved) == 0 {
-			return false, err
+			return nil, err
 		}
 		return writeTuples(moved)
 	case pointerRetract:
 		held, err := holdsPointer(ctx, tx, write.pointer)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if !held {
-			return false, errorf(http.StatusNotFound, "NOT_FOUND", "the node holds no %s tuple at that node to retract", write.pointer.Kind)
+			return nil, errorf(http.StatusNotFound, "NOT_FOUND", "the node holds no %s tuple at that node to retract", write.pointer.Kind)
 		}
 		retraction := write.pointer
 		retraction.Asserted = false
@@ -474,12 +480,12 @@ func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointe
 		if write.pointer.Kind != graphstore.TupleHasKind {
 			held, err := holdsPointer(ctx, tx, write.pointer)
 			if err != nil || held {
-				return false, err
+				return nil, err
 			}
 		}
 		return writeTuples([]graphstore.Tuple{write.pointer})
 	}
-	return false, fmt.Errorf("no pointer write %q", write.action)
+	return nil, fmt.Errorf("no pointer write %q", write.action)
 }
 
 // holdsPointer is whether the node pointer goes out of holds it now: a current tuple of its kind

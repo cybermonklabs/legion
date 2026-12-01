@@ -356,7 +356,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			if err := Retarget(ctx, tx, pointer, KindLensKind, to); err != nil {
+			if err := writeRetarget(ctx, tx, pointer, KindLensKind, to); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
@@ -406,7 +406,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		if err := Retarget(ctx, tx, place, KindLens, lensPreMortemBare); err == nil {
+		if err := writeRetarget(ctx, tx, place, KindLens, lensPreMortemBare); err == nil {
 			t.Error("a retarget of a risk's part_of was taken, want it left to the parent route")
 		}
 	})
@@ -524,7 +524,7 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 // check of another issue of that project is taken, as the pre-mortem conversion writes one, and a
 // check of another project is refused, before anything is appended, with an InvalidPointerError
 // naming both projects and the check - through Write, through a write that makes its risk, and
-// through Retarget, which leaves the pointer where it was. NamedAt names that check by the address
+// through a retarget, which leaves the pointer where it was. NamedAt names that check by the address
 // a route read it at, and names no other far end and no other refusal.
 func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 	fixture := newPointerFixture(t)
@@ -551,8 +551,8 @@ func TestTheStoreHoldsARisksCheckToTheRisksProject(t *testing.T) {
 				pointerTuple(KindRisk, "risk-astray-project", TuplePreventedBy, blockKind, foreign),
 			})
 		}},
-		{"Retarget, from the risk's check to one of another project", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, blockKind, foreign)
+		{"a retarget, from the risk's check to one of another project", func(ctx context.Context, tx pgx.Tx) error {
+			return writeRetarget(ctx, tx, held, blockKind, foreign)
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -640,11 +640,11 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 					pointerTuple(KindLens, lensPreMortem, TupleTriggeredBy, KindLens, "lens-astray-unplaced"),
 				})
 			}, lensPreMortem, "lens-astray-unplaced"},
-		{"Retarget, from a lens invoked before to a lens invoked later", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, KindLens, lensKindless)
+		{"a retarget, from a lens invoked before to a lens invoked later", func(ctx context.Context, tx pgx.Tx) error {
+			return writeRetarget(ctx, tx, held, KindLens, lensKindless)
 		}, lensTradeOff, lensKindless},
-		{"Retarget, from a lens invoked before to the lens itself", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, KindLens, lensTradeOff)
+		{"a retarget, from a lens invoked before to the lens itself", func(ctx context.Context, tx pgx.Tx) error {
+			return writeRetarget(ctx, tx, held, KindLens, lensTradeOff)
 		}, lensTradeOff, lensTradeOff},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
@@ -690,7 +690,7 @@ func TestTheStoreHoldsATriggerToALensInvokedBefore(t *testing.T) {
 // of a document that is not retired (spec requirement r-constraint-risk, pointerRules'
 // unretired): a check of a retired document, whose checks nobody runs, is refused before anything
 // is appended, with an InvalidPointerError naming the check and its document as retired, through
-// Write, through a write that makes its risk, and through Retarget, which leaves the pointer where
+// Write, through a write that makes its risk, and through a retarget, which leaves the pointer where
 // it was. The document_blocks row of the retired document's check stays, so its type is read all
 // the same. NamedAt names the check by the address a route read it at, and names no other far end.
 func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
@@ -724,8 +724,8 @@ func TestTheStoreHoldsARisksCheckToADocumentThatIsNotRetired(t *testing.T) {
 				pointerTuple(KindRisk, "risk-astray-retired", TuplePreventedBy, blockKind, check),
 			})
 		}},
-		{"Retarget, from the risk's check to one of a retired document", func(ctx context.Context, tx pgx.Tx) error {
-			return Retarget(ctx, tx, held, blockKind, check)
+		{"a retarget, from the risk's check to one of a retired document", func(ctx context.Context, tx pgx.Tx) error {
+			return writeRetarget(ctx, tx, held, blockKind, check)
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
@@ -908,4 +908,41 @@ func countTuples(t *testing.T, ctx context.Context, database *store.Store) int {
 		t.Fatalf("count the tuples: %v", err)
 	}
 	return count
+}
+
+// writeRetarget writes in tx the move of pointer to the far end toKind and toID as api's
+// writeReasoningPointer writes it: the tuples PlanRetarget answers, queued through QueueWrite in
+// one batch of their own with the head rows of what they name (QueueHeads, HeadsOf).
+func writeRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) error {
+	moved, err := PlanRetarget(ctx, tx, pointer, toKind, toID)
+	if err != nil || len(moved) == 0 {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		QueueWrite(b, nil, moved)
+		QueueHeads(b, HeadsOf(nil, moved))
+		return nil
+	})
+}
+
+// TestOnlyAPointerOutOfANodeAQueryTakesIsInAQueryRecord holds InQueryRecord to the node each
+// pointer goes out of: of the tuples the pointer route and the pre-mortem conversion write, a
+// requirement's constrained_by is in a query's record, and a lens's has_kind and triggered_by, a
+// lens kind's constrained_by, a risk's prevented_by and a document's moved_to are not.
+func TestOnlyAPointerOutOfANodeAQueryTakesIsInAQueryRecord(t *testing.T) {
+	for _, pointer := range []struct {
+		fromKind, kind string
+		held           bool
+	}{
+		{blockKind, TupleConstrainedBy, true},
+		{KindLens, TupleHasKind, false},
+		{KindLens, TupleTriggeredBy, false},
+		{KindLensKind, TupleConstrainedBy, false},
+		{KindRisk, TuplePreventedBy, false},
+		{KindArtifact, TupleMovedTo, false},
+	} {
+		if held := InQueryRecord(Tuple{FromKind: pointer.fromKind, Kind: pointer.kind}); held != pointer.held {
+			t.Errorf("InQueryRecord of a %s out of a %s node = %t, want %t", pointer.kind, pointer.fromKind, held, pointer.held)
+		}
+	}
 }

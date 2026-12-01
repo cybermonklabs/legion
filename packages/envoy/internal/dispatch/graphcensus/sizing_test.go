@@ -1056,7 +1056,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
 // prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
-// (seedRunDrives), the backfill's other passes, the pointer's and the rebuild's writers and the
+// (seedRunDrives), the backfill's other passes, the rebuild's writer and the
 // architecture import (internalDrives), and the drives of the sites whose packages import this
 // one, which this package's external test registers (ImportedDrives). It holds them to driving
 // every site the register of the store's writers lists (requireEveryListedSiteDriven). Each drive

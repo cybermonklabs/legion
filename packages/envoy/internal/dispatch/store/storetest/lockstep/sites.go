@@ -81,9 +81,10 @@ var storeWriteCallSites = map[string]string{
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the
 	// owner lock of the check's document for an append or a retarget of a prevented_by (api's
 	// lockReasoningOwners), then, for a retarget, the node's row and the pointers it holds
-	// (graphstore.PlanRetarget), and one batch that appends the tuples through QueueWrite and
-	// writes their head rows. It appends no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write and Retarget, after the owner locks
+	// (graphstore.PlanRetarget), and one batch that appends the tuples through QueueWrite, marks
+	// the issue's queries owed where the tuple goes out of a node a query takes
+	// (graphstore.InQueryRecord), and writes their head rows. It appends no event. Its order is
+	// the order TestEveryStoreWriteTakesOneLockOrder proves of Write, after the owner locks
 	// writeReasoningNodes takes first too.
 	"api/reasoning_write.go#writeReasoningPointer": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One node's state a request writes or settles (api/node_state.go): the issue's owner lock,
@@ -460,9 +461,6 @@ var storeWriteCallSites = map[string]string{
 	"graphstore/write.go#Caused":                "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"graphstore/write.go#Write":                 "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	"graphstore/write.go#WriteState":            "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-	// Retarget moves one pointer through Write, after the row of the node it moves it out of
-	// (PlanRetarget, its read phase).
-	"graphstore/reasoning.go#Retarget": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// AddLensKind adds one kind to the lens catalogue through Write: the kind's constraint and
 	// lens_kind nodes in ascending (kind, id) and the constrained_by tuple between them, at the
 	// sentinel, under a transaction lock on the id and no owner row, since a catalogue node
