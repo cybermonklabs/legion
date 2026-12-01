@@ -166,8 +166,8 @@ body, one envelope a line:
 
 The writes, in order, each with curl against BASE=http://127.0.0.1:<port>, as:
   person  curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H 'X-Dispatch-User: smoke' --data '<body>'
-  agent   curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H "Authorization: Bearer $AGENT_TOKEN" --data '<body>'
-  token   curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H "Authorization: Bearer $PERSONAL_TOKEN" --data '<body>'
+  agent   printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H @- --data '<body>'
+  token   printf 'Authorization: Bearer %s' "$PERSONAL_TOKEN" | curl -sS -X <METHOD> "$BASE<path>" -H 'Content-Type: application/json' -H @- --data '<body>'
 $AGENT_TOKEN is the server's DISPATCH_AGENT_TOKEN; $PERSONAL_TOKEN is the token write 19 minted, kept
 in a file of the capture's own and never written down. S1, S2 and S3 are the session ids
 00000000-0000-7000-8000-000000000001, ...0002 and ...0003, and ACTOR is
@@ -299,7 +299,7 @@ string's content.
   70-72 the writes of 54 to 56 on ACME-2 (internal/dispatch's testdata/reviews, carry-of-carry)
 
 The reads. Every read was made under the agent token, as the daemon reads:
-  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/issues/<KEY>/events?ids=<id>"
+  printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/issues/<KEY>/events?ids=<id>"
 the envelope of the same event being the subscriber's line whose `event_id` is dispatch-<id>, of
 which each run's output held exactly one. Each feed answer, and each envelope's `payload` string
 decoded and encoded again, went through this filter (/usr/bin/jq, jq-1.7), which keeps every key

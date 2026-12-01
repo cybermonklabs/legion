@@ -3,8 +3,8 @@ W1): for each shape, Dispatch's answer to GET /api/v1/artifacts/<id>/reviews (<s
 newest first) and to GET /api/v1/artifacts/<id> (<shape>-artifact.json, whose `approval` the client
 decodes), each read from a real scratch Dispatch on 2026-12-01 under the agent token, as the daemon
 reads them:
-  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/artifacts/<id>/reviews"
-  curl -sS -H "Authorization: Bearer $AGENT_TOKEN" "$BASE/api/v1/artifacts/<id>"
+  printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/artifacts/<id>/reviews"
+  printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/artifacts/<id>"
 The builds, the servers' environment, the databases and every write numbered below are recorded in
 internal/intake's testdata/dispatch-readback/README, which holds the envelopes and the feed answers
 of the same runs. In short: "head" is cybermonklabs/legion 9f889c4a (535f64ce with legion/INFRA-6844
