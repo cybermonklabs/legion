@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -155,10 +156,16 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 // (envoy-cluster/hub.go, hubMeasurePublish and hubMeasureSubscribe at fe26eb31), plus the leader
 // read of a session's selection record ($JS.API.STREAM.MSG.GET.KV_envoy_session_consumers), which
 // the job needs once sessions run on fresh names and which the auth service grants it after the
-// callout cutover. The copy there goes when the job moves to the auth service, and this test with it.
+// callout cutover, and one transitional subscribe, the job's inbox under the reply root, which the
+// deployment repository's copy adds in its own change while the job's inbox moves
+// (TestMeasureSubscribesItsInboxUnderBothRoots). It is written out, as the copy writes it. The
+// copy there goes when the job moves to the auth service, and this test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
 	var deployed set
 	readJSON(t, "testdata/deployment-measure-grant.json", &deployed)
+	require.Equal(t, []string{"_INBOX_envoy_measure.>"}, deployed.Subscribe,
+		"the fixture is the deployed list before the move, to which this test adds the moved inbox")
+	deployed.Subscribe = append(deployed.Subscribe, "_INBOX_envoy._measure.>")
 	requireSet(t, deployed, natsgrant.Measure(), "Measure()")
 }
 
@@ -255,6 +262,144 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
+// subscribes reports whether grant lets a client hold a plain subscription, one with no queue
+// group, to subject, as nats-server 2.15.1 decides it (server/client.go, canSubscribeInternal and
+// loadMsgDenyFilterIfNeeded): an allow entry covers it, and no deny entry overlaps it. A deny entry
+// that matches the subscription refuses it, and one that only overlaps it drops the deliveries it
+// covers; this helper reads any overlap as a refusal, the stricter answer. An entry with a queue
+// group admits or denies that group alone, which this helper does not model, so it fails the test
+// on one rather than answer for it.
+func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
+	t.Helper()
+	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
+		require.Len(t, strings.Fields(entry), 1,
+			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+	}
+	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
+		return false
+	}
+	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+}
+
+// While the measurement job's inbox moves under the reply root, its grant admits it under both:
+// the deployed job sets nats.js's inboxPrefix to _INBOX_envoy_measure, and the moved one to
+// MeasureInbox. Each row is the subscription nats.js 2.29.3 makes for its requests, the prefix, a
+// nuid and *, whose answers come on the prefix, the nuid and a token (protocol.js, the mux's
+// SubscriptionImpl; muxsubscription.js, init). The grant admits no other client's replies:
+// nats.go's _INBOX., another prefix under the root, or another token directly under it. The
+// control is the grant before this change, which refuses the moved inbox, and a deny entry over the
+// moved inbox, which the helper must read as a refusal.
+func TestMeasureSubscribesItsInboxUnderBothRoots(t *testing.T) {
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the deployed job's inbox", "_INBOX_envoy_measure.Fq3kZ.*", true},
+		{"the inbox under the reply root", "_INBOX_envoy._measure.Fq3kZ.*", true},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"the operator's prefix under the reply root", "_INBOX_envoy._operator.Fq3kZ.*", false},
+		{"another token directly under the reply root", "_INBOX_envoy.Fq3kZ.*", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.Measure(), row.subscription),
+				"Measure() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: the grant before this change refuses the moved inbox", func(t *testing.T) {
+		before := natsgrant.Permissions{Subscribe: []string{"_INBOX_envoy_measure.>"}}
+		require.True(t, subscribes(t, before, "_INBOX_envoy_measure.Fq3kZ.*"))
+		require.False(t, subscribes(t, before, "_INBOX_envoy._measure.Fq3kZ.*"))
+	})
+	t.Run("control: a deny entry over the moved inbox refuses it", func(t *testing.T) {
+		denied := natsgrant.Measure()
+		denied.SubscribeDeny = []string{"_INBOX_envoy._measure.*.*"}
+		require.False(t, subscribes(t, denied, "_INBOX_envoy._measure.Fq3kZ.*"))
+		require.True(t, subscribes(t, denied, "_INBOX_envoy_measure.Fq3kZ.*"))
+	})
+}
+
+// Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
+// render that puts JetStream in an account of its own exports to the clients' account as
+// ReplyRoot+".>": a push or ordered consumer's deliveries and a stream's republish reach a client
+// only through a subject that account exports. A reply inbox is a subscribe whose first token
+// begins _INBOX, as nats.go's and nats.js's default prefix and every prefix this package names do
+// (outsideTheRoot). Each row is one kind's grant, its inbox prefix under the root once its client
+// moved, and the inboxes it still subscribes outside the root while its client moves
+// (transitional), each named: nats.go's _INBOX.> for the listener's kinds, Dispatch and the daemon,
+// the edge listener's own machine's prefix (#4807), and the measurement job's prefix before its
+// move. For each row, every reply inbox of the grant is under the root or one the row names; each
+// one the row names is one the grant subscribes and one the root's export does not reach; and a
+// prefix under the root is reached by the root's export and admitted by the grant. So a kind that
+// subscribes any other inbox outside the root fails, naming it. The control is the edge row's grant
+// checked without its listing, which names the edge's prefix.
+func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
+	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
+	export := natsgrant.ReplyRoot + ".>"
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	rows := []struct {
+		name  string
+		grant natsgrant.Permissions
+		// prefix is the kind's inbox prefix under the root, empty while its client has not moved.
+		prefix string
+		// transitional are the inboxes a kind subscribes outside the root while its client moves.
+		transitional []string
+	}{
+		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
+		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
+		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
+		{"session pattern", natsgrant.SessionPattern(), "", nil},
+		{"session", session, "", nil},
+		// The measurement job's prefix before its move shares the root's characters but not its
+		// token, so the root's export does not reach it; it goes when no job sets it.
+		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
+		// The edge listener's own machine's prefix shares the root's characters but not its token,
+		// so a render with JetStream in an account of its own exports it once per edge machine
+		// until the edge listener moves under the root.
+		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Empty(t, outsideTheRoot(row.grant, row.transitional),
+				"%s subscribes these reply inboxes outside the reply root %q", row.name, natsgrant.ReplyRoot)
+			for _, entry := range row.transitional {
+				require.Contains(t, row.grant.Subscribe, entry,
+					"%s's row names %q, which its grant does not subscribe; drop it from the row", row.name, entry)
+				require.False(t, natsserver.SubjectMatchesFilter(entry, export),
+					"%s's transitional subscribe %q is under the root; drop it from the row", row.name, entry)
+			}
+			if row.prefix == "" {
+				return
+			}
+			subscription, reply := row.prefix+".Fq3kZ.*", row.prefix+".Fq3kZ.7"
+			require.True(t, strings.HasPrefix(row.prefix, natsgrant.ReplyRoot+"."),
+				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
+			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
+				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
+			require.True(t, subscribes(t, row.grant, subscription),
+				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
+		})
+	}
+	t.Run("control: the edge's grant without its listing names the edge's prefix", func(t *testing.T) {
+		require.Equal(t, []string{"_INBOX_envoy_edge_m.>"}, outsideTheRoot(edge(t, "m", "PRIV"), nil))
+	})
+}
+
+// outsideTheRoot returns each reply inbox grant subscribes, a subscribe whose first token begins
+// _INBOX, that is not under ReplyRoot and that transitional does not name.
+func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string {
+	var outside []string
+	for _, entry := range grant.Subscribe {
+		if strings.HasPrefix(entry, "_INBOX") && !strings.HasPrefix(entry, natsgrant.ReplyRoot+".") && !slices.Contains(transitional, entry) {
+			outside = append(outside, entry)
+		}
+	}
+	return outside
+}
+
 // edgeGolden is testdata/edge.golden.json: the edge listener's grant for the machine id and the
 // projects it names, which the deployment repository's hub user for an edge listener copies entry
 // for entry. It is written by hand and never regenerated, so a change to Edge, or to a name it is
@@ -290,11 +435,12 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
 // project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
 // lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
-// create or update of the stream or of any bucket's stream, and no direct get of any bucket. In
-// subscribe: its own machine's inbox prefix in place of every
-// reply inbox, every session's relay subject and its own machine's relay receipts, and neither
-// role-lane queue group. So a change to Listener reaches Edge, and the golden above says that it
-// did.
+// create or update of the stream or of any bucket's stream, and no direct get of any bucket; and
+// in place of the write of every key of the selection bucket, a session's record (a key of one
+// token) and its own durable's record. In subscribe: its own machine's inbox prefix in place of
+// every reply inbox, every session's relay subject and its own machine's relay receipts, and
+// neither role-lane queue group. So a change to Listener reaches Edge, and the golden above says
+// that it did.
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
@@ -306,6 +452,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.")
 			})
 			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets()), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, and each bucket's direct get", id)
+			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
+			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
+			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
 				own = append(own, "notifications.role."+project+".>")
@@ -435,15 +584,18 @@ func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
 	require.Equal(t, "subscribe", direction)
 }
 
-// A session's grant names its own subjects and no other session's, and an id that is not one
-// subject token is refused, because a dot, a wildcard or a space in it would widen the grant.
+// A session's grant names its own subjects and no other session's - its replies too, under
+// _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - and an id that is not
+// one subject token is refused, because a dot, a wildcard or a space in it would widen the grant.
 func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX.>", contracts.AgentStreamFramesSubject("ses_a")},
+		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
 		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
 	}, grant)
+	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
+	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)

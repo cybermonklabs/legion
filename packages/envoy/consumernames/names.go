@@ -99,7 +99,9 @@ type Config struct {
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 	// SettleAge is how old an open operation whose candidate the server does not hold must be
-	// before another call retires that candidate: 2 s when 0.
+	// before another call retires that candidate, and the clock skew this process allows beside an
+	// abandoned candidate's until before it drops the name (Record.DropRetired), since another
+	// host's clock wrote it: defaultSettleAge, 2 s, when 0.
 	SettleAge time.Duration
 	// Poll is how often a call waiting on such an operation reads again: 50 ms when 0.
 	Poll time.Duration
@@ -108,7 +110,10 @@ type Config struct {
 	// passed since the operation's reservation, the Reserved hook's time included, and sends none
 	// past it (boundedCreate); it records it in each operation it reserves (Op.CreateWithin), so a
 	// process that retires the candidate without seeing its create end keeps the name in the record
-	// until the create can no longer land (Record.Abandoned, Cleanup). Required.
+	// until the client's wait for that create has ended (Record.Abandoned, Cleanup). It is the
+	// client's deadline only: nats-server serves a queued API request whenever it reaches it, so a
+	// create the server applies past it leaves a consumer no record names, a stated limit (README,
+	// "Lifetime"). Required.
 	CreateBound time.Duration
 	// CheckKey refuses a logical name before anything is written: CheckKey when nil. A
 	// creator takes it from its family's Naming (FamilyNaming), whose rule is the family's own:
@@ -188,7 +193,7 @@ func New(cfg Config) *Names {
 		cfg.Now = time.Now
 	}
 	if cfg.SettleAge <= 0 {
-		cfg.SettleAge = 2 * time.Second
+		cfg.SettleAge = defaultSettleAge
 	}
 	if cfg.Poll <= 0 {
 		cfg.Poll = 50 * time.Millisecond
@@ -234,6 +239,10 @@ type CreateRequest struct {
 // that runs its own loop over Names' steps, as the session family's restart does over Select and
 // Replace, takes the same bound.
 const MaxConflicts = 16
+
+// defaultSettleAge is Config.SettleAge when a Config sets none, and the clock skew
+// Record.DropRetired allows a dropper beside an abandoned candidate's until.
+const defaultSettleAge = 2 * time.Second
 
 // errSettleLater says Step 0 met an open operation too young to settle, and the call reads again.
 var errSettleLater = errors.New("consumer names: an operation in flight is younger than the settle age")
@@ -528,13 +537,16 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 }
 
 // launch creates sel's open operation's candidate and publishes it. No name is sent to the
-// server's create twice: each retry retires the candidate it tried and reserves a fresh one. A
-// create whose outcome is unknown is settled with an info: a candidate the server holds is
-// adopted, and one it does not is retired, with a fresh candidate tried once in its place, by
-// start sequence. At the stream's max_consumers the retired names the server holds are deleted
-// and a fresh candidate tried, then a replace's predecessor, whose start is saved; a family that
-// cannot delete (Config.NoDelete) is answered the cap at once. A refusal the server answered leaves
-// the operation open for Step 0.
+// server's create twice: each retry reserves a fresh candidate. A create whose outcome is unknown
+// is settled with an info: a candidate the server holds is adopted, and one it does not is
+// retired, kept named while its client may still wait for its create (rereserve), with a fresh
+// candidate tried once in its place, by start sequence. At the stream's max_consumers the retired
+// names the server holds are deleted and those it does not hold dropped (settleRetired), and a
+// fresh candidate tried in place of the refused one, then a replace's predecessor, whose start is
+// saved; a family that cannot delete (Config.NoDelete) is answered the cap at once. A candidate the
+// server refused at the cap is not retired: the server answered its create, so it names no
+// consumer, now or later, and a key whose every call meets the cap keeps a record of one size. A
+// refusal the server answered leaves the operation open for Step 0.
 func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, operation Operation) (Selection, error) {
 	predecessorDeleted, retried := false, false
 	for attempt := 0; ; attempt++ {
@@ -545,12 +557,15 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 		case err == nil:
 			return n.publish(ctx, sel, info, operation, OutcomeOK)
 		case errors.Is(err, ErrConsumerLimit):
+			// The server answered the create, so the candidate is no consumer, now or later: the
+			// fresh one takes its place in the operation, and it is not retired.
+			record := sel.Record.clone()
 			switch {
 			case n.cfg.NoDelete:
 				n.observe(operation, OutcomeLimit)
 				return sel, stepError(sel.Logical, operation, op.Candidate, err)
 			case attempt == 0:
-				n.deleteRetiredHeld(ctx, sel)
+				record = n.settleRetired(ctx, sel.Logical, record, true)
 			case op.Kind == OpReplace && op.Old != "" && !predecessorDeleted:
 				if err := n.deleteOwned(ctx, sel.Logical, op.Old); err != nil {
 					n.observe(operation, OutcomeError)
@@ -561,7 +576,7 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 				n.observe(operation, OutcomeLimit)
 				return sel, stepError(sel.Logical, operation, op.Candidate, err)
 			}
-			next, err := n.rereserve(ctx, sel, op.Native)
+			next, err := n.reserveFresh(ctx, sel, record, op.Native)
 			if err != nil {
 				n.observeErr(operation, err)
 				return next, err
@@ -617,13 +632,24 @@ func (n *Names) boundedCreate(ctx context.Context, create CreateFunc, op Op, sta
 	return create(ctx, op.Candidate, start)
 }
 
-// rereserve retires sel's open operation's candidate and reserves a fresh one, keeping native as
-// the operation's native policy, then runs Config.Reserved on it. The retired candidate's create
-// may still be in flight, so it is kept named until its bound has passed (abandonCandidate).
+// rereserve retires sel's open operation's candidate, whose create may still be in flight, and
+// reserves a fresh one, keeping native as the operation's native policy, then runs Config.Reserved
+// on it. The retired candidate is kept named until its client's wait for the create has ended
+// (abandonCandidate). The write also drops each retired name the server no longer holds, by
+// DropRetired's rule (settleRetired), so a key whose every call retires a candidate (Step 0's
+// settlement of the operation the call before left open, at a full cap or under a create the
+// server keeps refusing) names only those whose create its client may still wait for, and each
+// call reads only those.
 func (n *Names) rereserve(ctx context.Context, sel Selection, native Native) (Selection, error) {
-	op := sel.Record.Op
-	record := n.abandonCandidate(sel.Record.clone(), *op)
-	retry := *op
+	record := n.settleRetired(ctx, sel.Logical, sel.Record.clone(), false)
+	return n.reserveFresh(ctx, sel, n.abandonCandidate(record, *sel.Record.Op), native)
+}
+
+// reserveFresh writes record, sel's record as its caller settled it, with a fresh candidate in
+// place of sel's open operation's, keeping native as the operation's native policy, reserved now
+// by this process under its own create bound, then runs Config.Reserved on it.
+func (n *Names) reserveFresh(ctx context.Context, sel Selection, record Record, native Native) (Selection, error) {
+	retry := *sel.Record.Op
 	retry.Candidate, retry.Native, retry.ReservedAt, retry.Owner, retry.CreateWithin = FreshName(n.cfg.Prefix(sel.Logical)), native, n.cfg.Now(), n.cfg.Owner, n.cfg.CreateBound
 	record.Op = &retry
 	next, err := n.write(ctx, sel, record)
@@ -633,10 +659,10 @@ func (n *Names) rereserve(ctx context.Context, sel Selection, native Native) (Se
 	return next, n.reserved(ctx, next)
 }
 
-// abandonCandidate is record with op's candidate retired and kept until the candidate's create can
-// no longer land: now, on this process's clock, and the bound the reserving process's create ran
-// under (op.CreateWithin), or this family's own (Config.CreateBound) for an operation that records
-// none.
+// abandonCandidate is record with op's candidate retired and kept until its client's wait for the
+// candidate's create has ended: now, on this process's clock, and the bound the reserving
+// process's create ran under (op.CreateWithin), or this family's own (Config.CreateBound) for an
+// operation that records none.
 func (n *Names) abandonCandidate(record Record, op Op) Record {
 	within := op.CreateWithin
 	if within <= 0 {
@@ -730,13 +756,31 @@ func (n *Names) publish(ctx context.Context, sel Selection, info *jetstream.Cons
 	return next, nil
 }
 
-// deleteRetiredHeld deletes the retired names of sel that the server holds, to free their slots.
-func (n *Names) deleteRetiredHeld(ctx context.Context, sel Selection) {
-	for _, name := range sel.Record.Retired {
-		if _, err := n.info(ctx, sel.Logical, name); err == nil {
-			n.observeErr(OperationCleanup, n.cfg.Server.Delete(ctx, name))
+// settleRetired is record, logical's, with each retired name the server does not hold dropped by
+// DropRetired's rule (an abandoned candidate read absent stays until its create can no longer
+// land, and this process's settle age after, the clock skew it allows), and, with deleteHeld, each
+// name the server holds deleted to free its slot and dropped once the server confirms the delete.
+// A name whose read fails, or that another key owns, stays for Cleanup. It reads each retired name
+// once, so its reads are as many as the names the record keeps.
+func (n *Names) settleRetired(ctx context.Context, logical string, record Record, deleteHeld bool) Record {
+	now := n.cfg.Now()
+	for _, name := range slices.Clone(record.Retired) {
+		if name == record.Current {
+			continue
+		}
+		_, err := n.info(ctx, logical, name)
+		switch {
+		case err == nil && deleteHeld:
+			err := n.cfg.Server.Delete(ctx, name)
+			n.observeErr(OperationCleanup, err)
+			if err == nil {
+				record, _ = record.DropRetired(name, true, now)
+			}
+		case errors.Is(err, ErrNotFound):
+			record, _ = record.dropRetired(name, false, now, n.cfg.SettleAge)
 		}
 	}
+	return record
 }
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
@@ -837,10 +881,12 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 // retired name the server no longer holds. It answers how many it deleted. Only retired names are
 // deleted, never the current, never by name pattern, and never a consumer of another key (Owns),
 // which refuses the call as a malformed record. A retired candidate whose create may still land
-// (Record.Abandoned) is dropped only once it is read absent at or after the time its create can
-// no longer land; until then it stays named, so a create that lands late leaves a consumer the
-// record names, which a later cleanup deletes. A refused write of the record leaves the names for
-// the next cleanup, which finds them gone.
+// (Record.Abandoned) is dropped only once it is read absent at or after the time its client's wait
+// for the create ends and this process's settle age after it (Config.SettleAge, the skew it allows
+// between the retirer's clock, which wrote that time, and its own); until then it stays named, so
+// a create that lands within its bound leaves a consumer the record names, which a later cleanup
+// deletes. A refused write of the record leaves the names for the next cleanup, which finds them
+// gone.
 func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, false)
 	if err != nil || len(sel.Record.Retired) == 0 {
@@ -868,7 +914,7 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 			n.observe(OperationCleanup, OutcomeRefused)
 			return deleted, err
 		case errors.Is(err, ErrNotFound):
-			record, gone = record.DropRetired(name, false, now)
+			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
 		}
 		dropped = dropped || gone
 	}

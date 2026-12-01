@@ -46,25 +46,34 @@ revision:
 | `start` | the saved start, written before any destructive step |
 | `last_floor` | the current consumer's last ack floor, with the name and the stream identity it was read on |
 | `retired` | names never selected again; only these are ever deleted by a cleanup |
-| `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which it can still land: the retirement and the operation's `create_within` |
+| `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within` |
 | `restore` | a rollback in progress |
 
 - **Lifetime.** A record is never deleted and never expires. Publishing a new `current` clears
   `last_floor`. A replaced predecessor whose delete the server confirmed leaves `retired` again;
-  one whose delete failed stays there for the cleanup. A cleanup drops a retired name the server
-  does not hold, except an abandoned candidate read absent before its time has passed: its create
-  can still land, and the consumer it makes must stay named, so the next cleanup deletes it. Names
-  ends each create once the family's `Config.CreateBound` has passed since the operation's
-  reservation, its `Config.Reserved` hook's time included, and sends no create past it: the bound
-  its requests run under, the session family's consumer requests' 10 s, the listener's durable
-  calls' 10 s. A retirement comes after the reservation, so its `until` is no earlier than the
-  create's end. A create the server
-  applies later still, past the bound its client waited, is a stated limit: the consumer it leaves
-  is named by no record, and the stream's inactive threshold removes it. A reader that deletes
-  retired names itself (the operator's cleanup) drops each with `Record.DropRetired(name, deleted,
-  now)`, the rule `Cleanup` drops by: it takes the name out of `retired` and `abandoned` together,
-  so the record stays one the stores read, and keeps an abandoned name read absent before its
-  `until`.
+  one whose delete failed stays there for the cleanup. A cleanup, and each retirement of a
+  candidate, drops a retired name the server does not hold, except an abandoned candidate read
+  absent before its time and the dropper's `Config.SettleAge` (2 s) after it have passed: its
+  create can still land within its bound, and the consumer it makes must stay named, so the next
+  cleanup deletes it. Names ends each create once the family's `Config.CreateBound` has passed
+  since the operation's reservation, its `Config.Reserved` hook's time included, and sends no
+  create past it: the bound its requests run under, the session family's consumer requests' 10 s,
+  the listener's durable calls' 10 s. A retirement comes after the reservation, so its `until`, on
+  the retirer's clock, is no earlier than the end of the client's wait for the create. The dropper
+  reads `until` on its own clock, which can be another host's, and the settle age is the skew it
+  allows. Two stated limits remain. `CreateBound` is only the client's deadline: nats-server
+  serves a queued API request whenever it reaches it, so a create the server applies past the
+  bound its client waited leaves a consumer no record names. So does a dropper whose clock is
+  ahead of the retirer's by more than the settle age, when the create lands after the dropper
+  dropped its name. Neither loses a message or deletes a consumer it should not: such a consumer
+  holds a slot of the stream's consumer limit until the cutover hold's streams census removes it,
+  or its own inactive threshold does. That threshold is no bound on a replicated hub: a session
+  consumer's is at least 1 h but restarts at every leader election of the consumer
+  (`bus.SessionConsumerInactiveThreshold`), and the listener's durable's is 7 days. A reader that
+  deletes retired names itself (the operator's cleanup) drops each with
+  `Record.DropRetired(name, deleted, now)`, the rule `Cleanup` drops by: it takes the name out of
+  `retired` and `abandoned` together, so the record stays one the stores read, and keeps an
+  abandoned name read absent before its `until` and the default settle age after it.
 - **Where records live, and their keys.** A store reads and writes only its own family's
   sentinel and records:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`
@@ -72,15 +81,19 @@ revision:
     `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). Each read takes the key's
     last message from the stream's leader, so a delete or purge marker is seen as one.
   - Dispatch and the daemons keep theirs in the Postgres table `intake_consumers`
-    (`NewPGStore(family, db)`). Several families can share one database, as several projects'
-    daemons do. So a record of logical name L in family F is the row `F/L` (`PGKey`), and F's
-    sentinel is the row `envoy.sentinel/F` (`PGSentinelKey`): for example
-    `daemon/<project>/legion-go-<project>-github` and `envoy.sentinel/daemon/<project>`, or
-    `dispatch/delivery-events` and `envoy.sentinel/dispatch`. `List` returns only the family's
-    records, never a sentinel. `NewPGStore` and `DaemonFamily(project)` refuse any family but
-    `session`, `dispatch` and `daemon/<project>` with a project that is not empty and holds no `/`,
-    white space or control character (`ErrInvalidFamily`, naming it): a store of `daemon` alone
-    would list every project's records, and one of `daemon/p/b` would write into `daemon/p`'s.
+    (`IntakeConsumersTable`), through the store of the package `consumernames/pgstore`
+    (`pgstore.New(family, db)`). It is a package of its own, the one that links a Postgres driver,
+    so a binary that keeps only the KV store, the listener, links none. Several families can share
+    one database, as several projects' daemons do. So a record of logical name L in family F is
+    the row `F/L` (`PGKey`), and F's sentinel is the row `envoy.sentinel/F` (`PGSentinelKey`): for
+    example `daemon/<project>/legion-go-<project>-github` and `envoy.sentinel/daemon/<project>`, or
+    `dispatch/delivery-events` and `envoy.sentinel/dispatch`. Its `List` returns only the family's
+    records, never a sentinel. `pgstore.New`, `DaemonFamily(project)` and `CheckStoreFamily`
+    refuse any family but `session`, `dispatch` and `daemon/<project>` with a project that is not
+    empty and holds no `/`, white space or control character (`ErrInvalidFamily`, naming it): a
+    store of `daemon` alone would list every project's records, and one of `daemon/p/b` would
+    write into `daemon/p`'s. Every store encodes and decodes its records and sentinel with
+    `EncodeRecord`, `DecodeRecord`, `EncodeSentinel` and `DecodeSentinel`.
 - **The sentinel** (`StoreState`) names its store's family (`session`, `dispatch` or
   `daemon/<project>`) and holds the cutover marker (`cutover`: empty, `done` or `rolled_back`), the
   cutover boundary B (`boundary`), the stream's identity, and a recovery's inputs (`replay_from`,
@@ -166,8 +179,10 @@ revision:
     configuration). That means explicit acks, no start time, instant replay, the stream's storage,
     no deliver group, no flow control, no heartbeat, no pause, neither direct nor sourcing. For a
     session it also means a pull consumer at the server's default max waiting; for the listener's
-    durable, a push consumer delivering to a reply inbox. The comparison is an allowlist: a setting
-    the server answers that this build does not know is refused too.
+    durable, a push consumer delivering to a reply inbox under the adopting connection's own inbox
+    prefix (`_INBOX.`, or an edge listener's `_INBOX_envoy_edge_<machine id>`), where its create
+    names one. The comparison is an allowlist: a setting the server answers that this build does
+    not know is refused too.
   - A paused candidate is refused, never corrected. nats-server v2.15.1 sets a consumer's own
     pause back on every create or update of a consumer that exists (server/jetstream_api.go
     :5261-5264, server/jetstream_cluster.go :12678-12680), so only a `CONSUMER.PAUSE` request
@@ -188,14 +203,22 @@ revision:
   retried by the next call's Step 0.
 - **Delete:** reserve, read and save the floor (one that cannot be read stops the call), delete,
   clear the current.
-- **At a full cap:** the retired names the server holds are deleted, and the create is tried once
-  more. The cap is never updated (`Config.NoDelete` answers at once for a family that cannot delete).
+- **At a full cap:** the retired names the server holds are deleted, those it does not hold are
+  dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
+  refused candidate is not retired: the server answered its create, so it names no consumer, now
+  or later. The cap is never updated (`Config.NoDelete` answers at once for a family that cannot
+  delete).
 - **A missing current:** a record whose current the server no longer holds is created again at its
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
   server's other consumers and never uses a first-create rule.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
+- **A bounded record:** each retirement of a candidate (Step 0's, or a retry's after an unanswered
+  create) also drops the retired names the server no longer holds, by `DropRetired`'s rule. So a
+  key refused at every call, at a full cap or by a create the server keeps refusing, keeps only the
+  candidates retired less than their create bound and the settle age ago, and each call reads only
+  those.
 
 ## The two modes
 
@@ -258,7 +281,7 @@ no call of this package reads another consumer to guess a start.
   (a replay). The next call creates a fresh name at that start.
 - **A lost bucket:** the operator creates it again, from a backup or with a replay boundary.
   While `replay_from` is set, a key with no record starts there. The sentinel lists the orphans
-  the recovery found, and the listener's sweep ends replay mode once none of them exists
-  (`KVStore.EndReplay`).
+  the recovery found, and a shared listener's sweep ends replay mode once none of them exists
+  (`KVStore.EndReplay`); an edge listener's does not, since its grant writes no sentinel.
 - **A malformed sentinel:** the operator rewrites it. Until then the fresh mode refuses every call,
   and the fixed mode reads again rather than run fixed names over a marker it cannot read.
