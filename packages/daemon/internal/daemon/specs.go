@@ -526,10 +526,8 @@ func stepWorkersOf(project, issue string, p *record.StoredPlan) ([]stepWorker, e
 	for _, task := range slices.Sorted(maps.Keys(p.Steps)) {
 		steps := p.Steps[task]
 		for _, step := range steps {
-			worker, ok := record.PlaceWorker(task, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, steps)
-			if !ok {
-				return nil, fmt.Errorf("the agent of step %d of task %s of %s: the task holds no step at that place", step.Position, task, issue)
-			}
+			// Each step is one of steps, so PlaceWorker finds it.
+			worker, _ := record.PlaceWorker(task, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, steps)
 			token, err := record.StepToken(project, issue, worker, steps)
 			if err != nil {
 				return nil, fmt.Errorf("the agent of step %d of task %s of %s: %w", step.Position, task, issue, err)
