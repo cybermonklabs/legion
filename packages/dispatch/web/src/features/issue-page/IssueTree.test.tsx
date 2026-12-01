@@ -78,6 +78,7 @@ import {
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
+import { issueAsksQuery } from "./issue-queries";
 import type { NodeChip, TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
@@ -115,7 +116,6 @@ import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
 import { TAB_STOP_ROW } from "./tree-focus";
-import { issueAsksQuery } from "./useIssueTree";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 

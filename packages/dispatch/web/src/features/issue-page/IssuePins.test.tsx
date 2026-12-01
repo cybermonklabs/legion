@@ -9,8 +9,8 @@ import type { CommentWithTrees } from "../../api/types";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssuePins } from "./IssuePins";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./issue-queries";
 import { CONTROL_LABELS } from "./page-words";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The reader's Pinned list (`IssuePins`), drawn over the reads it shares with the outline. */
 

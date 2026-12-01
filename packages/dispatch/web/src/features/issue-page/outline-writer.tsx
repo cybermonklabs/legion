@@ -28,10 +28,10 @@ import { wordsOf } from "../refs/tree-fragment";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./issue-queries";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot

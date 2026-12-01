@@ -22,6 +22,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { buildDispatchReference } from "../../refs/routes";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { presetPath } from "../issue-address";
+import { issueAsksQuery } from "../issue-queries";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
@@ -40,7 +41,6 @@ import {
   stubReads,
 } from "../slots/stage-fixtures";
 import { blockNodeId } from "../statement-rules";
-import { issueAsksQuery } from "../useIssueTree";
 import {
   decisionNode,
   decisionsRead,

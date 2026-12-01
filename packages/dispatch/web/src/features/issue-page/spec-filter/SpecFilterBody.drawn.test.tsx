@@ -56,6 +56,7 @@ import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../issue-queries";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
 import { TWO_THREADS } from "../outline-fixtures";
@@ -77,12 +78,7 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
-import {
-  issueAsksQuery,
-  issueCommentsQuery,
-  issueMessagesQuery,
-  treeDocumentIds,
-} from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";
