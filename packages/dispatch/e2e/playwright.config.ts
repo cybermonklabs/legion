@@ -412,7 +412,8 @@ const parallelProjects = [
   // dropped on the body, so the row of a hand-back that lands after a live update took away the
   // control the reader moved to runs here too: `document-way-back`'s correction, `issue-page-h`'s
   // blocked-by save, `issue-page-p`'s copy of the issue key that lands and its copy whose
-  // clipboard refuses, and `keyboard-agents`' send.
+  // clipboard refuses, and `keyboard-agents`' send, with the reader's move made after the page
+  // drew the send out and before it.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess or
   // clock-read spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore is

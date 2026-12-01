@@ -1097,6 +1097,82 @@ test.describe("agents page", () => {
     }
   });
 
+  // The row above, with the reader's move made before the page has drawn the send out. Ctrl+Enter
+  // sends at once, and the page draws the send out only in a later render, so a move of the
+  // reader's can come between the two: on a busy page a key pressed right after Ctrl+Enter does.
+  // Here Ctrl+Enter is dispatched to the field, and the move to the Reviewer's mark is made in the
+  // same task, once the field's own handling of the key has sent; the Reviewer's session then
+  // ends, its row goes and the focus falls to the body, where the send landing leaves it,
+  // scrolling nothing. A send whose watch begins only once the page draws it out misses the move,
+  // and its landing puts the focus back in the composer. `@webkit` as the row above: both engines
+  // run the composer's send.
+  // SLOW(>=2s): a send held open across a session's end, which the page sees only at its next
+  // read of the agent list (`ROW_POLL_MS`), after the seed and the page's first load.
+  test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body @webkit", async ({
+    browser,
+  }) => {
+    await seedAgents();
+    const context = await asUser(browser, "alice");
+    await pollAgentListEvery(context, ROW_POLL_MS);
+    try {
+      const page = await context.newPage();
+      await openAgents(page);
+      const planner = agentRow(page, plannerSession.session_id);
+      const reviewer = agentRow(page, reviewerSession.session_id);
+
+      // Hold the send open, as a slow server would, across the session's end.
+      const send = await holdPosts(page, "**/api/v1/agents/*/messages");
+
+      await page.keyboard.press("j");
+      await expect(planner).toBeFocused();
+      await page.keyboard.press("Enter");
+      const composer = planner.getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Status please");
+
+      // Ctrl+Enter in the field, and the reader's move to the other agent's mark in the same task,
+      // after the field's own handling of the key has sent the message.
+      const reviewerMark = "Select Reviewer for broadcast";
+      await composer.evaluate((field, mark) => {
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            code: "Enter",
+            ctrlKey: true,
+            key: "Enter",
+          })
+        );
+        document.querySelector<HTMLElement>(`[aria-label="${mark}"]`)?.focus();
+      }, reviewerMark);
+      await expect.poll(send.posts, "the send never went out").toBe(1);
+      const reviewerBox = reviewer.getByRole("checkbox", { name: reviewerMark });
+      await expect(
+        reviewerBox,
+        "the reader's move to the Reviewer's mark did not land"
+      ).toBeFocused();
+      // The page has drawn the send out: the Issue toggle is held for it.
+      await expect(planner.getByRole("button", { name: "Choose issue" })).toBeDisabled();
+
+      // That agent's session ends under the reader's focus.
+      await setSessionRecord(reviewerSession.session_id, "absent");
+      await expect(reviewer).toHaveCount(0);
+      await expect
+        .poll(() => onBody(page), "the Reviewer's row went and the focus did not fall to the body")
+        .toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      send.release();
+      // The composer clears only once the server has taken the message.
+      await expect(composer).toHaveValue("");
+      await expectStillOnBody(page, offsets, before, "the send landed");
+      await expect(composer).not.toBeFocused();
+    } finally {
+      await context.close();
+    }
+  });
+
   // A press of Send is the reader's own act, whatever engine makes it. Safari focuses no button a
   // pointer press lands on: its press of Send walks up to the first element above it that takes a
   // mouse focus, the Planner's row (`<article tabIndex={-1}>`), and focuses that, which takes the
