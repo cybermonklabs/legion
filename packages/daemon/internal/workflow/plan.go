@@ -484,6 +484,39 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
 }
 
+// endHoldRefusal is the refusal of a release of issue's hold for its fix or for its CI
+// (fixOrCIHold), on w, the walk of its run, which names what ends the hold: FIX_RUNNING, the
+// fix's end, which moves the task on; CI_PENDING, the CI at its task's head (ciWaits), each check
+// of which starts the retro by passing, or a fix or the owner's notice by failing, and the
+// owner's acts before then (ciActsOf).
+func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*intake.Refusal, error) {
+	if record.HeldFor(issue, record.HoldForFix) {
+		fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
+		if err != nil {
+			return nil, err
+		}
+		check, head := "", ""
+		if fix != nil {
+			check, head = fix.Check, fix.Head
+		}
+		return refused("FIX_RUNNING", fmt.Sprintf(
+			"%s is held while a fix of task %s runs (check %s at %s); it goes on when the fix ends. This retry changed nothing.",
+			issue.Key, w.Task, check, head)).Refusal, nil
+	}
+	head, waits, err := e.ciWaits(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	acts, err := e.ciActsOf(ctx, tx, issue, w)
+	if err != nil {
+		return nil, err
+	}
+	return refused("CI_PENDING", fmt.Sprintf(
+		"%s passed its last step and waits for CI at %s: %s. Legion starts its retro when each passes; a failure starts a fix where the task has one, else Legion tells you once. "+
+			"%s This retry changed nothing.",
+		issue.Key, head, strings.Join(waits, ", "), acts.before())).Refusal, nil
+}
+
 // pastReport is the run that a completion of a phase its issue no longer stands in reports, which
 // pastReportOf decides once: a run of a phase the daemon moved the issue on from, the run of the
 // step that the stop of its task ended, or no run that handoff answers.
