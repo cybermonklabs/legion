@@ -1366,8 +1366,7 @@ func runListener(credentialWait time.Duration) {
 	// bucket or its copy's first complete read. A request or a webhook event before it gets the
 	// gate's "service starting", never the view's fail-closed 503 private_projects_unconfirmed.
 	privateProjects := newPrivateProjects(logger)
-	webhookGate := newStartingGate("webhook", logger, privateProjects.answeredCh())
-	v1Gate := newStartingGate("v1", logger, privateProjects.answeredCh())
+	webhookGate, v1Gate := listenerStartingGates(logger, privateProjects)
 	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), privateProjects)
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)

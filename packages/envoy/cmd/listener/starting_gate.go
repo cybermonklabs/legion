@@ -37,6 +37,13 @@ func newStartingGate(name string, logger *logging.Logger, needs ...<-chan struct
 	return &startingGate{name: name, logger: logger, needs: needs}
 }
 
+// listenerStartingGates is the two gates main puts in front of the webhook routes and /v1, each
+// closed until main opens it and until view, the listener's view of envoy_private_projects, has
+// had its first answer (privateProjects.answeredCh).
+func listenerStartingGates(logger *logging.Logger, view *privateProjects) (webhookGate, v1Gate *startingGate) {
+	return newStartingGate("webhook", logger, view.answeredCh()), newStartingGate("v1", logger, view.answeredCh())
+}
+
 func (g *startingGate) open(mux *http.ServeMux) { g.mux.Store(mux) }
 
 // serving is the mux the gate serves, nil while open has not handed it one or a need has not

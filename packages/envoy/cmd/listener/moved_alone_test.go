@@ -126,7 +126,9 @@ var movedAloneOverlap = natsgo.StreamConfig{Name: "MOVED_ALONE_PRIVATE", Subject
 //     token, which the hub's auth service (natscallout) admits with natsgrant.Listener, as main's
 //     auth service answers a listener's entry. The listener asks for the bucket and subscribes the
 //     private role lanes, the hub refuses both (its log holds each refusal), and the listener logs
-//     each refusal at WARN, at most once over the run, and delivers as above, holding nothing.
+//     each refusal at WARN, at most once over the run, and delivers as above, holding nothing. Its
+//     self-health probe asks for the private role lanes again within the minute, the hub refuses
+//     that ask too, and the listener logs no second line of it.
 //   - stream_update_refused: by seed, as the first row, but the hub refuses the listener's stream
 //     update itself: a stream of its own holds every private name (movedAloneOverlap), so the
 //     server refuses the update that adds the private forms as overlapping it. Under main's grant,
@@ -213,6 +215,18 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 					t.Errorf("the hub refused the bucket %q and the private role lanes %q, want both asked for and refused under main's grant", bucket, lanes)
 				}
 				wants = append(wants, movedAloneRoleLaneRefused, movedAloneBucketRefused)
+				// The role lane asks for the private role lanes again at each self-health probe
+				// (checkRoleLane), the first one half a minute after the start, and the hub refuses
+				// that ask as it refused the first: the run then holds a refusal asked again
+				// within the minute of the first one's line, which the listener logs no line for
+				// (the bus's refusalThrottle).
+				refusedAgain := testwait.Until(t, "the hub to refuse the private role lanes again, at the listener's self-health probe", func() ([]string, bool) {
+					_, again := hub.privateRequestsRefused()
+					return again, len(again) > len(lanes)
+				})
+				if took := time.Since(began); took >= time.Minute {
+					t.Fatalf("UNKNOWN: the hub refused the private role lanes again (%q) %s after the listener started, past the minute the listener logs a refusal once in, so the row tests nothing of that once", refusedAgain, took.Round(time.Second))
+				}
 			}
 			if row.refusesUpdate {
 				wants = append(wants, movedAloneUpdateRefused)

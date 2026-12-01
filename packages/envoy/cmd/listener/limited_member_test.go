@@ -23,6 +23,7 @@ const (
 	limitedOther = "OTHER"
 
 	limitedPerson  = "limited@example.com"
+	limitedPubOnly = "pubonly@example.com"
 	limitedFull    = "full@example.com"
 	limitedTurning = "turning@example.com"
 	limitedWitness = "witness@example.com"
@@ -36,13 +37,15 @@ const (
 
 // TestLimitedMemberListenerIsolation holds every row for a limited member's session (D6, D9 of
 // dispatch://INFRA-6179): the person in limited-members with PUB and PRIV, the token listing PUB
-// only (no private project).
+// only (no private project); and the person limited-members gives PUB alone, whose token lists
+// PRIV and whom PRIV's value names.
 func TestLimitedMemberListenerIsolation(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true})
-	rig.putValue(t, privatebucket.NewProject(limitedPriv, []string{limitedChannelPriv}, []string{limitedPerson, limitedWitness}))
+	rig.putValue(t, privatebucket.NewProject(limitedPriv, []string{limitedChannelPriv}, []string{limitedPerson, limitedWitness, limitedPubOnly}))
 	rig.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{
-		limitedPerson: {limitedPriv, limitedPub},
+		limitedPerson:  {limitedPriv, limitedPub},
+		limitedPubOnly: {limitedPub},
 	}))
 	rig.startView(t)
 	rig.awaitCurrent(t)
@@ -56,6 +59,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		failLimSession = "ses_lim_fail_limited"
 		failFulSession = "ses_lim_fail_full"
 		turningSession = "ses_lim_turning"
+		pubOnlySession = "ses_lim_pub_only"
 	)
 
 	senderToken := rig.token(senderSession, limitedFull, limitedPub, limitedPriv, limitedOther)
@@ -191,17 +195,37 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 	t.Run("unlisted_private_project", func(t *testing.T) {
 		witness := rig.startSession(t, witnessToken, privWitness, "notifications.dispatch.issue.PRIV.PRIV-2.>")
+		// wide's consumer filters on PRIV's form of notifications.dispatch.> too while the row
+		// holds it (holdPrivateFilter), so the frame of PRIV in either form reaches the relay,
+		// whose limited-member rule withholds it.
+		release := rig.holdPrivateFilter(t, wideSession, limitedPriv, "notifications.dispatch.>")
+		from := rig.harness.logs.Len()
 		priv := dispatchComment(t, limitedPriv, 2, "comment on PRIV")
 		storeAsDispatch(t, rig, contracts.PrivateSubject(limitedPriv, priv.Topic), priv)
 		pubCopyPriv := dispatchComment(t, limitedPriv, 2, "public-subject event of PRIV")
 		storeAsDispatch(t, rig, pubCopyPriv.Topic, pubCopyPriv)
-		sentinel := dispatchComment(t, limitedPub, 1, "PUB sentinel after PRIV")
-		storeAsDispatch(t, rig, sentinel.Topic, sentinel)
 
 		witness.awaitFrame(t, priv.EventID)
-		wide.awaitFrame(t, sentinel.EventID)
-		wide.requireNoFrame(t, priv.EventID, gateQuiet)
-		wide.requireNoFrame(t, pubCopyPriv.EventID, 0)
+		rig.requireWithheld(t, wide, relayWithheldLine, from, contracts.PrivateSubject(limitedPriv, priv.Topic), priv.EventID)
+		rig.requireWithheld(t, wide, relayWithheldLine, from, pubCopyPriv.Topic, pubCopyPriv.EventID)
+		release()
+	})
+
+	t.Run("private_project_outside_limited_members", func(t *testing.T) {
+		// A limited member whose token lists PRIV and whom PRIV's value names, while limited-members
+		// gives the member PUB alone: its admission gives its consumer PRIV's form of its own agent
+		// subject, so a message of PRIV sent to the session reaches the relay. The limited-member
+		// rule's private branch alone withholds it (limitedFrameVerdict): its subject wraps the
+		// session's own agent subject, which every other rule passes.
+		pubOnly := rig.startSession(t, rig.token(pubOnlySession, limitedPubOnly, limitedPriv, limitedPub), pubOnlySession, pubTopic)
+		subject := contracts.PrivateSubject(limitedPriv, contracts.LegacyAgentSubject(pubOnlySession))
+		if filters := rig.filters(t, pubOnlySession); !slices.Contains(filters, subject) {
+			t.Fatalf("consumer filters of %s = %v, want %s, which its admission gives it", pubOnlySession, filters, subject)
+		}
+		from := rig.harness.logs.Len()
+		item := newEnvelope("agent", contracts.LegacyAgentSubject(pubOnlySession), "a message of PRIV to a limited member whom limited-members does not give PRIV")
+		storeAsDispatch(t, rig, subject, item)
+		rig.requireWithheld(t, pubOnly, relayWithheldLine, from, subject, item.EventID)
 	})
 
 	t.Run("subscription_refused", func(t *testing.T) {
@@ -253,16 +277,9 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		// While the view has failed closed it cannot tell who is limited, so the frames of every
 		// session whose token names a person, a full member's as a limited member's, are held
-		// unacknowledged in S4.
-		full.requireNoFrame(t, ev.EventID, gateQuiet)
-		lim.requireNoFrame(t, ev.EventID, 0)
-		info, err := rig.consumers.Info(context.Background(), failLimSession)
-		if err != nil {
-			t.Fatalf("read consumer of %s: %v", failLimSession, err)
-		}
-		if info.AckFloor.Stream >= seq {
-			t.Fatalf("consumer of %s acknowledged through sequence %d while failed closed, past held message %d", failLimSession, info.AckFloor.Stream, seq)
-		}
+		// unacknowledged in S4: each consumer delivers the message again (requireHeld).
+		rig.requireHeld(t, full, seq, ev.EventID)
+		rig.requireHeld(t, lim, seq, ev.EventID)
 
 		release()
 		rig.awaitCurrent(t)
@@ -338,15 +355,8 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		// Service token (names no person) is served as usual.
 		requireEnvoySubject(t, service, "PUB event to service token in S6", ev.EventID, ev.Topic)
-		// Person session has its frame held unacknowledged.
-		person.requireNoFrame(t, ev.EventID, gateQuiet)
-		info, err := fresh.consumers.Info(context.Background(), personSession)
-		if err != nil {
-			t.Fatalf("read consumer of %s: %v", personSession, err)
-		}
-		if info.AckFloor.Stream >= seq {
-			t.Fatalf("consumer of %s acknowledged through sequence %d in S6, past held message %d", personSession, info.AckFloor.Stream, seq)
-		}
+		// Person session has its frame held unacknowledged: its consumer delivers it again.
+		fresh.requireHeld(t, person, seq, ev.EventID)
 
 		// A valid limited-members value releases the held frame and allows the role claim.
 		rev := fresh.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{}))

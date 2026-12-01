@@ -26,6 +26,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -202,13 +203,13 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 		t.Cleanup(lane.Close)
 	}
 
-	// The listener's /v1 and Slack routes as main mounts them: each behind its starting gate,
-	// both gates waiting for the view's first answer, /v1 behind apiAuth with broker tokens.
+	// The listener's /v1 and Slack routes as main mounts them: each behind the starting gate main
+	// builds (listenerStartingGates), both gates waiting for the view's first answer, /v1 behind
+	// apiAuth with broker tokens.
 	rig.broker = ciphertokentest.NewStubBroker(t)
 	rig.caller = ciphertokentest.NewCaller(t)
-	rig.v1Gate = newStartingGate("v1", logger, rig.view.answeredCh())
+	rig.webhookGate, rig.v1Gate = listenerStartingGates(logger, rig.view)
 	rig.v1Gate.open(rig.mux)
-	rig.webhookGate = newStartingGate("webhook", logger, rig.view.answeredCh())
 	hooks := webhookRoutes(&webhook.WebhookConfig{Slack: &webhook.SlackWebhook{Secret: webhookSecret}, BodyBudget: webhook.DefaultBodyBudget},
 		metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), rig.view)
 	openWebhooks(rig.webhookGate, hooks, rig.harness.client, nil)
@@ -678,7 +679,9 @@ func (s *privateSession) requireNoFrame(t *testing.T, eventID string, window tim
 }
 
 // framesOf is how many frames of the message whose event id is eventID s took: those it took
-// already and those its stand-in takes within window.
+// already, those its stand-in takes within window, and those its stand-in holds when window ends.
+// The held ones are taken after the deadline, so a window of 0, whose deadline and a held frame
+// select may find ready at once, still counts every frame the stand-in holds.
 func (s *privateSession) framesOf(eventID string, window time.Duration) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -691,6 +694,7 @@ func (s *privateSession) framesOf(eventID string, window time.Duration) int {
 			taking = false
 		}
 	}
+	s.takeHeld()
 	took := 0
 	for _, frame := range s.frames {
 		if frame.item.EventID == eventID {
@@ -698,6 +702,98 @@ func (s *privateSession) framesOf(eventID string, window time.Duration) int {
 		}
 	}
 	return took
+}
+
+// takeHeld takes every frame the stand-in holds now, without waiting for one. s.mu is held.
+func (s *privateSession) takeHeld() {
+	for {
+		select {
+		case frame := <-s.standIn.frames:
+			s.frames = append(s.frames, frame)
+		default:
+			return
+		}
+	}
+}
+
+// The lines the relay logs as it acknowledges a session's frame undelivered: one in the private
+// form of a project the session's admission does not see (dropPrivateFrame), and one the
+// limited-member rule withholds (acknowledgeWithheld).
+const (
+	relayDroppedLine  = "session relay withheld a frame of a closing or private project the session does not see"
+	relayWithheldLine = "listener withheld a frame from a limited member's session"
+)
+
+// requireWithheld fails the test unless the relay itself withholds from s the message of event
+// eventID stored on subject: it waits until the relay has decided the message, by line naming s and
+// subject among the rig's log lines past the first from bytes, or by a frame of it at s, and then
+// wants no frame. A message no filter of s's consumer takes never reaches the relay, so the wait
+// runs out unmet rather than pass on the filter.
+func (r *privateRig) requireWithheld(t *testing.T, s *privateSession, line string, from int, subject, eventID string) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the relay to withhold or send %s the message of %s on %s", s.id, eventID, subject), func() bool {
+		logged := linesIn(r.harness.logs.String()[from:], line, map[string]any{"session_id": s.id, "subject": subject})
+		return len(logged) > 0 || s.framesOf(eventID, 0) > 0
+	})
+	s.requireNoFrame(t, eventID, 0)
+}
+
+// requireHeld fails the test unless the relay holds from s, unacknowledged, the message at seq of
+// event eventID: the relay gives a frame it holds back to the server (holdPrivateFrame), which
+// delivers it again. It waits until s's consumer has delivered the stream through seq and delivered
+// a message again (Delivered.Stream at or past seq, NumRedelivered above 0), or has every message
+// through seq acknowledged, and then wants the message unacknowledged (the ack floor below seq) and
+// no frame of it at s. A relay that sends the frame has it acknowledged on the session's answer,
+// and a message the consumer never delivers it never delivers again, so neither passes.
+func (r *privateRig) requireHeld(t *testing.T, s *privateSession, seq uint64, eventID string) {
+	t.Helper()
+	info := r.awaitConsumer(t, fmt.Sprintf("the consumer of %s to deliver the message at %d again, or to have it acknowledged", s.id, seq), s.id, func(info *jetstream.ConsumerInfo) bool {
+		return info.AckFloor.Stream >= seq || info.Delivered.Stream >= seq && info.NumRedelivered > 0
+	})
+	if info.AckFloor.Stream >= seq {
+		t.Fatalf("the consumer of %s has every message through %d acknowledged, the message at %d the relay must hold among them", s.id, info.AckFloor.Stream, seq)
+	}
+	s.requireNoFrame(t, eventID, 0)
+}
+
+// holdPrivateFilter holds session's lock, so no write of its consumer's filter by the listener runs
+// meanwhile (a registration's, a relay restart's, or the refilter's at a change of the view:
+// storedFilterWrite), and makes the consumer filter on project's form of each form of topic
+// (contracts.TopicForms), as an admission that sees project gives it (withPrivateFilters), writing
+// each the consumer does not carry into its filter itself: a frame of project on topic then
+// reaches the relay, whose own checks alone stand between it and the session. A relay that
+// restarts waits for the lock, so the lock is taken once the session's relay is pulling (a pull
+// waits on its consumer). release puts back the filter it found and lets the lock go; a second
+// call does nothing, and the row's end makes one.
+func (r *privateRig) holdPrivateFilter(t *testing.T, session, project, topic string) (release func()) {
+	t.Helper()
+	r.awaitConsumer(t, "the relay of "+session+" to pull its consumer", session, func(info *jetstream.ConsumerInfo) bool { return info.NumWaiting > 0 })
+	unlock := r.deps.consumers.locks.lock(session)
+	found := r.filters(t, session)
+	held := slices.Clone(found)
+	for _, form := range contracts.TopicForms(topic) {
+		if want := contracts.PrivateSubject(project, form); !slices.Contains(held, want) {
+			held = append(held, want)
+		}
+	}
+	restore := func() {}
+	if len(held) > len(found) {
+		if err := r.consumers.UpdateFilter(context.Background(), session, held); err != nil {
+			unlock()
+			t.Fatalf("write %s's form of %s into the filter of %s: %v", project, topic, session, err)
+		}
+		restore = func() {
+			if err := r.consumers.UpdateFilter(context.Background(), session, found); err != nil {
+				t.Errorf("put back the filter %v of %s: %v", found, session, err)
+			}
+		}
+	}
+	release = sync.OnceFunc(func() {
+		restore()
+		unlock()
+	})
+	t.Cleanup(release)
+	return release
 }
 
 // envoySubject is the subject a frame names in its Envoy-Subject header (relayHeaderSubject).
@@ -781,4 +877,16 @@ func answerCode(recorder *httptest.ResponseRecorder) string {
 	}
 	_ = json.Unmarshal(recorder.Body.Bytes(), &answer)
 	return answer.Code
+}
+
+// TestPrivateSessionCountsAFrameItsStandInHolds: a frame the stand-in holds already is counted by
+// a wait of no window, which a select that may take the ready deadline before the ready frame
+// would miss half the time, so requireNoFrame(…, 0) fails on every leaked frame it is shown.
+func TestPrivateSessionCountsAFrameItsStandInHolds(t *testing.T) {
+	t.Parallel()
+	session := &privateSession{id: "ses_held", standIn: &sessionStandIn{frames: make(chan relayedFrame, 1)}}
+	session.standIn.frames <- relayedFrame{item: contracts.Envelope{EventID: "evt_held"}}
+	if took := session.framesOf("evt_held", 0); took != 1 {
+		t.Fatalf("a wait of no window counted %d frames of the frame the stand-in held, want 1", took)
+	}
 }

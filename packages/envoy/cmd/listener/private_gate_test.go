@@ -12,6 +12,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -104,15 +105,19 @@ func gateEvent(n int) string {
 //     a private filter of its topic and takes the frame, with Envoy-Subject the public topic;
 //   - token_lists_other_project, no_broker_token: a session whose token lists only PUB, and one that
 //     presented no broker token, take no frame and hold no private filter, while a session that
-//     sees PRIV takes the frame of the same publish;
+//     sees PRIV takes the frame of the same publish; and a frame of PRIV that a filter holding
+//     PRIV's form lets through (holdPrivateFilter) the relay itself acknowledges undelivered;
 //   - token_stopped_listing: after a registration whose token lists only PUB, the session's filters
-//     lose PRIV and its next frame of PRIV does not come;
+//     lose PRIV and its next frame of PRIV does not come, and one a filter still holding PRIV's form
+//     lets through the relay itself acknowledges undelivered;
 //   - person_removed_from_value: a put of PRIV's value without the session's person stops its frames
-//     at once, and its filters lose PRIV, with no new registration;
+//     at once: the relay itself acknowledges undelivered the next one, which the consumer, its
+//     refilter held, still filters on; and its filters lose PRIV, with no new registration;
 //   - token_names_no_person: a service token that lists PRIV takes the frame;
 //   - not_admitted_on_this_replica: a session whose admission this listener forgot, as a restart
-//     forgets every one, takes no frame of PRIV while its consumer holds it, and takes it once it
-//     registers again;
+//     forgets every one, takes no frame of PRIV while its consumer holds it: the relay gives it back
+//     unacknowledged and the consumer delivers it again (requireHeld); and it takes the frame once
+//     it registers again;
 //   - fanout_skips_unseeing_follower: the listener's durable fans a message of PRIV out to the
 //     follower that sees PRIV, whose refusal it reports in PRIV's form, and counts nothing of, and
 //     reports nothing to, a follower that does not; the recipients a publish answer counts for
@@ -138,11 +143,12 @@ func gateEvent(n int) string {
 //     unacknowledged while a team frame is relayed, and once the view is confirmed again (S5) each
 //     held frame is relayed once and a publish of PRIV is 200;
 //   - forged_project_value: a value shaped as a JetStream API answer on PRIV's key changes no
-//     delivery;
+//     delivery, and the relay itself acknowledges undelivered the frame of PRIV that a filter
+//     holding PRIV's form lets through to an outsider and to a session whose token lists only PUB;
 //   - forged_new_key_fails_closed: a value that is no record on PUB's key, which has no valid
 //     value, makes PUB answer unknown: its next publish is 503 and stored in neither form, each
 //     session whose token lists PUB filters on PUB's private form, and a message of PUB, which the
-//     relay holds, reaches neither a session of a person nor a service;
+//     relay holds unacknowledged (requireHeld), reaches neither a session of a person nor a service;
 //   - bucket_lost_fails_closed: the hub loses the bucket while the view holds PRIV's key, and the
 //     view fails closed rather than read no project as private: a publish of PRIV is 503 and the
 //     stream stores it in neither form, and no person's limitation can be told; once the bucket is
@@ -175,13 +181,26 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		requireStatus(t, answer, http.StatusOK, "a publish to "+topic)
 		return eventOf(t, answer)
 	}
-	// storeEvent stores an event of row n's issue of PRIV as Dispatch's outbox stores one while
-	// PRIV's key stands, in PRIV's form, and returns its event id.
-	storeEvent := func(t *testing.T, n int, message string) string {
+	// storeEventAt stores an event of row n's issue of PRIV as Dispatch's outbox stores one while
+	// PRIV's key stands, in PRIV's form, and returns its event id and the sequence it is stored at.
+	storeEventAt := func(t *testing.T, n int, message string) (string, uint64) {
 		t.Helper()
 		item := newEnvelope("agent", gateEvent(n), message)
-		storeAsDispatch(t, rig, contracts.PrivateSubject(gatePrivate, gateEvent(n)), item)
-		return item.EventID
+		return item.EventID, storeAsDispatch(t, rig, contracts.PrivateSubject(gatePrivate, gateEvent(n)), item)
+	}
+	// storeEvent is storeEventAt's event id.
+	storeEvent := func(t *testing.T, n int, message string) string {
+		t.Helper()
+		event, _ := storeEventAt(t, n, message)
+		return event
+	}
+	// requireDropped stores an event of row n's issue of PRIV while s's consumer filters on its
+	// private form (holdPrivateFilter), and fails the test unless the relay itself withholds it
+	// from s, acknowledged undelivered (dropPrivateFrame).
+	requireDropped := func(t *testing.T, s *privateSession, n int, message string) {
+		t.Helper()
+		from := rig.harness.logs.Len()
+		rig.requireWithheld(t, s, relayDroppedLine, from, contracts.PrivateSubject(gatePrivate, gateEvent(n)), storeEvent(t, n, message))
 	}
 	allowed := rig.startSession(t, rig.token(gateAllowed, gateMember, gatePrivate), gateAllowed, gateTopic(1))
 	witness := rig.startSession(t, rig.token(gateWitness, gateMember, gatePrivate), gateWitness, gateTopic(2), gateTopic(3))
@@ -201,6 +220,10 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		event := storeEvent(t, 2, "an event of PRIV to a follower whose token lists only PUB")
 		witness.awaitFrame(t, event)
 		other.requireNoFrame(t, event, gateQuiet)
+		// The relay itself withholds a frame of PRIV that the consumer's filter lets through.
+		release := rig.holdPrivateFilter(t, gateOtherProject, gatePrivate, gateTopic(2))
+		requireDropped(t, other, 2, "an event of PRIV that the consumer of a follower whose token lists only PUB filters on")
+		release()
 	})
 
 	t.Run("no_broker_token", func(t *testing.T) {
@@ -210,6 +233,9 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		event := storeEvent(t, 3, "an event of PRIV to a follower with no broker token")
 		witness.awaitFrame(t, event)
 		bare.requireNoFrame(t, event, gateQuiet)
+		release := rig.holdPrivateFilter(t, gateNoToken, gatePrivate, gateTopic(3))
+		requireDropped(t, bare, 3, "an event of PRIV that the consumer of a follower with no broker token filters on")
+		release()
 	})
 
 	t.Run("token_stopped_listing", func(t *testing.T) {
@@ -219,16 +245,24 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		rig.register(t, rig.namedToken(gateStopped, gateMember, gatePublic), gateStopped, gateTopic(4))
 		requireNoPrivateFilter(t, rig, gateStopped)
 		stopped.requireNoFrame(t, storeEvent(t, 4, "an event of PRIV once the session's token lists only PUB"), gateQuiet)
+		// A filter that still holds PRIV's form, as one written before this registration does,
+		// lets the next frame of PRIV through to the relay, which withholds it.
+		release := rig.holdPrivateFilter(t, gateStopped, gatePrivate, gateTopic(4))
+		requireDropped(t, stopped, 4, "an event of PRIV that the consumer filters on once the session's token lists only PUB")
+		release()
 	})
 
 	t.Run("person_removed_from_value", func(t *testing.T) {
 		leaver := rig.startSession(t, rig.token(gateLeaverSession, gateLeaver, gatePrivate), gateLeaverSession, gateTopic(5))
 		requirePrivateFilter(t, rig, gateLeaverSession, gateTopic(5))
 		leaver.awaitFrame(t, storeEvent(t, 5, "an event of PRIV while PRIV's value names the session's person"))
+		// The refilter the put starts is held at the session's lock, so the consumer still filters
+		// on PRIV's form when the event is stored: the relay's own check of the view stops the
+		// frame. Once the lock is let go, the refilter takes PRIV's form away.
+		release := rig.holdPrivateFilter(t, gateLeaverSession, gatePrivate, gateTopic(5))
 		rig.awaitApplied(t, rig.putValue(t, privatebucket.NewProject(gatePrivate, nil, []string{gateMember})))
-		// The event follows the put at once, before the session's filters can have been built
-		// again: the relay's own check of the view stops the frame.
-		leaver.requireNoFrame(t, storeEvent(t, 5, "an event of PRIV once PRIV's value no longer names the session's person"), gateQuiet)
+		requireDropped(t, leaver, 5, "an event of PRIV once PRIV's value no longer names the session's person")
+		release()
 		testwait.Eventually(t, "the leaver's consumer filters to lose PRIV", func() bool { return !hasPrivateFilter(rig.filters(t, gateLeaverSession)) })
 	})
 
@@ -245,8 +279,8 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// The listener forgets the session's admission, as a restart forgets every admission: the
 		// session's record and its consumer, filtered on PRIV's form, stand.
 		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(sessionID string) bool { return sessionID == gateNotAdmitted })
-		event := storeEvent(t, 7, "an event of PRIV to a session this listener has not admitted")
-		session.requireNoFrame(t, event, gateQuiet)
+		event, seq := storeEventAt(t, 7, "an event of PRIV to a session this listener has not admitted")
+		rig.requireHeld(t, session, seq, event)
 		rig.register(t, token, gateNotAdmitted, gateTopic(7))
 		session.awaitFrame(t, event)
 	})
@@ -521,6 +555,17 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		pub.requireNoFrame(t, event, 0)
 		requireNoPrivateFilter(t, rig, gateForgedOutsider)
 		requireNoPrivateFilter(t, rig, gateForgedPub)
+		// The relay itself withholds from both a frame of PRIV that their consumers' filters let
+		// through.
+		releaseOutsider := rig.holdPrivateFilter(t, gateForgedOutsider, gatePrivate, gateTopic(1))
+		releasePub := rig.holdPrivateFilter(t, gateForgedPub, gatePrivate, gateTopic(1))
+		from := rig.harness.logs.Len()
+		withheld := storeEvent(t, 1, "an event of PRIV that the consumers of an outsider and of a follower whose token lists only PUB filter on")
+		for _, s := range []*privateSession{outsider, pub} {
+			rig.requireWithheld(t, s, relayDroppedLine, from, contracts.PrivateSubject(gatePrivate, gateEvent(1)), withheld)
+		}
+		releaseOutsider()
+		releasePub()
 	})
 
 	t.Run("forged_new_key_fails_closed", func(t *testing.T) {
@@ -538,17 +583,19 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		if stored := rig.subjectsOf(t, before, func(item contracts.Envelope) bool { return item.Topic == notice }); len(stored) != 0 {
 			t.Fatalf("the refused publish of PUB was stored on %v, want nothing in either form", stored)
 		}
-		item := newEnvelope("agent", issueEvent, "an event of PUB once a value that is no record stands on PUB's key")
-		storeAsDispatch(t, rig, contracts.PrivateSubject(gatePublic, issueEvent), item)
-		member.requireNoFrame(t, item.EventID, gateQuiet)
-		service.requireNoFrame(t, item.EventID, 0)
-		// PUB answers unknown, so each session whose token lists it filters on its private form,
-		// and the relay holds the event rather than a filter passing over it for good.
+		// PUB answers unknown, so each session whose token lists it filters on its private form
+		// (the refilter of the forged put gives it, restarting the consumer at the key's time), and
+		// the relay holds a message of PUB's private form, unacknowledged, rather than a filter
+		// passing over it for good.
 		for _, session := range []string{gateNewMember, gateNewService} {
-			testwait.Eventually(t, "the consumer of "+session+" to filter on PUB's private form", func() bool {
-				return slices.Contains(rig.filters(t, session), contracts.PrivateSubject(gatePublic, followed))
+			rig.awaitConsumer(t, "the consumer of "+session+" to filter on PUB's private form", session, func(info *jetstream.ConsumerInfo) bool {
+				return slices.Contains(consumerFilters(info), contracts.PrivateSubject(gatePublic, followed))
 			})
 		}
+		item := newEnvelope("agent", issueEvent, "an event of PUB once a value that is no record stands on PUB's key")
+		seq := storeAsDispatch(t, rig, contracts.PrivateSubject(gatePublic, issueEvent), item)
+		rig.requireHeld(t, member, seq, item.EventID)
+		rig.requireHeld(t, service, seq, item.EventID)
 	})
 
 	t.Run("bucket_lost_fails_closed", func(t *testing.T) {

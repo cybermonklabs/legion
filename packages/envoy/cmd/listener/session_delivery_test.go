@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -164,13 +165,15 @@ func (rig *sessionConsumerRig) streamID(t *testing.T) string {
 	return id
 }
 
-// filters is the filter set of sessionID's consumer, sorted.
+// filters is the filter set of sessionID's consumer, sorted, once the consumer stands
+// (consumerInfo).
 func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
+	return consumerFilters(rig.consumerInfo(t, sessionID))
+}
+
+// consumerFilters is the filter set of the consumer info reports, sorted.
+func consumerFilters(info *jetstream.ConsumerInfo) []string {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
@@ -179,14 +182,40 @@ func (rig *sessionConsumerRig) filters(t *testing.T, sessionID string) []string 
 	return filters
 }
 
-// startSeq is the stream sequence sessionID's consumer was created at.
+// consumerInfo is sessionID's consumer as the server reports it, once it stands: a restart
+// deletes the consumer and creates it again (bus.SessionConsumers.RestartAtFloor, and a filter
+// write that gives the consumer a project's private form, which the rewind rule restarts), and a
+// read between the two finds none, so a read that finds none waits for the create.
+func (rig *sessionConsumerRig) consumerInfo(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
+	t.Helper()
+	return rig.awaitConsumer(t, "the consumer of "+sessionID+" to stand", sessionID, func(*jetstream.ConsumerInfo) bool { return true })
+}
+
+// awaitConsumer waits until sessionID's consumer stands and met takes it as the server reports
+// it, and returns that report; a read that finds no consumer waits on (consumerInfo). It gives up
+// where testwait.Eventually does.
+func (rig *sessionConsumerRig) awaitConsumer(t *testing.T, what, sessionID string, met func(*jetstream.ConsumerInfo) bool) *jetstream.ConsumerInfo {
+	t.Helper()
+	var info *jetstream.ConsumerInfo
+	testwait.Eventually(t, what, func() bool {
+		read, err := rig.consumers.Info(context.Background(), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		info = read
+		return met(read)
+	})
+	return info
+}
+
+// startSeq is the stream sequence sessionID's consumer was created at, once it stands
+// (consumerInfo).
 func (rig *sessionConsumerRig) startSeq(t *testing.T, sessionID string) uint64 {
 	t.Helper()
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
-	return info.Config.OptStartSeq
+	return rig.consumerInfo(t, sessionID).Config.OptStartSeq
 }
 
 // awaitPending waits until sessionID's consumer has want messages pending (awaitCount). Pending is

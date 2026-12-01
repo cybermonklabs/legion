@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -111,7 +112,9 @@ const (
 //     lane in either form (bus.RoleLane), so "stored" for this row reads as "published";
 //   - handoff: the hand-off of a send naming PRIV to a stopped Legion agent is stored on private.
 //     PRIV.notifications.legion.priv.agents.<session>, and the listener's own durable acknowledges
-//     it unread and relays it to no session, as it does the public hand-off of a send naming none;
+//     it unread and relays it to no session, as it does the public hand-off of a send naming none,
+//     while a session that sees PRIV follows the hand-off's subject with a consumer that holds
+//     neither, so only the hand-off rule (isLegionHandoffSubject) keeps the durable from reading it;
 //   - closing_key_arrives: a publish of NEW is stored public until NEW's key is put, then private;
 //   - watch_silent_fails_closed: with the probe's answers held and the view's clock moved past
 //     privatebucket.FailClosedAfter, a publish of a project and a send naming a project, PRIV's
@@ -515,6 +518,28 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 			}
 			last = handed.seq
 		}
+		// A session that sees PRIV follows the hand-off's subject, in a row stored straight into the
+		// bucket as an earlier build's write left one (storeRawRow: no write of this build stores
+		// such a topic), and its record names a consumer start past every message the stream will
+		// hold: the durable's read of who needs a message (durableNeedsDelivery) would hand each
+		// hand-off on to be read, so only the hand-off rule, in each form, keeps the durable from
+		// reading it.
+		follower := "ses_pf_handoff_follower"
+		rig.register(t, rig.token(follower, privateFormPerson, privateFormPrivate), follower)
+		storeRawRow(t, rig.deps.registry, rig.harness.client, follower, public)
+		entry, err := rig.harness.sessions.Get(follower)
+		if err != nil {
+			t.Fatalf("read the record of %s: %v", follower, err)
+		}
+		entry.ConsumerStart = 1 << 40
+		if err := rig.harness.sessions.Put(follower, entry); err != nil {
+			t.Fatalf("write the record of %s: %v", follower, err)
+		}
+		testwait.Eventually(t, "the listener's copies to read "+follower+" as following the hand-off with a consumer that holds none of it", func() bool {
+			cached, err := rig.harness.sessions.Get(follower)
+			followers := rig.deps.registry.Match(privateRigMachine, public)
+			return err == nil && cached.ConsumerStart == 1<<40 && slices.ContainsFunc(followers, func(interest store.Interest) bool { return interest.SessionID == follower })
+		})
 		logs := rig.bindDurable(t, "private-form-handoff", private, public)
 		awaitDurableState(t, rig.harness.client, "private-form-handoff", 0, last)
 		for _, line := range []string{"listener received", "listener decode failed"} {
