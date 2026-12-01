@@ -64,11 +64,12 @@ func memoryVariants(files []string) []runtime.Variant {
 	}
 }
 
-// memorySpec is a launch for an issue whose tree was drawn into the memory group.
+// memorySpec is a launch for an issue whose tree was drawn into the memory group: the block's own
+// memory arm, as the draw hands it to a launch.
 func memorySpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
-	spec.Variants = []runtime.Variant{{Experiment: "memory", Name: "memory", ConfigFiles: memoryOverlays}}
+	spec.Variants = memoryVariants(memoryOverlays)[:1]
 	return spec
 }
 
@@ -113,40 +114,50 @@ func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) 
 
 // A pod created before the memory ConfigMap was mounted holds none of the memory overlays, so the
 // launch that keeps it tells its memory-group role the operator's and the role's own alone: Oh My
-// Pi refuses to start on an entry that is not there, and a role that never starts never answers
-// the update round that is to replace its pod. A pod built with the mount holds them all, and its
-// role is told the whole list.
+// Pi refuses to start on an entry that is not there, and a role that never starts does no work in
+// the pod its launch keeps. The launch's reading of that pod names each memory overlay as left
+// out, under the key the operator wrote them, and the memory arm as not carried. A pod built with
+// the mount records the memory overlays among the arms' files it was made to hold, and its role is
+// told the whole list.
 func TestAKeptPodBuiltBeforeTheMemoryMountIsToldNoMemoryOverlay(t *testing.T) {
 	t.Parallel()
 	before := runtimeWithOptions(t, func(o *Options) { o.RoleConfigFiles = roleFiles })
 	after := memoryRuntime(t, memoryOverlays)
-	own := operatorPod().Env["PI_CONFIG_FILES"] + ":" + strings.Join(roleFiles[claim.RoleTester], ":")
+	own := slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, roleFiles[claim.RoleTester])
+	var memoryLeftOut []string
+	for _, file := range memoryOverlays {
+		memoryLeftOut = append(memoryLeftOut, memoryOverlayField+" "+file+": "+addedSinceReason)
+	}
 	for _, tc := range []struct {
-		name   string
-		built  *Runtime
-		memory []string
-		want   string
+		name       string
+		built      *Runtime
+		told       []string
+		leftOut    []string
+		notCarried []string
 	}{
-		{"a pod built before the memory mount", before, nil, own},
-		{"a pod built with it", after, memoryOverlays, own + ":" + strings.Join(memoryOverlays, ":")},
+		{"a pod built before the memory mount", before, own, memoryLeftOut, []string{"memory/memory"}},
+		{"a pod built with it", after, slices.Concat(own, memoryOverlays), nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := memorySpec(t)
-			s := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: podOf(t, tc.built, spec)}}}
+			s := &sandbox{Spec: sandboxSpec{PodTemplate: tc.built.podTemplate(launchOf(t, tc.built, spec))}}
 			l := launchOf(t, after, spec)
 			kept, readable := after.keptBy(s, "", l)
 			if !readable {
 				t.Fatal("keptBy could not read the pod's template")
 			}
-			if !slices.Equal(kept.overlays, roleFiles[claim.RoleTester]) {
-				t.Errorf("the kept pod holds the tester's %q, want %q", kept.overlays, roleFiles[claim.RoleTester])
+			if !slices.Equal(kept.told, tc.told) {
+				t.Errorf("the kept pod's role is told %q, want %q", kept.told, tc.told)
 			}
-			if !slices.Equal(kept.variantFiles, tc.memory) {
-				t.Errorf("the kept pod holds the memory overlays %q, want %q", kept.variantFiles, tc.memory)
+			if !slices.Equal(kept.leftOut, tc.leftOut) {
+				t.Errorf("the kept launch leaves out %q, want %q", kept.leftOut, tc.leftOut)
+			}
+			if !slices.Equal(kept.notCarried, tc.notCarried) {
+				t.Errorf("the kept launch does not carry %q, want %q", kept.notCarried, tc.notCarried)
 			}
 			l.kept = &kept
-			if got := envOf(corev1.Container{Env: after.roleOperatorEnv(l)})["PI_CONFIG_FILES"]; got != tc.want {
-				t.Errorf("the kept launch's PI_CONFIG_FILES = %q, want %q", got, tc.want)
+			if got, want := envOf(corev1.Container{Env: after.roleOperatorEnv(l)})["PI_CONFIG_FILES"], strings.Join(tc.told, ":"); got != want {
+				t.Errorf("the kept launch's PI_CONFIG_FILES = %q, want %q", got, want)
 			}
 		})
 	}
@@ -162,19 +173,28 @@ func TestAKeptPodBuiltBeforeTheMemoryMountIsToldNoMemoryOverlay(t *testing.T) {
 func TestAKeptPodHoldingTheMemoryOverlaysTellsALaunchInNoMemoryGroupNone(t *testing.T) {
 	t.Parallel()
 	r := memoryRuntime(t, memoryOverlays)
-	own := operatorPod().Env["PI_CONFIG_FILES"] + ":" + strings.Join(roleFiles[claim.RoleTester], ":")
-	s := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Spec: podOf(t, r, memorySpec(t))}}}
+	own := slices.Concat([]string{operatorPod().Env["PI_CONFIG_FILES"]}, roleFiles[claim.RoleTester])
+	inGroupLaunch := launchOf(t, r, memorySpec(t))
+	s := &sandbox{Spec: sandboxSpec{PodTemplate: r.podTemplate(inGroupLaunch)}}
+	inGroup, readable := r.keptBy(s, "", inGroupLaunch)
+	if !readable {
+		t.Fatal("keptBy could not read the pod's template")
+	}
+	if want := slices.Concat(own, memoryOverlays); !slices.Equal(inGroup.told, want) {
+		t.Fatalf("a memory-group launch over the kept pod is told %q, want %q: the launch below is told none of a pod that holds them", inGroup.told, want)
+	}
 	l := launchOf(t, r, workerSpec(t))
 	kept, readable := r.keptBy(s, "", l)
 	if !readable {
 		t.Fatal("keptBy could not read the pod's template")
 	}
-	if !slices.Equal(kept.variantFiles, memoryOverlays) {
-		t.Fatalf("the kept pod holds the memory overlays %q, want %q: the launch is told none of a pod that holds them", kept.variantFiles, memoryOverlays)
+	if !slices.Equal(kept.told, own) || len(kept.leftOut) > 0 || len(kept.notCarried) > 0 {
+		t.Errorf("the no-memory launch over a memory pod is told %q, leaves out %q and does not carry %q, want %q told and nothing left out",
+			kept.told, kept.leftOut, kept.notCarried, own)
 	}
 	l.kept = &kept
-	if got := envOf(corev1.Container{Env: r.roleOperatorEnv(l)})["PI_CONFIG_FILES"]; got != own {
-		t.Errorf("the no-memory launch over a memory pod reads PI_CONFIG_FILES = %q, want %q", got, own)
+	if got, want := envOf(corev1.Container{Env: r.roleOperatorEnv(l)})["PI_CONFIG_FILES"], strings.Join(own, ":"); got != want {
+		t.Errorf("the no-memory launch over a memory pod reads PI_CONFIG_FILES = %q, want %q", got, want)
 	}
 }
 

@@ -876,12 +876,14 @@ claims_on_handed_addresses() {
   done
   note "all $(jq length <<<"$claims") claims that run a process are on the addresses the daemon hands now"
 }
-# take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell, over the operator
-# bearer, and waits for Dispatch to show it and for the tree's pods to be gone.
+# operator_backlog ISSUE moves ISSUE to backlog from the operator shell, over the operator bearer
+# (operator_status, lib/workflow.sh).
+operator_backlog() { operator_status "$1" backlog; }
+# take_out ISSUE moves the tree ISSUE roots to backlog from the operator shell (operator_backlog),
+# and waits for Dispatch to show it and for the tree's pods to be gone.
 take_out() {
-  local issue=$1 out
-  out=$("$work/legion" issue status "$issue" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1) ||
-    fail "legion issue status $issue backlog from the operator shell: $out"
+  local issue=$1
+  operator_backlog "$issue"
   until_true 120 "Dispatch to show $issue in backlog" dispatch_status_is "$issue" backlog
   until_true 600 "$issue's pods to be gone" sh -c \
     "out=\$(timeout 120 kubectl --context '$operator' -n '$namespace' get pods -l 'legion.dev/project=$run_label,legion.dev/tree=$issue' -o name) && [ -z \"\$out\" ]"
@@ -6175,7 +6177,7 @@ begin controller-walk
 # `legion issue status … backlog` from the operator shell takes tree 3 out, Dispatch shows it, and
 # the controller is woken about the slot it frees (LEGION-392).
 before_status=$(dispatch_get "issues/$tree3" | jq -r .status)
-out=$("$work/legion" issue status "$tree3" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1) || fail "legion issue status $tree3 backlog from the operator shell: $out"
+operator_backlog "$tree3"
 until_true 120 "Dispatch to show $tree3 in backlog" dispatch_status_is "$tree3" backlog
 note "legion issue status $tree3 backlog from the operator shell, with the operator bearer: Dispatch moved $tree3 from $before_status to $(dispatch_get "issues/$tree3" | jq -r .status)"
 until_true 600 "$tree3's pods to be gone" sh -c \
