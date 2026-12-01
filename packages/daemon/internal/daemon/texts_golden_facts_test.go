@@ -235,6 +235,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"phase"}},
 	{kind: texts.PRMerged, variants: []string{"waiting"}, from: "workflow/pullrequest.go:waitingForTree (each issue it waits for)",
 		keys: []string{"waiting_for"}},
+	{kind: texts.BaseMerged, from: "workflow/pullrequest.go:tellBaseMerged (the merged pull request and its issue, the merge commit, the branch, the stacked pull request and its issue)",
+		keys: []string{"issue", "pull_request", "merged_issue", "merge_commit", "branch", "stacked_pull_request"}},
 	{kind: texts.PRClosedUnmerged, from: "workflow/pullrequest.go:closed (the pull request, the phase)",
 		keys: []string{"issue", "pull_request", "phase"}},
 	{kind: texts.PullRequestMissing, from: "workflow/pullrequest.go:pullRequestMissing (the commit, the repository, the branch)",

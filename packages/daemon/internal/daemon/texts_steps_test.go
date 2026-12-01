@@ -216,6 +216,7 @@ var goldenSteps = []goldenStep{
 	{texts.CatchUp, "While nobody in %s's tree could hear it, a person decided on the tree: %s. Read each before you continue.", "architect (root)"},
 	{texts.CatchUp, "The %s is approved at version %d and is now at version %d: request approval of version %d, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says.", "architect (root)"},
 	{texts.PRMerged, "%s closes once the last of them leaves the workflow.", "architect"},
+	{texts.BaseMerged, "pull request #%d of %s merged at %s, and pull request #%d of %s is still based on its branch %s", "architect"},
 	{texts.PullRequestMissing, "Tell its implementer (envoy_publish to its role topic) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ", "architect"},
 	{texts.PullRequestMissing, "When the work should not go on, decide %s's phase as for a pull request closed without merging.", "architect"},
 	{texts.MessageRefused, " settling that is yours — ask a person with `dispatch ask` to set the status on the issue.", "architect"},

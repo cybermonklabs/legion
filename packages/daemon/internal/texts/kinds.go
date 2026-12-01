@@ -71,6 +71,7 @@ const (
 	ProviderErrors          Kind = "provider-errors"
 	ClaimWriteRefused       Kind = "claim-write-refused"
 	OwnerStep               Kind = "owner-step"
+	BaseMerged              Kind = "base-merged"
 )
 
 // The notices to the controller.
@@ -170,6 +171,7 @@ var list = []Entry{
 	{Kind: ProviderErrors, Form: Notice, Record: ProviderErrorsRecord{}, Readers: toArchitectAndController},
 	{Kind: ClaimWriteRefused, Form: Notice, Record: ClaimWriteRefusedRecord{}, Readers: toArchitectAndController},
 	{Kind: OwnerStep, Form: Notice, Record: OwnerStepRecord{}, Readers: toArchitect},
+	{Kind: BaseMerged, Form: Notice, Record: BaseMergedRecord{}, Readers: toArchitect},
 
 	{Kind: Triage, Form: ControllerNotice, Record: TriageRecord{}, Readers: toController},
 	{Kind: SlotFree, Form: ControllerNotice, Record: SlotFreeRecord{}, Readers: toController},

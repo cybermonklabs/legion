@@ -196,6 +196,12 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	waiting := []string{r.key(102), r.key(103), r.key(104)}[:1+r.n]
 	b.notice(r, "waiting", arch, workflow.PRMergedNotice(issue.Key, pr, "", waiting),
 		goldenWant("issue", issue.Key, "pull_request", ref, "waiting_for", waiting))
+	// base-merged: the merge of the pull request that this issue's open pull request is based on.
+	mergedIssue := r.key(140)
+	merged := record.PullRequest{Issue: mergedIssue, Repo: r.repo, Number: 800 + r.n, Branch: claim.IssueBranch(mergedIssue), MergeSHA: r.sha("base-merged/merge")}
+	b.notice(r, "stacked", arch, workflow.BaseMergedNotice(merged, pr),
+		goldenWant("issue", issue.Key, "pull_request", texts.PullRequestRef(r.repo, merged.Number), "merged_issue", mergedIssue,
+			"merge_commit", merged.MergeSHA, "branch", merged.Branch, "stacked_pull_request", ref))
 	b.notice(r, "closed", arch, workflow.PRClosedUnmergedNotice(issue.Key, pr, phase.Reviewing),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
 	commit := r.sha("missing/commit")

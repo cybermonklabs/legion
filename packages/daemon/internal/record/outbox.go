@@ -965,6 +965,12 @@ type Notice struct {
 	// no other kind does (validateOutboxPayload). The notice is delivered only while that run is open:
 	// a notice of a run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	// The merged pull request's issue and merge commit, and the open pull request that is still
+	// based on its branch (base-merged, texts.BaseMergedRecord). The merged pull request and its
+	// branch are PullRequest and Branch above, and the issue of the stacked pull request is Issue.
+	MergedIssue        string `json:"merged_issue,omitempty"`
+	MergeCommit        string `json:"merge_commit,omitempty"`
+	StackedPullRequest string `json:"stacked_pull_request,omitempty"`
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -4213,6 +4219,12 @@ const HookPromptUndeliveredNotice NoticeKind = texts.HookPromptUndelivered
 // it tells (Notice.OwnerStep). No earlier release decodes it, so a rollback deletes its unsent rows
 // first (docs/kubernetes.md, "Rolling back below the release whose owner does a step").
 const OwnerStepNotice NoticeKind = texts.OwnerStep
+
+// BaseMergedNotice is the notice that the pull request another issue's open pull request is based
+// on merged, told to the architect that owns the stacked issue (texts.BaseMergedRecord, which says
+// when it is written). An earlier release refuses its keys, so a rollback deletes its unsent rows
+// first (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+const BaseMergedNotice NoticeKind = texts.BaseMerged
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left
 // that volume still above its low mark, or of the trimmer having switched itself off: the one

@@ -8743,6 +8743,44 @@
       }
     },
     {
+      "kind": "base-merged",
+      "variant": "stacked",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "base-merged on ALPHA-1100",
+      "payload": {
+        "kind": "base-merged",
+        "issue": "ALPHA-1100",
+        "pull_request": "alpha-works/alpha-tower#801",
+        "branch": "legion/ALPHA-1140",
+        "merged_issue": "ALPHA-1140",
+        "merge_commit": "70b90edb7754bdeec286a04b9bb9e7faf8d88c31",
+        "stacked_pull_request": "alpha-works/alpha-tower#701"
+      }
+    },
+    {
+      "kind": "base-merged",
+      "variant": "stacked",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "base-merged on BRAVO-2100",
+      "payload": {
+        "kind": "base-merged",
+        "issue": "BRAVO-2100",
+        "pull_request": "bravo-labs/bravo-yard#802",
+        "branch": "legion/BRAVO-2140",
+        "merged_issue": "BRAVO-2140",
+        "merge_commit": "9fef2a85eda95d5fa91aefd0cfd3ef46785ef272",
+        "stacked_pull_request": "bravo-labs/bravo-yard#702"
+      }
+    },
+    {
       "kind": "triage",
       "variant": "triage",
       "sample": 1,

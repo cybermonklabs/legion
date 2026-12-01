@@ -1010,6 +1010,31 @@ type OwnerStepRun struct {
 	Starts int64  `json:"starts"`
 }
 
+// BaseMergedRecord is the notice that the pull request another issue's open pull request is based
+// on merged (workflow's tellBaseMerged, which writes it through BaseMergedNotice as the daemon
+// records that merge). It is written on the issue of the stacked pull request, once for each merge
+// and each open pull request the record holds on the merged pull request's branch whose issue the
+// daemon records on that repository and project, in whatever phase the merged issue stands, and
+// before the merge's close or its pr-merged notice. It names the merged pull request
+// (PullRequest), its issue (MergedIssue), the merge commit (MergeCommit), the branch the stacked
+// pull request is still based on (Branch) and the stacked pull request (StackedPullRequest); the
+// stacked issue is the notice's own issue (NoticeHead.Issue). It moves no phase, slot or hold.
+// The notice reaches the architect that owns the stacked issue by the walk every notice of that
+// issue takes, which starts at the issue (record.NoticeStartsAtParent): the architect of stacked
+// work waits in accepting for that merge, and nothing else tells it. What the merge means for the
+// stacked work is its prompt's (go/architect-common.md). An earlier release refuses its keys, so a
+// rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the release that tells
+// an architect its base merged"). A row of this kind that an earlier release queued, with its
+// facts in a sentence and no record, is published once as it is.
+type BaseMergedRecord struct {
+	NoticeHead
+	PullRequest        string `json:"pull_request"`
+	MergedIssue        string `json:"merged_issue"`
+	MergeCommit        string `json:"merge_commit"`
+	Branch             string `json:"branch"`
+	StackedPullRequest string `json:"stacked_pull_request"`
+}
+
 // AwaitingChildrenRecord is the notice of a parent that an open Dispatch child holds in
 // awaiting_children (workflow's awaitingChildrenNotice), and of its return from there to a phase
 // of the architect's own (workflow's ReturnFromChildren). The move in names the phase it left
