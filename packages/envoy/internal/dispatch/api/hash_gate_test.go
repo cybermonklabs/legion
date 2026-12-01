@@ -423,7 +423,13 @@ func (r *hashGateRig) nextWords() (from, to string) {
 // digest, stale where it pins none that matches. No route decides on that verdict: an approval
 // request made while a version that moved a requirement owes its digest asks the person, and a
 // plan review made while a plan version owes its digest fills it first, so the review pins the
-// record's digest and the approval it records stands.
+// record's digest and the approval it records stands. An agent's credential - the deployment's
+// shared token acting for a session, or a person's token without the person or the approve scope -
+// is refused a review of the gated spec on both review routes with 403 OAUTH_SCOPE_REQUIRED, and
+// the session's plan review of it with 409 NOT_PLAN_DOCUMENT, and writes no review, so the next
+// fill's artifact.digest still judges the person's stale approval and reads approval_current false:
+// approval_current stands only on a person's review, made with the person and approve scopes, or
+// on Dispatch's carry of one.
 func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	rig := newHashGateRig(t)
@@ -950,6 +956,76 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			read.Approval.CurrentSHA256 == nil || *read.Approval.CurrentSHA256 != record {
 			t.Errorf("GET /api/v1/artifacts/%s answers %s after answering approval ask %s of %s, want approved with digest_owed false and current_sha256 %s",
 				rig.spec, approvalText(read), request.Ask.ID, ref, record)
+		}
+	})
+	// The fill judges the newest review of the document whoever gave it (readDigestVerdict), and
+	// the daemon opens a gate on approval_current alone, so approval_current stays a person's only
+	// while both review routes refuse every credential that lacks the person or the approve scope,
+	// and the plan review route, which takes an agent's credential, refuses every document but a
+	// plan.
+	t.Run("a review by an agent credential is refused and approval_current stays false", func(t *testing.T) {
+		publishDesignGates(t, rig.handler, rig.issue.Key, []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: rig.spec}})
+		prior := reviewDocument(t, rig.handler, rig.spec, "alice", "approved", "")
+		// A reword of the requirement moves the spec's record, so the person's approval is stale
+		// and only a new approval of the reworded version would read current.
+		if moved := rig.edit(t, replaceOpOf("An urgent ask comes fifth.", "An urgent ask comes sixth."))(rig.handler); moved.Code != http.StatusOK {
+			t.Fatalf("reword the requirement: status=%d body=%s", moved.Code, moved.Body.String())
+		}
+		stale := newestVersionOf(t, rig.database, rig.spec)
+		rig.requireDigestEvent(t, "an agent credential's review: the reword before it", rig.spec, stale, prior, false)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, rig.spec), stale)
+		approvedBefore, _, reviewsBefore := rig.counts(t, rig.spec)
+		// A token holds approve only beside person (agent_tokens_scopes_check), so the token
+		// without the person scope holds no scope at all.
+		noScope := personalTokenHolding(t, rig.database)
+		personOnly := personalTokenHolding(t, rig.database, model.ScopePerson)
+		credentials := []struct {
+			name    string
+			request func(target string) *httptest.ResponseRecorder
+		}{
+			{"the deployment's shared token acting for a session", func(target string) *httptest.ResponseRecorder {
+				return sessionRequest(t, rig.handler, http.MethodPost, target, map[string]any{"state": "approved", "actor": sessionActor()})
+			}},
+			{"alice's token holding no scope", func(target string) *httptest.ResponseRecorder {
+				return agentRequest(t, rig.handler, http.MethodPost, target, map[string]any{"state": "approved"}, noScope)
+			}},
+			{"alice's token holding person without approve", func(target string) *httptest.ResponseRecorder {
+				return agentRequest(t, rig.handler, http.MethodPost, target, map[string]any{"state": "approved"}, personOnly)
+			}},
+		}
+		for _, credential := range credentials {
+			for _, target := range []string{"/api/v1/artifacts/" + rig.spec + "/reviews", fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", rig.spec, stale)} {
+				response := credential.request(target)
+				if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != codeScopeRequired {
+					t.Errorf("POST %s by %s on the gated spec %s answered %d %s, want 403 %s: an agent's credential reviewed a gated document",
+						target, credential.name, ref, response.Code, response.Body.String(), codeScopeRequired)
+				}
+			}
+		}
+		planReview := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/plan-reviews",
+			map[string]any{"actor": sessionActor(), "version": stale})
+		if planReview.Code != http.StatusConflict || decodeBody[refusalAnswer](t, planReview).Code != "NOT_PLAN_DOCUMENT" {
+			t.Errorf("POST /api/v1/artifacts/%s/plan-reviews by the deployment's shared token acting for a session on the gated spec %s answered %d %s, want 409 NOT_PLAN_DOCUMENT: an agent's plan review approved a gated document",
+				rig.spec, ref, planReview.Code, planReview.Body.String())
+		}
+		if approvedAfter, _, reviewsAfter := rig.counts(t, rig.spec); approvedAfter != approvedBefore || reviewsAfter != reviewsBefore {
+			t.Errorf("the agent credentials' reviews of %s left %d artifact.approved events and %d reviews, want the %d and %d before them: %s",
+				ref, approvedAfter, reviewsAfter, approvedBefore, reviewsBefore, reviewsRead(listReviews(t, rig.handler, rig.spec)))
+		}
+		// A prose edit moves no record, so its fill reads approval_current true only where an
+		// approval of the reworded version is the newest review.
+		from, to := rig.nextWords()
+		if edited := rig.edit(t, replaceOpOf(from, to))(rig.handler); edited.Code != http.StatusOK {
+			t.Fatalf("the prose edit after the agent credentials' reviews of %s: status=%d body=%s", ref, edited.Code, edited.Body.String())
+		}
+		number := newestVersionOf(t, rig.database, rig.spec)
+		_, digests := rig.versionEventOf(t, rig.spec, number)
+		if len(digests) != 1 {
+			t.Fatalf("no artifact.digest for %s@v%d after the prose edit's fill: %d events, want exactly one", refKeyOf(t, rig.database, rig.spec), number, len(digests))
+		}
+		if current, present := digests[0].payload["approval_current"].(bool); !present || current || digests[0].payload["approved_version"] != float64(prior.Version) {
+			t.Errorf("after agent credentials reviewed the gated spec %s, the artifact.digest of %s@v%d reads approval_current %v judging the approval of version %v, want false judging the person's approval of version %d: %s",
+				ref, refKeyOf(t, rig.database, rig.spec), number, digests[0].payload["approval_current"], digests[0].payload["approved_version"], prior.Version, reviewsRead(listReviews(t, rig.handler, rig.spec)))
 		}
 	})
 }
