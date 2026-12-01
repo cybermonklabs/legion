@@ -58,7 +58,6 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"project.created":          readProjectSettings,
 	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
-	"settings.repo_project.updated":             readRepoProject,
 }
 
 // Each shadow reads a table's past from the payloads of its events, and production's log holds
@@ -114,7 +113,7 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 }
 
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
-// underscores, joined by dots ('issue.created', 'settings.repo_project.updated').
+// underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)
 
 // eventTypesTheShadowsName are the event types that the shadows' SQL names: the types whose events
@@ -973,26 +972,4 @@ func readProjectSettings(s *shapeSeed) {
 func readProjectDefault(s *shapeSeed) {
 	s.appendCaptured()
 	s.checkFields("projects", []payloadField{field("default_assignee", textValue, "assignee")}, "key = $1", "ACME")
-}
-
-// readRepoProject: a settings.repo_project.updated payload is a repository's mapping
-// ({"mapping": model.RepoProject, "deleted"}), which the shadow takes from the newest of the
-// repository's at the cut. A deleted mapping is no row.
-func readRepoProject(s *shapeSeed) {
-	s.appendCaptured()
-	mapping, _ := s.payload["mapping"].(map[string]any)
-	repo, _ := mapping["repo"].(string)
-	if deleted, _ := s.payload["deleted"].(bool); deleted {
-		if rows := s.read(`select repo from repo_projects where repo = $1`, repo); len(rows) != 0 {
-			s.t.Errorf("repo_projects at the cut holds the deleted mapping of the repository: %v", rows)
-		}
-		return
-	}
-	s.checkFields("repo_projects", []payloadField{
-		field("project", textValue, "mapping", "project"),
-		field("created_by", jsonbValue, "mapping", "created_by"),
-		field("created_at", timeValue, "mapping", "created_at"),
-		field("is_default", scalarValue, "mapping", "default"),
-		field("renamed_to", textValue, "mapping", "renamed_to"),
-	}, "repo = $1", repo)
 }

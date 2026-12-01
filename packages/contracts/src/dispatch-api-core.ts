@@ -262,20 +262,15 @@ export const ProjectSchema = z
   })
   .readonly();
 
-/** A row of `GET /api/v1/settings/repo-projects`, the one route that still reads the repository
- *  mapping. Nothing writes the rows now: they stay as the migration of `Project.default_repo`
- *  left them, for the Legion daemons that read the route at boot, and the next release removes
- *  the route. The retained event `settings.repo_project.updated` carries one as `mapping`. */
+/** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
+ *  these events. Dispatch keeps events from earlier builds as history. */
 export const RepoProjectSchema = z
   .strictObject({
     repo: z.string(),
     project: z.string(),
     default: z.boolean(),
-    /** The full `owner/name` this repository is called today, null for one that was never
-     *  renamed. Dispatch reads each pair once at boot: it writes the new name in place of the old
-     *  one in every stored repository field, and compares a repository under the new name.
-     *  Optional here because a client written before the field existed builds this shape
-     *  without it; Dispatch always answers it. */
+    /** The full `owner/name` recorded as the repository's new name, or null if it was never
+     *  renamed. The schema accepts a stored mapping without this field for compatibility. */
     renamed_to: z.string().nullable().optional(),
     created_by: ActorSchema,
     created_at: z.string(),

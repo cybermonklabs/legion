@@ -89,5 +89,9 @@ The relation inventory test (`api/as_of_relations_test.go`) admits the tables of
 Some reads at a cut also read other tables as they are now, outside these lists.
 The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
-Eleven migrations, each one marked `-- pgmigrate:non-transactional` `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on `events` with a `select 0` census, give the shadows' reads their indexes (`20261120004315`, `20261120004316`, `20261120004317` and `20261120140001` to `20261120140008`), and `internal/dispatch/store/README.md` names the read of each.
+Ten indexes on `events` serve the shadows' reads.
+A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
+`events_repo_project` (`20261120140005`) serves no read in this release.
+The index stays because this release adds no migration.
+`internal/dispatch/store/README.md` lists the indexes and the reads they serve.
 Migration `20261201141645_project_rank_order` adds the nullable `projects.rank_order` (`priority_first` or `board_rank_alone`, null read as `priority_first`) with a `select 0` census; the `projects` shadow answers it from the newest `project.created` or `project.updated` at the cut that carries it, else the present value while no such event is later than the cut.
