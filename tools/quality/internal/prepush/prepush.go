@@ -358,6 +358,12 @@ var localStepEnv = map[string]map[string]string{
 	".github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/Vet envoy-infra, its live-test tags included": {
 		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
 	},
+	// The notices step cross-builds envoy-infra's commands for each release target: for darwin,
+	// 10.2 GiB at peak with two compiles and the default GC, 5.4 GiB with one and the 3 GiB soft
+	// limit. The builds and the notices do not change.
+	".github/workflows/ci-job-lint.yaml#lint/Check every Go release archive's third-party notices can be written and the cross-built commands compile": {
+		"GOFLAGS": "-p=1", "GOMEMLIMIT": "3GiB",
+	},
 }
 
 // stepEnv is run.ExecOptions.StepEnv over localStepEnv.
