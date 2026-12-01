@@ -20,14 +20,17 @@
  *   (`SEVEN_PARENTS_STEP`), and one that serves none.
  * - **135 asks**, 47 answered: 30 by the reader and 17 by bob. The other 88 are open and handed
  *   to bob, so none waits on the reader and the parent's page opens at its top. One of them is
- *   an `ask` block of the spec, under which the reader's first thread is anchored, so a Contents
- *   entry stands under another; a second thread of hers is anchored to statement 2, so it stands
- *   a level down in the outline under a node that is no entry.
+ *   an `ask` block of the spec, which the reader's first thread quotes. Her fourth thread is
+ *   written under another open question, so the outline draws it a level down and Contents
+ *   nests its entry under that question's (`contents-entries.ts`); a comment's anchor places
+ *   nothing (`tree-drafts.ts`'s `addTurns`), so a quoted thread stands at the first level.
  * - **Decisions** in each part of root R2's Decisions (open questions, waiting for review, the
  *   reader's, others', the agents' that no statement rests on), and decisions of `decisions.md`
  *   tied to statements in each kind the design's part 5.2 names (`DECISIONS`).
- * - **600 comments**, three pages of 200: 200 threads the reader began, 79 of them six levels
- *   deep and one five, and one first-level comment of an agent's, longer than any screen.
+ * - **600 comments**, three pages of 200: 200 threads the reader began, 78 of them six levels
+ *   deep and two five, and one first-level comment of an agent's, longer than any screen, with a
+ *   reply of the reader's under it: the outline draws no thread of agents' alone, which is the
+ *   history's (`agents-only.ts`'s `historyIds`).
  * - **The landing issue** (`LANDING_TITLE`): 40 notes of the reader's and, as its last thread, an
  *   open question that waits on the reader, so the page lands at its end (rows A14 and A17).
  *
@@ -194,11 +197,19 @@ export const LONG_LAST_WORD = `far${VIEWS_SIZES.longWords - 10}.`;
 
 /** The agent's comment at the first level of the outline, which the base draws at every width,
  *  longer than any screen and longer than six lines at 390 px: `main` cuts an agent's words and
- *  not a person's. It cites the parent, so the `f` key has a link of its own to stop on (rows A24,
- *  A25). */
+ *  not a person's (A25). */
 export const LONG_COMMENT_OPENING = "An agent's note on the views runs at length.";
+/** The reader's reply under the agent's long comment. */
+const LONG_COMMENT_REPLY = "The reader answers the agent's long note.";
 const LONG_COMMENT_WORDS = 2_500;
 export const LONG_COMMENT_LAST_WORD = `near${LONG_COMMENT_WORDS}.`;
+
+/** The reader's fifth thread, at the first level, longer than any screen and drawn whole at the
+ *  base, which cuts no person's words, so its focused row is taller than the screen there too
+ *  (A24); it is hers, so she can edit it, and it cites the parent, so the `f` key has a link of
+ *  its own to stop on. */
+export const MINE_OPENING = "Thread 5 of the reader opens here, at length.";
+const MINE_WORDS = 1_500;
 
 /** The last word of the longest decision of `decisions.md`: an agent's that the reader kept, so it
  *  does not wait for review (A25). */
@@ -377,8 +388,10 @@ export interface ViewsSeed {
     readonly late: string;
     /** The agent's comment longer than any screen, and a thread of one short line. */
     readonly long: string;
-    /** The reader's thread anchored to statement 2, a level down in the outline. */
+    /** The reader's thread under an open question, a level down in the outline. */
     readonly nested: string;
+    /** The reader's own thread longer than any screen, which she can edit (A24). */
+    readonly mine: string;
     readonly short: string;
     /** The rows of one six-level thread, from its root to its sixth level. */
     readonly deep: readonly string[];
@@ -651,7 +664,7 @@ async function seedResults(key: string, verificationId: string): Promise<void> {
 
 /** The 135 asks, 47 of them answered, and every open one handed to bob, so none waits on the
  *  reader. Answers the ids of the two a person's decision names. */
-async function seedAsks(key: string): Promise<{ answered: string; chose: string }> {
+async function seedAsks(key: string): Promise<{ answered: string; chose: string; open: string }> {
   const created = VIEWS_SIZES.asks - 1;
   const asks = await inTens(created, async (at) => {
     const d = DECISIONS;
@@ -705,7 +718,7 @@ async function seedAsks(key: string): Promise<{ answered: string; chose: string 
     );
     await pause(100);
   }
-  return { answered, chose };
+  return { answered, chose, open: open[0] ?? "" };
 }
 
 /** The decisions document, the Keep, the Change, and the statement rewritten after its tie. */
@@ -736,10 +749,10 @@ async function seedDecisions(
   return decisionsId;
 }
 
-/** The 600 comments: 200 threads of the reader's - one anchored under the spec's question, one to
- *  statement 2's words, and one that asks a change of a decision - 79 of them five replies deep
- *  and one four, and the agent's long comment at the first level. */
-async function seedComments(key: string, decisionsId: string): Promise<void> {
+/** The 600 comments: 200 threads of the reader's - one quoting the spec's question, one under an
+ *  open question, and one that asks a change of a decision - 78 of them five replies deep and
+ *  two four, and the agent's long comment at the first level with the reader's reply to it. */
+async function seedComments(key: string, decisionsId: string, question: string): Promise<void> {
   await createComment(key, {
     anchor: { artifact: "spec", quote: SPEC_QUESTION },
     body: "This note of the reader's hangs under the spec's question.",
@@ -749,28 +762,31 @@ async function seedComments(key: string, decisionsId: string): Promise<void> {
     body: DECISIONS.changed.change,
   });
   // Written before the reader's plain threads, so the last of those is still the outline's last
-  // thread of hers (`ViewsSeed.comments.late`).
-  await createComment(
+  // thread of hers (`ViewsSeed.comments.late`). The reader's reply makes it a thread a person
+  // wrote in, which the outline draws (`historyIds`).
+  const long = await createComment(
     key,
     {
       body: `${LONG_COMMENT_OPENING} It reads dispatch://${key} beside it.\n\n${longWords("near", LONG_COMMENT_WORDS)}`,
     },
     asPlanner
   );
+  await createComment(key, { body: LONG_COMMENT_REPLY, reply_to: long.id });
   const plain = VIEWS_SIZES.threads - 2;
   const roots = await inTens(plain, async (at) => {
-    const body = `Thread ${at + 1} of the reader opens here.`;
-    // Thread 4 is anchored to statement 2's words, so the outline draws it under that statement.
-    const comment = await createComment(
-      key,
-      at === 3 ? { anchor: { artifact: "spec", quote: statementWords(2) }, body } : { body }
-    );
+    const body =
+      at === 4
+        ? `${MINE_OPENING} It reads dispatch://${key} beside it.\n\n${longWords("mine", MINE_WORDS)}`
+        : `Thread ${at + 1} of the reader opens here.`;
+    // Thread 4 is written under an open question, so the outline draws it under that question.
+    const comment = await createComment(key, at === 3 ? { ask_id: question, body } : { body });
     return comment.id;
   });
   let parents = roots.slice(0, VIEWS_SIZES.deepThreads);
   for (let level = 2; level <= VIEWS_SIZES.depth; level += 1) {
-    // The last deep thread stops a level short, for the agent's comment above: 600 in all.
-    const under = level === VIEWS_SIZES.depth ? parents.slice(0, -1) : parents;
+    // The last two deep threads stop a level short, for the agent's comment and the reader's
+    // reply to it: 600 in all.
+    const under = level === VIEWS_SIZES.depth ? parents.slice(0, -2) : parents;
     parents = await inTens(under.length, async (at) => {
       const input = { body: `Reply ${level} in thread ${at + 1}.`, reply_to: under[at] ?? "" };
       const reply =
@@ -850,7 +866,7 @@ async function writeViewsSeed(): Promise<void> {
   const asks = await seedAsks(key);
   const decisionsId = await seedDecisions(key, parent.primary_artifact_id ?? "", asks);
   await seedResults(key, verification.artifact.id);
-  await seedComments(key, decisionsId);
+  await seedComments(key, decisionsId, asks.open);
   await seedLanding(key);
 }
 
@@ -928,12 +944,14 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
   );
   held(
     comments.some((comment) => comment.body.startsWith(LONG_COMMENT_OPENING)) &&
+      comments.some((comment) => comment.body === LONG_COMMENT_REPLY) &&
+      comments.some((comment) => comment.body.startsWith(MINE_OPENING)) &&
       byBody("Thread 10 of the reader opens here.") !== "" &&
       comments.some(
         (comment) =>
-          comment.body === "Thread 4 of the reader opens here." && comment.anchor !== null
+          comment.body === "Thread 4 of the reader opens here." && comment.ask_id !== null
       ),
-    "the agent's long comment, the short thread or the thread under statement 2 is missing"
+    "the agent's long comment and its reply, the short thread or the thread under a question is missing"
   );
 
   const asks = await listIssueAsks(key);
@@ -983,6 +1001,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       early: byBody("Thread 2 of the reader opens here."),
       late: roots.at(-1)?.id ?? "",
       long: comments.find((comment) => comment.body.startsWith(LONG_COMMENT_OPENING))?.id ?? "",
+      mine: comments.find((comment) => comment.body.startsWith(MINE_OPENING))?.id ?? "",
       nested: byBody("Thread 4 of the reader opens here."),
       short: byBody("Thread 10 of the reader opens here."),
     },

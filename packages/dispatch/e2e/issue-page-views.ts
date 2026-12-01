@@ -1440,33 +1440,44 @@ export const PART_SIX_MOVES: readonly {
   },
 ];
 
+/** `text` with each number in it - a count, a day's date, a decimal - read as any number: a count
+ *  is data that moves with the issue's state (what waits on the reader, the Inbox's unread), and
+ *  no control or line of words is a different one for holding another number. */
+function anyNumber(text: string): string {
+  return text.replace(/\d+(?:[.,]\d+)*/g, "<n>");
+}
+
 /**
  * Every entry of `recorded` the page does not carry, each named with where it was recorded: a
- * control is carried where `reading` holds its role and name, a link where it holds a link to
- * the same address, whatever its name now says, and a line of words where it holds the same
- * words; and each of them where a move of part 6 that names it finds its place drawn.
+ * control is carried where `reading` holds its role and its name, and a line of words where it
+ * holds the same words, each with its numbers read as any number (`anyNumber`), so
+ * "Waiting on you (82)" is carried by "Waiting on you (81)", while "7 earlier results" is still
+ * lost where the page draws no "N earlier results" at all; a link is carried where `reading`
+ * holds a link to the same address, whatever its name says now. And each of them is carried
+ * where a move of part 6 that names it finds its place drawn.
  */
 export function notCarried(
   recorded: StateInventory,
   reading: PageReading,
   where: string
 ): string[] {
-  const controls = new Set(reading.controls.map(controlKey));
+  const controls = new Set(reading.controls.map((entry) => anyNumber(controlKey(entry))));
   const addresses = new Set(reading.links.map((link) => link.address));
-  const words = new Set(reading.words.map((line) => line.text));
+  const words = new Set(reading.words.map((line) => anyNumber(line.text)));
   const moved = (entry: Recorded) =>
     PART_SIX_MOVES.some((move) => move.moves(entry) && move.carried(reading, entry));
   return [
     ...recorded.controls
       .filter(
-        (control) => !controls.has(controlKey(control)) && !moved({ control, kind: "control" })
+        (control) =>
+          !controls.has(anyNumber(controlKey(control))) && !moved({ control, kind: "control" })
       )
       .map((control) => `${where}: ${controlKey(control)}`),
     ...recorded.links
       .filter((link) => !addresses.has(link.address))
       .map((link) => `${where}: ${linkKey(link)}`),
     ...recorded.words
-      .filter((line) => !words.has(line.text) && !moved({ kind: "words", line }))
+      .filter((line) => !words.has(anyNumber(line.text)) && !moved({ kind: "words", line }))
       .map(
         (line) =>
           `${where}: the words "${line.text}"${line.ids.length === 0 ? "" : ` (${line.ids.join(", ")})`}`

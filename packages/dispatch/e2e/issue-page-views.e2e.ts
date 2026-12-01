@@ -1236,6 +1236,12 @@ test("A16 records each view's controls, links and words, at 390×844 and 1440×9
   await writeFile(testInfo.outputPath("issue-page-views-inventory.json"), `${printed}\n`);
 });
 
+// A count is data, not a control: each recorded name and line of words is matched with its
+// numbers read as any number ("Waiting on you (82)" by "Waiting on you (81)", "Inbox 81" by
+// "Inbox 80"), since the seed's state, and the focus rows' issues, move those counts between a
+// recording and a reading. A link is matched by its address, whatever its name says. A control
+// the page no longer draws still fails by name: "7 earlier results" is lost where no
+// "N earlier results" stands at all (`notCarried`).
 // SLOW(>=2s): the views seed, then at two sizes every recorded state loaded three times, once
 // as it is and once for each press of part 6, and read whole each time.
 test("A16 each control, link and word the views held at the base is in the page or one press away @views", async ({
@@ -1362,8 +1368,11 @@ test("A17 a press on an entry closes the sheet and puts the outline at the entry
   await withViews(browser, seed, PHONE, async (page) => {
     await openView(page, seed, "conversation");
     await settleAfter(page, () => outlineControl(page).click());
-    // The reader's thread anchored to statement 2 stands a level down in the outline: a press on
-    // an entry there is what puts the outline anywhere but its top level.
+    // The reader's thread under an open question stands a level down in the outline, its entry
+    // under the question's: below 1024 px the base's `goToNode` zooms the outline to the entry's
+    // parent (`IssueTree.tsx`, the one-node-at-a-time reading), so the outline is not at the
+    // entry's row but at its question alone. An entry of the first level zooms to the issue,
+    // which hides nothing, and would hold whatever the outline does.
     await settleAfter(page, () => contentsEntry(sheet(page), seed.comments.nested).click());
     await expect(sheet(page), "the sheet stayed open after a press on an entry").toHaveCount(0);
     await expect
@@ -2102,7 +2111,13 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
     await withViews(browser, seed, size, async (page) => {
       const where = sizeName(size);
       await openView(page, seed, "conversation");
-      const long = rowOf(page, seed.comments.long).first();
+      // The reader's own long thread: drawn whole at the base, which cuts no person's words, so
+      // its focused row is taller than the screen on either page, and hers to edit.
+      const long = rowOf(page, seed.comments.mine).first();
+      await expect(
+        long,
+        `Conversation draws no row of the reader's long thread at ${where}`
+      ).toHaveCount(1);
       await long.focus();
       const held = await actsReading(long);
       expect(held.footTop, `Conversation draws no box at the foot at ${where}`).not.toBeNull();
