@@ -6,33 +6,27 @@ import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
+import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  highlightRing,
   inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  buildReferencePath,
-  documentRoute,
-} from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import {
   CLOSED_ISSUE_RENAME_REFUSAL,

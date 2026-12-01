@@ -5,12 +5,8 @@ import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import {
-  card,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { exactTimeLabel } from "../refs/Timestamp";

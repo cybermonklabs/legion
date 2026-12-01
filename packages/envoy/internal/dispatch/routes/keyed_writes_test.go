@@ -45,7 +45,7 @@ func mounted(t *testing.T) *recordingMux {
 	t.Helper()
 	mux := &recordingMux{}
 	_, background := mount(newKeyedCensusContext(t), mux)
-	t.Cleanup(background.Wait)
+	cleanupRouterBackground(t, background)
 	return mux
 }
 
