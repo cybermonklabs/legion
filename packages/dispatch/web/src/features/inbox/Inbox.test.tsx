@@ -5856,7 +5856,6 @@ test("Inbox drawer Confirm of Unfollow keeps focus on the held opener while the 
   }
 });
 
-// In the Peek drawer, one open question remains when the snoozed question folds into Later.
 test("Snooze select hands the focus on once its write lands with Later folded", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-a" }), issueAsk({ id: "ask-c", question: "Which mirror?" })];
