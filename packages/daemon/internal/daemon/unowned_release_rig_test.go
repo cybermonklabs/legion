@@ -254,16 +254,43 @@ func idleRigAwaitIdleCandidates(t *testing.T, rig *idleWakeRig, issues []idleRig
 // idleRigIdleCandidatesStand reads that each of those pods stands as the wait above left it: the
 // pass released the pod no role can use and left every pod a live claim holds alone, which is
 // the shut gate holding the idle release off.
+//
+// A phase task can reach a ready claim after the candidates wait. Wait only
+// for that turn to end. A missing pod or Sandbox, or any state other than
+// ready, idle or working, is a failure even on the first reading.
 func idleRigIdleCandidatesStand(t *testing.T, rig *idleWakeRig, issues []idleRigIssue) {
 	t.Helper()
-	claims := rig.api.claims()
-	for _, issue := range issues {
-		state := listedClaim(t, claims, rig.token(issue)).State
-		pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
-		if !idleRigReleasable(state) || !pod || !sandbox {
-			t.Errorf("after the release %s is %s with pod %t and sandbox %t, want the claim ready or idle in the pod it stood in: the gate the idle release reads is shut",
-				issue.key, state, pod, sandbox)
+	broken, inTurn := "", ""
+	defer func() {
+		// Each poll clears inTurn, and a poll that holds reads it empty, so a reading is left
+		// here only by a wait that gave up.
+		if broken == "" && inTurn != "" {
+			t.Logf("the rig's other pods in a turn, as the wait last read them: %s", inTurn)
 		}
+	}()
+	idleRigEventually(t, "the rig's other pods standing ready or idle after the release", func() bool {
+		claims := rig.api.claims()
+		inTurn = ""
+		for _, issue := range issues {
+			state := listedClaim(t, claims, rig.token(issue)).State
+			pod, sandbox := rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil
+			reading := fmt.Sprintf("%s is %s with pod %t and sandbox %t", issue.key, state, pod, sandbox)
+			switch {
+			case !pod || !sandbox || (!idleRigReleasable(state) && state != string(supervise.StateWorking)):
+				broken = reading
+				return true
+			case !idleRigReleasable(state):
+				if inTurn != "" {
+					inTurn += "; "
+				}
+				inTurn += reading
+			}
+		}
+		return inTurn == ""
+	})
+	if broken != "" {
+		t.Errorf("after the release %s, want the claim ready or idle in the pod it stood in: the gate the idle release reads is shut",
+			broken)
 	}
 }
 
