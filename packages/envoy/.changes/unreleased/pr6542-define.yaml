@@ -5,7 +5,9 @@ body: |-
   they mean there, read from its record, with links to where it read it.
   For words in an ask, Dispatch also asks the session that asked one side question, when the
   session runs and its host takes side questions. The agent's answer shows beside the definition
-  when it comes within 60 seconds.
+  when it comes within 60 seconds. The session answers through
+  `POST /api/v1/messages/{id}/reply` under the definition's id, and Dispatch answers `202` with
+  `{id, state, body}`: `body` is the answer the definition keeps, the first one the session gave.
   A definition changes nothing in the record and appends no event. It is the person's alone, and it
   is recorded as that person's question about those words.
   The routes are `POST /api/v1/definitions {ask_id? | document?, words}`,
