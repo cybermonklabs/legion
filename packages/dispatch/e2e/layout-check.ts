@@ -448,25 +448,17 @@ async function loadSettled(
   await waitForRouteSettled(page, route, inFlight);
 }
 
-/** How long a document's reads stay quiet before a recording row leaves it. A read chained on
- *  another's answer (a pull request's check runs, then its workflow runs, `GitHubLink.tsx`)
- *  starts a moment after the first one ends, so a document with nothing in flight at one instant
- *  can still have a read to send; leaving it then cuts that read, and the recording keeps it with
- *  no body. */
-const RECORDING_QUIET_MS = 250;
+/** A document's reads must stay quiet this long to allow requests chained on earlier answers
+ *  (a pull request's check runs, then its workflow runs, `GitHubLink.tsx`) to start. */
+const READS_QUIET_MS = 250;
 
-/** Before a recording row replaces (or closes) a document, gives its reads time to finish their
- *  bodies for the HAR recorder: it returns once nothing the document sent has been in flight for
- *  `RECORDING_QUIET_MS`, or at `timeout`. The CDP tracker counts a read until loadingFinished or
- *  loadingFailed, not just until its headers arrive, and leaves out replaced documents' reads. A
- *  replay writes no recording, so it returns at once: this wait is for recording, not a layout
- *  assertion. */
-export async function drainLayoutRequests(
+/** Returns when no reads from the current document have been in flight for `READS_QUIET_MS`,
+ *  or at `timeout`. The CDP tracker counts a read until loadingFinished or loadingFailed,
+ *  not just until its headers arrive, and leaves out replaced documents' reads. */
+export async function waitForQuietRequests(
   inFlight: InFlightRequests,
-  timeout = expectTimeout,
-  recording = stubRecording()
+  timeout = expectTimeout
 ): Promise<void> {
-  if (!recording) return;
   const deadline = performance.now() + timeout;
   let quietSince: number | undefined;
   for (;;) {
@@ -475,7 +467,7 @@ export async function drainLayoutRequests(
       quietSince = undefined;
     } else {
       quietSince ??= now;
-      if (now - quietSince >= RECORDING_QUIET_MS) return;
+      if (now - quietSince >= READS_QUIET_MS) return;
     }
     const remaining = deadline - performance.now();
     if (remaining <= 0) return;
@@ -484,22 +476,26 @@ export async function drainLayoutRequests(
   }
 }
 
+/** Before a recording row leaves a document, gives its reads time to finish their bodies for
+ *  the HAR recorder. Replay does not write a recording and skips this wait. */
+async function drainLayoutRequests(inFlight: InFlightRequests): Promise<void> {
+  if (stubRecording()) await waitForQuietRequests(inFlight);
+}
+
 /** A web font that lands after the wait widens every line it sets. */
 async function waitForLayoutFonts(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await expectPinnedFacesLoaded(page);
 }
 
-/** Waits until the page's reads have been quiet (as a recording row waits before it leaves a
- *  document) and then until no box inside `[data-issue-page]` moves, and none is shown or hidden,
- *  over two frames, or each wait's bound. Reading 6 compares two documents box by box, so each
- *  must be read once it has stopped moving: a read that answers after the settle wait (the asks
- *  that make the header's turn a control, a pull request's checks in Details) changes what the
- *  page draws, and a width change starts readings of its own over the next frames (the header's
- *  labels fold to the line they are read off, hidden while they are read, `IssuePropertiesRow.tsx`),
- *  which opening Details is. */
+/** Lets reads finish before waiting for boxes inside `[data-issue-page]` to stop moving,
+ *  appearing or disappearing over two frames. The read wait gives up at its bound. The box wait
+ *  fails the reading at its bound. The Details-closed comparison (`judgeIssuePair`) compares
+ *  boxes across two documents. Late reads for header controls or pull request checks can change
+ *  those boxes. Resizing, including when Details opens, makes header labels measure and wrap
+ *  across frames (`IssuePropertiesRow.tsx`). */
 async function settleForComparison(page: Page, inFlight: InFlightRequests): Promise<void> {
-  await drainLayoutRequests(inFlight, expectTimeout, true);
+  await waitForQuietRequests(inFlight);
   await expect
     .poll(
       () =>
@@ -517,7 +513,7 @@ async function settleForComparison(page: Page, inFlight: InFlightRequests): Prom
               requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
             })
         ),
-      { message: "the page beside Details stopped moving", timeout: expectTimeout }
+      { message: "the issue page stopped moving", timeout: expectTimeout }
     )
     .toBe(true);
 }
@@ -660,6 +656,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       if (!detailsOpen || width <= 761) continue;
 
       await settleForComparison(page, inFlight);
+      // The comparison wait lets reads and boxes settle before sampling the open Details layout.
       const open = await page.evaluate(measureIssueGeometry, {
         controls: state.details === "open",
         pinnedFoot,
@@ -667,7 +664,6 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       });
       failures.push(...judgeIssueGeometry(place, open));
       if (reference === undefined || open.snapshot === undefined) continue;
-      await drainLayoutRequests(inFlight);
 
       stage = `the Details-closed reference at ${reference.width} px`;
       await page.setViewportSize({ height: HEIGHT, width: reference.width });
@@ -679,6 +675,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);
       await settleForComparison(page, inFlight);
+      // The comparison wait lets reads and boxes settle before sampling the Details-closed reference.
       const closed = await page.evaluate(measureIssueGeometry, { pinnedFoot, snapshot: true });
       failures.push(...judgeIssueGeometry({ ...place, width: reference.width }, closed));
       if (closed.snapshot !== undefined) {

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  drainLayoutRequests,
   issueReferenceOf,
   judgeIssueGeometry,
   judgeIssuePair,
@@ -10,6 +9,7 @@ import {
   layoutWidthsOf,
   loadRetryingNetworkChange,
   requiredGroupsOf,
+  waitForQuietRequests,
 } from "../layout-check";
 import type { IssueBoxEntry } from "../layout-issue-measure";
 import type { WidthReading } from "../layout-measure";
@@ -94,7 +94,7 @@ describe("the layout rows' recording wait", () => {
       ["/api/github/rest/actions/runs"],
       [],
     ];
-    await drainLayoutRequests(async () => samples.shift() ?? [], 15_000, true);
+    await waitForQuietRequests(async () => samples.shift() ?? []);
     expect(samples).toEqual([]);
   });
 
@@ -102,20 +102,16 @@ describe("the layout rows' recording wait", () => {
   // has nothing in flight for a moment between the two.
   test("waits out a moment with nothing in flight before a chained read starts", async () => {
     const samples = [["/api/github/rest/check-runs"], [], ["/api/github/rest/actions/runs"]];
-    await drainLayoutRequests(async () => samples.shift() ?? [], 15_000, true);
+    await waitForQuietRequests(async () => samples.shift() ?? []);
     expect(samples).toEqual([]);
   });
 
   test("ends at the bound even if a read is still pending", async () => {
     let reads = 0;
-    await drainLayoutRequests(
-      async () => {
-        reads += 1;
-        return ["/api/v1/references"];
-      },
-      0,
-      true
-    );
+    await waitForQuietRequests(async () => {
+      reads += 1;
+      return ["/api/v1/references"];
+    }, 0);
     expect(reads).toBe(1);
   });
 });

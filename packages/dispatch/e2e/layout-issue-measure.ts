@@ -59,6 +59,7 @@ export function measureIssueGeometry({
     if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") return;
     return rect;
   };
+  // The row lets the layout settle before this measurement reads the root box.
   const rootBox = drawn(root);
   if (root === null || rootBox === undefined) return { missing: [rootSelector], overlaps };
 
@@ -82,6 +83,7 @@ export function measureIssueGeometry({
       "role",
     ]
       .flatMap((name) => {
+        // This attribute identifies the element in the same settled snapshot as its box.
         const value = el.getAttribute(name);
         return value === null ? [] : [`[${name}=${JSON.stringify(value)}]`];
       })
@@ -105,16 +107,20 @@ export function measureIssueGeometry({
       '[role~="menuitemcheckbox"], [role~="menuitemradio"], [role~="spinbutton"], [role~="slider"]';
     const scopes = ["[data-issue-header]", "[data-filter-row]"];
     const controlBox = (el: Element): DOMRect | undefined => {
+      // The row lets the layout settle before sampling the drawn control boxes.
       const rect = drawn(el);
       return rect !== undefined && rect.width > 0 && rect.height > 0 ? rect : undefined;
     };
     for (const scope of scopes) {
       const el = root.querySelector(scope);
+      if (el === null) {
+        missing.push(scope);
+        continue;
+      }
       // The issue header is display: contents: its controls draw, but it has no box of its own.
-      if (
-        el === null ||
-        (drawn(el) === undefined && ![...el.querySelectorAll(controlSelector)].some(controlBox))
-      ) {
+      // The settled layout determines whether the scope itself draws a box.
+      const scopeBox = drawn(el);
+      if (scopeBox === undefined && ![...el.querySelectorAll(controlSelector)].some(controlBox)) {
         missing.push(scope);
       }
     }
@@ -131,6 +137,7 @@ export function measureIssueGeometry({
       }
       if (!nested) placed.set(el, rect);
     }
+    // Read the settled Details box in the same sample as the control boxes.
     const detailsRect = drawn(document.querySelector(detailsSelector));
     if (detailsRect === undefined) missing.push(detailsSelector);
     const report = (
@@ -168,10 +175,12 @@ export function measureIssueGeometry({
   // FootSlot's wrapper is the sticky box. Its children use the same origin so scroll and the
   // header's height above it cannot change their y values.
   const foot = pinnedFoot ? root.querySelector(footSelector)?.parentElement : undefined;
+  // The settled snapshot records whether the sticky foot draws a box.
   if (pinnedFoot && (foot == null || drawn(foot) === undefined)) missing.push(footSelector);
   const elements: IssueBoxEntry[] = [];
   const indices = new Map<Element, number>();
   for (const el of root.querySelectorAll("*")) {
+    // Read each descendant in the same settled snapshot as the issue root.
     const rect = drawn(el);
     if (rect === undefined) continue;
     let parent = -1;

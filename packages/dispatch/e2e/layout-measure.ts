@@ -161,6 +161,7 @@ export function measureWidths({
   };
   const selectorOf = (el: Element): string => {
     for (const name of ["data-testid", "id", "aria-label", "data-control", "role"]) {
+      // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
       const value = el.getAttribute(name);
       if (value) return `[${name}=${JSON.stringify(value)}]`;
     }

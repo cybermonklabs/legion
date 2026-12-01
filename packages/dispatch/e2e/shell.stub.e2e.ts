@@ -321,6 +321,7 @@ test("a route with no margin reserves no gutter for a margin rail @pr", async ({
   await expect(page.getByTestId("margin-rail")).toBeVisible();
   const main = page.getByTestId("main-content");
   const expectColumnInsets = async (where: string) => {
+    // Each caller waits for its rail state before sampling the column insets.
     const { column } = await page.evaluate(measureWidths, { expectColumn: true });
     if (column === undefined) throw new Error(`${where}: main has no content column`);
     // The layout reading excludes the visible rails and panels. Only the 24 px inset

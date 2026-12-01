@@ -838,20 +838,24 @@ async function checkIssueBoxFixture(page: Page): Promise<void> {
   `;
   const options = { snapshot: true };
   await page.setContent(tree);
+  // The static fixture is ready to measure when `setContent` completes.
   const original = (await page.evaluate(measureIssueGeometry, options)).snapshot;
   await page.setContent(tree);
   await page.addStyleTag({ content: "main { margin: 23px 0 0 56px; }" });
+  // The inline style is in place, so this sample includes the fixed margin.
   const shifted = (await page.evaluate(measureIssueGeometry, options)).snapshot;
   if (original === undefined || shifted === undefined)
     throw new Error("issue fixture drew no snapshot");
   expect(compareIssueBoxes(original, shifted)).toBeUndefined();
   const move = await page.addStyleTag({ content: "button { position: relative; left: 1px; }" });
+  // The inline style is in place, so this sample includes the one-pixel shift.
   const onePixel = (await page.evaluate(measureIssueGeometry, options)).snapshot;
   if (onePixel === undefined) throw new Error("issue fixture drew no snapshot");
   expect(compareIssueBoxes(original, onePixel)).toBeUndefined();
   await move.evaluate((style) => {
     style.textContent = "button { position: relative; left: 2px; }";
   });
+  // The style edit completes before this sample reads the two-pixel shift.
   const twoPixels = (await page.evaluate(measureIssueGeometry, options)).snapshot;
   if (twoPixels === undefined) throw new Error("issue fixture drew no snapshot");
   expect(compareIssueBoxes(original, twoPixels)).toMatchObject({

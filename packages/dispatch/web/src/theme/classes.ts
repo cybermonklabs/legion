@@ -710,7 +710,7 @@ export function inputClasses(recessed: boolean): string {
 export const growingField = "field-sizing-content max-h-[50vh]";
 
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
- *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
+ *  Sends strip share: a 44 px tap target through phone widths, 28 px from `layout-sm`. */
 export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap layout-sm:min-h-7 layout-sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 // ---------------------------------------------------------------------------------------------

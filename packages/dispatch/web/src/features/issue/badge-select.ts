@@ -3,15 +3,14 @@ import { hasFocusVisibleRing } from "../../theme/classes";
 const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
 
 /** The "tinted badge with an invisible native select over it" control (priority, assignee):
- *  the wrapper is the 44 px tap target (32 px from `md`) and draws the keyboard focus ring. */
+ *  the wrapper is the 44 px tap target (32 px from `layout-md`) and draws the keyboard focus ring. */
 export const badgeSelectWrapper = `${badgeSelectFrame} layout-md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The same wrapper in the new issue page's header properties line, where the controls are the
  *  line's own height, as the pictures draw them: 24 px, the least a touch target may be (WCAG
  *  2.5.8), because the header at 390 px is held to eight lines and 250 px, nine and 280 px while
- *  an approval request waits on the reader, which leaves no room for more. It is 24 px at every
- *  width, from `md` too, since a 24 px target holds at every width and not only on a phone. It
- *  holds a value - a person, a priority - so it narrows to its line rather than keep its width,
- *  and the value inside breaks anywhere (`min-w-0 max-w-full`). */
+ *  an approval request waits on the reader, which leaves no room for more. The minimum is 24 px
+ *  at every width. The wrapper holds a value - a person, a priority - so it narrows to its line
+ *  rather than keep its width, and the value inside breaks anywhere (`min-w-0 max-w-full`). */
 export const badgeSelectHeaderWrapper = `relative inline-flex min-h-6 min-w-0 max-w-full items-center rounded-sm has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
