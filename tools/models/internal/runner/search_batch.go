@@ -16,7 +16,7 @@ type searchBatch struct {
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, props), "hold")
+	out, seed := q.run(ctx, tree, groupedFlags([]string{"--invariants"}, props), "hold", "")
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -32,7 +32,7 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 			v = sampledMiss("simulation stopped at a violation")
 			v.Exploration = unresolved
 		}
-		row := q.row(p.Name, "hold", v)
+		row := q.row(p.Name, "hold", "", v)
 		row.Seed, row.Elapsed = seed, out.Elapsed
 		batch.rows = append(batch.rows, row)
 	}
@@ -41,7 +41,7 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 
 func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest.Property) searchBatch {
 	q = q.forProperty(props[0])
-	out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, props), "witness")
+	out, seed := q.run(ctx, tree, groupedFlags([]string{"--no-invariant", "--witnesses"}, props), "witness", "")
 	verdicts := verdict.QuintWitnesses(out, props, q.bounds.Samples)
 	batch := searchBatch{kind: "witness", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	var unresolved verdict.Exploration
@@ -54,7 +54,7 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 			v = sampledMiss("sampling found no deciding trace")
 			v.Exploration = unresolved
 		}
-		row := q.row(p.Name, "witness", v)
+		row := q.row(p.Name, "witness", "", v)
 		row.Seed, row.Elapsed = seed, out.Elapsed
 		batch.rows = append(batch.rows, row)
 	}
@@ -81,7 +81,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.witnessBatch(ctx, tree, witnesses) })
 	}
 	one := func(ctx context.Context, p manifest.Property) searchBatch {
-		row := q.one(ctx, tree, p, searchKind(p), "", !q.tlc() && p.Kind != "hold")
+		row := q.one(ctx, tree, p, searchKind(p), manifest.Fault{}, !q.tlc() && p.Kind != "hold")
 		return searchBatch{rows: []report.Row{row}, kind: searchKind(p), elapsed: row.Elapsed}
 	}
 	for _, p := range props {

@@ -34,11 +34,13 @@ The validator refuses unknown fields.
 | `properties[].temporal` | Boolean on a Quint property. Set it to `true` exactly when the definition is declared `temporal`. |
 | `properties[].stage` | Optional `simulate` or `exhaustive` on a Quint definition. A temporal property can name only `exhaustive`. The property and its faults run only in that stage. |
 | `properties[].depths` | Optional nonempty list of distinct `ci` and `deep` names. Only those depths check the property and its faults. The ad-hoc `sim` depth uses the `ci` selection. |
+| `properties[].timeout` | Optional positive Go duration for this property's own TLC run, in place of its kind's bound. Only a `violate` property, a temporal property or a `witness` can name one, because each of them runs alone. |
 | `go_tests` | Optional array of Go checks with a unique `name`, a `module` directory containing `go.mod`, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. Each Go check must be named by a property. |
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
+| `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -68,13 +70,16 @@ Validation, execution, reports, trace reuse and budgets use the same effective e
 
 Each override must be a positive Go duration such as `90s` or `2h30m`.
 A kind without an override uses `timeout`.
+A `violate` property, a temporal property, a `witness` and a fault can each name a `timeout` of their own, which that one run uses in place of its kind's bound.
+A non-temporal `hold` property cannot, because the hold properties share one run.
 The `hold` bound applies to one run for all non-temporal `hold` invariants, not to each invariant separately.
 TLC uses the same `hold` bound when it reruns each invariant after a combined violation.
 A run that reaches its bound returns `NORESULT`.
 
 The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
-For a Quint model, it adds the per-kind bounds for all TLC runs needed when the invariants hold and simulation finds every requested trace.
+For a Quint model, it adds the bound of every TLC run needed when the invariants hold and simulation finds every requested trace.
+Each run counts at its own `timeout` where it names one, and at its kind's bound otherwise.
 This counts the combined hold run, if needed, and one run for each temporal property, fault on a temporal property, and fault on a witness.
 If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.

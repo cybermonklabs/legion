@@ -90,17 +90,21 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 func (q *search) tlc() bool         { return q.stage == "exhaustive" }
 func (q *search) unavailable() bool { return q.tlc() && !q.java }
 
-func (q *search) timeout(kind string) string {
+// timeout is the bound of one run: the bound it names for itself, else its kind's.
+func (q *search) timeout(kind, own string) string {
+	if own != "" {
+		return own
+	}
 	if timeout := q.bounds.Timeouts[kind]; timeout != "" {
 		return timeout
 	}
 	return manifest.DefaultTLCTimeout
 }
 
-func (q *search) row(prop, kind string, v verdict.Verdict) report.Row {
+func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	limits := q.limits
 	if q.tlc() {
-		limits += " timeout=" + q.timeout(kind)
+		limits += " timeout=" + q.timeout(kind, own)
 	}
 	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
 }
@@ -132,9 +136,9 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, flags []
 	return q.session.capture(ctx, checker.Command{Args: args, Dir: cwd, Env: q.env, Timeout: limit}), seed
 }
 
-func (q *search) run(ctx context.Context, tree string, flags []string, kind string) (checker.Output, string) {
+func (q *search) run(ctx context.Context, tree string, flags []string, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, flags, q.timeout(kind))
+	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, flags, q.timeout(kind, own))
 }
 
 func (q *search) forProperty(p manifest.Property) *search {
@@ -183,10 +187,14 @@ func (q *search) javaRequired() verdict.Verdict {
 	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(q.model.ID, q.options.Depth)}
 }
 
-func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind, fault string, deferAbsence bool) report.Row {
+func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {
 	q = q.forProperty(p)
-	row := q.row(p.Name, kind, verdict.Verdict{})
-	row.Fault = fault
+	own := p.Timeout
+	if f.Name != "" {
+		own = f.Timeout
+	}
+	row := q.row(p.Name, kind, own, verdict.Verdict{})
+	row.Fault = f.Name
 	if detail := limitDetail(ctx, ""); detail != "" {
 		row.Verdict = noResult(detail)
 		return row
@@ -195,14 +203,14 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		row.Verdict = q.javaRequired()
 		return row
 	}
-	out, seed := q.run(ctx, tree, flagsFor(p), kind)
+	out, seed := q.run(ctx, tree, flagsFor(p), kind, own)
 	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
 	if v.Status == "" {
 		explored := v.Exploration
 		v = sampledMiss("sampling found no deciding trace")
 		v.Exploration = explored
 	}
-	if fault != "" {
+	if f.Name != "" {
 		v = verdict.Fault(v)
 	}
 	row.Verdict, row.Seed, row.Elapsed = v, seed, out.Elapsed

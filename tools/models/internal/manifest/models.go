@@ -27,16 +27,19 @@ type Quint struct {
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
-	Name, Kind, Theorem, GoTest, Stage string
-	Temporal                           bool
-	Depths                             []string
+	// Timeout, on a check that runs alone, replaces its kind's TLC bound for that run.
+	Name, Kind, Theorem, GoTest, Stage, Timeout string
+	Temporal                                    bool
+	Depths                                      []string
 }
 type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
 	Postgres                         bool
 }
-type Fault struct{ Name, Patch, Violates, Stage string }
+
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
+type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -71,7 +74,7 @@ func (m Manifest) Models() []Model {
 			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
-					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Depths: texts(p, "depths")}
+					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags"), t.get("postgres") == true}
@@ -88,7 +91,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
 			}),
 			Depths: profiles,
 		}

@@ -305,6 +305,25 @@ func TestInvalidTimeoutOverrideNamesField(t *testing.T) {
 	}
 }
 
+func TestHoldPropertyCannotNameItsOwnTimeout(t *testing.T) {
+	f := newFixture(t)
+	f.prop(0)["timeout"] = "90s"
+	f.refused("properties[0].timeout", "the hold properties share one run")
+}
+
+func TestInvalidPerRunTimeoutNamesField(t *testing.T) {
+	f := newFixture(t)
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 90, nil} {
+		f.prop(1)["timeout"] = value
+		f.refused("properties[1].timeout", "expected a positive Go duration")
+	}
+	delete(f.prop(1), "timeout")
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 90, nil} {
+		f.fault()["timeout"] = value
+		f.refused("faults[0].timeout", "expected a positive Go duration")
+	}
+}
+
 func TestDeepBudgetIsPerModel(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "200m"}

@@ -91,7 +91,7 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 				if limitDetail(ctx, "") != "" {
 					break // Emit every unfinished stage below.
 				}
-				row := q.row(p.Name, "fault", verdict.Verdict{})
+				row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 				row.Fault = f.Name
 				return faultTreeError(ctx, row, err)
 			}
@@ -105,14 +105,14 @@ func (s *session) quintFault(ctx context.Context, m manifest.Model, p manifest.P
 		var row report.Row
 		switch {
 		case limitDetail(ctx, "") != "":
-			row = q.row(p.Name, "fault", noResult(limitDetail(ctx, "")))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(limitDetail(ctx, "")))
 			row.Fault = f.Name
 		case q.unavailable() || q.base.Status == verdict.Pass:
-			row = q.one(ctx, tree, p, "fault", f.Name, !q.tlc() && f.Stage != "simulate")
+			row = q.one(ctx, tree, p, "fault", f, !q.tlc() && f.Stage != "simulate")
 		case !q.tlc() && follows && q.base.Status == verdict.Deferred:
 			continue
 		default:
-			row = q.row(p.Name, "fault", noResult(unpatched))
+			row = q.row(p.Name, "fault", f.Timeout, noResult(unpatched))
 			row.Fault = f.Name
 		}
 		if follows && !q.tlc() {

@@ -501,11 +501,11 @@ func (v validator) goTests(m object, kind string) (set, int, error) {
 }
 
 type property struct {
-	name, kind, stage string
-	temporal, goTest  bool
-	depths            []string
+	name, kind, stage, timeout string
+	temporal, goTest           bool
+	depths                     []string
 }
-type fault struct{ violates, stage string }
+type fault struct{ violates, stage, timeout string }
 
 func (p property) routing() Property {
 	goTest := ""
@@ -525,7 +525,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var temporal []string
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -608,6 +608,15 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				temporal = append(temporal, field+".temporal")
 			}
 		}
+		if p.has("timeout") {
+			if prop.kind == "hold" && !prop.temporal {
+				return nil, nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
+			}
+			prop.timeout = p.text("timeout")
+			if duration(prop.timeout) <= 0 {
+				return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+			}
+		}
 		props = append(props, prop)
 	}
 	if len(props) == 0 {
@@ -635,7 +644,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -669,6 +678,9 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 				return nil, nil, v.error(field+".stage", name+" is checked only in the "+bound+" stage, and a fault runs only in a stage that checks its property")
 			}
 		}
+		if f.has("timeout") && duration(f.text("timeout")) <= 0 {
+			return nil, nil, v.error(field+".timeout", "expected a positive Go duration")
+		}
 		if tlcOnly[name] {
 			fields = append(fields, field+".violates")
 		}
@@ -688,7 +700,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{violates: name, stage: f.text("stage")})
+		faults = append(faults, fault{violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
 	}
 	return faults, fields, nil
 }

@@ -251,6 +251,52 @@ func TestTLCRerunsCombinedHoldAndUsesKindBounds(t *testing.T) {
 	}
 }
 
+func TestTLCUsesAPerRunBoundWhereNamedAndTheKindBoundElsewhere(t *testing.T) {
+	s, m := searchFixture(t)
+	m.Properties = []manifest.Property{{Name: "first", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"},
+		{Name: "live", Kind: "hold", Temporal: true, Timeout: "8s"}, {Name: "reached", Kind: "witness"}}
+	m.Depths["ci"].Exhaustive.Timeouts = map[string]string{"hold": "1s", "violate": "2s", "temporal": "3s", "witness": "4s", "fault": "5s"}
+	f := faultPatch(t, s, "fault", "model/model.qnt", "before", "after")
+	f.Violates, f.Timeout = "first", "7s"
+	m.Faults = []manifest.Fault{f}
+	var calls []string
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		flag := strings.Join(c.Args[slices.Index(c.Args, "--main")+2:], " ")
+		calls = append(calls, flag+" "+c.Timeout.String())
+		switch flag {
+		case "--invariant=expected":
+			return checker.Output{Text: tlcBad, Code: 1}
+		case "--no-invariant --observation=reached":
+			return checker.Output{Text: tlcWitness, Code: 1}
+		case "--invariant=first":
+			if c.Timeout == 7*time.Second { // The planted fault runs at its own bound.
+				return checker.Output{Text: tlcBad, Code: 1}
+			}
+		}
+		return checker.Output{Text: tlcOK}
+	}
+	s.runSearchForTest(t, *m, []string{"exhaustive"})
+	want := []string{"--invariants first 1s", "--invariant=expected 9s", "--no-invariant --temporal=live 8s", "--no-invariant --observation=reached 4s", "--invariant=first 7s"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("got %v, want %v", calls, want)
+	}
+	bounds := make(map[string]string, len(s.results.Rows))
+	for _, row := range s.results.Rows {
+		if row.Verdict.Status != verdict.Pass {
+			t.Fatalf("row: %s", row.Line())
+		}
+		bounds[row.Property+" "+row.Fault] = row.Bounds
+	}
+	for key, want := range map[string]string{"first ": "timeout=1s", "expected ": "timeout=9s", "live ": "timeout=8s", "reached ": "timeout=4s", "first fault": "timeout=7s"} {
+		if !strings.Contains(bounds[key], want) {
+			t.Fatalf("%q bounds %q, want %s", key, bounds[key], want)
+		}
+	}
+}
+
 func TestApalacheVersionReadOnce(t *testing.T) {
 	s, m := searchFixture(t)
 	s.apalache, s.java = "", false

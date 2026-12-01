@@ -75,13 +75,12 @@ func tlcOnlyFaultTargets(props []property) set {
 	return targets
 }
 
-func tlcRunCount(config, depth object, props []property, faults []fault, stages []string) map[string]int {
-	counts := make(map[string]int, len(tlcKinds))
-	for _, k := range tlcKinds {
-		counts[k] = 0
-	}
+// tlcRun is one TLC run, with the bound it names for itself, if any.
+type tlcRun struct{ kind, timeout string }
+
+func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
 	if !depth.has("exhaustive") || !slices.Contains(stages, "exhaustive") {
-		return counts
+		return nil
 	}
 	d := Depth{}
 	if depth.has("simulate") {
@@ -92,6 +91,8 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 		b := entryBounds(depth.obj("exhaustive"))
 		d.Exhaustive = &b
 	}
+	var runs []tlcRun
+	holds := false
 	for _, p := range props {
 		if !p.routing().ChecksStage("exhaustive") {
 			continue
@@ -99,18 +100,32 @@ func tlcRunCount(config, depth object, props []property, faults []fault, stages 
 		decided := SimulationBacked(entryConfig(config), d, stages, p.routing()) && p.stage == "" && !p.temporal
 		switch {
 		case p.temporal:
-			counts["temporal"]++
+			runs = append(runs, tlcRun{"temporal", p.timeout})
 		case p.kind == "hold":
-			counts["hold"] = 1
+			if !holds { // Every non-temporal hold shares one run, so it keeps its kind's bound.
+				holds = true
+				runs = append(runs, tlcRun{kind: "hold"})
+			}
 		case !decided:
-			counts[p.kind]++
+			runs = append(runs, tlcRun{p.kind, p.timeout})
 		}
 		for _, f := range faults {
 			if f.violates == p.name && f.stage != "simulate" &&
 				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
-				counts["fault"]++
+				runs = append(runs, tlcRun{"fault", f.timeout})
 			}
 		}
+	}
+	return runs
+}
+
+func tlcRunCount(config, depth object, props []property, faults []fault, stages []string) map[string]int {
+	counts := make(map[string]int, len(tlcKinds))
+	for _, k := range tlcKinds {
+		counts[k] = 0
+	}
+	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+		counts[run.kind]++
 	}
 	return counts
 }
@@ -121,10 +136,13 @@ func SameQuintEntry(main, module, otherMain, otherModule string) bool {
 }
 
 func tlcBudget(config, depth object, props []property, faults []fault, stages []string) *big.Int {
-	total := new(big.Int)
-	for kind, count := range tlcRunCount(config, depth, props, faults, stages) {
-		ns := int64(duration(tlcTimeout(depth.obj("exhaustive"), kind)))
-		total.Add(total, new(big.Int).Mul(big.NewInt(int64(count)), big.NewInt(ns)))
+	bounds, total := depth.obj("exhaustive"), new(big.Int)
+	for _, run := range tlcRuns(config, depth, props, faults, stages) {
+		timeout := run.timeout
+		if timeout == "" {
+			timeout = tlcTimeout(bounds, run.kind)
+		}
+		total.Add(total, big.NewInt(int64(duration(timeout))))
 	}
 	return total
 }
@@ -138,10 +156,12 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 			continue
 		}
 		props := array(model, "properties", func(p object) property {
-			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), depths: texts(p, "depths")}
+			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
 		})
 		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
-		faults := array(model, "faults", func(f object) fault { return fault{violates: f.text("violates"), stage: f.text("stage")} })
+		faults := array(model, "faults", func(f object) fault {
+			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
+		})
 		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
 	}
 	return new(big.Int)
