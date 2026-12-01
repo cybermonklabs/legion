@@ -324,7 +324,7 @@ read-mark row needs, which a run by hand can do the same way:
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 

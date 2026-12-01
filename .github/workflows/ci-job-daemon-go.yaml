@@ -47,8 +47,12 @@ name: CI job daemon-go
 #     job runs (the comment on each step says which), and the images those tests start: NATS in
 #     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
 #     the one test that starts it;
-#   * the user-namespace sysctl internal/launcher's role-namespace tests need, in
-#     daemon-go-race-legs, which runs them;
+#   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
+#     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-legs,
+#     which runs them;
+#   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in leg 4 of daemon-go-race-legs, the
+#     leg that runs internal/launcher's TestPGDisk tests, each of which serves a cluster of its own
+#     from that server with the worker image's legion-testpg;
 #   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
 #     job keeps a setup-go of its own — its held-port, CI-filter and build-tag-lister steps still
 #     run go — but no restore: the entry holds what compiling packages/daemon leaves behind, and
@@ -115,8 +119,8 @@ jobs:
     timeout-minutes: 73
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -410,7 +414,8 @@ jobs:
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
-  # (internal/classify's). The comment
+  # (internal/classify's), and with what only internal/launcher's tests read: the user-namespace
+  # sysctl and, in leg 4, PostgreSQL 18 with pgvector. The comment
   # on each step of daemon-go-legs' says why it is there; the ones below say what of the five
   # packages reads it.
   daemon-go-race-legs:
@@ -424,13 +429,17 @@ jobs:
     # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
     # and, before the service took its settings on its command line, the service's restart, as
-    # envoy-go-race's job 137890840698 took them), then the race step's 36.3 and its 30 minutes,
-    # then the connections report's own minute. That is under 70 minutes, and 70 is the limit.
-    timeout-minutes: 70
+    # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
+    # install's own timeout-minutes of 9, then the race step's 36.3 and its 30 minutes, then the
+    # connections report's own minute. That is under 79 minutes, and 79 is the limit. Leg 4's
+    # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
+    # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
+    # race step's 36.3 minutes.
+    timeout-minutes: 79
     services:
       postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -445,7 +454,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 79 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # internal/daemon's, internal/launcher's and internal/intake's store (testpg).
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # internal/daemon's broker tests (release_broker_test.go, dispatchcredential_test.go) drive
@@ -505,6 +514,61 @@ jobs:
       - name: Install tmux
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
 
+      # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
+      # cluster of its own (newPGDiskRig), and t.Fatal rather than skip under GITHUB_ACTIONS where
+      # the runner has no server for it. The runner image's own PostgreSQL is 16 with no pgvector,
+      # and the worker image and CI's databases run 18
+      # (packages/daemon/internal/testpg/testdb/testdb.go), so this installs postgresql-18 and
+      # postgresql-18-pgvector from apt.postgresql.org, as the worker image's runtime-base RUN
+      # does: it holds apt.postgresql.org's signing key to the SHA-256 the image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
+      # that key signs, and writes the source list itself, since the runner image deletes its own
+      # pgdg.list once it has installed 16. No main cluster is made (createcluster.conf): the
+      # tests make theirs with initdb, and a main cluster would be one more server, beside the
+      # service, that nothing here reads. The step builds pg_textsearch 1.3.1 against PGDG's 18
+      # headers from the commit the worker image builds. legion-testpg picks the newest major
+      # under /usr/lib/postgresql. Its check is the verdict that this is PostgreSQL 18 with both
+      # extensions installed: TestPGDisk uses pgvector and legion-testpg preloads pg_textsearch
+      # and creates it in template1. This runs only in leg 4, which runs internal/launcher.
+      # The apt-only step took 15 s in job 141467141200 of run 46299134442. The extra four minutes
+      # allow for the source fetch and C build, an estimate until the first CI run measures them.
+      - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
+        if: matrix.leg == 4
+        timeout-minutes: 9
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          textsearch_commit=$(sed -n 's/^ARG PG_TEXTSEARCH_COMMIT=//p' "$dockerfile")
+          if ! [[ $textsearch_commit =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PG_TEXTSEARCH_COMMIT=<40 hex>, the pg_textsearch source commit (it read '$textsearch_commit')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-18 postgresql-18-pgvector postgresql-server-dev-18 build-essential
+          source_dir=$(mktemp -d)
+          trap 'rm -rf -- "$source_dir"' EXIT
+          (
+            cd "$source_dir"
+            git init
+            git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$textsearch_commit"
+            git checkout --detach FETCH_HEAD
+            make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no
+            sudo make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install
+          )
+          bash packages/daemon/docker/legion-testpg check
+
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
       - uses: ./.github/actions/install-jj
@@ -526,10 +590,12 @@ jobs:
 
       # internal/launcher's role-namespace tests start each role generation in unprivileged user,
       # mount, PID and IPC namespaces, as an issue pod's launcher does, and t.Fatal rather than
-      # skip under GITHUB_ACTIONS. Ubuntu 24.04 restricts unprivileged user namespaces with an
-      # AppArmor sysctl, so the job turns it off on its throwaway runner (`|| true`: a runner
-      # image without the key restricts nothing), and the unshare after it is the verdict that
-      # the restriction is gone.
+      # skip under GITHUB_ACTIONS. Its tests of a process of another mount namespace, in leg 4,
+      # need unprivileged user and mount namespaces too: each starts a holder with `unshare -Urm`,
+      # and requireUserNamespaces fails it rather than skips it under GITHUB_ACTIONS. Ubuntu 24.04
+      # restricts unprivileged user namespaces with an AppArmor sysctl, so the job turns it off on
+      # its throwaway runner (`|| true`: a runner image without the key restricts nothing), and
+      # the unshare after it is the verdict that the restriction is gone.
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

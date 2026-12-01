@@ -7,8 +7,9 @@ Two kinds of fact are written by hand, each beside its owner rather than in one 
                           steps read, run in the namespace of .github/scripts/ci_job_reads.py, which
                           keeps the helpers every gate shares. A filter the engine computes no read
                           set for is a file of its own too: `EXCLUDED = excluded(name, why,
-                          patterns)`, its patterns kept by hand (worker_image, browser_image, whose
-                          coverage .github/scripts/check-image-trigger-paths.sh proves).
+                          patterns)`, its patterns kept by hand (worker_image, browser_image,
+                          pgvector_textsearch_image, whose coverage
+                          .github/scripts/check-image-trigger-paths.sh proves).
 
   //ci: lines in Go files   what a test does outside its package when a run compiles it, in one
                           block at the top of the test file, right after its package clause, each

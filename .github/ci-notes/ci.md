@@ -826,13 +826,20 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The seven copies of shipped texts that readExtract reads
+## text_checks: The ten copies of shipped texts that readExtract reads
 
-The seven copies of shipped texts that readExtract (waiting_line_texts_test.go)
-reads to hold them to the texts themselves: the waiting line's four, the two way
-backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`) and the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`), each committed beside the package whose
-own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
+The ten copies of shipped texts that readExtract (waiting_line_texts_test.go)
+reads to hold them to the texts themselves: the waiting line's four; the two upgrade
+way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
+`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
+`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the two way backs of the store,
+the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_back_doc_test.go#TestThePlanNeedsWayBackExtractIsTheGuidesWayBackBlock`,
+through the same assertTheExtractIsTheGuidesBlock) and the step-variant way back's
+(`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`, through
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`); the troubleshooting page's refusal table's
+(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the one of docs/kubernetes.md's regions
+(`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
+the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
 
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
@@ -966,26 +973,15 @@ here matches nothing.
 ## browser_image: Every file the browser image's build reads, for the browser-image
 
 Every file the browser image's build reads, for the browser-image job
-(.github/workflows/browser-image.yaml, which the build reads too): that build's
+(.github/workflows/ci-image-build.yaml, which the build reads too): that build's
 context is .github/docker, so every file under it reaches the build, and the
 Dockerfile it builds is the only file there today.
-.github/ci-images.yaml is deliberately not named. The build does read that file:
-its `row` step reads the registry and the digest of the row built from that
-Dockerfile out of it at run time, and its publish decision is that digest and the
-label the image at it carries. But .github/scripts/check-image-trigger-paths.sh
-reads what a build reads from its context and its Dockerfile alone, and it
-refuses a path matched by a filter that decides nothing but an image build and
-that no build reads by that reading: "browser_image matches
-.github/ci-images.yaml, which no image build reads, so a pull request touching
-only that builds an image for nothing; narrow the filter". The worker_image filter
-leaves .github/scripts/repo-paths.sh out for that same reason, though its build
-job runs that script. That refusal does not reach this filter today: the steps of
-browser-image.yaml's build job are in no BUILD_PLUMBING_STEPS entry of that check
-and its `attest` job is in none either, so the check reads the browser-image job
-as doing more than build an image and leaves this filter's breadth unjudged
-("not checked for files no image build reads"). The file stays out all the same:
-the argument below is why, and a filter narrowed by hand needs no refusal to
-keep it narrow.
+.github/ci-images.yaml is deliberately not named.
+The `prepare` job reads the registry and the row's digest to decide whether it must build.
+That file does not supply build inputs.
+.github/scripts/check-image-trigger-paths.sh checks that the filter covers the inputs of
+every build leg. It does not check the filter for extra paths because the called workflow
+also has a `prepare` job that does not run a build.
 Nothing is lost by leaving it out. A change to the row alone builds nothing, and
 the digest a row names is one the package already holds: the ci-images job, whose
 filter does name that file, is what reads whether it does
@@ -993,14 +989,15 @@ filter does name that file, is what reads whether it does
 needs no build of its own: the image that row names was built and pushed by the
 earlier push, the one that changed the Dockerfile under .github/docker, which
 this filter does name. The `container:` jobs that run the image are in
-.github/workflows/dispatch-browser.yaml, and this file declares no `container:`.
+.github/workflows/dispatch-browser.yaml, and the build workflow declares no `container:`.
 That check also fails the build when this list misses a file the image build reads;
 it reads this filter only as a flat list, so the one anchor it names is ci_router,
 which stands for a single glob and leaves the list flat.
 .github/scripts/ci_images.py is named, and is the one file here the build does
 not read as a file: the build's `labels:` is
-legion.browser-image.source-sha256=<the row step's source output>, and that step
-computes the output with that file's recipe_sha256, so the file's own bytes
+<the row step's label output>=<the row step's source output>, the label being
+legion.browser-image.source-sha256 for this image, and that step computes both
+outputs with that file's BUILT_IMAGES and recipe_sha256, so the file's own bytes
 decide a label of the image this build pushes. Without it a change to the rule
 that defines the hash selected the ci-images job, whose rule 10 then refused the
 published image for carrying a hash this tree no longer computes, while no build
@@ -1050,11 +1047,11 @@ ci.yaml's ci-images job: the image copy (.github/scripts/mirror-ci-images.sh,
 through the crane .github/actions/install-crane installs), the package mode of
 .github/scripts/check-ci-images.sh, which reads ghcr.io, and the tool copy
 (.github/scripts/mirror-ci-tools.sh), which fills the second source of every tool
-install. These files are what decides what those three steps do, the built row's
-whole build recipe among them: the package mode hashes the recipe - the browser
-Dockerfile's own path, every file of .github/docker and
-.github/workflows/browser-image.yaml, folded by the recipe_sha256 of
-.github/scripts/ci_images.py - and holds the built row's published image to that
+install. These files are what decides what those three steps do, each built row's
+whole build recipe among them: the package mode hashes each recipe - the row's
+Dockerfile's own path, every file of the directory it sits in and
+.github/workflows/ci-image-build.yaml, folded by the recipe_sha256 of
+.github/scripts/ci_images.py - and holds each built row's published image to that
 hash. The gate's other half reads the whole tree and is a step of lint, which
 runs on every change.
 It names what this job reads and nothing else, the tool_fallback filter
@@ -1539,13 +1536,6 @@ evaluates each step there), and five copies of ci.yaml fail it: one whose genera
 no `steps.base.outputs.sha`, one whose generation step reads the pull request event's own
 `base.sha` first, one whose base step runs on no pull request, one whose base step runs on a
 dispatch of main, and one whose base step comes after the generation step.
-
-.github/workflows/browser-image.yaml's header still says a workflow_dispatch run of ci.yaml forces
-the browser_image output; on a dispatch of a branch the filter decides it now. That file is an
-input of the browser image's recipe hash (.github/scripts/ci_images.py's recipe_sha256), so an
-edit of its text, a comment included, moves the hash off the pinned image's label and fails
-ci-images until the image is rebuilt: the header is corrected with the next change that rebuilds
-the image.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -2305,8 +2295,8 @@ Two workflows make it:
     a time tests a head, unless GitHub refuses `lead`'s read, and later approvals of it, a third
     as much as a second, conclude as that run does. Two runs at once would meet in ci.yaml's
     concurrency group, which on this event is the merge commit (`ci-<sha>`), and in
-    browser-image.yaml's build group, keyed the same way: GitHub keeps one running and one
-    pending run per group, and a third arrival cancels the pending one, whatever
+    ci-image-build.yaml's workflow-level group for each image, keyed the same way: GitHub keeps one running
+    and one pending run per group, and a third arrival cancels the pending one, whatever
     cancel-in-progress says, which would leave a failed ci-ok with nothing failed. A second call
     that does start, after a refused read, lists no job while it waits in that group, so its own
     ci-ok fails 300 s after its `lead` ended. The group keeps that call waiting rather than
@@ -2316,8 +2306,8 @@ Two workflows make it:
     failed jobs are re-run (`gh run rerun <run> --failed`, which GitHub refuses with HTTP 403 while
     the run is still running); the new attempt concludes as the suites that ran did. Its `lead`'s
     warning and its hold's error say so. Keying those two groups per run on this event instead was
-    weighed and not taken: browser-image.yaml is part of the browser image's build recipe
-    (ci_images.py's recipe_sha256), so any edit of it rebuilds the image and moves its row, and
+    weighed and not taken: ci-image-build.yaml is part of every built image's build recipe
+    (ci_images.py's recipe_sha256), so any edit of it rebuilds those images and moves their rows, and
     following does the same work with no second run of the suites at all.
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the `full-ci` term
@@ -2349,7 +2339,7 @@ re-run attempt of a merge-group run" and "Hold a failing verdict until this grou
 the queue", and every ci-ok-report post are merge-group mechanics; ci-ok's step "Set every other
 ci-ok on this head to this job's conclusion" runs on an approval's run, as on a pull request's;
 and two payload reads take the pull request's values on an approval's run, where a merge group's
-take the group's: browser-image.yaml's BUILT_SHA
+take the group's: ci-image-build.yaml's BUILT_SHA
 (`github.event.pull_request.head.sha || github.sha`) builds the pull request's head, and
 ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`. The
 tree an approval's run tests is the head merged with its base as GitHub last merged it, not with
@@ -3953,7 +3943,7 @@ step) and its `attest` job's id-token and attestations: write. A pull request ru
 
 ## Why the browser image's build runs on a merge group too
 
-The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
+The browser image's build: ci-image-build.yaml builds .github/docker/browser.Dockerfile and
 pushes it when the package does not already hold an image built from it. Unlike the worker-image
 job, this job has no `pull_request` term: it runs on a merge group too, so the image a
 merged head's `container:` jobs pin — the shard and alone jobs of
@@ -3961,13 +3951,43 @@ merged head's `container:` jobs pin — the shard and alone jobs of
 
 ## Why the browser-image job grants every scope the called workflow declares
 
-GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
-whatever their `if:`: its workflow-level block (the build's packages: write, and the
-actions: read and checks: write of its ci-ok-report step) and its `attest` job's id-token
-and attestations: write. That `attest` job runs whenever the build pushed, whatever the
-event, a pull request's run included, because the two-push order .github/ci-images.yaml's
-header describes has a pull request's run push the image the rows then pin
-(`.github/workflows/browser-image.yaml#attest` job says why).
+GitHub refuses a run whose calling job grants less than the called workflow declares,
+even if a job that needs the scope would skip.
+The browser-image and pgvector-textsearch-image callers grant `contents: read` for checkout
+and `packages: write` for the build and publish jobs.
+The report job needs `actions: read` and `checks: write` for its ci-ok report.
+The `attest` job needs `id-token: write` and `attestations: write`.
+It runs after a successful publish even on a pull request, because a later push pins the digest
+from that run in .github/ci-images.yaml.
+
+## Why the pgvector-textsearch image build has its own filter
+
+.github/ci-gates/pgvector-textsearch-image.py selects this build on pull requests and merge
+groups. Its context is separate from .github/docker so its files do not change the browser
+image's recipe hash. The filter covers the context, the workflow, the router, the filter
+itself and .github/scripts/ci_images.py, which supplies the registered platforms and the recipe
+hash every build leg writes as a label.
+The `prepare` job reads the row once and compares the amd64 image config's label with that hash.
+A row-only change does not prompt a build. The ci-images job checks that the row's digest
+exists and that each registered platform carries the correct recipe hash.
+
+Both image jobs call the same workflow to stay inside the reusable-workflow limit.
+Each call passes its own Dockerfile, context and job ID. The concurrency key includes
+the Dockerfile so one call cannot cancel the other.
+
+## Why the CI images build on native runners
+
+Each pgvector-textsearch build leg uses a runner of its own architecture: `ubuntu-24.04` for
+`linux/amd64` and `ubuntu-24.04-arm` for `linux/arm64`.
+Each leg pushes its manifest by digest and uploads the digest as an artifact.
+The publish job reads both artifacts and creates one index. It reads the index digest from
+Buildx's metadata, not from the mutable staging tag. It gives that digest the row's tag and
+reports it for the next push to record. The attestation covers that index digest.
+
+The browser build still uses one amd64 runner. Its row keeps the manifest digest, with no
+index. Jobs that run the browser image all use amd64 today, while some jobs that run the
+pgvector-textsearch service use arm64.
+Standard hosted runners are not billed for this public repository.
 
 ## The merge window worker's image is built on every change to what it builds from
 

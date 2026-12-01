@@ -257,7 +257,7 @@
 #                                 print among them. Its login must be allowed to CREATE
 #                                 DATABASE, since each run makes a database of
 #                                 its own on it (own_dispatch), and each new database must offer
-#                                 the `vector` extension, as the container (pgvector) does: each
+#                                 the `vector` extension, as the container does: each
 #                                 run's Dispatch runs `create extension if not exists vector`, so
 #                                 the extension is in the server's template1 or the login may
 #                                 create it. Those databases stay there, because the batch drops
@@ -582,9 +582,15 @@ install_model_route() {
 # them, so the key stays where the operator keeps it and no copy of it is written), and with one
 # model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
 # just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. The block speaks anthropic-messages (a Claude
-# model at the gateway's root) or openai-responses (a GPT model under its /v1), and reads its key
-# with `!cat <absolute file>`, which a judge's container mounts read-only, or with
+# that provider as the one that served every turn. Each model it copies speaks anthropic-messages
+# (a Claude model at the gateway's root) or openai-responses (a GPT model under its /v1), named on
+# the entry or on the block. A block named after a built-in provider holds that provider's whole
+# catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
+# the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
+# model-registry.ts, `baseUrlApis`; scored-job.sh says more). So a model takes the block's baseUrl
+# only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
+# openai-responses model names a baseUrl of its own. It reads its key with
+# `!cat <absolute file>`, which a judge's container mounts read-only, or with
 # `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
 # as JSON, which YAML reads as it stands.
 install_provider_route() {
@@ -604,7 +610,8 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    if (block.api !== "anthropic-messages" && block.api !== "openai-responses")
+    const apis = ["anthropic-messages", "openai-responses"];
+    if (block.api !== undefined && !apis.includes(block.api))
       fail(`provider ${name} speaks ${block.api}, not anthropic-messages or openai-responses`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
@@ -618,6 +625,11 @@ install_provider_route() {
     }
     const { models: listed, modelOverrides: _o, discovery: _d, ...connection } = block;
     const entry = (Array.isArray(listed) ? listed : []).find((m) => m?.id === model) ?? { id: model };
+    const { api = block.api, baseUrl } = entry;
+    if (api === undefined) fail(`provider ${name} names no api for ${model}, on the model or on the provider`);
+    if (!apis.includes(api)) fail(`provider ${name} speaks ${api} for ${model}, not anthropic-messages or openai-responses`);
+    if (api !== "anthropic-messages" && !baseUrl)
+      fail(`provider ${name} gives ${model}, which speaks ${api}, no baseUrl of its own: on the baseUrl of the provider it narrows that baseUrl to ${api}, and each model of the provider of another api keeps its vendor host with this key`);
     const models = { providers: { [name]: { ...connection, models: [entry] } } };
     await Bun.write(out, `${JSON.stringify(models, null, 2)}\n`);
   ' "$LEGION_E2E_MODEL_PROVIDER_FILE" "$LEGION_E2E_MODEL_PROVIDER" "$model_id" "$agent/models.yml" || return 1
@@ -1381,9 +1393,9 @@ services_up() {
     connections_needed
     # A given Postgres's URL that a batch killed outright left would send this batch's runs there.
     rm -f -- "$services_postgres"
-    # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+    # pgvector with pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
-      -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+      -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:06fb76329ebc61e564b8d197821160f2cf140ce04c5062c5355186a49c668ff2 \
       -c max_connections="$needs" >/dev/null
     pg_port=$(docker port "$tag-pg" 5432/tcp | sed -n '1s/.*://p')
     [ -n "$pg_port" ] || fail "docker assigned Postgres no host port"
