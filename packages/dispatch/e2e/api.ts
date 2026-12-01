@@ -949,6 +949,12 @@ export function getArtifactText(id: string, options: ApiOptions = {}) {
   return get("/api/v1/artifacts/{id}/text", { params: { id } }, options);
 }
 
+/** The same read with the document's blocks beside the markdown (`blocks=true`): the markdown,
+ *  the token, the version and each block's id and span in that markdown, all from one tree. */
+export function getArtifactTextBlocks(id: string, options: ApiOptions = {}) {
+  return get("/api/v1/artifacts/{id}/text", { params: { id }, query: { blocks: true } }, options);
+}
+
 /** The base an upload replacing the document names: the token its live read answers, in the shape
  *  `CreateArtifactInput.precondition` takes. An upload over a document the owner already holds
  *  says which text it replaces, and the server checks it under the write's own lock. */
