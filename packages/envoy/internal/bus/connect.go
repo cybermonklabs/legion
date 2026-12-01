@@ -296,10 +296,12 @@ func handshakeReadFailed(err error) bool {
 // callback of one connection on that connection's dispatcher goroutine, one at a time and in the
 // order of the events, so none of them may block: a callback that waits holds every later event of
 // the connection behind it (Client.queueReconnect runs the reconnect hooks off that goroutine for
-// exactly that reason). So no callback options sets writes its log line on that goroutine. Each
-// reports its event here first and then hands its line to the connection's writer (callbackLines),
-// which writes the lines in their order on a goroutine of its own, so a log write that waits on its
-// sink holds no connection event.
+// exactly that reason). So no callback options sets writes its log line on that goroutine: each
+// hands its line to the connection's writer (callbackLines), which writes the lines in their order
+// on a goroutine of its own, so a log write that waits on its sink holds no connection event. The
+// connect, disconnect, reconnect and close callbacks report their event here first and then hand
+// their line over; the async error callback hands its line over first and then reports the error
+// (asyncErr). A hand never blocks, so neither order holds an event.
 type connectCallbacks struct {
 	// reconnected, when not nil, runs on each reconnect of the connection (nats.go's
 	// ReconnectedCB), never on its first connect: a client that connects in the background hears
@@ -346,10 +348,11 @@ type connectCallbacks struct {
 // No callback writes its line on nats.go's callback goroutine. A write there that waits on its
 // sink (a file under write-back, a full pipe) would hold every later event of the connection, and
 // every caller waiting on one (ConnectionChanged) and every connection watch with them. Each
-// callback reports its event first and then hands its line to the connection's writer
-// (callbackLines), which writes the lines in the order they were handed over, on a goroutine of
-// its own. A value a line names is read on the callback goroutine. A line the work of an event
-// writes can come before the callback's own line.
+// callback hands its line to the connection's writer (callbackLines), which writes the lines in the
+// order they were handed over, on a goroutine of its own. The connect, disconnect, reconnect and
+// close callbacks report their event before they hand their line over, and the async error
+// callback hands its line over before it reports the error. A value a line names is read on the
+// callback goroutine. A line the work of an event writes can come before the callback's own line.
 //
 // ReconnectedCB calls callbacks.reconnected, which hands the re-subscribe and a run of the
 // reconnect hooks to a goroutine of the client's, off nats.go's callback goroutine
