@@ -119,12 +119,13 @@ const urlEnds = "\t\n\v\f\r #"
 // URL, a NATS URL with credentials, one of a comma-separated list of either. A password stands
 // in one of two places, and both are this one rule (dispatch://INFRA-3930 R1 point 1): the
 // userinfo, `scheme://user:password@` (urlUserinfoPassword), and the query,
-// `scheme://host/db?password=…`, which is the connection parameter libpq and pgx read the
-// password from. The query is read as pgx reads it (v5.13.0's pgconn/parse_url.go,
-// parseURLQueryParams, written to match libpq's conninfo_uri_parse_params): `&`-separated pairs,
-// each cut at its first `=`, the key and the value percent-decoded, and the key compared exactly
-// and case-sensitively, so `%70assword=` carries a password as `password=` does and `PASSWORD=`
-// is another parameter altogether. An empty value carries no password and is no match.
+// `scheme://host/db?password=…` and `?sslpassword=…`, the two connection parameters libpq and
+// pgx read a secret from (urlPasswordKeys). The query is read as pgx reads it (v5.13.0's
+// pgconn/parse_url.go, parseURLQueryParams, written to match libpq's
+// conninfo_uri_parse_params): `&`-separated pairs, each cut at its first `=`, the key and the
+// value percent-decoded, and the key compared exactly and case-sensitively, so `%70assword=`
+// carries a password as `password=` does and `PASSWORD=` is another parameter altogether. An
+// empty value carries no password and is no match.
 //
 // Each URL runs to the next URL's start, so the query of the second URL of a comma-separated
 // list is read as its own rather than as a parameter value of the first.
@@ -147,13 +148,22 @@ func urlPassword(value string) bool {
 		}
 		for _, pair := range strings.Split(query, "&") {
 			key, keyValue, cut := strings.Cut(pair, "=")
-			if cut && unescaped(key) == "password" && unescaped(keyValue) != "" {
+			if cut && slices.Contains(urlPasswordKeys, unescaped(key)) && unescaped(keyValue) != "" {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// urlPasswordKeys are the query parameters of a URL that carry a secret, which pgx names as the
+// two it masks wherever it prints a connection string (v5.13.0's pgconn/errors.go,
+// redactURLPassword: "a query value is masked when its percent-decoded key canonicalizes to
+// password or sslpassword"): the login's own password, and `sslpassword`, the pass phrase of
+// the client key a connection authenticates with, which the deployment guide's `PGSSLPASSWORD`
+// row keeps out of a pane for the same reason (dispatch://INFRA-3930, the architect's answer at
+// ff888c50).
+var urlPasswordKeys = []string{"password", "sslpassword"}
 
 // unescaped is s percent-decoded as pgx decodes a query key and a query value
 // (url.QueryUnescape), and s itself where it holds an escape no decoder reads: pgx refuses such

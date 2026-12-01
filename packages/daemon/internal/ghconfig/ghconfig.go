@@ -235,7 +235,7 @@ func readRegular(path string, follow int) ([]byte, error) {
 }
 
 // replaceFile brings path to content and reports whether it changed: a temporary file beside it
-// (0600, as os.CreateTemp makes it) renamed over it, so a reader of the file — the gh of a pane
+// (0600, as the write makes it) renamed over it, so a reader of the file — the gh of a pane
 // reading a hosts.yml or a config.yml, the `legion gh` or `legion git-credential` of one reading
 // the bundle's pairs file — never sees a half-written one, and a reader that opened the old file
 // keeps reading it whole. A file whose content already is content is left alone, which is what
@@ -249,8 +249,10 @@ func readRegular(path string, follow int) ([]byte, error) {
 //
 // Under a pane user the temporary file takes that user's group and 0640 before the rename, and
 // through the open file rather than its path, since that user can put a file of its own where a
-// path leads. A file whose content did not change keeps the mode and group its last write gave
-// it, which is this one.
+// path leads; and the write itself opens path's directory with no symlink followed at any step
+// (paneuser.Modes.ReplaceFile), so a link that user put above the file is refused rather than
+// written through. A file whose content did not change keeps the mode and group its last write
+// gave it, which is this one.
 func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err error) {
 	current, err := ReadRegular(path)
 	switch {
@@ -270,25 +272,12 @@ func replaceFile(path, content string, modes paneuser.Modes) (changed bool, err 
 	default:
 		return false, err
 	}
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-")
-	if err != nil {
-		return false, err
-	}
-	temporaryPath := temporary.Name()
-	defer func() { _ = os.Remove(temporaryPath) }()
-	if _, err := temporary.WriteString(content); err != nil {
-		_ = temporary.Close()
-		return false, err
-	}
-	if err := modes.ApplyTo(temporary, modes.File()); err != nil {
-		_ = temporary.Close()
-		return false, err
-	}
-	if err := temporary.Close(); err != nil {
-		return false, err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
+	if err := modes.ReplaceFile(path, func(temporary *os.File) error {
+		if _, err := temporary.WriteString(content); err != nil {
+			return err
+		}
+		return modes.ApplyTo(temporary, modes.File())
+	}); err != nil {
 		return false, err
 	}
 	return true, nil

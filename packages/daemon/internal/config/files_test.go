@@ -427,10 +427,10 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 
 // A write under the state directory that fails at a path of a path's shape names the path and the
 // os error's cause alone (writeFailure, osCause), never the os error's own text: that names the
-// temporary file writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random
-// digits, holds a token's run (tokenShaped) wherever it has 8 or more. Each row writes at a path
-// relative to a test's own directory (instructionsDir), a path of a path's shape, onto a copy a
-// directory holding a file stands in, so the rename fails.
+// temporary file writeAtomically renames onto the copy, `.<base>.<random text>`, whose 26
+// characters of crypto/rand text (paneuser's temporaryName) hold a token's run (tokenShaped).
+// Each row writes at a path relative to a test's own directory (instructionsDir), a path of a
+// path's shape, onto a copy a directory holding a file stands in, so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}

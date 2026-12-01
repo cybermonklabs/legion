@@ -5,7 +5,8 @@ body: |-
     release a pane was built from an allow-list of names (`HOME`, `OMP_PROFILE`, `PATH`, the
     locale and the proxies); it is now the daemon's own environment less what Legion owns: a
     credential-shaped name and its `_FILE` pointer, a value holding a URL with a password, in
-    its userinfo or in its query (`?password=`, the parameter libpq and pgx read), every
+    its userinfo or in its query (`?password=` or `?sslpassword=`, the two parameters libpq and
+    pgx read a secret from), every
     `LEGION_*` name, the 25 `PG*` names the daemon's database connection reads, the names that
     place Oh My Pi's sessions, the names of another agent's session (`DISPATCH_SESSION_ID`,
     `ENVOY_SESSION_ID`, `PI_SESSION_FILE`, …), git's environment configuration (`GIT_CONFIG_COUNT`
@@ -50,8 +51,11 @@ body: |-
     user can read one of the daemon's keys or cannot read an overlay a pane loads, or while a
     clone, workspace or review clone of the state directory still belongs to the daemon's user,
     naming the one `chown -R` that puts it right. Under a pane user the daemon changes an owner
-    or a mode only through a directory or file it opened following no symlink, and refuses,
-    naming the path, where a symlink stands, so no element of `state_dir` may be a symlink; and a
+    or a mode, and writes a file a pane reads, only through a directory or file it opened
+    following no symlink, and refuses, naming the path, where a symlink stands, so no element of
+    `state_dir` may be a symlink: the Claude Code MCP configuration, the gh files, the secret
+    files and the provider keys are each written into a temporary file made under that open
+    directory and renamed into place under the same one; and a
     resume carries into the pane user's sessions directory only a session this daemon's own
     panes kept before the deployment named a pane user, never a file a pane registered. A pane
     under a pane user shows no tmux place and, on Claude Code, no window title.

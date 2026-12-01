@@ -51,7 +51,10 @@ func ClaudeConfigDir(stateDir string, token claim.Token) string {
 // configDir is the pane's own, which the pane can write, so the file is replaced by rename
 // (runtime.ReplaceFile) and never opened where it stands: a fifo the pane left at its path never
 // holds the spawn waiting for a reader, and a link there is never written through. Under a pane
-// user modes gives it that user's group and 0640, since the pane reads it as another user.
+// user modes gives it that user's group and 0640, since the pane reads it as another user, and
+// the write opens configDir with no symlink followed at any step and makes and renames the file
+// under that one descriptor: a symlink the pane put at the file's name, or at a directory above
+// it, is refused by name and the launch fails, rather than the daemon writing where it leads.
 func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch, modes paneuser.Modes) (string, error) {
 	raw, err := claudelaunch.MCPConfig(launch.Bun, launch.PluginDir, configDir)
 	if err != nil {

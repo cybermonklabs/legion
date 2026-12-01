@@ -1,10 +1,8 @@
 package runtime
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
@@ -44,39 +42,30 @@ func WriteSecretFiles(stateDir string, files []SecretFile, modes paneuser.Modes)
 	return nil
 }
 
-// ReplaceFile writes value to a 0600 temporary file in path's directory and renames it over path,
-// which swaps the whole file in one step: there is no moment where path is truncated and not yet
-// written. It is also what the tmux runtime writes a pane's own files with, in a directory the
-// pane can write (the Claude Code MCP configuration): the rename replaces a file, a fifo or a link
-// at path without opening it, following it or waiting on it, and a directory at path, which no
-// rename of a file replaces, is answered as the rename's error. The temporary file is removed when
-// any step fails.
+// ReplaceFile writes value as the file at path: a 0600 temporary file in path's directory
+// renamed over path, which swaps the whole file in one step, so there is no moment where path is
+// truncated and not yet written (paneuser.Modes.ReplaceFile). It is also what the tmux runtime
+// writes a pane's own files with, in a directory the pane can write (the Claude Code MCP
+// configuration): the rename replaces a file, a fifo or a link at path without opening it,
+// following it or waiting on it, and a directory at path, which no rename of a file replaces, is
+// answered as the rename's error. The temporary file is removed when any step fails.
 //
 // Under a pane user the temporary file takes the mode and the group a pane reads it by before
 // the rename, through the open file rather than its path, so that no reader ever opens the file
-// at 0600 and no user that can write the directory can put its own file where the change lands.
+// at 0600 and no user that can write the directory can put its own file where the change lands;
+// and the write follows no symlink at any step of path, so a pane user that put one where the
+// daemon writes has the write refused, naming that element, rather than made wherever the link
+// leads.
 func ReplaceFile(path, value string, modes paneuser.Modes) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.WriteString(value)
-	if err == nil {
-		err = tmp.Chmod(0o600)
-	}
-	if err == nil {
-		err = modes.ApplyTo(tmp, modes.File())
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
-	}
-	return nil
+	return modes.ReplaceFile(path, func(tmp *os.File) error {
+		if _, err := tmp.WriteString(value); err != nil {
+			return err
+		}
+		if err := tmp.Chmod(0o600); err != nil {
+			return err
+		}
+		return modes.ApplyTo(tmp, modes.File())
+	})
 }
 
 // WriteSecretFile writes value as SecretFilePath(stateDir, name), a file a process is handed by

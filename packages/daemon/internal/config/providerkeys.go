@@ -259,35 +259,24 @@ func pathValue(env []string) string {
 	return path
 }
 
-// writeAtomically replaces path with a 0600 file holding value: a temporary file beside it, synced
-// and renamed into place, so a reader of path never sees half of it — a shim reading a provider
-// key's directory, or a launch composing its prompt from an instructions copy. Under a pane user
-// modes gives the temporary file that user's group and 0640 before the rename, so the shim reads
-// the key; the instructions copies, which no pane reads, pass the zero Modes.
+// writeAtomically replaces path with a 0600 file holding value: a temporary file beside it,
+// synced and renamed into place (paneuser.Modes.ReplaceFile), so a reader of path never sees
+// half of it — a shim reading a provider key's directory, or a launch composing its prompt from
+// an instructions copy. Under a pane user modes gives the temporary file that user's group and
+// 0640 before the rename, so the shim reads the key, and the write opens path's directory with
+// no symlink followed at any step; the instructions copies, which no pane reads, pass the zero
+// Modes.
 func writeAtomically(path, value string, modes paneuser.Modes) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := modes.ApplyTo(tmp, modes.File()); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.WriteString(value); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return modes.ReplaceFile(path, func(tmp *os.File) error {
+		if err := tmp.Chmod(0o600); err != nil {
+			return err
+		}
+		if err := modes.ApplyTo(tmp, modes.File()); err != nil {
+			return err
+		}
+		if _, err := tmp.WriteString(value); err != nil {
+			return err
+		}
+		return tmp.Sync()
+	})
 }

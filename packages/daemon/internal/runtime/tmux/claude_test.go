@@ -185,6 +185,84 @@ func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	}
 }
 
+// daemonsOwnConfig stands in for what a file of the daemon's own holds, which a write that
+// followed a pane user's symlink would overwrite: the database URL its legion.yaml carries.
+const daemonsOwnConfig = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
+
+// Under a pane user the MCP configuration is written through no symlink the pane could have put
+// in its path. `<state_dir>/claude` and the claim's own directory under it are 02770 of the pane
+// user's group with no sticky bit, so a pane may rename away `mcp.json`, or the claim directory
+// itself, and put a symlink of its own in its place; every launch writes that configuration
+// again, and a write that resolved the path through the link would make the daemon's own file
+// wherever the pane pointed — a file in the daemon's home, the directory its legion.yaml stands
+// in — as the daemon's user (dispatch://INFRA-3930 R4). The launch may refuse, but nothing is
+// written where the symlink leads. Without a pane user the write is what it always was, and the
+// row above holds it to that.
+func TestWriteClaudeMCPConfigUnderAPaneUserWritesNowhereASymlinkLeadsTo(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// plant puts the pane user's symlink in the `claude` directory and answers the claim's
+		// directory as the launch names it, with the check, made once the launch answered, of
+		// what the symlink leads to in the daemon's own directory.
+		plant func(t *testing.T, claude, daemons string) (configDir string, kept func(t *testing.T))
+	}{
+		{"a symlink at the configuration's own name", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
+			configDir := filepath.Join(claude, "legion-acme-7-implementer")
+			if err := os.Mkdir(configDir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			led := filepath.Join(daemons, "legion.yaml")
+			if err := os.Symlink(led, filepath.Join(configDir, "mcp.json")); err != nil {
+				t.Fatal(err)
+			}
+			return configDir, func(t *testing.T) {
+				t.Helper()
+				if body, err := os.ReadFile(led); err != nil || string(body) != daemonsOwnConfig {
+					t.Errorf("%s, where the pane user's symlink leads, is %q (%v) after the launch, want it as the daemon left it", led, body, err)
+				}
+			}
+		}},
+		{"a symlink at the claim's directory", func(t *testing.T, claude, daemons string) (string, func(t *testing.T)) {
+			configDir := filepath.Join(claude, "legion-acme-7-implementer")
+			if err := os.Symlink(daemons, configDir); err != nil {
+				t.Fatal(err)
+			}
+			return configDir, func(t *testing.T) {
+				t.Helper()
+				led := filepath.Join(daemons, "mcp.json")
+				if body, err := os.ReadFile(led); err == nil {
+					t.Errorf("%s, where the pane user's symlink leads, holds %q after the launch: the daemon wrote its own file in a directory of its own", led, body)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := paneuser.ModesFor(thisAccount(t))
+			root := t.TempDir()
+			claude := filepath.Join(root, "claude")
+			if err := os.Mkdir(claude, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			// The directory the daemon's legion.yaml stands in: the daemon's alone.
+			daemons := filepath.Join(root, "daemons-own")
+			if err := os.Mkdir(daemons, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(daemons, "legion.yaml"), []byte(daemonsOwnConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			configDir, kept := tc.plant(t, claude, daemons)
+
+			_, err := writeClaudeMCPConfig(configDir, testClaude, modes)
+
+			if err == nil || !strings.Contains(err.Error(), "is a symlink") {
+				t.Errorf("writeClaudeMCPConfig into %s, which a pane user's symlink leads out of, = %v, want it refused as a symlink", configDir, err)
+			}
+			kept(t)
+		})
+	}
+}
+
 // A Claude Code pane carries its claim's directory and Claude Code's scheduled prompts off, beside
 // the pairs every pane carries. Nothing on the pane turns its background tasks off: a task that
 // finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon.

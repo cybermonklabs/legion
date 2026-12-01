@@ -124,6 +124,70 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 	return rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
 }
 
+// replaceNoFollow is Modes.ReplaceFile's write under a pane user: the directory above path
+// opened one element at a time from the filesystem root (openParentNoFollow), the temporary file
+// created under that descriptor, filled and given its group and mode by write through the open
+// file, and renamed over path's last name under the same descriptor. Nothing here resolves the
+// path again, so what lands is the daemon's own file under the directory the walk proved and
+// nowhere else, and a symlink at any element is refused in words naming that element.
+//
+// It follows nothing for the reason applyNoFollow changes nothing through a path: the pane user
+// writes `<state_dir>/claude`, `claude/<claim>` and `panes` (Modes.SharedDir), so it may rename
+// away a name the daemon made there and put a symlink of its own in its place between two
+// launches. The temporary file is made with O_CREAT|O_EXCL|O_NOFOLLOW, which makes a new name
+// and opens nothing a name already there leads to, and is unlinked by that name under the same
+// descriptor when any step fails, its own failure dropped as Modes.ReplaceFile drops it.
+func replaceNoFollow(path string, write func(*os.File) error) error {
+	parent, name, err := openParentNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer closeWalked(parent)
+	temporary := temporaryName(name)
+	shown := filepath.Join(filepath.Dir(path), temporary)
+	fd, err := rolefile.Openat(parent, temporary, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: shown, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), shown)
+	err = write(file)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = renameNoFollow(parent, temporary, name, shown, path)
+	}
+	if err != nil {
+		_ = rolefile.Unlinkat(parent, temporary, 0)
+		return err
+	}
+	return nil
+}
+
+// renameNoFollow renames the temporary file onto name, both under the descriptor of the
+// directory the walk opened, path being name as the refusals print it. A symlink at name is
+// refused rather than replaced, as Modes.Apply refuses one: the daemon makes no symlink there,
+// so one standing where it is about to write is a pane user's own (symlinkStands), and an
+// operator is told which name that is.
+//
+// The look is the word and the renameat is the guarantee. A pane user that puts its symlink
+// there after the fstatat wins nothing: a rename replaces the link itself and never writes
+// through it, so what the link names is untouched whichever way the race goes, and the refusal
+// is what makes the daemon say so rather than quietly take the name back.
+func renameNoFollow(parent int, temporary, name, shown, path string) error {
+	var stat unix.Stat_t
+	switch err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil && stat.Mode&unix.S_IFMT == unix.S_IFLNK:
+		return symlinkStands(path)
+	case err != nil && !errors.Is(err, unix.ENOENT):
+		return &fs.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if err := unix.Renameat(parent, temporary, parent, name); err != nil {
+		return &os.LinkError{Op: "rename", Old: shown, New: path, Err: err}
+	}
+	return nil
+}
+
 // openParentNoFollow opens the directory above path, one element at a time from the filesystem
 // root — or from where the process stands, for a relative path, which is then its caller's own
 // directory and none of a pane user's — and answers that descriptor with path's last element, the
