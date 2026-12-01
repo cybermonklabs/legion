@@ -332,16 +332,19 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 // (Client.ResendRefusedCore) reads the lane's connection status under the client's own lock and
 // through nats.go's connection lock, which nats.go holds through a reconnect's dial and handshake.
 // Client.CoreSubOK, which /healthz asks of the lane, and the recovery's subscriptionsHealthy read
-// that status with the client's lock released (connOpen), so neither waits under it. Finding the
-// client that owns a read's connection (clientOwning) takes each live client's lock in turn, so a
-// read that took its connection watch before its call started waited out the role lane's held
+// that status with the client's lock released (connOpen), so neither waits under it. Two things
+// keep a read off the role lane's held handshake, and either one is enough: BoundedOn takes its
+// connection watch on a goroutine of its own beside the call (boundedBeside), and finding the
+// client that owns a read's connection (clientOwning) takes no client's lock and reads each live
+// client's copy of its connection. A lookup that took each live client's lock in turn, with the
+// watch taken before the call started, would keep the read waiting out the role lane's held
 // handshake, up to its connect timeout (5 s), past its own bound: the role lane reads a claim
 // within 2 s (cmd/listener's roleHolderReadTimeout). Here another client's reconnect handshake is
 // held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
 // the read must answer within that handshake attempt. It reads through a handle on a connection no
-// client owns, for which that search passes every live client: a handle whose own client the
-// search found first would end it before the held one on some reads and not on others.
-// It must not run in parallel: its read's watch holds liveClientsMu, the process's, up to 5 s.
+// client owns, for which the lookup reads every live client's copy, the held client's among them.
+// It must not run in parallel: its read must answer within the held handshake's attempt, a
+// wall-clock bound.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
 	const (
 		bucket = "envoy_read_beside_held_handshake"
