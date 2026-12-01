@@ -1,22 +1,23 @@
 /**
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
- * operators and the small rules over them. Each constant of the contract that the dashboard reads
- * is here. Not every constant of the contract is here: some that the dashboard does not read stay
- * in the area modules, most of those in `dispatch-api-limits.ts` (among them the codes and header
- * names of a read at a past time and the bounds of a spec check's observed text) and
+ * operators and the small rules over them. Most constants of the contract that the dashboard
+ * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
+ * no schema either, and the dashboard reads them through that module's own subpath. Not every
+ * constant of the contract is here: others that the dashboard does not read stay in the area
+ * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
+ * read at a past time and the bounds of a spec check's observed text) and
  * `BROKER_REQUEST_REASON_MAX` in `dispatch-api-core.ts`.
  *
  * Why they are a module of their own rather than beside the schemas of their area. The area
  * modules `dispatch-api.ts` re-exports build about two hundred zod schemas at their top level,
  * and a bundler may drop none of them: a value is used, so its module is kept, and the schemas
  * are kept with it. A reader who only needs a header's name would therefore be given zod as well,
- * on a page that validates nothing. A constant a reader
- * needs must not drag a schema builder into a browser, so each one the dashboard reads lives
- * here, an area module that reads one imports it from here, and `dispatch-api.ts` re-exports
+ * on a page that validates nothing. A constant a reader needs must not drag a schema builder into
+ * a browser, so each one the dashboard reads lives here or in `dispatch-api-limits.ts`. An area
+ * module that reads one of this module's imports it from here, and `dispatch-api.ts` re-exports
  * every one of them, so that module and the package index answer each of them beside the names
- * of the area modules. A new constant of the contract goes here too, rather than beside the schemas,
- * whether or not a browser reads it.
+ * of the area modules.
  *
  * The dashboard takes a value of this module through its own subpath,
  * `@legion/contracts/dispatch-api-constants`, never through `@legion/contracts/dispatch-api` or
@@ -470,22 +471,6 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
 /**
- * The request header a reader of the text routes (`GET /api/v1/artifacts/{id}/text` and its issue
- * and project slug forms) sends, as `Dispatch-Asks: 1`, to say that it reads their `asks` member.
- * Dispatch then serves markdown with none of an ask block's eight server-owned attributes, which
- * the reader can upload back unchanged. A request without it, as every reader of a release before
- * the header sends, is served the form kept for one release: each ask block keeps its state, its
- * answerer, its time and a copy's provenance on its opening line, and holds no answer's words.
- * Both forms answer the same token. The reads that send it are packages/envoy-client's
- * `DispatchClient.docRead` of a live text and `docReadWithBlocks`, which `dispatch doc-read`,
- * `dispatch request-approval` and the document targets read through, and the page's reads of the
- * text routes and of `GET /api/v1/landing`, which carries the text a page opens. `dispatch api`
- * sends a GET of those routes as its caller writes it, a path and no header, so it is served the
- * kept form.
- */
-export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
-
-/**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
@@ -807,33 +792,6 @@ export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
  *  apart from the 4000 a page closes a silent socket with: the page reopens at once and resumes
  *  every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
-
-/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
- *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
- *  which first started more than an hour ago, and no process of any other build has served within
- *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
- *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
- *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
- *  holds nothing the reader could lose. Generated into Go as
- *  `contracts.LiveSocketBuildRetiredClose`. */
-export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
-
-/** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
- *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
- *  names a build by, and the value a page names its build by. Generated into Go as
- *  `contracts.DashboardEntryChunkPattern`. */
-export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
-
-/** The request header a dashboard page puts on every request it makes: its build, the entry chunk
- *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
- *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
- *  into Go as `contracts.DispatchWebBuildHeader`. */
-export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
-
-/** The query parameter a page's `GET /ws/live` names its build in, the value
- *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
- *  into Go as `contracts.LiveSocketWebBuildParam`. */
-export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 
 /** How a verified service token's subject reads wherever an actor is shown.
  *

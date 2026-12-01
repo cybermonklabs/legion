@@ -1,7 +1,7 @@
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-limits";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";

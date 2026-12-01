@@ -14,11 +14,11 @@
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
 
 import type { AgentStreamResponder } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 

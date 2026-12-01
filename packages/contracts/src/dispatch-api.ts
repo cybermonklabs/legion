@@ -1,8 +1,9 @@
 /**
  * The Dispatch HTTP and event-bus contract. This file is the entry every caller imports
  * (`@legion/contracts` re-exports it whole). Outside the package, a module of the split is
- * imported on its own only as a subpath of its own (the constants module below, and
- * `dispatch-api-graph.ts`) or by its file path: `scripts/e2e/verification-results.ts` and
+ * imported on its own only as a subpath of its own (the constants module below,
+ * `dispatch-api-graph.ts` and `dispatch-api-limits.ts`) or by its file path:
+ * `scripts/e2e/verification-results.ts` and
  * `scripts/dispatch/__tests__/moved-approval-production-check.test.ts` read the constants
  * module so, since the root package does not depend on this one, and
  * `docs/site/generators/dispatch-api.ts` reads a type of `dispatch-api-core.ts`. Other files name
@@ -51,11 +52,13 @@
  * value of that this release does not know (`kind`, `urgency`, an actor's `kind`, a writer's
  * `id`).
  *
- * Each constant of the contract that the dashboard reads lives in `dispatch-api-constants.ts`,
+ * Most constants of the contract that the dashboard reads live in `dispatch-api-constants.ts`,
  * published as `@legion/contracts/dispatch-api-constants`, beside other constants, header names,
  * limits and small rules a reader may need without the schemas, and this file re-exports that
  * module whole: a reader that needs one of them must not be given the zod schemas of the area
- * modules with it, which is what any import of this module costs.
+ * modules with it, which is what any import of this module costs. The five others it reads are
+ * in `dispatch-api-limits.ts`, which builds no schema either and is published as
+ * `@legion/contracts/dispatch-api-limits`.
  * Some constants the dashboard does not read stay in their area modules, most of them in
  * `dispatch-api-limits.ts`. An area module that reads a constant of `dispatch-api-constants.ts`
  * imports it from there. This module and the package index answer every name of the area modules

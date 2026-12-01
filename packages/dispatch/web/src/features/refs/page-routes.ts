@@ -6,8 +6,9 @@
  * WHY A MODULE OF ITS OWN. The shell reads these addresses before it draws anything: the router,
  * the rail, the margin's column and the recent items. The grammar of `dispatch://` references and
  * the other addresses are in `routes.ts`, which imports this module, so a module that reads a
- * page's address imports these alone. This module reads two Inbox types from `routes.ts`
- * (`InboxGroupBy`, `InboxSort`), as types only, so it imports no code of `routes.ts`.
+ * page's address imports these alone. This module reads three types from `routes.ts`
+ * (`DocumentItem`, `InboxGroupBy`, `InboxSort`), as types only, so it imports no code of
+ * `routes.ts`.
  */
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
@@ -18,9 +19,7 @@ import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
-import type { InboxGroupBy, InboxSort } from "./routes";
-
-export type DocumentItem = { kind: "ask" | "comment"; id: string };
+import type { DocumentItem, InboxGroupBy, InboxSort } from "./routes";
 
 export type IssueRoute =
   | { key: string; kind: "issue" }

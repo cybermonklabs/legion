@@ -9,9 +9,7 @@ import type {
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
-  DISPATCH_WEB_BUILD_HEADER,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -26,6 +24,10 @@ import {
   type Sleep,
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";

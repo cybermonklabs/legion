@@ -1,29 +1,31 @@
 kind: Changed
 body: |-
-  This change publishes as a subpath of this package, beside the index, 19 modules that had
-  none: the 18 the Dispatch dashboard reads a value from, `actor-label`, `agent-stream`,
-  `claim-holds`, `dispatch-api-constants`, `dispatch-api-graph`, `dispatch-block-ref`,
-  `dispatch-href`, `dispatch-issue-tabs`, `dispatch-mention-sign`, `dispatch-mentions`,
-  `dispatch-text-references`, `dispatch-text-rules`, `dispatch-tools-constants`,
-  `dispatch-writing-boxes`, `legion-roles`, `reference-spans`, `related-forms` and
-  `step-answers`, and `dispatch-api`, the contract's entry. Each one is built into `dist/` for a
-  consumer that resolves the package's `default` condition. They join the twelve subpaths this
-  package already published (`repo`, `dispatch-snippet`, `dispatch-api-v2`, `dispatch-tools`,
-  `go-blank`, `legion-api`, `trailing-slash`, `held-secrets`, `log-text`, `daemon-contract`,
-  `daemon-api-records` and `http-status`), and `package.json`'s `exports` is the list of record.
+  This change publishes as a subpath of this package, beside the index, 20 modules that had
+  none: the 19 the Dispatch dashboard reads a value from, `actor-label`, `agent-stream`,
+  `claim-holds`, `dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`,
+  `dispatch-block-ref`, `dispatch-href`, `dispatch-issue-tabs`, `dispatch-mention-sign`,
+  `dispatch-mentions`, `dispatch-text-references`, `dispatch-text-rules`,
+  `dispatch-tools-constants`, `dispatch-writing-boxes`, `legion-roles`, `reference-spans`,
+  `related-forms` and `step-answers`, and `dispatch-api`, the contract's entry. Each one is built
+  into `dist/` for a consumer that resolves the package's `default` condition. They join the
+  twelve subpaths this package already published (`repo`, `dispatch-snippet`, `dispatch-api-v2`,
+  `dispatch-tools`, `go-blank`, `legion-api`, `trailing-slash`, `held-secrets`, `log-text`,
+  `daemon-contract`, `daemon-api-records` and `http-status`), and `package.json`'s `exports` is
+  the list of record.
   A consumer that reads one value through the index pulls every module of the package into its
   bundle, because a bundler may drop none whose top level builds anything, and the Dispatch
   dashboard was carrying a reference table and a schema library it reads nothing from.
   Each constant of the two Dispatch contracts that the dashboard reads lives in
-  `dispatch-api-constants` or `dispatch-tools-constants` now, beside other constants, header
-  names, codes and small functions a reader may need without the schemas, so such a reader takes
-  no zod schema with it. Some constants that the dashboard does not read stay where they were,
-  most of them in `dispatch-api-limits.ts`. `dispatch-api` and `dispatch-tools` re-export those
-  two modules whole. An import of `dispatch-api`, of `dispatch-tools` or of the index answers
-  exactly what it answered before. Nothing is renamed and nothing leaves the index. A reader
-  that names one of the area modules by its file path, such as `dispatch-api-limits.ts`, finds a
-  moved name in the constants module instead. So does a reader of `dispatch-text-rules.ts` for
-  `PLAIN_ISSUE_TABS`, now in `dispatch-issue-tabs`, and of `dispatch-mentions.ts` for
+  `dispatch-api-constants`, `dispatch-tools-constants` or `dispatch-api-limits` now, beside other
+  constants, header names, codes and small functions a reader may need without the schemas, so
+  such a reader takes no zod schema with it. Some constants that the dashboard does not read stay
+  where they were, most of them in `dispatch-api-limits.ts`. `dispatch-api` re-exports
+  `dispatch-api-constants` and `dispatch-api-limits` whole, and `dispatch-tools` re-exports
+  `dispatch-tools-constants` whole. An import of `dispatch-api`, of `dispatch-tools` or of the
+  index answers exactly what it answered before. Nothing is renamed and nothing leaves the index.
+  A reader that names one of the area modules by its file path, such as `dispatch-api-limits.ts`,
+  finds a moved name in the constants module instead. So does a reader of `dispatch-text-rules.ts`
+  for `PLAIN_ISSUE_TABS`, now in `dispatch-issue-tabs`, and of `dispatch-mentions.ts` for
   `MENTION_SIGN` and `mentionName`, now in `dispatch-mention-sign`: two modules that import
   nothing, so a reader of those names takes no other module with them.
 time: 2026-11-30T09:35:12Z

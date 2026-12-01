@@ -24,7 +24,6 @@ import {
   buildIssuePath,
   buildProjectPath,
   type DispatchRoute,
-  type DocumentItem,
   decodedSegment,
   decodedSlugAndVersion,
   INBOX_FILTER_FIELDS,
@@ -45,6 +44,8 @@ import {
 import { partyReference, roleTokenOnlyPattern } from "./party-mention";
 import { countReferenceRead } from "./reference-reads";
 import { pageInBound, routeInBound } from "./target-id";
+
+export type DocumentItem = { kind: "ask" | "comment"; id: string };
 
 /** An artifact of an agent's conversation - a picture sent in a direct message on the Agents
  *  page - named by the agent's session id as written, at `/agents/<session id>/artifacts/<slug>`. */

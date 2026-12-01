@@ -1,7 +1,7 @@
 // The build this page runs, as the page names it to Dispatch on every request
 // (`DISPATCH_WEB_BUILD_HEADER`) and on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), and as the
 // deployment check compares it with the builds Dispatch serves (`DeploymentResilience`).
-import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-constants";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 
 declare const __DISPATCH_BUILD__: string;
 

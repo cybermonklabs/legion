@@ -50,10 +50,10 @@ const WEB_SRC_ROOT = join(THEME_DIR, "..");
 
 // ------------------------------------------------------------------------------------------
 // Step 1: classify the literal strings and templates exported by the theme's two modules of
-// classes (`shell-classes.ts`, the strings of the shell, and `classes.ts`, which imports them)
-// as background and/or text roles. Read their source, not the evaluated modules: Tailwind needs
-// to see the tokens literally, so each interpolation must refer to a class string already
-// written there. `shell-classes.ts` is read first, because `classes.ts` interpolates its strings.
+// classes (`classes.ts`, and `shell-classes.ts`, the strings of the shell) as background and/or
+// text roles. Read their source, not the evaluated modules: Tailwind needs to see the tokens
+// literally, so each interpolation must refer to a class string already written there.
+// `shell-classes.ts` is read first, since templates of `classes.ts` interpolate its strings.
 // ------------------------------------------------------------------------------------------
 
 const classesSource = ["shell-classes.ts", "classes.ts"]
@@ -389,7 +389,7 @@ describe("every text-on-background composition with a statically resolvable back
   });
 });
 
-test("a template-literal export of classes.ts is classified and its pairs are checked", () => {
+test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });

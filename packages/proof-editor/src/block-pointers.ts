@@ -15,8 +15,9 @@
 // The subpaths, not the package root. The root (`src/index.ts` of `@legion/contracts`) exports
 // every module of that package, and Rollup keeps each module whose top level builds a value:
 // the text-reference table, the tool schemas and zod. The subpaths' modules and the modules they
-// import (`dispatch-href.ts` with the dashboard's pages file, `dispatch-text-rules.ts`,
-// `dispatch-tools-constants.ts` and the constants and helpers that one reads) build no schema.
+// import (`dispatch-block-reader.ts`, `dispatch-href.ts` with the dashboard's pages file,
+// `dispatch-text-rules.ts`, `dispatch-tools-constants.ts` and the constants and helpers that one
+// reads) build no schema.
 import {
   blockPointerValueProblem,
   parentProblem,

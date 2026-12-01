@@ -1,13 +1,16 @@
 /**
- * Closed lists, caps, codes and header names of the Dispatch API, none of which the dashboard
- * reads: values the server enforces, the clients refuse on, and `scripts/gen-go.ts` emits into
- * Go, so each is one literal rather than a server string and a client pattern that can drift
- * apart. Other readers take some of them: `packages/envoy-client` and `packages/pi-envoy`, and
- * `dispatch-tools.ts`, which reads `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`.
- * The ones the dashboard reads are in `dispatch-api-constants.ts`, which builds no schema either,
- * and this module takes from it only the types it derives from them. A new constant of the API
- * contract goes there as well, and not here: what stays here is what the dashboard has not needed
- * yet, and each moves there the first time it does.
+ * Closed lists, caps, codes and header names of the Dispatch API: values the server enforces, the
+ * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
+ * server string and a client pattern that can drift apart. Other readers take some of them:
+ * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
+ * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
+ * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
+ * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
+ * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * imports only types, the ones it derives from that module's constants. The dashboard takes a
+ * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
+ * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
+ * modules' schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -49,6 +52,22 @@ export const IDEMPOTENCY_KEY_REUSED = "KEY_REUSED";
  *  `IDEMPOTENCY_KEY_PATTERN`, or is sent twice: named as `KEY_REUSED`, `KEY_IN_FLIGHT` and
  *  `KEY_COMMITTED` are. */
 export const IDEMPOTENCY_KEY_INVALID = "KEY_INVALID";
+
+/**
+ * The request header a reader of the text routes (`GET /api/v1/artifacts/{id}/text` and its issue
+ * and project slug forms) sends, as `Dispatch-Asks: 1`, to say that it reads their `asks` member.
+ * Dispatch then serves markdown with none of an ask block's eight server-owned attributes, which
+ * the reader can upload back unchanged. A request without it, as every reader of a release before
+ * the header sends, is served the form kept for one release: each ask block keeps its state, its
+ * answerer, its time and a copy's provenance on its opening line, and holds no answer's words.
+ * Both forms answer the same token. The reads that send it are packages/envoy-client's
+ * `DispatchClient.docRead` of a live text and `docReadWithBlocks`, which `dispatch doc-read`,
+ * `dispatch request-approval` and the document targets read through, and the page's reads of the
+ * text routes and of `GET /api/v1/landing`, which carries the text a page opens. `dispatch api`
+ * sends a GET of those routes as its caller writes it, a path and no header, so it is served the
+ * kept form.
+ */
+export const DISPATCH_ASKS_HEADER = "Dispatch-Asks";
 
 /**
  * The code of the `403` for a write by an access token the secrets broker issued that names a
@@ -242,6 +261,29 @@ export const LIVE_SOCKET_MAX_AGE_MS = 3_600_000;
 /** The most subscriptions one live socket holds at once; a subscribe past it is refused with a
  *  `TOO_MANY_SUBSCRIPTIONS` error frame. */
 export const LIVE_SOCKET_MAX_SUBSCRIPTIONS = 64;
+/** The close code Dispatch ends a live socket with at once when the socket's page is of a retired
+ *  build (`LIVE_SOCKET_WEB_BUILD_PARAM`): the live server processes serve one other dashboard build,
+ *  which first started more than an hour ago, and no process of any other build has served within
+ *  the hour, so the hour counts from when the fleet last served two builds, however a rollout,
+ *  rollback or undone rollout ended. Dispatch accepts the upgrade first, so the page reads the
+ *  code; the page stops reconnecting and offers Reload, or reloads at once while it is hidden and
+ *  holds nothing the reader could lose. Generated into Go as
+ *  `contracts.LiveSocketBuildRetiredClose`. */
+export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
+/** The path of a dashboard build's entry chunk, the one script its `index.html` loads under
+ *  `/assets/index-*`: what `dashboard_builds.entry` records, what `GET /api/v1/dashboard/builds`
+ *  names a build by, and the value a page names its build by. Generated into Go as
+ *  `contracts.DashboardEntryChunkPattern`. */
+export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
+/** The request header a dashboard page puts on every request it makes: its build, the entry chunk
+ *  its page names (`DASHBOARD_ENTRY_CHUNK_PATTERN`), or Vite's build id where the page names none.
+ *  Dispatch writes it on the request's log line as `web_build` and grants nothing by it. Generated
+ *  into Go as `contracts.DispatchWebBuildHeader`. */
+export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
+/** The query parameter a page's `GET /ws/live` names its build in, the value
+ *  `DISPATCH_WEB_BUILD_HEADER` carries, since a browser sets no header on a websocket. Generated
+ *  into Go as `contracts.LiveSocketWebBuildParam`. */
+export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than
