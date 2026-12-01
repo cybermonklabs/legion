@@ -2,9 +2,10 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -422,6 +423,65 @@ test("outside NoTooltips, a modified Enter in the Reason box keeps the focus in 
 
 test("outside NoTooltips, Request changes on the chip keeps the focus once its dialog closes while the review is sent", () =>
   heldChangeRequest("opener"));
+
+test("Request changes hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const before = artifact({ latest_version: 3, state: "awaiting" });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Like the Inbox reading pane, this host moves to the next item as the review is saved.
+  function Host() {
+    const [reviewed, setReviewed] = useState(false);
+    return (
+      <main>
+        <button type="button">Back to documents</button>
+        {!reviewed && (
+          <ApprovalChip artifact={before} onReviewed={() => setReviewed(true)} variant="header" />
+        )}
+      </main>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Host />
+    </QueryClientProvider>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const review: ArtifactReview = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: before.id,
+    ask_id: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-09-11T00:00:00Z",
+    id: "review-1",
+    kind: "person",
+    reason: "Needs another pass",
+    state: "changes_requested",
+    version: 3,
+  };
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByLabelText("Reason"), review.reason ?? "");
+    act(() => dialog.getByRole("button", { name: "Request changes" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await act(async () => written.resolve(review));
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back to documents" }));
+  } finally {
+    await act(async () => written.resolve(review));
+    view.unmount();
+    stopFixup();
+    createReview.mockRestore();
+  }
+});
 
 test("outside NoTooltips, Request changes on the chip says it is busy once its dialog closes while the review is sent", async () => {
   const user = userEvent.setup();

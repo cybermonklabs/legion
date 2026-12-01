@@ -1,9 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type { Agent, AskFollower } from "../../api/types";
@@ -275,6 +277,92 @@ test.each([
     await act(async () => answer.resolve());
     page.unmount();
     unsubscribe.mockRestore();
+  }
+});
+
+test.each([
+  ["Unfollow hands the focus on once its write lands", "Unfollow"],
+  ["Unsubscribe hands the focus on once its write lands", "Unsubscribe"],
+] as const)("%s", async (_title, action) => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<[]>();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const threadKey = ["ask-thread", "ask-1"];
+  let removed = false;
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
+    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
+  );
+  const remove = async () => {
+    await write.promise;
+    removed = true;
+  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const readFollowers = async () => (removed ? reread.promise : followers.slice(0, 1));
+  function Host() {
+    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
+    return (
+      <main>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={thread.data ?? []}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={remove}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  let notifications: HeldNotifications | undefined;
+  try {
+    const disclosure = await screen.findByRole("button", { name: "Reaches 2" });
+    act(() => disclosure.focus());
+    await user.keyboard("{Enter}");
+    const opener = screen.getByRole("button", { name: action });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(opener).toHaveAttribute("aria-disabled", "true"));
+    await act(async () => write.resolve());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+
+    notifications = holdNotifications();
+    await act(async () => reread.resolve([]));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(opener).not.toBeInTheDocument();
+    const stay =
+      action === "Unfollow" ? disclosure : screen.getByRole("button", { name: "Unfollow" });
+    expect(document.activeElement).toBe(stay);
+  } finally {
+    notifications?.tell();
+    await act(async () => {
+      write.resolve();
+      reread.resolve([]);
+    });
+    view.unmount();
+    stopFixup();
+    unsubscribe.mockRestore();
+    listAgents.mockRestore();
+    read.mockRestore();
   }
 });
 

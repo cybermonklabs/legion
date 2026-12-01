@@ -229,6 +229,28 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
   if (!landFirstInSight(back)) focusOwnStop(region);
 }
 
+/** Records the place a dialog's opener stood before focus moved into the dialog. If the opener
+ *  goes, walk back in the nearest region that still exists, just as for a lost held control. */
+export function returnFromPlaceOf(opener: HTMLElement): () => void {
+  const places: RegionPlace[] = [];
+  for (
+    let element: HTMLElement | null = opener.parentElement;
+    element !== null;
+    element = element.parentElement
+  ) {
+    if (!element.matches(`${PRESS_REGION}, main, html`)) continue;
+    const place = regionPlaceOf(element, opener);
+    if (place !== null) places.push(place);
+  }
+  return () => {
+    for (const place of places) {
+      if (!present(place.region)) continue;
+      walkBackInRegion(opener, place);
+      return;
+    }
+  };
+}
+
 /**
  * Keeps the keyboard focus off the page's body when a press takes away the element holding it
  * while the component around it stays - a page control that removes itself, a menu's trigger
@@ -1032,6 +1054,8 @@ interface ArmedPress {
    *  at the arm and at every focus while the press is armed, which `pressRegionOf` reads for an
    *  element that has left the page. */
   note: { readonly element: Element; readonly region: Element | null } | null;
+  /** The region of the press itself, even if its control left before the region closed. */
+  readonly regionAtArm: Element | null;
   /** The roots the press was armed at (`armOnPress`): the root of each component that hands its
    *  focus off whose React tree the press bubbled through. A press in a portal - a pick in a list
    *  a control of the component opened, which the page draws outside it - is a press inside that
@@ -1152,7 +1176,9 @@ export function armHandOff(
   root?: Element,
   rows?: () => readonly Element[]
 ): void {
-  const control = pressed.closest(ROW_CONTROL) ?? pressed;
+  const control = pressed.matches(ROW_CONTROL)
+    ? pressed
+    : (pressed.closest(ROW_CONTROL) ?? pressed);
   const before = armed;
   if (
     before !== null &&
@@ -1167,9 +1193,17 @@ export function armHandOff(
 
 /** Arms the shared hand-off before a hold primitive runs its press. A root may already have
  *  armed the same press. Only the press's own control is watched: a repeat on a control another
- *  press holds must not take over its hand-off. */
-export function armHeldControl(control: Element): void {
-  armHandOff(control);
+ *  press holds must not take over its hand-off. When a dialog returns focus, only a live press
+ *  made inside that dialog transfers to the opener. The opener may already be held by the write
+ *  the dialog started: that hold counts as part of the transferred press, not as an earlier one. */
+export function armHeldControl(control: Element, fromDialog?: HTMLElement): void {
+  if (fromDialog === undefined) {
+    armHandOff(control);
+  } else {
+    if (armed === null || !(armed.regionAtArm === fromDialog || pressMadeIn(fromDialog))) return;
+    armed.end();
+    armed = armPress(control, undefined, undefined, true);
+  }
   if (armed?.control === control) armed.watchControl();
 }
 
@@ -1301,12 +1335,13 @@ function sightOfFocused(element: HTMLElement): Sight {
 function armPress(
   control: Element,
   root: Element | undefined,
-  rows: (() => readonly Element[]) | undefined
+  rows: (() => readonly Element[]) | undefined,
+  transferred = false
 ): ArmedPress {
   /** Whether `control` was already held (`HELD`) as the press was made: that hold took the press
    *  without a write, so it keeps the press armed no longer than a press on a control held by
    *  nothing. */
-  const heldBefore = isHeld(control);
+  const heldBefore = !transferred && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const roots = new Set<Element>();
   /** The controls of `roots` already held as each root was added (`addRoot`): their holds began
@@ -1581,6 +1616,7 @@ function armPress(
     },
     holds,
     note: null,
+    regionAtArm: madeIn,
     roots,
     sight: null,
     takenFrom: null,

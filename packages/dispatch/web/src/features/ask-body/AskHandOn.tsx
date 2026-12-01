@@ -3,6 +3,7 @@ import { type ReactNode, useContext, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { heldSelect, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import {
@@ -83,6 +84,7 @@ export function AskHandOn({
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const want = () => setWanted(true);
   const write = useAskHandOn(ask);
+  const held = useHeldThroughAnswer(write.pending);
   const page = usePageWords();
   const onLive = useContext(AskHandOnLiveContext);
   // The ask held is the one the live hand-on is of, which is the card's own unless a host has
@@ -149,7 +151,9 @@ export function AskHandOn({
           aria-label={ASK_HAND_ON_WORDS.hand_to}
           className={badgeSelectOverlay}
           data-ask-hand-on={ask.id}
+          {...heldSelect(held)}
           onChange={(event) => {
+            if (held) return;
             const { value } = event.target;
             if (value !== "") write.submit(value);
           }}

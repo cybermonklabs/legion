@@ -7,7 +7,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressHeld } from "../../__tests__/held-press";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -16,6 +18,7 @@ import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/cli
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -263,6 +266,48 @@ test("a decline sends the person's note and closes the question", async () => {
     expect(card.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test("Decline to answer hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  const declined = declinedAsk("");
+  const answer = Promise.withResolvers<Ask>();
+  const { view, queryClient } = renderCard(
+    <main>
+      <button type="button">Back to questions</button>
+      <AskCard
+        ask={open}
+        declineAsk={() => answer.promise}
+        getAskThread={async () => thread(declined)}
+        initialThread={thread(open)}
+      />
+    </main>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const card = within(view.container);
+  let notifications: HeldNotifications | undefined;
+  try {
+    const opener = await card.findByRole("button", { name: "Decline to answer" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(card.getByRole("dialog", { name: "Decline to answer" }));
+    act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+    await user.keyboard("{Enter}");
+    expect(await dialog.findByRole("button", { name: "Declining…" })).toHaveFocus();
+    notifications = holdNotifications();
+    await act(async () => answer.resolve(declined));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(card.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(card.getByRole("button", { name: "Back to questions" }));
+  } finally {
+    notifications?.tell();
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
   }
 });
 

@@ -16,6 +16,7 @@ import {
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
@@ -35,6 +36,7 @@ import type {
   Issue,
   MyRepliesResponse,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -2163,6 +2165,69 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     unmount();
+    handAskTo.mockRestore();
+    people.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+/** The drawer-style cards inside the region the application supplies. */
+function renderInboxFocusRegion() {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <main>
+            <Inbox keymapScope={DIALOG_SCOPE} pane={false} />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+test("Hand to hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const mine = issueAsk({
+    asked_of: "alice",
+    id: "ask-mine",
+    issue: { assignee: "bob", key: "CORE-4", title: "Bob's issue" },
+    issue_key: "CORE-4",
+    question: "Hand this on?",
+  });
+  const handedBack = { ...mine, asked_of: null, waiting_on_person: "bob" };
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([mine]);
+  const getAsk = mockAskReads([mine]);
+  const people = mockPeople();
+  const landing = Promise.withResolvers<InboxRow>();
+  const handAskTo = spyOn(api, "handAskTo").mockReturnValue(landing.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion();
+  let notifications: HeldNotifications | undefined;
+  try {
+    const picker = await screen.findByLabelText("Hand this question to");
+    act(() => picker.focus());
+    await user.keyboard("{ArrowDown}{Enter}");
+    fireEvent.change(picker, { target: { value: "bob" } });
+    expect(await screen.findByText("Handing on…")).toBeInTheDocument();
+    expect(picker).toHaveFocus();
+    await afterFrameAndTasks();
+    getInbox.mockResolvedValue([handedBack]);
+    notifications = holdNotifications();
+    await act(async () => landing.resolve(handedBack));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(picker).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "View" }));
+  } finally {
+    notifications?.tell();
+    await act(async () => landing.resolve(handedBack));
+    unmount();
+    stopFixup();
     handAskTo.mockRestore();
     people.mockRestore();
     getAsk.mockRestore();
@@ -5215,6 +5280,46 @@ test("at the column's width with no column on the page, Enter is the focused con
   }
 });
 
+test("bulk Snooze select hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const ask = issueAsk();
+  const landing = Promise.withResolvers<void>();
+  let served = [ask];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([ask]);
+  const snooze = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => {
+    await landing.promise;
+    served = [{ ...ask, snoozed_until }];
+    return { snoozed_until };
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion();
+  try {
+    await screen.findByTestId(`ask-${ask.id}`);
+    act(() => rowOf(ask.id).focus());
+    await user.keyboard("xh");
+    const picker = screen.getByLabelText("Snooze selected asks");
+    expect(picker).toHaveFocus();
+    // happy-dom has no native select menu. Deliver the change from the keyboard's pick.
+    await user.keyboard("{ArrowDown}{Enter}");
+    fireEvent.change(picker, { target: { value: "tomorrow" } });
+    await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
+    expect(picker).toHaveAttribute("aria-disabled", "true");
+    await afterFrameAndTasks();
+    await act(async () => landing.resolve());
+    await afterFrameAndTasks();
+    expect(picker).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "View" }));
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    stopFixup();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    snooze.mockRestore();
+  }
+});
+
 test("a bulk snooze of the selected row keeps the list and the picker the reader is holding", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -5460,5 +5565,52 @@ test("a row the reader defers hands the selection to the next one, and the last 
     getInbox.mockRestore();
     getIssue.mockRestore();
     snoozeAsk.mockRestore();
+  }
+});
+
+test("Snooze select hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    issueAsk({ id: "ask-a" }),
+    issueAsk({ id: "ask-b", question: "Already snoozed", snoozed_until: soon() }),
+  ];
+  let served = rows;
+  const landing = Promise.withResolvers<void>();
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const snooze = answerAskSnoozes().mockImplementation(async (id, { snoozed_until }) => {
+    await landing.promise;
+    served = rows.map((row) => (row.id === id ? { ...row, snoozed_until } : row));
+    return { snoozed_until };
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { unmount } = renderInboxFocusRegion();
+  try {
+    await screen.findByTestId("ask-ask-a");
+    // Keep Later open across the write so the replacement button stays on the page.
+    const later = screen.getByRole("button", { name: /^Later \(1\)/ });
+    act(() => later.focus());
+    await user.keyboard("{Enter}");
+    const picker = within(rowOf("ask-a")).getByRole("combobox", { name: /^Snooze / });
+    act(() => picker.focus());
+    await user.keyboard("{ArrowDown}{Enter}");
+    fireEvent.change(picker, { target: { value: "tomorrow" } });
+    await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(picker).not.toBeInTheDocument();
+    const replacement = screen.getByRole("button", { name: /^Snoozing… .*Which approach/ });
+    expect(document.activeElement).toBe(replacement);
+    await act(async () => landing.resolve());
+    expect(await screen.findByRole("button", { name: /^Un-snooze .*Which approach/ })).toBe(
+      replacement
+    );
+    expect(document.activeElement).toBe(replacement);
+  } finally {
+    await act(async () => landing.resolve());
+    unmount();
+    stopFixup();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    snooze.mockRestore();
   }
 });

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { heldPress } from "../../components/held-press";
+import { heldPress, heldSelect, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow, secondaryButtonCompact, textMutedOnCanvas } from "../../theme/classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
@@ -41,6 +41,7 @@ export function SnoozeControl({
   snoozedUntil: string | null;
 }): ReactNode {
   const write = useAskSnooze(askId);
+  const held = useHeldThroughAnswer(write.pending);
   // The row held is the one the live snooze is of, which is this row's unless a host has drawn
   // the control for another ask since that press (`useAskSnooze`).
   useLiveRegistration(write.liveAskId, onLive);
@@ -105,7 +106,9 @@ export function SnoozeControl({
           aria-label={`Snooze ${label}`}
           className={badgeSelectOverlay}
           data-inbox-snooze=""
+          {...heldSelect(held)}
           onChange={(event) => {
+            if (held) return;
             const preset = SNOOZE_PRESETS.find((option) => option.id === event.target.value);
             if (preset !== undefined) write.submit(preset.until(new Date()));
           }}

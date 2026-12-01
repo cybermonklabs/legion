@@ -5105,11 +5105,9 @@ function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
   );
 }
 
-// Where the read after a change request removes Request changes, the dialog has no opener to give
-// the focus back to. Inside `NoTooltips` the chip's one hand-over then goes to the chip, as it does
-// once an approval removes Approve, and not to the body. Outside `NoTooltips` the chip moves no
-// focus, as on `main`.
-test("inside NoTooltips a change request whose read removes Request changes hands the focus to the chip", async () => {
+// Where the read removes Request changes, the chip stays. Inside `NoTooltips` the chip's own
+// hand-off still focuses it. Outside, the dialog's shared hand-off reaches the same button.
+test("a change request whose read removes Request changes hands the focus to the chip", async () => {
   const user = userEvent.setup();
   const changesRequested = doc(SPEC_ID, "spec.md", {
     latest_version: 2,
@@ -5140,7 +5138,7 @@ test("inside NoTooltips a change request whose read removes Request changes hand
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
       expect(scope.queryByRole("button", { name: "Request changes" })).toBeNull();
-      expect(document.activeElement).toBe(surface === "inside" ? chip : document.body);
+      expect(document.activeElement).toBe(chip);
     } finally {
       createArtifactReview.mockRestore();
       undraw(view);

@@ -11,7 +11,7 @@
  * with nothing to do - since before its press, or still once what answers its press has ended -
  * keeps no press live (`armHandOff`).
  */
-import { type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
+import { type ChangeEvent, type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../lib/input-method-key";
@@ -69,6 +69,19 @@ export function heldOrDisabled(
     "aria-disabled": held || undefined,
     disabled: !held && idle,
     onClickCapture: held || idle ? undefined : armHeldClick,
+  };
+}
+
+/** What a select spreads onto itself to keep its focus while its write is out. The select's own
+ *  change handler still refuses a pick then. Capture an accepted change, whether from the
+ *  keyboard or the pointer, to arm the hand-off before the pick can take the select away. */
+export function heldSelect(held: boolean): {
+  "aria-disabled": true | undefined;
+  onChangeCapture: ((event: ChangeEvent<HTMLSelectElement>) => void) | undefined;
+} {
+  return {
+    "aria-disabled": held || undefined,
+    onChangeCapture: held ? undefined : ({ currentTarget }) => armHeldControl(currentTarget),
   };
 }
 

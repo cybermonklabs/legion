@@ -1,25 +1,44 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+  skipToken,
+  useQuery,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the Enter and the Escape that end an input method's composition below, which user-event cannot mark as one
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
+import type {
+  Issue,
+  IssueDetails,
+  StatusChangeAnswer,
+  UserIssueState,
+  UserState,
+} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { IssueHeader } from "./IssueHeader";
 import { issuePriority } from "./issue-priority";
+import {
+  answerStatusChanges,
+  fixtureAnswer,
+  fixtureRefusal,
+} from "./parent-status/status-change-fixtures";
 import { stateForIssue } from "./pins";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
@@ -205,6 +224,64 @@ test.each([
     expect(view.patch).toHaveBeenCalledWith(issue.key, { status }, keyedAttempt);
   } finally {
     await view.finish();
+  }
+});
+
+test("a choice of the parent-status question hands the focus on once its write lands", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const conflict = fixtureRefusal("conflict");
+  const shown = {
+    ...issue,
+    children: conflict.issues?.map((child) => ({ ...child, relation: undefined })) ?? [],
+  };
+  const key = ["issue", issue.key];
+  const saved = Promise.withResolvers<StatusChangeAnswer>();
+  const requests = answerStatusChanges().mockImplementation(async (_key, input) => {
+    if (!input.dry_run) return saved.promise;
+    if (!input.include_children && !input.unlink_children) throw conflict;
+    return fixtureAnswer("dry-run");
+  });
+  function Page() {
+    const { data } = useQuery({ initialData: shown, queryFn: skipToken, queryKey: key });
+    return (
+      <main>
+        <Header shown={data} state={unpinnedState} />
+      </main>
+    );
+  }
+  const view = renderHeader(client, <Page />);
+  const stopFixup = emulateChromiumFocusFixup();
+  let notifications: HeldNotifications | undefined;
+  const answer = {
+    ...fixtureAnswer("dry-run"),
+    issue: { ...issue, closed_at: issue.updated_at, last_seq: 2, status: "done" },
+  };
+  try {
+    const opener = view.q.getByRole("button", { name: "Close issue" });
+    act(() => opener.focus());
+    await view.user.keyboard("{Enter}");
+    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const choice = dialog.getByRole("button", { name: "Move them with it" });
+    await waitFor(() => expect(choice).toBeEnabled());
+    act(() => choice.focus());
+    await view.user.keyboard("{Enter}");
+    await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
+    await afterFrameAndTasks();
+    notifications = holdNotifications();
+    await act(async () => saved.resolve(answer));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(view.q.getByRole("button", { name: "Details" }));
+  } finally {
+    notifications?.tell();
+    await act(async () => saved.resolve(answer));
+    view.unmount();
+    stopFixup();
+    requests.mockRestore();
   }
 });
 

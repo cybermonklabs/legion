@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 
+import { heldSelect } from "../../components/held-press";
 import {
   badgeLow,
   borderDefault,
@@ -96,7 +97,7 @@ export function BulkBar({
               that disables itself under it - dropping the reader on the document mid-write, with
               no Escape to leave and no way back to the bar. */}
           <select
-            aria-disabled={pending !== 0}
+            {...heldSelect(pending !== 0)}
             aria-label="Snooze selected asks"
             className={badgeSelectOverlay}
             data-inbox-bulk-snooze=""

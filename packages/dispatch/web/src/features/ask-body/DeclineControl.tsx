@@ -5,7 +5,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
+import { heldOrDisabled, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -293,14 +293,14 @@ export function DeclineControl({
       onDeclined?.(press.ask.id);
     },
   });
+  const held = useHeldThroughAnswer(write.isPending);
 
   return (
     <div className="mt-3">
       {question.reads}
       <button
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${TONES[palette].control}`}
-        disabled={write.isPending}
-        onClick={() => setOpen(true)}
+        {...heldPress(held, () => setOpen(true))}
         type="button"
         {...marks?.pageChrome}
       >

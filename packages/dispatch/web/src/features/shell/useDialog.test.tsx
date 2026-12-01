@@ -4,6 +4,10 @@ import userEvent from "@testing-library/user-event";
 
 import { type ReactNode, useState } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
 import { useDialog } from "./useDialog";
 
@@ -27,6 +31,75 @@ function Dialog({
     </div>
   );
 }
+
+function RemovingOpener({
+  answer,
+  closeAtPress,
+}: {
+  answer: Promise<void>;
+  closeAtPress: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  return (
+    <main>
+      <button type="button">Back</button>
+      <input aria-label="Skip this text box" />
+      {!removed && (
+        <button {...heldPress(pending, () => setOpen(true))} type="button">
+          Open question
+        </button>
+      )}
+      <Dialog label="Question" onClose={() => setOpen(false)} open={open}>
+        <button
+          {...heldPress(false, () => {
+            setPending(true);
+            if (closeAtPress) setOpen(false);
+            void answer.then(() => {
+              setRemoved(true);
+              setOpen(false);
+            });
+          })}
+          type="button"
+        >
+          Confirm
+        </button>
+      </Dialog>
+    </main>
+  );
+}
+
+test.each([
+  ["a dialog whose opener has left hands the focus on from the opener's place", false],
+  ["a press live inside the dialog is handed over to the opener", true],
+] as const)("%s", async (_title, closeAtPress) => {
+  const answer = Promise.withResolvers<void>();
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const page = render(<RemovingOpener answer={answer.promise} closeAtPress={closeAtPress} />);
+  try {
+    const opener = page.getByRole("button", { name: "Open question" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const confirm = page.getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    await user.keyboard("{Enter}");
+    if (closeAtPress) {
+      expect(document.activeElement).toBe(opener);
+      expect(opener).toHaveAttribute("aria-disabled", "true");
+      await afterFrameAndTasks();
+    }
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(opener).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Back" }));
+  } finally {
+    disarm();
+    page.unmount();
+    stopFocusFixup();
+  }
+});
 
 test("Escape pressed outside an open dialog still closes it", async () => {
   const user = userEvent.setup();

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { heldPress } from "../../components/held-press";
 import {
   backdrop40,
   card,
@@ -13,6 +14,8 @@ import {
 import { useDialog } from "../shell/useDialog";
 
 export interface UnsubscribeDialogProps {
+  /** Arms the press whose write can remove the opener after this dialog closes. */
+  handOffOnConfirm?: boolean;
   /** The dialog's accessible name; the action it confirms. */
   label?: string;
   message: string;
@@ -27,6 +30,7 @@ export interface UnsubscribeDialogProps {
  * action; Confirm is the only path that removes.
  */
 export function UnsubscribeDialog({
+  handOffOnConfirm = false,
   label = "Unsubscribe",
   message,
   onCancel,
@@ -56,7 +60,7 @@ export function UnsubscribeDialog({
             </button>
             <button
               className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`}
-              onClick={onConfirm}
+              {...(handOffOnConfirm ? heldPress(false, onConfirm) : { onClick: onConfirm })}
               type="button"
             >
               Confirm
