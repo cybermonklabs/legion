@@ -406,19 +406,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('Inbox | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
-  ...answers(
-    'useInboxHandOff | - | form | (mode === "reading" && element.matches(dismissSelector)) ? …',
-    {
-      reason: REASONS[15],
-    }
-  ),
   ...answers('useInboxHandOff | - | form | if (mode === "reading") return …', {
     reason: REASONS[15],
   }),
   ...answers('useInboxHandOff | - | form | (mode === "columns") ? …', { reason: REASONS[15] }),
   ...answers('useInboxHandOff | - | form | if (mode === "list") return …', { reason: REASONS[15] }),
   ...answers(
-    'useInboxHandOff | - | form | if (container.matches(dismissSelector) || answerRecorded(place.id) || ((mode !== "columns" || leftByReader(place.id)) && (place.id !== paneSelection.id || place.container !== paneRef.current || !byId.has(place.id)))) return …',
+    "useInboxHandOff | - | form | if (!left || pressOnRowMark() || outOfSight(place.element)) return …",
     { reason: REASONS[15] }
   ),
   ...answers(

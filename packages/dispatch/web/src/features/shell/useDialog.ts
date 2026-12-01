@@ -5,7 +5,8 @@ import {
   armHeldControl,
   firstFocusableIn,
   focusableIn,
-  handOffItemFocus,
+  focusLossOwnerOf,
+  focusLost,
   returnFromPlaceOf,
 } from "../../components/focus-place";
 import { DIALOG_SCOPE, useKeymap, useKeymapScope } from "./keymap";
@@ -107,10 +108,11 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 interface ReturnTarget {
   readonly element: HTMLElement;
   readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
 }
 
 function returnTarget(element: HTMLElement): ReturnTarget {
-  return { element, fromPlace: returnFromPlaceOf(element) };
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
 }
 
 /** Where an open dialog gives the focus back when it closes, and whether it made its own element
@@ -223,8 +225,9 @@ export interface DialogHandle<T extends HTMLElement> {
  * Tab trapping listens on the container.
  * At close the focus goes back to the element that held it at open, or to the target another
  * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
- * nearest around it as a dialog opened from it, while that one is on the page; else walk back
- * from the opener's recorded place. A live press inside the closing dialog moves to the opener,
+ * nearest around it as a dialog opened from it, while that one is on the page. The opener's
+ * registered owner can answer its loss first. Otherwise walk back from its recorded place.
+ * A live press inside the closing dialog moves to an opener that stays,
  * so a read after close can still hand focus on if it removes the opener.
  */
 export function useDialog<T extends HTMLElement>({
@@ -396,8 +399,16 @@ export function useDialog<T extends HTMLElement>({
       if (handOverFocus(container, giveBackTo)) {
         return;
       }
-      if (container !== null && handOffItemFocus(container)) return;
       const opener = giveBackTo?.element;
+      if (opener !== undefined && !opener.isConnected && giveBackTo?.readLoss != null) {
+        // The owner may already have placed focus in its layout effect.
+        if (
+          (!focusLost() && container?.contains(document.activeElement) !== true) ||
+          giveBackTo.readLoss()
+        ) {
+          return;
+        }
+      }
       const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (
         opener !== undefined &&

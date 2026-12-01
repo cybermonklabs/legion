@@ -5791,6 +5791,71 @@ test("Decline to answer hands the focus on once its write lands", async () => {
   }
 });
 
+test("Inbox drawer Cancel of Decline to answer restores focus to the opener", async () => {
+  const user = userEvent.setup();
+  const rows = [issueAsk(), issueAsk({ id: "ask-b", question: "Which mirror?" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const decline = spyOn(api, "declineAsk");
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    const opener = await card.findByRole("button", { name: "Decline to answer" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    act(() => within(dialog).getByRole("button", { name: "Cancel" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+
+    expect(dialog).not.toBeInTheDocument();
+    expect(decline).not.toHaveBeenCalled();
+    expect(opener).toHaveFocus();
+  } finally {
+    unmount();
+    decline.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Inbox drawer Confirm of Unfollow keeps focus on the held opener while the write runs", async () => {
+  const user = userEvent.setup();
+  const followers = [{ session_id: "0123456789abcdef", since: "2026-09-14T10:00:00Z" }];
+  const ask = issueAsk();
+  if (!ask.thread) throw new Error("missing ask thread");
+  const rows = [
+    { ...ask, thread: { ...ask.thread, followers } },
+    issueAsk({ id: "ask-b", question: "Which mirror?" }),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const landing = Promise.withResolvers<void>();
+  const unfollow = spyOn(api, "removeAskFollower").mockReturnValue(landing.promise);
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("button", { name: "Reaches 1" }));
+    const opener = await card.findByRole("button", { name: "Unfollow" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = card.getByRole("dialog", { name: "Unfollow" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(unfollow).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveAccessibleName("Unfollowing…");
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveFocus();
+  } finally {
+    unmount();
+    await act(async () => landing.resolve());
+    unfollow.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 // In the Peek drawer, one open question remains when the snoozed question folds into Later.
 test("Snooze select hands the focus on once its write lands with Later folded", async () => {
   const user = userEvent.setup();

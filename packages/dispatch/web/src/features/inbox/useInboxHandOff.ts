@@ -2,7 +2,6 @@
 import {
   type FocusEvent,
   type RefObject,
-  type SyntheticEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,12 +9,21 @@ import {
 } from "react";
 
 import {
+  ARM_ON_PRESS,
   armHandOff,
-  armOnPress,
-  finishFocusPlace,
+  causedByReader,
+  focusLost,
+  focusNoScroll,
   holdHandOff,
   inSightNow,
+  keepFocusThroughRedraw,
+  landFirstInSight,
+  landNearest,
+  outOfSight,
+  pressMadeIn,
   pressOfWrite,
+  pressOnRowMark,
+  useFocusLossOwner,
   useFocusPlace,
   type WritePress,
 } from "../../components/focus-place";
@@ -27,11 +35,15 @@ import type { PaneSelection } from "./pane-selection";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
-const dialogSelector = '[role="dialog"]';
 
-type ItemPlace =
-  | { kind: "row"; index: number; ask: boolean }
-  | { kind: "pane"; id: string; container: Element; index: number; ask: boolean };
+type ItemPlace = {
+  element: Element;
+  container: HTMLElement;
+  id: string;
+  index: number;
+  ask: boolean;
+  kind: "row" | "pane";
+};
 
 type HandOff = {
   next: string;
@@ -76,20 +88,7 @@ export function useInboxHandOff({
     readingHandOff.current = null;
   }, []);
 
-  const containerOf = (element: Element): Element | null => {
-    const pane = paneRef.current;
-    const item = pane?.contains(element) ? pane : closestMatching(element, ROW_SELECTOR);
-    if (item === null) return null;
-    // The confirmation is a region of its own until it goes with the item.
-    const dialog = element.closest(dialogSelector);
-    if (dialog !== null && item.contains(dialog)) return dialog;
-    return mode === "reading" && element.matches(dismissSelector) ? element : item;
-  };
-
-  const nextPaneControl = (
-    place: Extract<ItemPlace, { kind: "pane" }>,
-    target: HandOff["target"]
-  ) => {
+  const nextPaneControl = (place: ItemPlace, target: HandOff["target"]) => {
     // The item can leave a commit before the next pane is drawn.
     const next =
       paneSelection.id === place.id ? paneSelection.nextAfterSelected() : paneSelection.id;
@@ -109,6 +108,68 @@ export function useInboxHandOff({
     }
     return mode === "columns" ? (listScroller.current ?? inboxRef.current) : inboxRef.current;
   };
+
+  const replacementOf = (place: ItemPlace): HTMLElement | null => {
+    if (place.kind === "pane") {
+      const press = pressOfWrite();
+      if (press !== null && keyDismiss.current === press) {
+        keyDismiss.current = null;
+        return nextPaneControl(place, "scroller");
+      }
+      if (mode === "reading") {
+        return nextPaneControl(
+          place,
+          place.element.matches(dismissSelector) ? "dismiss" : "scroller"
+        );
+      }
+      if (mode === "list") return inboxRef.current;
+      if (place.ask) return nextPaneControl(place, "scroller");
+    }
+    const remaining = rows();
+    const clips = new Map<Element, boolean>();
+    const start = Math.min(Math.max(place.index, 0), remaining.length - 1);
+    for (let at = start; at >= 0; at -= 1) {
+      const row = remaining[at];
+      if (row !== undefined && inSightNow(row, clips)) return row;
+    }
+    const view =
+      place.kind === "row" && place.ask
+        ? inboxRef.current?.querySelector<HTMLElement>("[data-inbox-view]")
+        : null;
+    return view ?? listScroller.current ?? inboxRef.current;
+  };
+
+  const readItemLoss = (): boolean => {
+    const place = itemPlace.current;
+    if (place === null || place.element.isConnected || !focusLost()) return false;
+    // A control can go without its item going. Leave that loss to the local walk or dialog return.
+    const left =
+      place.kind === "row"
+        ? !place.container.isConnected
+        : answerRecorded(place.id) ||
+          ((mode !== "columns" || leftByReader(place.id)) &&
+            (place.id !== paneSelection.id ||
+              place.container !== paneRef.current ||
+              !byId.has(place.id)));
+    if (!left || pressOnRowMark() || outOfSight(place.element)) return false;
+    const press = pressOfWrite();
+    if (press === null || !(causedByReader(place.element) || pressMadeIn(place.container))) {
+      return false;
+    }
+    itemPlace.current = null;
+    noteFocus(null);
+    const target = replacementOf(place);
+    if (target === null) return false;
+    const landed =
+      place.kind === "pane" ? focusNoScroll(target) : landFirstInSight([target]) !== null;
+    if (landed) keepFocusThroughRedraw(press, target);
+    return landed;
+  };
+  useFocusLossOwner(inboxRef, readItemLoss);
+
+  useLayoutEffect(() => {
+    readItemLoss();
+  });
 
   useLayoutEffect(() => {
     const handoff = readingHandOff.current;
@@ -130,7 +191,7 @@ export function useInboxHandOff({
       // On a phone, reach opens More before calling back to focus its button.
       reach(control, (target) => {
         if (!canFinish() || !pane.contains(target)) return;
-        finishFocusPlace(target);
+        if (landNearest(target)) keepFocusThroughRedraw(handoff.press, target);
         clearReadingHandOff();
       });
     };
@@ -150,52 +211,9 @@ export function useInboxHandOff({
   });
 
   const noteFocus = useFocusPlace(
-    containerOf,
-    (container) => {
-      const place = itemPlace.current;
-      if (place?.kind === "pane") {
-        const press = pressOfWrite();
-        if (press !== null && keyDismiss.current === press) {
-          keyDismiss.current = null;
-          return nextPaneControl(place, "scroller");
-        }
-        if (mode === "reading") {
-          return nextPaneControl(
-            place,
-            container.matches(dismissSelector) ? "dismiss" : "scroller"
-          );
-        }
-        if (mode === "list") return inboxRef.current;
-        if (place.ask) return nextPaneControl(place, "scroller");
-      }
-      const remaining = rows();
-      const clips = new Map<Element, boolean>();
-      const start = Math.min(Math.max(place?.index ?? 0, 0), remaining.length - 1);
-      for (let at = start; at >= 0; at -= 1) {
-        const row = remaining[at];
-        if (row !== undefined && inSightNow(row, clips)) return row;
-      }
-      const view =
-        place?.kind === "row" && place.ask
-          ? inboxRef.current?.querySelector<HTMLElement>("[data-inbox-view]")
-          : null;
-      return view ?? listScroller.current ?? inboxRef.current;
-    },
-    (container) => {
-      const place = itemPlace.current;
-      if (place?.kind !== "pane") return "local";
-      if (
-        container.matches(dismissSelector) ||
-        answerRecorded(place.id) ||
-        ((mode !== "columns" || leftByReader(place.id)) &&
-          (place.id !== paneSelection.id ||
-            place.container !== paneRef.current ||
-            !byId.has(place.id)))
-      ) {
-        return "replacement";
-      }
-      return false;
-    }
+    (element) =>
+      paneRef.current?.contains(element) ? null : closestMatching(element, ROW_SELECTOR),
+    (container) => (container instanceof HTMLElement && container.isConnected ? container : null)
   );
 
   const noteItemFocus = (event: FocusEvent) => {
@@ -204,6 +222,7 @@ export function useInboxHandOff({
       const id = paneSelection.id;
       itemPlace.current = {
         kind: "pane",
+        element,
         id,
         container: paneRef.current,
         index: rows().findIndex((row) => row.dataset.inboxRow === id),
@@ -211,17 +230,14 @@ export function useInboxHandOff({
       };
     } else {
       const row = closestMatching(element, ROW_SELECTOR);
+      const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
       itemPlace.current =
-        index < 0
+        row === null || id === undefined || index < 0
           ? null
-          : { kind: "row", index, ask: byId.get(row?.dataset.inboxRow ?? "")?.kind === "ask" };
+          : { kind: "row", element, container: row, id, index, ask: byId.get(id)?.kind === "ask" };
     }
     noteFocus(event);
-  };
-  const armItemPress = (event: SyntheticEvent) => {
-    const item = event.target instanceof Element ? containerOf(event.target) : null;
-    armOnPress(event, undefined, item);
   };
 
   useEffect(() => {
@@ -246,10 +262,6 @@ export function useInboxHandOff({
   return {
     noteFocus: noteItemFocus,
     dismissThread,
-    pressHandlers: {
-      onChangeCapture: armItemPress,
-      onClickCapture: armItemPress,
-      onKeyDownCapture: armItemPress,
-    },
+    pressHandlers: ARM_ON_PRESS,
   };
 }
