@@ -8,7 +8,6 @@ function stateOf(pid: number): string {
   return stat[stat.lastIndexOf(")") + 2] ?? "";
 }
 
-/** The first line `stream` carries, which a process that holds the stream open may write alone. */
 async function firstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();

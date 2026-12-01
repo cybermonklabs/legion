@@ -93,10 +93,26 @@ func TestValidateRefusesAPlanWithNoTask(t *testing.T) {
 	}
 }
 
+// Legion accepts either value on a one-task plan. The task still merges as the plan's sink.
+func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"true", "false"} {
+		t.Run(value, func(t *testing.T) {
+			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{
+				"merges": value, "steps": "implementer",
+			}})
+			if got := Supported(p); len(got) != 0 {
+				t.Fatalf("Supported with merges=%q = %+v, want no refusal", value, got)
+			}
+		})
+	}
+}
+
 // Each cause this release does not carry out yet (Supported), with its exact text and its task.
 // Each cause gets one reason, so a plan with two causes gets two. The taken plans are the subsets
 // of today's line that keep the implementer, with the owner's acceptance.
 func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
+	t.Parallel()
 	implementer, _ := ParseSteps("implementer")
 	withTask := func(task Task) Plan { return Plan{Tasks: []Task{task}} }
 	for _, tc := range []struct {
@@ -108,7 +124,8 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			{ID: "a", Steps: implementer}, {ID: "b", Steps: implementer}, {ID: "c"},
 		}}, want: []Refusal{
 			{Task: "", Reason: "the plan has 3 tasks (a, b, c), and this release runs one task for each issue." + yet},
-			{Task: "", Reason: "the plan has 3 tasks that no task needs (a, b, c), and the work of each would merge by itself." + yet},
+			{Task: "", Reason: "the plan has 3 tasks that no task needs (a, b, c), and this release allows only one such task." + yet},
+			{Task: "", Reason: "the plan has 3 tasks that merge (a, b, c), and this release merges one task of an issue." + yet},
 		}},
 		// c is needed by a reference to its block in the plan's own document (planDocument): a
 		// reference into another document or issue names no task of this plan (resolveNeeds).
@@ -136,8 +153,24 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names the key r." + yet}}},
 		{name: "a role block", plan: func() Plan { p := oneTask("a", "implementer"); p.RoleBlocks = []string{"prober"}; return p }(),
 			want: []Refusal{{Task: "", Reason: "the plan defines the role prober." + yet}}},
-		{name: "merges", plan: withTask(Task{ID: "a", Merges: true, Steps: implementer}),
-			want: []Refusal{{Task: "a", Reason: "task a names merges." + yet}}},
+		{name: "one task merges explicitly and one has no needer", plan: Plan{Tasks: []Task{
+			{ID: "a", Merges: true, Steps: implementer},
+			{ID: "b", Needs: []string{"a"}, Steps: implementer},
+		}}, want: []Refusal{
+			{Task: "", Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue." + yet},
+			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
+			{Task: "b", Reason: "task b needs a." + yet},
+		}},
+		{name: "two tasks need the same merging task", plan: Plan{Tasks: []Task{
+			{ID: "a", Merges: true, Steps: implementer},
+			{ID: "c", Needs: []string{"a"}, Steps: implementer},
+			{ID: "b", Needs: []string{"a", "c"}, Steps: implementer},
+		}}, want: []Refusal{
+			{Task: "", Reason: "the plan has 3 tasks (a, c, b), and this release runs one task for each issue." + yet},
+			{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
+			{Task: "c", Reason: "task c needs a." + yet},
+			{Task: "b", Reason: "task b needs a, c." + yet},
+		}},
 		{name: "owner", plan: withTask(Task{ID: "f", Owner: "architect"}),
 			want: []Refusal{{Task: "f", Reason: "task f names owner." + yet}}},
 		{name: "a part of a task", plan: withTask(Task{ID: "f1", PartOf: "f", Steps: implementer}),
@@ -166,7 +199,8 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	got := append(Supported(twoTasks), Validate(twoTasks, Deployment{Roles: BuiltinRoles()})...)
 	want := []Refusal{
 		{Task: "", Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue." + yet},
-		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and the work of each would merge by itself." + yet},
+		{Task: "", Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet},
+		{Task: "", Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet},
 		{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -411,8 +445,8 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		{name: "21 sets of tasks that need each other: 20 named, 1 counted", plan: planOf(t, 1, selves...),
 			want: slices.Concat(naming("", "(s01, s02, "), selfNeeds, counting(1), selfSets, counting(1))},
 		{name: "the reasons named keep the checks' order, the dropped ones left out", plan: mixed,
-			want: slices.Concat(naming("", "(a, b)", "(a, b)"), naming("a", numbered("x", MostReasons)...), counting(8),
-				naming("a", "r00001", "r00002"), naming("b", "r00003"))},
+			want: slices.Concat(naming("", "(a, b)", "(a, b)", "tasks that merge (a, b)"), naming("a", numbered("x", MostReasons)...),
+				counting(8), naming("a", "r00001", "r00002"), naming("b", "r00003"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Refusals(tc.plan, d)

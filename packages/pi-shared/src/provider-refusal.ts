@@ -17,7 +17,7 @@
  * event handler.
  */
 
-import type { AgentEndEvent } from "./pi-types";
+import type { AgentEndEvent, AgentEndMessage } from "./pi-types";
 
 export type ProviderTurnOutcome =
   | { kind: "clean" }
@@ -25,12 +25,12 @@ export type ProviderTurnOutcome =
   | { kind: "provider-error" };
 
 /** Anthropic's refusal text: `Refusal`, or `Refusal (<category>)`, either one optionally followed
- * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3243-3248` at the pinned tag).
+ * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3252-3257` at the pinned tag).
  * The category is bounded as the Google reasons below are, and for the same reason. */
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3039-3040` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",
@@ -87,17 +87,25 @@ export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
   return fromDetails ?? classifyProviderError(errorText(message));
 }
 
+/** The last assistant message an `agent_end` event carries, undefined where it carries none. The
+ * event carries the context's messages, so this is the message that says how the run ended only
+ * for a run that added one: for a run that added none it is an earlier run's, which
+ * `createRunEnds` (`packages/pi-legion/src/turn-end.ts`) tells as a `"no-reply"` end where the
+ * run's pass, or an earlier end it was given, shows it. */
+export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | undefined {
+  return event.messages?.findLast((message) => message.role === "assistant");
+}
+
 /**
  * How the provider ended the turn an `agent_end` event settled: the class of its last assistant
- * message, which is the message that says how the run ended, and `clean` for a run with no
- * assistant message at all.
+ * message (`lastAssistantMessage`), and `clean` for a run with no assistant message at all.
  *
  * The `agent_end` handler of `packages/pi-legion/extensions/legion.ts` is the one caller: a
  * settled turn read here is what moves the session down its model chain or puts the chain's wait
  * back to the base (`packages/pi-legion/src/model-fallback.ts`).
  */
 export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
-  return classifyProviderTurn(event.messages?.findLast((message) => message.role === "assistant"));
+  return classifyProviderTurn(lastAssistantMessage(event));
 }
 
 /**

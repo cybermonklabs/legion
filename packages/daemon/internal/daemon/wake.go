@@ -90,8 +90,11 @@ func (w *workflowRuntime) listenerLive(ctx context.Context) bool {
 }
 
 // tickWakes fires the backstops that came due and warns about the resumes that are stuck, on the
-// daemon's own period. It runs only where release runs: with no idle period and no store there is
-// no released pod to wake and no resume to measure.
+// daemon's own period (wakeTick). It runs only where release runs: with no idle period and no
+// store there is no released pod to wake and no resume to measure. Its first tick after the boot
+// also arms the backstop of each owner that a release before released at its acceptance with none
+// (armMissedOwnerBackstops). The repair of the owners' acceptances runs at the boot, where release
+// runs and where it does not (runBooted).
 func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	if w.idlePeriod <= 0 || w.idleStore == nil {
 		return
@@ -102,15 +105,50 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	first := true
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := w.clockNow().UTC()
-			w.fireDueBackstops(ctx, now)
-			w.warnStuckResumes(ctx, now)
+			w.wakeTick(ctx, w.clockNow().UTC(), first)
+			first = false
 		}
+	}
+}
+
+// wakeTick is one tick of tickWakes at now: on the first tick after the boot, the arm of the
+// backstops a release before left out (armMissedOwnerBackstops), then the backstops that came due
+// and the resumes that are stuck.
+func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first bool) {
+	if first {
+		w.armMissedOwnerBackstops(ctx, now)
+	}
+	w.fireDueBackstops(ctx, now)
+	w.warnStuckResumes(ctx, now)
+}
+
+// armMissedOwnerBackstops arms, due at now, the backstop of each owner of an acceptance whose
+// claim a release released with none (store.Store.ReleasedOwnersWithNoBackstop): the release
+// before this one armed no backstop for an architect, so such an owner has nothing that wakes it,
+// and an operator need not act for it. The same tick fires each one, and its fire tells the owner
+// its acceptance and wakes it where the owner is silent, or arms it again where the owner is not
+// silent yet (workflow's ownerBackstopFired). A failed read or arm is logged, and the owner's
+// catch-up at its next launch still tells it.
+func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.Time) {
+	owners, err := w.idleStore.ReleasedOwnersWithNoBackstop(ctx, w.projectID)
+	if err != nil {
+		w.log.Warn("wake: could not read the released owners of an acceptance with no backstop; none is armed now", "error", err)
+		return
+	}
+	for _, issue := range owners {
+		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Role: claim.RoleArchitect,
+			ArmedAt: now, DueAt: now}); err != nil {
+			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "error", err)
+			continue
+		}
+		w.log.Info("wake: the boot arms the backstop of a released owner of an acceptance that a release before armed none for",
+			"issue", issue, "role", claim.RoleArchitect, "due", now.Format(time.RFC3339))
 	}
 }
 
@@ -279,15 +317,14 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is, the messages that
-// tell a released merger its pull request left the merge queue (mergeQueueRemoval) or that the
-// project's merge holds changed (mergeHoldsChanged), and a message of a merge forward whose role
-// is released (mergeForwardMessage). Every other delivery is an outbox `start` or a task, for
-// which the supervise machine already resumes a suspended agent (deliverResuming); these six
-// publish to a live session instead, so the row's own retry is what waits for the pod, and this
-// is what makes the pod come back for it to find. The phase-ended message and the hook prompt
-// reach its body, deliveryWake, through publishKeptToRole, on the claim's one read of their
-// attempt (claimWakeOf).
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is, the message that
+// tells a released merger its pull request left the merge queue (mergeQueueRemoval), and a message
+// of a merge forward whose role is released (mergeForwardMessage). Every other delivery is an
+// outbox `start` or a task, for which the supervise machine already resumes a suspended agent
+// (deliverResuming); these five publish to a live session instead, so the row's own retry is what
+// waits for the pod, and this is what makes the pod come back for it to find. The phase-ended
+// message and the hook prompt reach its body, deliveryWake, through publishKeptToRole, on the
+// claim's one read of their attempt (claimWakeOf).
 //
 // It answers whether the row must wait for a launch of the claim, and when that launch runs where
 // the wake pacing holds it. The row waits for a released claim, which it resumes here, and for a
@@ -619,11 +656,12 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 
 // armBackstops arms the backstop of a release that completed: backstop_minutes from now, for the
 // worker of the pod's open phase (workflow.OpenPhaseRole) while that worker gets one
-// (getsBackstop). An architect gets none — nothing of its own is due, and a sub-architect woken
-// for nothing would hold a pod open for the backstop period — and neither does an issue whose
-// phase no role works. The row records now as its arm time, the instant its due time is computed
-// from: the backstop of an issue the daemon records as waiting on another issue is measured from
-// it (workflow.WaitSilenceBound, fireDueBackstops).
+// (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
+// stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
+// due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
+// neither does an issue whose phase no role works. The row records now as its arm time, the
+// instant its due time is computed from: the backstop of an issue the daemon records as waiting on
+// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -662,6 +700,9 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if r.backstop <= 0 {
 		return nil
 	}
+	if issue.Phase == phase.Accepting {
+		return r.armOwnerBackstop(ctx, issue)
+	}
 	role := workflow.OpenPhaseRole(issue.Phase)
 	if role == "" {
 		return nil
@@ -697,21 +738,52 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 				"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 			return nil
 		}
-		if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, role); err != nil || open {
-			if open {
-				r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
-					"issue", issue.Key, "role", role)
-			}
-			return err
-		}
-		armed := r.now().UTC()
-		due := armed.Add(r.backstop)
-		r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
-			"issue", issue.Key, "role", role, "due", due.Format(time.RFC3339))
-		return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
-			Role: role, ArmedAt: armed, DueAt: due})
+		return r.armReleasedBackstop(ctx, issue.Key, role,
+			"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
+			"wake: the release of an issue's pod arms its open phase's backstop")
 	}
 	return nil
+}
+
+// armOwnerBackstop arms the backstop of the owner of issue's acceptance, the issue's own
+// architect (record.OwnerClaim), where the release left its claim released: the owner's
+// acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
+// reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
+// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
+// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
+// claim with an open resume gets none, as a worker's does not.
+func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
+	owner, err := record.OwnerClaim(issue)
+	if err != nil {
+		return nil
+	}
+	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
+		return nil
+	}
+	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect,
+		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
+		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
+}
+
+// armReleasedBackstop arms the backstop of role on issue, due backstop_minutes after the outbox's
+// now, and logs armedLine; where a wake is already bringing that role back (an open resume, which
+// refuses a second wake), it arms none and logs resumedLine. It is the one arm of a released
+// claim's backstop, a phase worker's (armBackstops) and an owner's (armOwnerBackstop).
+func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, resumedLine, armedLine string) error {
+	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, role); err != nil || open {
+		if open {
+			r.log.Info(resumedLine, "issue", issue, "role", role)
+		}
+		return err
+	}
+	armed := r.now().UTC()
+	due := armed.Add(r.backstop)
+	r.log.Info(armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
+	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
 }
 
 // getsBackstop is whether c, a claim of the role that works the phase its issue stands at (at,
