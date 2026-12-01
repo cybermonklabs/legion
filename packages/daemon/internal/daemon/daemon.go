@@ -2229,6 +2229,10 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
+	// updatePushes answers, for each role of issue, where it pushes at an update round's ask
+	// (supervise.UpdatePush), which the workflow sets where it attaches; nil reads the zero push
+	// for every role, as a deployment with no workflow does.
+	updatePushes func(ctx context.Context, issue string) (map[claim.Role]supervise.UpdatePush, error)
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch

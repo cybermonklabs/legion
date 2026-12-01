@@ -55,6 +55,35 @@ func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 	return root
 }
 
+// noChecksAt holds the set of checks Dispatch publishes of issue at head of repo where the head
+// has none (ciPassedAt with no check).
+func noChecksAt(t *testing.T, pool *pgxpool.Pool, issue, repo, head string) {
+	t.Helper()
+	ciPassedAt(t, pool, issue, repo, head)
+}
+
+// ciPassedAt holds what Dispatch publishes of issue at head of repo where checks are the head's
+// set and the CI job of each passed there, as its check.state_changed events of that head carry
+// them, at sequence 1, below every event a test applies (checkstatetest.Seq), so a later event of
+// the head replaces each. A task whose head holds no set waits for CI at its end (retroHold); one
+// whose head's every check passed, or that has no check, waits for none.
+func ciPassedAt(t *testing.T, pool *pgxpool.Pool, issue, repo, head string, checks ...string) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if _, err := store.PutCheckSet(t.Context(), tx, issue, repo, head, append([]string{}, checks...), 1); err != nil {
+			return err
+		}
+		for _, check := range checks {
+			if _, err := store.PutCheckState(t.Context(), tx, record.CheckState{Issue: issue, Repo: repo, Head: head, Check: check,
+				State: stateYes, CICase: "success", Roles: []string{"ci"}, Seq: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // stepChild is the child key of LEGION-208 standing at at, generation 3.
 func stepChild(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, hold *record.Hold) record.Issue {
 	t.Helper()

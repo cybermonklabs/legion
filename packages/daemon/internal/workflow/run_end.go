@@ -56,10 +56,11 @@ type runAt struct {
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
 // that holds it share one fact.
 type factRuns struct {
-	ends     map[runAt]StepEnd
-	closed   map[string]bool
-	unrested []string
-	settled  bool
+	ends               map[runAt]StepEnd
+	closed             map[string]bool
+	unrested           []string
+	settled            bool
+	deleteAfterOldRuns map[runAt]record.Issue
 }
 
 // factRunsKey is the context key of a fact's factRuns.

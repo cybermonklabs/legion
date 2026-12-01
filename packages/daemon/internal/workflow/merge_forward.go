@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // mergeForward is the daemon's act on a confirmed conflict that R0 found a reason to act on, why
@@ -56,7 +58,13 @@ import (
 // a pull request that is not open, an issue where no merge forward stands on line, the phases its
 // task walks (classify.MergeForwardStands: implementing or a phase after it), and a tree that
 // lingers (record.TreeLingers, where every role is suspended) are asked nothing.
-func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, line []phase.Phase, pr *record.PullRequest, why record.ConflictWhy) error {
+// Until D1 the fourth argument is the walk or its line, so a caller of the release before —
+// one in a slice above this one — still compiles and reads the line it always read.
+func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, walkOrLine any, pr *record.PullRequest, why record.ConflictWhy) error {
+	line, _ := walkOrLine.([]phase.Phase)
+	if w, ok := walkOrLine.(Walk); ok {
+		line = w.Line
+	}
 	at := record.StandsAt(issue)
 	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(issue, line) {
 		return nil
@@ -117,6 +125,43 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	e.logOnCommit(ctx, "workflow: merge forward asked", "issue", issue.Key, "tree", issue.Tree, "phase", at,
 		"pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 	return nil
+}
+
+// mergeForwardAfterFix reads the record's conflict again once the way after a fix is taken
+// (afterFix), in that way's transaction and after its act: the fix no longer holds the task's
+// branch, so a conflict that waited for it is judged now. It asks nobody and writes no reason.
+// Where the record holds the task's head in a confirmed conflict (classify.ConflictRound), it asks
+// for a fresh read of GitHub's merge state once the transaction commits (Config.ReadMergeState),
+// whose answer is judged at that head as every confirmed conflict is (mergeability,
+// classify.ConflictNeedsMerge): a conflict that rule leaves alone stays recorded, and one it acts
+// on is asked then, once. Where the conflicting head is no longer the task's head, it reads
+// nothing: the reads the head's move owes decide.
+func (e *Engine) mergeForwardAfterFix(ctx context.Context, tx pgx.Tx, key string) error {
+	pr, err := e.store.PullRequest(ctx, tx, key)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) {
+		return err
+	}
+	if e.cfg.ReadMergeState == nil {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the way after a fix reads the conflict that waited for it", "issue", key, "pullRequest", pr.Number,
+		"head", pr.HeadSHA, "base", pr.Base)
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key) })
+	return nil
+}
+
+// owedMerge is the merge forward the implementer owes at head on pr: the record's ask of head to
+// the implementer that has not landed, which a fix of the task may take as its own (takeOwedMerge)
+// or holds already; nil for none.
+func owedMerge(pr *record.PullRequest, head string) *record.MergeForward {
+	if pr == nil || pr.State != record.PullRequestOpen {
+		return nil
+	}
+	asked := pr.MergeForward
+	if asked == nil || asked.Landed != "" || asked.Head != head || asked.Asked() != claim.RoleImplementer {
+		return nil
+	}
+	return asked
 }
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition just entered.
@@ -772,7 +817,34 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // move, at the head it reviewed, and a landed merge forward asks it for no new review, so a
 // refusal would lose the report of that review for good.
 // It answers false where it does not refuse.
-func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
+// Until D1 mergedForwardRefusal takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func mergedForwardRefusal(issue record.Issue, rest ...any) (mergedForwardFence, bool) {
+	var role claim.Role
+	_ = role
+	var reported phase.Phase
+	_ = reported
+	var commit string
+	_ = commit
+	var pr *record.PullRequest
+	_ = pr
+	var task string
+	_ = task
+	_ = rest
+	if len(rest) == 5 {
+		task, _ = rest[0].(string)
+		role, _ = rest[1].(claim.Role)
+		reported, _ = rest[2].(phase.Phase)
+		commit, _ = rest[3].(string)
+		pr, _ = rest[4].(*record.PullRequest)
+	}
+	if len(rest) == 4 {
+		role, _ = rest[0].(claim.Role)
+		reported, _ = rest[1].(phase.Phase)
+		commit, _ = rest[2].(string)
+		pr, _ = rest[3].(*record.PullRequest)
+	}
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Retro:
 	default:
@@ -862,7 +934,16 @@ func (f mergedForwardFence) Result() intake.Result {
 // ask the record holds, when it landed and commit is its head, or else the newest of the merge
 // forwards that landed before it (record.MergeForward.Earlier) whose head commit is. It answers
 // false where no merge forward the record keeps replaced commit.
-func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMergeForward, bool) {
+// Until D1 mergedForwardOf takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func mergedForwardOf(asked *record.MergeForward, commit string, rest ...any) (record.LandedMergeForward, bool) {
+	var owned func(*record.MergeForwardFix) bool
+	_ = owned
+	_ = rest
+	if len(rest) == 1 {
+		owned, _ = rest[0].(func(*record.MergeForwardFix) bool)
+	}
 	if asked.Landed != "" && asked.Head == commit {
 		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed}, true
 	}

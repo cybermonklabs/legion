@@ -281,6 +281,19 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	return result, e.askMergeState(ctx, tx, fact)
 }
 
+// resolvedIssue tells applyAndFix that the fact being applied, which names no issue itself
+// (intake.IssueOf), is of key: a review, resolved through its pull request. Outside applyAndFix it
+// does nothing.
+func resolvedIssue(ctx context.Context, key string) {
+	if holder, ok := ctx.Value(resolvedIssueKey{}).(*string); ok {
+		*holder = key
+	}
+}
+
+// resolvedIssueKey is the context key of the issue a fact that names none was resolved to by its
+// handler (resolvedIssue), which applyAndFix reads for the fix rule.
+type resolvedIssueKey struct{}
+
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	// An architect's request is judged again on the record as the fact reads it before its
 	// handler runs (requestRefusal); its refusal writes nothing and is left unspent.
@@ -2972,6 +2985,19 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, "", report, pr, moveWhy{})
 }
 
+// acceptedReport is the report the owner's acceptance of issue accepts on w, the walk of its run:
+// the phases row of the role of the step before the acceptance (acceptedRoleOn). The sign-off
+// hands it to the step after it, and where the acceptance is the task's last step the retro is
+// told it (retroReport), whether the sign-off moves the issue into its retro or a hold before the
+// retro does and its release starts it.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+	accepted, err := acceptedRoleOn(issue, w)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	return e.phaseRow(ctx, tx, issue.Key, accepted)
+}
+
 // acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
 // its run: the step before the acceptance's place on the task of w, by place and never by type, so
 // the step after the sign-off reads the report the owner read. An issue with no plan rows walks
@@ -3354,7 +3380,22 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // so the tester's move back is the testing move's own notice (why.Testing, decideTesting): its
 // reason says what the check states said, each check that does not pass at the tested head, and
 // its fields carry the head and those checks.
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, why moveWhy) record.Notice {
+// Until D1 noticeFor takes what it took before and the rest as a variadic, so a caller
+// of the release before — one in a slice above this one — still compiles and reads
+// what it read.
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, rest ...any) record.Notice {
+	var why moveWhy
+	_ = why
+	var by mover
+	_ = by
+	_ = rest
+	if len(rest) == 2 {
+		by, _ = rest[0].(mover)
+		why, _ = rest[1].(moveWhy)
+	}
+	if len(rest) == 1 {
+		why, _ = rest[0].(moveWhy)
+	}
 	switch trigger {
 	case TriggerGateOpened:
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {

@@ -158,6 +158,7 @@ type StepEnd struct {
 	Result     StepResult
 	ReturnedTo *int
 	Report     string
+	Commit     string
 }
 
 // stepStopped is the end of a step that no completion and no move of the table ended: the issue
@@ -176,7 +177,9 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // (standingStep). A start of the retro also marks the run's retro started at that moment
 // (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
 // the retro it had (retroAtClose), a retro after a close included.
-func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token) error {
+// Until D1 the fix's check and the role beside it are variadic, so a caller of the release
+// before — one in a slice above this one — still compiles and starts a step beside no fix.
+func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixStart ...any) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}

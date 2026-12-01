@@ -92,6 +92,51 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
+// ciActs is what the owner of a task can do before its CI passes, which the ci-failed notice
+// (ciFailedNotice), the notice of a fix whose branch cannot be named (refuseFixName), the
+// retro-held notice of a hold for CI (endHoldNotice) and the CI_PENDING refusal (endHoldRefusal)
+// each offer from this one value: send the task back with request_backward_move, always, and stop
+// its task with stop_task (Stop) only where that stop is taken.
+type ciActs struct{ Stop bool }
+
+// ciActsOf is the ciActs of issue on w, the walk of its run: the stop where the issue runs a
+// plan's task, its walk having plan rows and its group taking its owner's stop (takesNoStop). An
+// issue with no plan rows has no task to stop, and a group that runs the project's default steps
+// answers a stop PLAN_NOT_TAKEN.
+func (e *Engine) ciActsOf(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (ciActs, error) {
+	if !w.Stored {
+		return ciActs{}, nil
+	}
+	_, none, err := e.takesNoStop(ctx, tx, issue.Key)
+	return ciActs{Stop: !none}, err
+}
+
+// decide is the owner's acts as the ci-failed notice names them after "Decide with the person:".
+func (a ciActs) decide() string {
+	if a.Stop {
+		return "send the task back with request_backward_move, or stop it with stop_task"
+	}
+	return "send it back with request_backward_move"
+}
+
+// before is the owner's acts as a hold for CI names them, the retro-held notice's and the
+// CI_PENDING refusal's sentence.
+func (a ciActs) before() string {
+	if a.Stop {
+		return "To act before then, send it back with request_backward_move, or stop its task with stop_task."
+	}
+	return "To act before then, send it back with request_backward_move."
+}
+
+// takesNoStop is the group of issue key and whether its owner stops none of its tasks: a group
+// that takes no plan from its owner (takesNoPlan) takes no stop of its tasks either. The refusal of
+// a stop (taskStopped) and every text that offers stop_task (ciActsOf) read this one answer, so the
+// offer and the refusal cannot disagree.
+func (e *Engine) takesNoStop(ctx context.Context, tx pgx.Tx, key string) (record.Assignment, bool, error) {
+	group, err := e.groupOf(ctx, tx, key)
+	return group, takesNoPlan(group), err
+}
+
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the transition reads it (walk), so each run that starts its
 // work in this release has plan rows. A plan an earlier owner gave is passed over first
@@ -399,6 +444,13 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, r
 // is a plain hold that a retry releases.
 func planHold(issue record.Issue, stored bool) bool {
 	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue))
+}
+
+// fixOrCIHold says whether issue is held for a fix of its task or for the CI of its head, whatever
+// its walk: holds no plan makes, so planHold never reads them. Two moves end either: moveFromHold,
+// and, for a hold at the task's end (atTaskEnd), StartHeldRetro's release into the retro.
+func fixOrCIHold(issue record.Issue) bool {
+	return record.HeldFor(issue, record.HoldForFix) || record.HeldFor(issue, record.HoldForCI)
 }
 
 // planHoldRefusal is the answer to a release of issue's hold — the architect's retry or

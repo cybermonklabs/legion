@@ -99,6 +99,21 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		StoppedReason: task.StoppedReason, Version: stored.Version}, nil
 }
 
+// storedWalk is the walk of issue's run on stored, its plan rows at the run's generation (walk).
+func storedWalk(issue record.Issue, stored *record.StoredPlan) (Walk, error) {
+	task, err := stored.Task()
+	if err != nil {
+		return Walk{}, fmt.Errorf("walk %s: %w", issue.Key, err)
+	}
+	steps := stored.Steps[task.Task]
+	line := record.Line(steps)
+	if at := slices.Index(line, ""); at >= 0 {
+		return Walk{}, fmt.Errorf("walk %s at generation %d: step %d of task %s names the role %q, which runs as no phase", issue.Key, issue.Generation, at+1, task.Task, steps[at].Role)
+	}
+	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line, State: task.State, Place: task.Place,
+		StoppedReason: task.StoppedReason, Version: stored.Version}, nil
+}
+
 // PlaceOf is where the task stands while its issue stands in p: the step of the line that runs
 // as p, at its place from 1, or the retro or the merge at place 0. A phase the line does not hold
 // has no place.
