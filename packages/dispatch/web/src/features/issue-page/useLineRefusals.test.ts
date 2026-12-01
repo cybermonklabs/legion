@@ -54,6 +54,7 @@ test("the count stays the same on a second draw of the same state", () => {
     line.draw(reads);
     expect(line.count(), "a draw of the same reads counted again").toBe(2);
     line.draw([lineRead("issue-decisions", 2, true)]);
+    expect(line.count(), "a draw of the same state counted again").toBe(2);
   } finally {
     line.unmount();
   }
