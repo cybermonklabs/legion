@@ -10,7 +10,8 @@
 # then agent-sandbox (kind_sandbox_install_agent_sandbox) beside image-import
 # (kind_sandbox_import_image of ARCHIVE by the manifest digest in ARCHIVE.digest). The import
 # starts after gvisor, which restarts the node's containerd, and after DIR/image-downloaded
-# exists: the step after the image's download writes that file once ARCHIVE is whole.
+# exists: the step after the image's download and the join of its parts writes that file once
+# ARCHIVE is whole.
 #
 # What it leaves in DIR is what packages/daemon/internal/kindtest's Start adopts where
 # LEGION_TEST_KIND_PREPARED names DIR: the cluster's name in the file name, its API server's port
@@ -53,9 +54,10 @@ piece gvisor kind_sandbox_install_gvisor "$dir/fetched" "$dir"
 piece agent-sandbox kind_sandbox_install_agent_sandbox &
 sandbox=$!
 
-# The download is a step of ci.yaml with a 10-minute bound of its own, which starts after this
-# script; 15 minutes from here bound a wait whose file no step will write. agent-sandbox runs in
-# the background meanwhile: once it has ended, its status is read, and a failure ends the wait.
+# The download and the join of its parts are steps of ci.yaml with bounds of their own, 10 and 3
+# minutes, which start after this script; 15 minutes from here bound a wait whose file no step
+# will write. agent-sandbox runs in the background meanwhile: once it has ended, its status is
+# read, and a failure ends the wait.
 waited=$SECONDS
 sandbox_status=
 until [ -e "$dir/image-downloaded" ]; do

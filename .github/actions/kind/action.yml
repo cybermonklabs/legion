@@ -1,32 +1,32 @@
 name: Run one leg of the kind job
 description: >-
-  The steps of a leg of ci.yaml's kind job after the worker image's download: the leg's test, on a
-  kind rig on the runner with Agent Sandbox's controller and gVisor and the fake GitHub of
-  packages/daemon/internal/fakegithub, which the cluster's pods reach as github.com and
-  api.github.com through a CoreDNS rule. Every pin of the rig is scripts/e2e/lib/kind-sandbox.sh's:
-  kind's release held to its sha256, the node, busybox and PostgreSQL images by the digests of
-  their .github/ci-images.yaml rows, Agent Sandbox's vendored manifest and gVisor's dated release.
-  The image under test is the archive the kind-image job built, imported onto the node by the
-  manifest digest written beside it (LEGION_TEST_KIND_IMAGE_ARCHIVE). The rig's cluster, with
-  gVisor, Agent Sandbox and the image on it, is the one .github/actions/kind/build started
-  bringing up before the download, which the test adopts (LEGION_TEST_KIND_PREPARED), and the
-  test's package is already built there; the test process brings up the rest, its stand-ins.
+  The steps of a rig leg of ci.yaml's kind job, each leg but leak-guard, after the worker image's
+  download and the join of its parts: the leg's test, on a kind rig on the runner with Agent
+  Sandbox's controller and gVisor and the fake GitHub of packages/daemon/internal/fakegithub, which
+  the cluster's pods reach as github.com and api.github.com through a CoreDNS rule. Every pin of
+  the rig is scripts/e2e/lib/kind-sandbox.sh's: kind's release held to its sha256, the node,
+  busybox and PostgreSQL images by the digests of their .github/ci-images.yaml rows, Agent
+  Sandbox's vendored manifest and gVisor's dated release. The image under test is the archive the
+  kind-image job built, imported onto the node by the manifest digest written beside it
+  (LEGION_TEST_KIND_IMAGE_ARCHIVE). The rig's cluster, with gVisor, Agent Sandbox and the image on
+  it, is the one .github/actions/kind/build started bringing up before the download, which the
+  test adopts (LEGION_TEST_KIND_PREPARED), and the test's package is already built there; the test
+  process brings up the rest, its stand-ins.
 
   `leg` chooses the one test step that runs, each a step below of its own with its -run, so a
   reader of the file sees which tests each leg runs: runtime-<group> one group of
   TestStage4aSandboxRuntimeLive (live_test.go's liveGroups; the image group runs in runtime-roles),
-  each group in exactly one leg's -run; tree-stage4b, tree-stage4b-restart and
-  tree-stage4b-controller one Stage 4b test of internal/daemon each; and leak-guard the leak
-  guard's test of the image. The daemon-go job's plain and race steps each skip every one of these
-  tests by name (.github/scripts/ci_job_reads.py's KIND_TESTS), so each kind test runs once per
-  run of the router, here. Each step runs through .github/scripts/go-test.sh, whose retry reruns a
-  failed root test once on a merge group; the runtime legs turn it off (GO_TEST_RETRY=off), since a
-  rerun of the root test would drop the group the leg's -run selects and run every group. A failed
-  test leaves the cluster's pods, Sandboxes, events, logs, the Agent Sandbox controller's log and
-  the test's own logs under kind-logs, and every test leaves there its TLS stand-ins' requests and
-  each node's containerd journal, which the last step uploads on every run. Where a test process
-  ended before its teardown ran, the step after the test steps writes the prepared cluster's state
-  there (kind_sandbox_prepared_state).
+  each group in exactly one leg's -run; and tree-stage4b, tree-stage4b-restart and
+  tree-stage4b-controller one Stage 4b test of internal/daemon each. The daemon-go job's plain and
+  race steps each skip every one of these tests by name (.github/scripts/ci_job_reads.py's
+  KIND_TESTS), so each kind test runs once per run of the router, here. Each step runs through
+  .github/scripts/go-test.sh, whose retry reruns a failed root test once on a merge group; the
+  runtime legs turn it off (GO_TEST_RETRY=off), since a rerun of the root test would drop the group
+  the leg's -run selects and run every group. A failed test leaves the cluster's pods, Sandboxes,
+  events, logs, the Agent Sandbox controller's log and the test's own logs under kind-logs, and
+  every test leaves there its TLS stand-ins' requests and each node's containerd journal, which the
+  last step uploads on every run. Where a test process ended before its teardown ran, the step
+  after the test steps writes the prepared cluster's state there (kind_sandbox_prepared_state).
 
   Each test step's process runs in a cgroup of its own, legion-test, through the step shell
   legion-test-shell (.github/scripts/test-fence.sh), as the runner's user: an iptables and an
@@ -36,12 +36,10 @@ description: >-
   makes happens before, in .github/actions/kind/build: kind's release, gVisor's release, the node
   image and the Go modules the tests build with. Docker fetches as root, outside that rule, so the
   step after the tests prints the rule, its match and counters, its refusals and Docker's image
-  events since the rule began, and fails on a missing match, a refusal or a pull.
-
-  leak-guard is no kind test and brings up no rig, no fence and no cluster: it loads the archive
-  into the runner's Docker and runs the leak guard's test (scripts/e2e/leak-guard-image-probe.sh)
-  in the image, and every step of the rig is passed over. It is a leg of its own so that the
-  kind-image job, which every other leg waits on, ends at its upload.
+  events since the rule began, and fails on a missing match, a refusal or a pull. The fence step
+  writes the four paths every test step hands the rig into $GITHUB_ENV, once for them all: the
+  archive (LEGION_TEST_KIND_IMAGE_ARCHIVE), the set-up's directory (LEGION_TEST_KIND_PREPARED), its
+  fetches (LEGION_TEST_KIND_FETCHED) and the evidence directory (LEGION_TEST_KIND_LOG_DIR).
 inputs:
   leg:
     description: The leg of ci.yaml's kind job, the part of its check-run name after `kind / `.
@@ -53,38 +51,13 @@ inputs:
 runs:
   using: composite
   steps:
-    # A merge group has no worker-image job, so this is where the leak guard of the image the kind
-    # legs run is tested: the image's `git` and `jj` wrappers send each push through the pre-push
-    # hook to `legion leak-check`, and a run with the wrappers taken off PATH is its control (the
-    # probe's header says what each arm holds). The docker archive is loaded into the runner's
-    # Docker, which reads its manifest.json, and the image runs by the name the load gives it, never
-    # pulled, as the user it names, one CHECK line per check.
-    - name: Leak guard test of the built image
-      if: inputs.leg == 'leak-guard'
-      shell: bash
-      env:
-        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-      run: |
-        loaded=$(docker load --input "$ARCHIVE")
-        echo "$loaded"
-        image=$(sed -n 's/^Loaded image: //p; s/^Loaded image ID: //p' <<<"$loaded" | tail -n 1)
-        if [ -z "$image" ]; then
-          echo "::error::docker load named no image it loaded from $ARCHIVE"
-          exit 1
-        fi
-        docker run --rm --pull never --entrypoint /bin/bash \
-          --volume "$GITHUB_WORKSPACE/scripts/e2e/leak-guard-image-probe.sh:/probe/leak-guard-image-probe.sh:ro" \
-          "$image" /probe/leak-guard-image-probe.sh
-
-    # The download of ci.yaml's step before this one has ended, so the archive is whole: the
-    # cluster's set-up (.github/actions/kind/cluster.sh) waits for this file to import it.
+    # ci.yaml's join step before this one has written the archive whole: the cluster's set-up
+    # (.github/actions/kind/cluster.sh) waits for this file to import it.
     - name: Hand the worker image to the cluster's set-up
-      if: inputs.leg != 'leak-guard'
       shell: bash
       run: touch "$RUNNER_TEMP/kind-cluster/image-downloaded"
 
-    - if: inputs.leg != 'leak-guard'
-      uses: ./.github/actions/install-gotestsum
+    - uses: ./.github/actions/install-gotestsum
 
     # The roles group's stale-plugin-install check packs this checkout's pi-envoy and pi-legion
     # through scripts/e2e/lib/pack-plugin.sh, which builds each bundle over the installed
@@ -107,7 +80,6 @@ runs:
     # the leg here, with its output, rather than in its test step. The test step's own build took
     # at most 125 s in CI run 45309357623; 10 minutes bound a build that hangs.
     - name: Wait for the build of the leg's test binary
-      if: inputs.leg != 'leak-guard'
       shell: bash
       env:
         BUILD: ${{ runner.temp }}/kind-test-build
@@ -124,7 +96,6 @@ runs:
     # of the rig among its pieces: a set-up that failed fails the leg here, with its log, and one
     # that passed is the cluster the test adopts. 15 minutes bound a set-up that hangs.
     - name: Wait for the leg's cluster
-      if: inputs.leg != 'leak-guard'
       shell: bash
       env:
         PREPARED: ${{ runner.temp }}/kind-cluster
@@ -141,14 +112,18 @@ runs:
     # and writes the checkout, the runner's temporary directory and the caches the steps above
     # filled; its outbound connections reach loopback and the kind network's bridge alone. This
     # step first prints the runner's free disk, `df -h /`: 83 GB of 145 in CI run 45309357623, of
-    # which the rig takes about 20, so no toolchain of the runner image is deleted.
+    # which the rig takes about 20, so no toolchain of the runner image is deleted. Last, it writes
+    # into $GITHUB_ENV the four paths every test step below hands the rig.
     - id: fence
       name: Fence the test process to loopback and the kind network
-      if: inputs.leg != 'leak-guard'
       shell: bash
       run: |
         df -h /
         .github/scripts/test-fence.sh fence --network kind
+        echo "LEGION_TEST_KIND_IMAGE_ARCHIVE=$RUNNER_TEMP/kind-image/worker-image.tar" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_PREPARED=$RUNNER_TEMP/kind-cluster" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_FETCHED=$RUNNER_TEMP/kind-cluster/fetched" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_LOG_DIR=$RUNNER_TEMP/kind-logs" >>"$GITHUB_ENV"
 
     # The Sandbox runtime's live test, one group of its checks a leg by -run alone, against a
     # restricted identity of the cluster's own, PostgreSQL in the cluster and this repository's
@@ -161,10 +136,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^root$' ./internal/runtime/sandbox/
 
@@ -174,10 +145,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^secrets$' ./internal/runtime/sandbox/
 
@@ -190,10 +157,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^(roles|image)$' ./internal/runtime/sandbox/
 
@@ -203,10 +166,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^adopt$' ./internal/runtime/sandbox/
 
@@ -216,10 +175,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^issues$' ./internal/runtime/sandbox/
 
@@ -229,10 +184,6 @@ runs:
       working-directory: packages/daemon
       env:
         GO_TEST_RETRY: "off"
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^pod-update-fleet$' ./internal/runtime/sandbox/
 
@@ -245,11 +196,6 @@ runs:
       if: inputs.leg == 'tree-stage4b'
       shell: legion-test-shell {0}
       working-directory: packages/daemon
-      env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bSandboxTreeOnTheKindRigLive)$' ./internal/daemon/
 
@@ -257,11 +203,6 @@ runs:
       if: inputs.leg == 'tree-stage4b-restart'
       shell: legion-test-shell {0}
       working-directory: packages/daemon
-      env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bDaemonRestartsOnTheKindRigLive)$' ./internal/daemon/
 
@@ -269,11 +210,6 @@ runs:
       if: inputs.leg == 'tree-stage4b-controller'
       shell: legion-test-shell {0}
       working-directory: packages/daemon
-      env:
-        LEGION_TEST_KIND_IMAGE_ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
-        LEGION_TEST_KIND_PREPARED: ${{ runner.temp }}/kind-cluster
-        LEGION_TEST_KIND_FETCHED: ${{ runner.temp }}/kind-cluster/fetched
-        LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bControllerRestartOnTheKindRigLive)$' ./internal/daemon/
 
@@ -284,7 +220,7 @@ runs:
     # controller's log, CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices
     # (scripts/e2e/lib/kind-sandbox.sh's kind_sandbox_prepared_state) for the upload below.
     - name: Keep the prepared cluster's state
-      if: failure() && inputs.leg != 'leak-guard'
+      if: failure()
       shell: bash
       env:
         PREPARED: ${{ runner.temp }}/kind-cluster
@@ -301,13 +237,13 @@ runs:
     - name: Print the rule, what it refused and Docker's image events
       if: always() && steps.fence.outcome == 'success'
       shell: bash
-      run: .github/scripts/test-fence.sh report --docker-events
+      run: .github/scripts/test-fence.sh report
 
     # Each go test run's test2json events, which go-test.sh writes under the runner's temporary
     # directory, kept as every Go job of the router keeps them (docs/testing.md, "Which tests a CI
     # job ran"): after the leg's one test step, whatever its outcome.
     - name: Upload the go test events
-      if: always() && inputs.leg != 'leak-guard'
+      if: always()
       uses: ./.github/actions/go-test-events-upload
       with:
         check-run-id: ${{ inputs.check-run-id }}
@@ -320,7 +256,7 @@ runs:
     # log and the fake GitHub's requests. The name carries no run attempt and the upload overwrites,
     # so a re-run's evidence replaces the earlier attempt's.
     - name: Upload the rig's evidence
-      if: always() && inputs.leg != 'leak-guard'
+      if: always()
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: kind-${{ inputs.leg }}-logs

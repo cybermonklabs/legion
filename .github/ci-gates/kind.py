@@ -1,24 +1,26 @@
 # The kind filter's gate on the kind job, the legs `kind / <leg>`: what the job reads. Its steps
-# are ci.yaml's own (a checkout, .github/actions/kind/build, the worker image's download,
-# .github/actions/kind and the report), so the gate names ci.yaml as the file they are in and
-# reads it itself. Each leg runs one go test step of .github/actions/kind, and rule 4 of
-# check-ci-filters.sh reads no go command of a composite action, so each is a Run pinned to its
-# line there (script_run), with the packages and mode that line runs: a runtime leg one group of
-# TestStage4aSandboxRuntimeLive in internal/runtime/sandbox, a tree leg one Stage 4b test of
-# internal/daemon, each a name of .github/scripts/ci_job_reads.py's KIND_TESTS, which the daemon-go
-# steps skip. The go test -c of .github/actions/kind/build compiles that line's package, a closure
-# those Runs hold already. What the tests read outside their packages is declared where they are,
+# are ci.yaml's own (a checkout, .github/actions/kind/build, the worker image's download and the
+# join of its parts, .github/actions/kind, .github/actions/kind/leak-guard and the report), so the
+# gate names ci.yaml as the file they are in and reads it itself. Each rig leg runs one go test
+# step of .github/actions/kind, and rule 4 of check-ci-filters.sh reads no go command of a
+# composite action, so each is a Run pinned to its line there (script_run), with the packages and
+# mode that line runs: a runtime leg one group of TestStage4aSandboxRuntimeLive in
+# internal/runtime/sandbox, a tree leg one Stage 4b test of internal/daemon, each a name of
+# .github/scripts/ci_job_reads.py's KIND_TESTS, which the daemon-go steps skip. The go test -c of
+# .github/actions/kind/build compiles that line's package, a closure those Runs hold already. What
+# the tests read outside their packages is declared where they are,
 # in the //ci: lines of internal/kindtest, internal/runtime/sandbox and internal/daemon. The go
 # builds the rig starts from packages/envoy that no //ci: line declares are Runs of the lines that
 # start them: natsd and the Envoy listener the tree rig runs, and the agent-secrets the secrets
 # group builds; Dispatch is internal/daemon's own //ci:builds line. The rest is what the leg's
-# steps read: the two actions, the cluster's set-up script, Go and gotestsum, the Bun install the
+# steps read: the three actions, the cluster's set-up script, Go and gotestsum, the Bun install the
 # roles group packs the plugins over, the rig's library, the fence, the leak guard's test and the
 # image rows the rig names. The worker image the legs test is kind-image's build, whose inputs are
 # the other gate of this filter (.github/ci-gates/kind-image.py).
 KIND_ACTION = ".github/actions/kind/action.yml"
 KIND_LEG = at("kind", "./.github/actions/kind", CI)
 KIND_BUILD = at("kind", "./.github/actions/kind/build", CI)
+KIND_LEAK_GUARD = at("kind", "./.github/actions/kind/leak-guard", CI)
 KIND_INSTALL = "`.github/actions/kind/action.yml#bun install --frozen-lockfile`"
 KIND_RUNTIME = "./internal/runtime/sandbox/"
 KIND_TREE = "./internal/daemon/"
@@ -47,6 +49,7 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
 ], reads=reads(
     (KIND_ACTION, KIND_LEG),
     (".github/actions/kind/build/**", KIND_BUILD),
+    (".github/actions/kind/leak-guard/**", KIND_LEAK_GUARD),
     (".github/actions/kind/cluster.sh", f"{KIND_BUILD}: its first step runs it in the background to bring the leg's "
                                         f"cluster up, and {KIND_LEG} waits for it before the fence"),
     (f"{DAEMON}/go.mod", f"{KIND_BUILD}: its actions/setup-go step's go-version-file"),
@@ -95,8 +98,8 @@ GATE = gate("kind", "kind", workflow=CI, runs=[
                                         "install step does"),
     (".github/scripts/test-fence.sh", f"{KIND_LEG}: its fence step runs it, its test steps run under the shell it "
                                       "installs, legion-test-shell, and its report step runs it again"),
-    ("scripts/e2e/leak-guard-image-probe.sh", f"{KIND_LEG}: the leak-guard leg runs it in the image the kind-image job "
-                                              "built"),
+    ("scripts/e2e/leak-guard-image-probe.sh", f"{KIND_LEAK_GUARD}: the leak-guard leg runs it in the image the "
+                                              "kind-image job built"),
     (".github/ci-images.yaml", "the rig's node, busybox and PostgreSQL images, which scripts/e2e/lib/kind-sandbox.sh "
                                "names by digest, and the BuildKit kind-image's builder runs are rows of it, which the "
                                "ci-images job copies into the package the legs pull them from"),

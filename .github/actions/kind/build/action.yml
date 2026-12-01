@@ -1,15 +1,15 @@
 name: Start a kind leg's cluster and the build of its test binary
 description: >-
-  The steps of ci.yaml's kind job between its checkout and the download of the worker image. They
-  start the two long parts of a leg's set-up in the background, as the runner's user and before
-  the fence, so the download and the set-up steps of .github/actions/kind run beside them: the
-  leg's cluster (.github/actions/kind/cluster.sh: the fetches, the cluster, gVisor, Agent Sandbox
-  and, once the download has ended, the worker image's import onto the node), and a `go test -c`
-  of the package the leg's test step runs, on Go's module and build caches restored from the
-  go-daemon entry. Each writes what it printed, then its exit status, to files of a directory
-  under the runner's temporary directory, and a step of .github/actions/kind before the fence
-  waits for each and fails the leg, with what it printed, where it failed. leak-guard brings up no
-  rig and runs no Go, so every step here is passed over for it.
+  The steps of a rig leg of ci.yaml's kind job, each leg but leak-guard, between its checkout and
+  the download of the worker image. They start the two long parts of a leg's set-up in the
+  background, as the runner's user and before the fence, so the download and the set-up steps of
+  .github/actions/kind run beside them: the leg's cluster (.github/actions/kind/cluster.sh: the
+  fetches, the cluster, gVisor, Agent Sandbox and, once the download has ended and its parts are
+  joined, the worker image's import onto the node), and a `go test -c` of the package the leg's
+  test step runs, on Go's module and build caches restored from the go-daemon entry. Each writes
+  what it printed, then its exit status, to files of a directory under the runner's temporary
+  directory, and a step of .github/actions/kind before the fence waits for each and fails the leg,
+  with what it printed, where it failed.
 inputs:
   leg:
     description: The leg of ci.yaml's kind job, the part of its check-run name after `kind / `.
@@ -23,7 +23,6 @@ runs:
     # Docker, kubectl, python3, zstd (gVisor's release is a .tar.zstd), curl, GNU tar and
     # sha512sum, as actions/runner-images' Ubuntu2404-Readme.md lists them.
     - name: Start the leg's cluster
-      if: inputs.leg != 'leak-guard'
       shell: bash
       env:
         PREPARED: ${{ runner.temp }}/kind-cluster
@@ -43,7 +42,6 @@ runs:
     # (kind_tree_rig_live_test.go) builds natsd, the Envoy listener and Dispatch from
     # packages/envoy.
     - id: setup-go
-      if: inputs.leg != 'leak-guard'
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version-file: packages/daemon/go.mod
@@ -54,8 +52,7 @@ runs:
     # go-daemon, which ci-caches.yaml's daemon job fills on ubuntu-24.04 with every package's test
     # binary of packages/daemon, as daemon-go, plugin-pack and step-models-chain restore it.
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-    - if: inputs.leg != 'leak-guard'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/go/pkg/mod
@@ -70,7 +67,6 @@ runs:
     # into packages/daemon itself, since a step whose working-directory is a module is read as a
     # run of its package's tests (.github/scripts/go_test_steps.py), and this one runs none.
     - name: Start building the leg's test binary
-      if: inputs.leg != 'leak-guard'
       shell: bash
       env:
         LEG: ${{ inputs.leg }}

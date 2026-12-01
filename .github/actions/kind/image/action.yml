@@ -7,14 +7,17 @@ description: >-
   Dockerfile's final probe run in full as there, publishing nothing. The one export is BuildKit's
   docker archive (type=docker), an OCI layout tar whose index.json names the image's one manifest
   and which holds manifest.json beside it, its layers zstd-compressed at level 3; the digest of
-  that manifest goes to worker-image.tar.digest, and each leg of the kind job downloads both files
-  as the artifact kind-image-worker-image. A kind leg's set-up imports the archive onto its kind
-  node by that digest (.github/actions/kind/cluster.sh), and its pods name the image by the digest
-  file packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no
-  registry holds the image and no node pulls it; the leak-guard leg loads it into the runner's
-  Docker, which reads manifest.json. The kind job runs on a merge group and on a dispatch that
-  asks for it, never on a pull request, so no run of it has a worker-image build of its own head
-  to take the image from.
+  that manifest goes to worker-image.tar.digest. The archive goes up split into five parts, each
+  the artifact kind-image-worker-image-<n> (n from 0 to 4, the digest in the first), since
+  actions/download-artifact reads an artifact in one stream and five artifacts at once; each leg
+  of the kind job downloads all five and joins the parts in order into worker-image.tar. A kind
+  leg's set-up imports the archive onto its kind node by that digest
+  (.github/actions/kind/cluster.sh), and its pods name the image by the digest file
+  packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no registry
+  holds the image and no node pulls it; the leak-guard leg loads it into the runner's Docker,
+  which reads manifest.json. The kind job runs on a merge group and on a dispatch that asks for
+  it, never on a pull request, so no run of it has a worker-image build of its own head to take
+  the image from.
 # why: .github/ci-notes/ci.md#the-kind-image-job
 runs:
   using: composite
@@ -102,18 +105,68 @@ runs:
         echo "the image's manifest digest: $digest"
         ls -l "$ARCHIVE" "$ARCHIVE.digest"
 
-    # The layers are zstd's already, so the artifact stores the archive as it is. A day is long
-    # enough for a re-run of the leg that reads it. The name holds no run attempt and the upload
+    # Five parts of equal size, worker-image.tar.part-0 to -4, which the legs join in the order of
+    # their names; the note this file's runs cite says why five.
+    - name: Split the archive into five parts
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        split --number=5 --numeric-suffixes --suffix-length=1 worker-image.tar worker-image.tar.part-
+        ls -l worker-image.tar.part-?
+
+    # The layers are zstd's already, so each artifact stores its part as it is. A day is long
+    # enough for a re-run of the leg that reads them. No name holds a run attempt and each upload
     # overwrites: `gh run rerun --job <leg>` starts the leg's attempt without this job, and a
-    # download by name reads the run's artifacts of every attempt, so the leg finds the image the
-    # first attempt built; a re-run of this job uploads the same commit's image under the same name.
-    - name: Upload the worker image
+    # download by pattern reads the run's artifacts of every attempt, so the leg finds the parts
+    # the first attempt built; a re-run of this job uploads the same commit's parts under the same
+    # names.
+    - name: Upload the worker image's part 0 and its digest
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: kind-image-worker-image
+        name: kind-image-worker-image-0
         path: |
-          ${{ runner.temp }}/worker-image.tar
+          ${{ runner.temp }}/worker-image.tar.part-0
           ${{ runner.temp }}/worker-image.tar.digest
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 1
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-1
+        path: ${{ runner.temp }}/worker-image.tar.part-1
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 2
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-2
+        path: ${{ runner.temp }}/worker-image.tar.part-2
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 3
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-3
+        path: ${{ runner.temp }}/worker-image.tar.part-3
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 4
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-4
+        path: ${{ runner.temp }}/worker-image.tar.part-4
         compression-level: 0
         retention-days: 1
         if-no-files-found: error

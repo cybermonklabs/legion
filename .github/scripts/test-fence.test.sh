@@ -7,15 +7,15 @@
 # (LEGION_TEST_CGROUP_ROOT) stands for /sys/fs/cgroup. It checks,
 # one CHECK line each: that fence refuses a machine with no cgroup v2 hierarchy before any rule;
 # that it makes the cgroup; that each family's chain passes established connections, loopback
-# and the bridge of each named network (and of each network of a named container), then logs
-# with the prefix and rejects; that each family's OUTPUT sends the cgroup's packets, matched by
-# its path, through that chain; that no rule names an address; that a network that is no bridge
-# is refused; that a step run through the installed shell moves its own process into the cgroup,
-# fails when the cgroup does not then hold it, runs as this user with the Go settings and the
-# step's environment, and exits with the step's status, and is refused before any fence; that
-# report prints both families' rules, match rows and counters, passes on a match in both families
-# with no refusal and no pull, and fails on a missing match, a refused packet and a pull; and that
-# a usage error exits 2.
+# and the bridge of each named network, then logs with the prefix and rejects; that each family's
+# OUTPUT sends the cgroup's packets, matched by its path, through that chain; that no rule names an
+# address; that a network that is no bridge is refused; that a step run through the installed
+# shell moves its own process into the cgroup, fails when the cgroup does not then hold it, runs
+# as this user with the Go settings and the step's environment, and exits with the step's status,
+# and is refused before any fence; that report prints both families' rules, match rows and
+# counters and Docker's image events, passes on a match in both families with no refusal and no
+# pull, and fails on a missing match, a refused packet and a pull; and that a usage error, an
+# unknown argument of fence or report among them, exits 2.
 #
 # Run from anywhere: .github/scripts/test-fence.test.sh
 set -euo pipefail
@@ -72,7 +72,6 @@ case "\$*" in
   "network inspect github_network_1 --format "*) echo "bridge fedcba9876543210fedcba9876543210 <no value>" ;;
   "network inspect bridge --format "*) echo "bridge 1111111111111111 docker0" ;;
   "network inspect host --format "*) echo "host 2222222222222222 " ;;
-  "inspect postgres-1 --format "*) printf 'github_network_1\nbridge\n' ;;
   events*) cat "$work/events" ;;
   *) echo "docker: unexpected \$*" >&2; exit 1 ;;
 esac
@@ -95,7 +94,7 @@ check fence-needs-cgroup-v2 "$([ "$status" = 1 ] && [[ $said == *"holds no cgrou
 export LEGION_TEST_CGROUP_ROOT=$work/cgroup
 mkdir -p "$LEGION_TEST_CGROUP_ROOT"
 echo "cpuset cpu io memory pids" >"$LEGION_TEST_CGROUP_ROOT/cgroup.controllers"
-said=$(bash "$script" fence --network kind --container postgres-1 2>&1) || { echo "$said"; check fence-runs 1 "fence exited non-zero"; }
+said=$(bash "$script" fence --network kind --network github_network_1 --network bridge 2>&1) || { echo "$said"; check fence-runs 1 "fence exited non-zero"; }
 check fence-makes-the-cgroup "$([ -d "$LEGION_TEST_CGROUP_ROOT/legion-test" ] && [ "$(has "$(cat "$calls")" "sudo  :: mkdir -p $LEGION_TEST_CGROUP_ROOT/legion-test")" = 0 ] && echo 0 || echo 1)" \
   "no sudo mkdir of $LEGION_TEST_CGROUP_ROOT/legion-test: $(cat "$calls")"
 chain_of() { grep "^$1 -[NA] " "$calls" | sed "s/^$1 //"; }
@@ -155,7 +154,7 @@ for family in iptables ip6tables; do
 done
 echo "1764000000 tag sha256:aa kind.local/legion-worker" >"$work/events"
 status=0
-said=$(bash "$script" report --docker-events 2>&1) || status=$?
+said=$(bash "$script" report 2>&1) || status=$?
 printed=0
 for family in iptables ip6tables; do
   for listing in SOUTPUT SLEGION-TEST LOUTPUT LLEGION-TEST; do
@@ -168,7 +167,8 @@ for family in iptables ip6tables; do
 done
 check report-prints-both-families "$printed" "report left out a line of a family's rule, match row or counters: $said"
 check report-passes "$([ "$status" = 0 ] && [[ $said == *"CHECK test-fence-match: PASS"* ]] && [[ $said == *"CHECK test-fence-refusals: PASS"* ]] &&
-  [[ $said == *"CHECK test-fence-image-pulls: PASS"* ]] && echo 0 || echo 1)" "it exited $status: $said"
+  [[ $said == *"  1764000000 tag sha256:aa kind.local/legion-worker"* ]] && [[ $said == *"CHECK test-fence-image-pulls: PASS"* ]] &&
+  echo 0 || echo 1)" "it exited $status: $said"
 printf '%s\n' "-P OUTPUT ACCEPT" >"$out/ip6tables-SOUTPUT"
 status=0
 said=$(bash "$script" report 2>&1) || status=$?
@@ -182,11 +182,16 @@ check report-fails-on-a-refusal "$([ "$status" = 1 ] && [[ $said == *"DST=140.82
 : >"$work/dmesg"
 echo "1764000001 pull ghcr.io/example/image:1 ghcr.io/example/image" >"$work/events"
 status=0
-said=$(bash "$script" report --docker-events 2>&1) || status=$?
+said=$(bash "$script" report 2>&1) || status=$?
 check report-fails-on-a-pull "$([ "$status" = 1 ] && [[ $said == *"CHECK test-fence-image-pulls: FAIL"* ]] && echo 0 || echo 1)" "it exited $status: $said"
 
-status=0
-bash "$script" fence --nothing >/dev/null 2>&1 || status=$?
-check usage-error "$([ "$status" = 2 ] && echo 0 || echo 1)" "an unknown argument exited $status"
+# An unknown argument of fence, and any argument of report, which takes none.
+for wrong in "usage-error fence --nothing" "usage-error-report-argument report --docker-events"; do
+  read -r name arguments <<<"$wrong"
+  status=0
+  # shellcheck disable=SC2086 # $arguments is the argument list, split on purpose
+  bash "$script" $arguments >/dev/null 2>&1 || status=$?
+  check "$name" "$([ "$status" = 2 ] && echo 0 || echo 1)" "test-fence.sh $arguments exited $status"
+done
 
 exit "$failed"

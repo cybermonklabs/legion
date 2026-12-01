@@ -1,0 +1,32 @@
+name: Run the leak guard's test of the worker image
+description: >-
+  The leak-guard leg of ci.yaml's kind job, after the worker image's download and the join of its
+  parts: it brings up no rig, no fence and no cluster, and runs no Go. It loads the archive the
+  kind-image job built into the runner's Docker and runs the leak guard's test
+  (scripts/e2e/leak-guard-image-probe.sh) in the image. It is a leg of its own so that the
+  kind-image job, which every other leg waits on, ends at its upload.
+# why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
+runs:
+  using: composite
+  steps:
+    # A merge group has no worker-image job, so this is where the leak guard of the image the kind
+    # legs run is tested: the image's `git` and `jj` wrappers send each push through the pre-push
+    # hook to `legion leak-check`, and a run with the wrappers taken off PATH is its control (the
+    # probe's header says what each arm holds). The docker archive is loaded into the runner's
+    # Docker, which reads its manifest.json, and the image runs by the name the load gives it, never
+    # pulled, as the user it names, one CHECK line per check.
+    - name: Leak guard test of the built image
+      shell: bash
+      env:
+        ARCHIVE: ${{ runner.temp }}/kind-image/worker-image.tar
+      run: |
+        loaded=$(docker load --input "$ARCHIVE")
+        echo "$loaded"
+        image=$(sed -n 's/^Loaded image: //p; s/^Loaded image ID: //p' <<<"$loaded" | tail -n 1)
+        if [ -z "$image" ]; then
+          echo "::error::docker load named no image it loaded from $ARCHIVE"
+          exit 1
+        fi
+        docker run --rm --pull never --entrypoint /bin/bash \
+          --volume "$GITHUB_WORKSPACE/scripts/e2e/leak-guard-image-probe.sh:/probe/leak-guard-image-probe.sh:ro" \
+          "$image" /probe/leak-guard-image-probe.sh

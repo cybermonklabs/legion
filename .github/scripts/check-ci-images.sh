@@ -388,7 +388,7 @@ IMAGE_FROM = {
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
     ),
-    (".github/actions/kind/action.yml", "image"): (
+    (".github/actions/kind/leak-guard/action.yml", "image"): (
         "the name the leak-guard leg's own `docker load` gave the worker image it loaded from the "
         "archive the kind-image job built; no registry holds it, and the run passes --pull never, "
         "so it fetches nothing"

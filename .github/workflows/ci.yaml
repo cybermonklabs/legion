@@ -245,6 +245,7 @@ jobs:
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           EVERY_JOB: ${{ inputs.every-job }}
+          KIND: ${{ inputs.kind }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: .github/scripts/ci-scope.sh
       # why: .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
@@ -963,12 +964,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - {uses: ./.github/actions/kind/build, with: {leg: '${{ matrix.leg }}'}}
+      - {if: matrix.leg != 'leak-guard', uses: ./.github/actions/kind/build, with: {leg: '${{ matrix.leg }}'}}
       - name: Download the worker image the image job built
         timeout-minutes: 10
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: {name: kind-image-worker-image, path: '${{ runner.temp }}/kind-image'}
-      - {uses: ./.github/actions/kind, with: {leg: '${{ matrix.leg }}', check-run-id: '${{ job.check_run_id }}'}}
+        with: {pattern: kind-image-worker-image-*, merge-multiple: true, path: '${{ runner.temp }}/kind-image'}
+      - name: Join the worker image's parts in order, each deleted once appended
+        timeout-minutes: 3
+        working-directory: ${{ runner.temp }}/kind-image
+        run: for part in worker-image.tar.part-?; do cat "$part" >>worker-image.tar; rm "$part"; done
+      - {if: matrix.leg != 'leak-guard', uses: ./.github/actions/kind, with: {leg: '${{ matrix.leg }}', check-run-id: '${{ job.check_run_id }}'}}
+      - {if: matrix.leg == 'leak-guard', uses: ./.github/actions/kind/leak-guard}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

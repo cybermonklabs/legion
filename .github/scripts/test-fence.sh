@@ -11,19 +11,19 @@
 # runs. The runner's own processes, its link to GitHub among them, are in no such cgroup and keep
 # every connection they make.
 #
-#   test-fence.sh fence [--network NAME]... [--container ID]...
+#   test-fence.sh fence [--network NAME]...
 #   test-fence.sh run SCRIPT
-#   test-fence.sh report [--docker-events]
+#   test-fence.sh report
 #
 # fence, run once by the runner's user, which may sudo: makes the cgroup (legion-test under
 # /sys/fs/cgroup) and puts an iptables and an ip6tables chain, LEGION-TEST, before every outbound
 # packet of a socket of that cgroup, in which an established connection's packets, loopback and
-# what leaves through the bridge of each named docker network (or of each network a named
-# container is on) pass, and every other packet is logged with the prefix "legion-test refused: ",
-# then rejected. No rule names a host or an address: a host's addresses move, and the rule's
-# purpose is that the test process reaches none outside the runner. It installs
-# /usr/local/bin/legion-test-shell, the step shell (`shell: legion-test-shell {0}`) that runs a
-# step's body through `run`, and records when the rule began, for report.
+# what leaves through the bridge of each named docker network pass, and every other packet is
+# logged with the prefix "legion-test refused: ", then rejected. No rule names a host or an
+# address: a host's addresses move, and the rule's purpose is that the test process reaches none
+# outside the runner. It installs /usr/local/bin/legion-test-shell, the step shell
+# (`shell: legion-test-shell {0}`) that runs a step's body through `run`, and records when the rule
+# began, for report.
 #
 # run SCRIPT moves its own process into the cgroup (its pid into the cgroup's cgroup.procs, through
 # sudo), fails unless the cgroup then holds it, and runs SCRIPT with bash -e -o pipefail as the
@@ -34,9 +34,9 @@
 # report prints, for each family, the rule's chain, the OUTPUT rows that match the cgroup and the
 # counters of both (`-L -v -x -n`), and `CHECK test-fence-match: PASS` when both families hold the
 # match, else FAIL; every line the rule logged and `CHECK test-fence-refusals: PASS` when there is
-# none, else FAIL; and with --docker-events Docker's image events since the rule began, and
-# `CHECK test-fence-image-pulls: FAIL` where one is a pull, since Docker fetches as root, outside
-# the rule. It exits 1 after a FAIL.
+# none, else FAIL; and Docker's image events since the rule began, with
+# `CHECK test-fence-image-pulls: PASS` when none is a pull, else FAIL, since Docker fetches as
+# root, outside the rule. It exits 1 after a FAIL.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -51,7 +51,7 @@ cgroup=$cgroot/$cgname
 shell=${LEGION_TEST_SHELL:-/usr/local/bin/legion-test-shell}
 
 usage() {
-  echo "test-fence.sh: $1 (usage: test-fence.sh fence [--network NAME]... [--container ID]..., run SCRIPT, or report [--docker-events])" >&2
+  echo "test-fence.sh: $1 (usage: test-fence.sh fence [--network NAME]..., run SCRIPT, or report)" >&2
   exit 2
 }
 
@@ -70,21 +70,15 @@ bridge() {
 }
 
 fence() {
-  local networks=() containers=() bridges=() container network family named
+  local networks=() bridges=() network family
   while [ $# -gt 0 ]; do
     case "$1" in
       --network) [ $# -ge 2 ] || usage "--network needs a docker network"; networks+=("$2"); shift 2 ;;
-      --container) [ $# -ge 2 ] || usage "--container needs a container"; containers+=("$2"); shift 2 ;;
       *) usage "unknown argument $1" ;;
     esac
   done
   [ -f "$cgroot/cgroup.controllers" ] ||
     { echo "test-fence.sh: $cgroot holds no cgroup v2 hierarchy (no cgroup.controllers), whose path the rule matches" >&2; exit 1; }
-  for container in "${containers[@]+"${containers[@]}"}"; do
-    named=$(docker inspect "$container" --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{"\n"}}{{end}}' 2>&1) ||
-      { echo "test-fence.sh: docker cannot inspect the container $container: $named" >&2; exit 1; }
-    mapfile -t -O "${#networks[@]}" networks < <(sed '/^$/d' <<<"$named")
-  done
   for network in "${networks[@]+"${networks[@]}"}"; do
     network=$(bridge "$network")
     bridges+=("$network")
@@ -128,12 +122,8 @@ run() {
 }
 
 report() {
-  local events=false failed=0 missing=() family rows kernel refused since lines pulls
-  case "${1:-}" in
-    "") ;;
-    --docker-events) events=true ;;
-    *) usage "unknown argument $1" ;;
-  esac
+  local failed=0 missing=() family rows kernel refused since lines pulls
+  [ $# -eq 0 ] || usage "report takes no argument, and was given $1"
   [ -f "$state/fenced-at" ] || { echo "CHECK test-fence-match: FAIL: no fence has run in this job ($state/fenced-at is missing)"; exit 1; }
   since=$(cat "$state/fenced-at")
   for family in iptables ip6tables; do
@@ -165,19 +155,17 @@ report() {
       failed=1
     fi
   fi
-  if [ "$events" = true ]; then
-    lines=$(docker events --since "$since" --until "$(date +%s)" --filter type=image \
-      --format '{{.Time}} {{.Action}} {{.Actor.ID}} {{with .Actor.Attributes}}{{.name}}{{end}}' 2>&1) ||
-      { echo "CHECK test-fence-image-pulls: FAIL: docker events: $lines"; exit 1; }
-    echo "Docker's image events since the rule began ($(date -u -d "@$since" +%FT%TZ)):"
-    if [ -n "$lines" ]; then sed 's/^/  /' <<<"$lines"; else echo "  none"; fi
-    pulls=$(awk '$2 == "pull"' <<<"$lines")
-    if [ -z "$pulls" ]; then
-      echo "CHECK test-fence-image-pulls: PASS: Docker pulled no image while the rule stood"
-    else
-      echo "CHECK test-fence-image-pulls: FAIL: Docker pulled $(wc -l <<<"$pulls") images while the rule stood, a fetch outside the rule"
-      failed=1
-    fi
+  lines=$(docker events --since "$since" --until "$(date +%s)" --filter type=image \
+    --format '{{.Time}} {{.Action}} {{.Actor.ID}} {{with .Actor.Attributes}}{{.name}}{{end}}' 2>&1) ||
+    { echo "CHECK test-fence-image-pulls: FAIL: docker events: $lines"; exit 1; }
+  echo "Docker's image events since the rule began ($(date -u -d "@$since" +%FT%TZ)):"
+  if [ -n "$lines" ]; then sed 's/^/  /' <<<"$lines"; else echo "  none"; fi
+  pulls=$(awk '$2 == "pull"' <<<"$lines")
+  if [ -z "$pulls" ]; then
+    echo "CHECK test-fence-image-pulls: PASS: Docker pulled no image while the rule stood"
+  else
+    echo "CHECK test-fence-image-pulls: FAIL: Docker pulled $(wc -l <<<"$pulls") images while the rule stood, a fetch outside the rule"
+    failed=1
   fi
   exit "$failed"
 }

@@ -1611,9 +1611,10 @@ dispatch_two_builds and dispatch_two_builds_go, which read `steps.scope.outputs.
 those two alone read it. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
 run as on any dispatch off main, and the base step and the filter generation run too, so the run
 keeps its ci-filters artifact. The step refuses the input on a dispatch of main, whose ci-ok is
-the bypass check's and sets every other ci-ok on main's head, and beside `every-job`, which asks
-for the opposite. ci-router-outputs.test.sh holds all of this, and copies of ci.yaml without each
-term fail it.
+the bypass check's and sets every other ci-ok on main's head, beside `every-job`, which asks
+for the opposite, and beside `kind`, which the kind output reads before any filter, so a dispatch
+given both would run kind / image and the ten kind legs beside the two-build job.
+ci-router-outputs.test.sh holds all of this, and copies of ci.yaml without each term fail it.
 
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
@@ -4380,8 +4381,11 @@ type=gha,scope=worker-image`, read and never written), the Dockerfile's final pr
 It publishes nothing. BuildKit writes the image once, as a docker archive (`type=docker`): an OCI
 layout tar whose index.json names the image's one manifest and which holds manifest.json beside
 it, its layers zstd-compressed. The job writes the digest of that manifest to
-worker-image.tar.digest and uploads both files as the artifact kind-image-worker-image. Each rig
-leg's set-up imports the archive onto its kind node by that digest (.github/actions/kind/cluster.sh,
+worker-image.tar.digest, splits the archive into five parts of equal size (`split --number=5`,
+worker-image.tar.part-0 to -4) and uploads each part as an artifact of its own,
+kind-image-worker-image-0 to kind-image-worker-image-4, the digest in the first. Each leg of the
+kind job downloads the five and joins the parts in order into worker-image.tar. Each rig leg's
+set-up imports the archive onto its kind node by that digest (.github/actions/kind/cluster.sh,
 through `ctr -n k8s.io images import --base-name kind.local/legion-worker --digests`), so no
 registry holds the image and no node pulls it, and the leak-guard leg loads it into the runner's
 Docker (`docker load`). The kind job never runs on a pull request, so no run of it has a
@@ -4394,8 +4398,8 @@ job (at 97c620377c it did, for 40 s of run 45523492636's chain). Its check run i
 its literal `name:`, and .github/scripts/ci-ok-report.sh reads a check run as the job's whose name
 it carries, so that check run is this job's and not the kind job's. It runs on ubuntu-24.04, the
 image being linux/amd64. Its 45 minutes hold worker-image.yaml's build job's 30 and what this one
-adds, the history fetch of the contract order, the layers' compression and the upload; in
-#4397's run 45523492636 it ended 7.55 minutes after the run started.
+adds, the history fetch of the contract order, the layers' compression, the split and the five
+uploads; in #4397's run 45523492636 it ended 7.55 minutes after the run started.
 
 The archive is BuildKit's docker archive (`type=docker`), whose layers are zstd's at level 3
 (`compression=zstd,compression-level=3,force-compression=true`, cached layers included), uploaded
@@ -4406,11 +4410,28 @@ directory`), and the node's import of 6.27 GB of uncompressed layers took 110 s,
 spec allows before the job exports compressed layers. The docker archive holds index.json, which
 the node's import reads, and manifest.json, which `docker load` reads, so one export serves both.
 
+Five artifacts because a download of one is one stream, whose speed bounds the leg's wait.
+actions/download-artifact reads an artifact in one stream, and at the pinned v8.0.1 it reads up to
+five artifacts at once (`PARALLEL_DOWNLOADS = 5` in its src/download-artifact.ts, with `pattern`
+and `merge-multiple`, which writes every file into one directory). Over the 80 leg runs of runs
+46294486510 (attempts 1-3), 46532517664, 46562192207 (attempts 1-3) and 46609060083, a download
+of the 2,211,084,644-byte archive as one artifact took 23 s at the least, 55.5 s at the median and
+400 s at the most, and a slow download did not follow how many legs were downloading at once: in
+run 46609060083 runtime-root's took 30 s and runtime-issues' 357 s, starting a second apart. Each
+artifact keeps `compression-level: 0`, since the layers are zstd's already, `retention-days: 1`,
+`overwrite: true` and `if-no-files-found: error`. The join appends each part to worker-image.tar
+and deletes it once appended, so the runner's disk never holds the image twice.
+
 ## The kind job and its legs
 
 The kind tests of the Sandbox runtime, which every Legion deployment runs, on a kind cluster on
-the runner: ten legs, each named `kind / <leg>` (`kind / ${{ matrix.leg }}`), each running one
-test step of .github/actions/kind, which says what each leg runs. runtime-root, runtime-secrets,
+the runner: ten legs, each named `kind / <leg>` (`kind / ${{ matrix.leg }}`). Every leg checks
+out, downloads the worker image's five parts and joins them. Each rig leg, every leg but
+leak-guard, runs .github/actions/kind/build before the download and .github/actions/kind after
+the join, each behind `if: matrix.leg != 'leak-guard'`, and leak-guard runs
+.github/actions/kind/leak-guard instead, behind `if: matrix.leg == 'leak-guard'`, so no step of
+the two rig actions carries a leak-guard term of its own. Each rig leg runs one test step of
+.github/actions/kind, which says what each leg runs. runtime-root, runtime-secrets,
 runtime-roles, runtime-adopt, runtime-issues and runtime-pod-update-fleet run the groups of
 TestStage4aSandboxRuntimeLive (live_test.go's liveGroups), each group in exactly one leg's -run,
 the image group in runtime-roles' beside roles. tree-stage4b, tree-stage4b-restart and
@@ -4431,6 +4452,8 @@ the filter selects or that asks for it with the boolean input `kind` (`gh workfl
 merge group (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head). It runs on no
 pull_request event, whatever the labels: no lane label lifts it, and ci-ok's line for a kind job
 a pull request held back names the dispatch input instead (`.github/scripts/ci-ok.jq#held_remedy`).
+A dispatch that names two-builds-previous beside `kind` is refused
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 .github/scripts/ci-router-outputs.test.sh holds each of those terms. The filter is computed from
 two gates, one per job: .github/ci-gates/kind.py, whose Runs are each leg's go test line of the
 action (no rule of .github/scripts/check-ci-filters.sh reads a go command inside a composite
@@ -4442,16 +4465,21 @@ composite actions, since ci.yaml calls as many reusable workflows as
 .github/scripts/check-workflow-files.sh allows it.
 
 Each leg's "Download the worker image the image job built" stays a step of this job with its own
-10-minute bound: one download in CI run 44829535701 stalled for 38 minutes. The runtime legs take
-no retry (GO_TEST_RETRY=off), since a rerun of the root test would drop the group the leg's -run
-selects; they keep 40 minutes against a slowest attempt of 23.0. The tree legs take go-test.sh's
-retry on a merge group, each with a timeout-minutes of at least its slowest set-up, its slowest
-test step, one run of its root test at its slowest and 3 minutes, in CI runs 44816526076 to
-44868985209: tree-stage4b 39, tree-stage4b-restart 38 and tree-stage4b-controller 37. leak-guard's
-20 minutes hold the download's own 10, the load and the test (115 s in an image job) and the
-checkout. A failed leg leaves its logs: each rig leg uploads its go test events as every Go job of
-the router does (.github/actions/go-test-events-upload, artifact `go-test-events-<check run id>`,
-the leg's `job.check_run_id` handed to .github/actions/kind) and the rig's evidence,
+10-minute bound: one download in CI run 44829535701 stalled for 38 minutes. It downloads the five
+artifacts kind-image-worker-image-0 to -4 at once (`pattern: kind-image-worker-image-*` with
+`merge-multiple: true`, so the five parts and the digest land in one directory), and the next
+step, bounded to 3 minutes, appends worker-image.tar.part-0 to -4 in order to worker-image.tar,
+deleting each part once it is appended; the kind-image job's note says why five
+(#the-kind-image-job). The runtime legs take no retry (GO_TEST_RETRY=off), since a rerun of the
+root test would drop the group the leg's -run selects; they keep 40 minutes against a slowest
+attempt of 23.0. The tree legs take go-test.sh's retry on a merge group, each with a
+timeout-minutes of at least its slowest set-up, its slowest test step, one run of its root test at
+its slowest and 3 minutes, in CI runs 44816526076 to 44868985209: tree-stage4b 39,
+tree-stage4b-restart 38 and tree-stage4b-controller 37. leak-guard's 20 minutes hold the
+download's own 10, the join's 3, the load and the test (115 s in an image job) and the checkout.
+A failed leg leaves its logs: each rig leg uploads its go test events as every Go job of the
+router does (.github/actions/go-test-events-upload, artifact `go-test-events-<check run id>`, the
+leg's `job.check_run_id` handed to .github/actions/kind) and the rig's evidence,
 kind-<leg>-logs, on every run. A failed leg's step "Keep the prepared cluster's state" writes the
 prepared cluster's pods, their descriptions and logs, every event, the Agent Sandbox controller's
 log, CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices into that
@@ -4466,17 +4494,21 @@ them (.github/actions/kind/build). The first step starts the leg's cluster in th
 the runner's user and before the fence (.github/actions/kind/cluster.sh): the fetches of kind's
 release, gVisor's release and the node image and the kind network (kind_sandbox_fetch), the
 cluster, gVisor, then Agent Sandbox beside the worker image's import onto the node, which waits
-for the download to end. The build steps follow: setup-go, the restore of the go-daemon cache
-family (`~/go/pkg/mod` and `~/.cache/go-build`, keyed on the runner's OS and architecture and the
-Go version with the family's prefix as restore-keys, which ci-caches.yaml's daemon job fills on
-ubuntu-24.04 with every package's test binary of packages/daemon), and, in the background, the
-download of every module through go.work and the build of the leg's test binary with its test
-step's tags, which writes no binary. The image's download, gotestsum, Bun and the workspace
-install run beside those two. Before the fence one step waits up to 10 minutes for the build and
-one up to 15 for the cluster; each prints what its part printed and fails the leg where that part
-failed. The test then adopts that cluster (packages/daemon/internal/kindtest's PreparedEnv,
-LEGION_TEST_KIND_PREPARED, which names the set-up's directory: the cluster's name, its API
-server's port, the image it imported and each piece's time). It checks the issuer and the image
+for the download and the join to end. The build steps follow: setup-go, the restore of the
+go-daemon cache family (`~/go/pkg/mod` and `~/.cache/go-build`, keyed on the runner's OS and
+architecture and the Go version with the family's prefix as restore-keys, which ci-caches.yaml's
+daemon job fills on ubuntu-24.04 with every package's test binary of packages/daemon), and, in
+the background, the download of every module through go.work and the build of the leg's test
+binary with its test step's tags, which writes no binary. The image's download and join,
+gotestsum, Bun and the workspace install run beside those two. Before the fence one step waits
+up to 10 minutes for the build and one up to 15 for the cluster; each prints what its part
+printed and fails the leg where that part failed. The fence step then writes into $GITHUB_ENV the
+four paths every test step hands the rig, once for them all: LEGION_TEST_KIND_IMAGE_ARCHIVE, the
+joined archive; LEGION_TEST_KIND_PREPARED, the set-up's directory; LEGION_TEST_KIND_FETCHED, its
+fetches; and LEGION_TEST_KIND_LOG_DIR, the evidence directory. The test adopts that cluster
+(packages/daemon/internal/kindtest's PreparedEnv, LEGION_TEST_KIND_PREPARED, which names the
+set-up's directory: the cluster's name, its API server's port, the image it imported and each
+piece's time). It checks the issuer and the image
 on the node, and brings up only what needs the test process: the fake GitHub and the TLS
 stand-ins with their routes and trust, and the NXDOMAIN check. A second rig in one process brings
 a cluster of its own up in the test step, as runtime-roles' image group does after its roles
@@ -4494,9 +4526,9 @@ match, a refusal or a pull, since Docker pulls as root, outside the rule. The no
 pulls from ghcr.io alone, and CoreDNS answers NXDOMAIN for every name outside cluster.local and
 the rig's stand-ins; the rig's teardown names the refused names and each image the nodes pulled
 (scripts/e2e/lib/kind-sandbox.sh), and the leg uploads each node's containerd journal and the
-stand-ins' requests. The leak-guard leg brings up no rig, no fence and no cluster: it loads the
-archive into the runner's Docker and runs scripts/e2e/leak-guard-image-probe.sh in the image, as
-a leg of its own so that kind-image, which every other leg waits on, ends at its upload.
+stand-ins' requests. The leak-guard leg brings up no rig, no fence and no cluster: its action loads
+the archive into the runner's Docker and runs scripts/e2e/leak-guard-image-probe.sh in the image,
+as a leg of its own so that kind-image, which every other leg waits on, ends at its upload.
 
 ## The merge window worker's image is built on every change to what it builds from
 

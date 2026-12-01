@@ -102,7 +102,7 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" "$root/.github/actions/kind" \
+    "$root/.github/actions/pull-test-images" "$root/.github/actions/kind/leak-guard" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -171,8 +171,8 @@ YAML
   # The kind job's leak-guard leg, the third shape IMAGE_FROM covers in the real tree: it runs the
   # worker image by the name its own `docker load` gave it, so this fixture holds that entry to a
   # command too.
-  cat > "$root/.github/actions/kind/action.yml" <<'YAML'
-name: A leg of the kind job
+  cat > "$root/.github/actions/kind/leak-guard/action.yml" <<'YAML'
+name: The leak-guard leg of the kind job
 description: The leak guard's test of the image the kind-image job built.
 runs:
   using: composite

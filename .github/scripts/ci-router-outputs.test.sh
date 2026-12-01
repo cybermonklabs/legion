@@ -42,8 +42,8 @@
 # measured from that commit by the filter step and the generation alike, `every-job` selects every
 # job on a branch, and a newer dispatch of a branch cancels that branch's older one while a
 # dispatch of main is never cancelled. A dispatch that names two-builds-previous selects the
-# two-build job and its Go step alone, at a tag or a branch, and is refused on main and beside
-# every-job (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# two-build job and its Go step alone, at a tag or a branch, and is refused on main, beside
+# every-job and beside kind (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 # Copies of ci.yaml with one of those terms broken, or the two steps swapped, show that each case
 # fails without it.
 #
@@ -414,15 +414,16 @@ check "kind=true with the kind filter saying no: kind is false" \
 # one changed file (the file itself, or a file the job reads under the directory it names), matched
 # with the pinned dorny/paths-filter's own matcher (workflow_paths.PathsFilter, under the changes
 # job's some-with-excludes) against the kind filter the changes job computed: each must select
-# kind. The kind job's actions are its own two and the three it uses; under packages/daemon, a file
-# of the rig the tests import; under packages/envoy, the listener the tree rig builds; and of
+# kind. The kind job's actions are its own three and the three it uses; under packages/daemon, a
+# file of the rig the tests import; under packages/envoy, the listener the tree rig builds; and of
 # worker.Dockerfile's inputs, the file, its context's .dockerignore and one link of
 # packages/claude-envoy/skills/ (below); check-image-trigger-paths.sh holds the filter to every
 # other file of the COPY sources, its walk passing over a symlink to a directory. The control
 # takes out of a copy of the filter each pattern that matches a file of this tree under
 # deploy/kubernetes/, and that case then fails.
 kind_reads=(bun.lock package.json .bun-version .github/ci-images.yaml .github/ci-tools.yaml .github/workflows/ci.yaml
-  .github/actions/kind/action.yml .github/actions/kind/image/action.yml .github/actions/go-test-events-upload/action.yml
+  .github/actions/kind/action.yml .github/actions/kind/image/action.yml .github/actions/kind/leak-guard/action.yml
+  .github/actions/go-test-events-upload/action.yml
   .github/actions/install-gotestsum/action.yml .github/actions/setup-bun/action.yml go.work
   deploy/kubernetes/operator-route/pod.yml .github/scripts/ci-tools.sh .github/scripts/test-fence.sh
   .github/scripts/go-test.sh packages/daemon/internal/kindtest/kindtest.go packages/envoy/cmd/listener/main.go
@@ -876,7 +877,8 @@ check "a pull request: neither input, so the API's file list" "$(is "$(filter_st
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone):
 # release-envoy-listener.yaml's at a release's tag, which selects every job without the input, and
 # one of a branch, whichever way the filters would say. The scope step refuses it beside a dispatch
-# of main or every-job.
+# of main, every-job or kind: kind's output reads the input before any filter, so a dispatch given
+# both would run the kind jobs beside the two-build job.
 echo "case: a dispatch that names two-builds-previous selects the two-build job and its Go step alone"
 for ref in refs/tags/legion-envoy-v1.2.3 refs/heads/feature; do
   for verdicts in true false; do
@@ -891,7 +893,8 @@ got=$(outputs --event workflow_dispatch --ref refs/heads/feature --input two-bui
 check "an empty two-builds-previous selects by the diff" "$(is "$(on_of "$got")" "")"
 got=$(outputs --event workflow_dispatch --ref refs/tags/v1 --input two-builds-previous= --verdicts false)
 check "  and a tag then still selects every job" "$(is "$(off_of "$got")" "")"
-for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true"; do
+for refused in "--ref refs/heads/main" "--ref refs/heads/feature --input every-job=true" \
+  "--ref refs/heads/feature --input kind=true" "--ref refs/tags/legion-envoy-v1.2.3 --input kind=true"; do
   status=0
   # shellcheck disable=SC2086 # $refused is the argument list, split on purpose
   said=$("$script_dir/ci_router_outputs.py" "$ci" --filters "$filters" --event workflow_dispatch $refused \
