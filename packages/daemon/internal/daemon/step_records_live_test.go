@@ -60,8 +60,10 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time: the second review, the acceptance, the retro
-// and the merge then walk it to done with Dispatch stopped.
+// once the issue is in reviewing for the second time. The second review, the acceptance and
+// the retro run with Dispatch stopped. Their ended records must appear within the outbox's
+// longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
+// done, and its ended record must appear within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
@@ -118,12 +120,12 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage stops Dispatch and walks the issue to done: the second review approves, the architect
-// signs off, the retro completes and GitHub merges the pull request, with no Dispatch to write the
-// records of those steps to. Dispatch then starts again on the same database, and the records of
-// the steps that ran while it was stopped reach it, each ended. The control holds the outage real:
-// once the walk is done and Dispatch still stopped, `dispatch steps` fails naming the server it
-// could not reach, and the daemon's outbox holds the issue's step records unfinished.
+// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
+// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
+// hold unfinished step records. Verify that the three ended records appear within the outbox's
+// longest backoff and one lease after Dispatch restarts on the same database. The merger's start
+// reads the design approval from Dispatch. Run the merge after verifying the outage records, then
+// verify that the ended merge record appears within the same bound after the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
@@ -131,8 +133,7 @@ func (l *stepRecordsLive) outage() {
 	l.review("APPROVED", phase.Accepting)
 	l.accept()
 	l.retro()
-	l.merge()
-	l.note("the review, the acceptance, the retro and the merge walked %s to done with Dispatch stopped", l.key)
+	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -146,16 +147,28 @@ func (l *stepRecordsLive) outage() {
 	l.note("control: the daemon's outbox holds %d unfinished step records of %s", unfinished, l.key)
 
 	l.dispatch.start()
+	restarted := time.Now()
 	l.note("Dispatch started again on the same database and port")
-	want := []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[8], stepRecordsTen[9]}
+	l.waitEndedSteps(restarted, "Dispatch restarted", stepRecordsTen[6:9])
+
+	l.merge()
+	merged := time.Now()
+	l.note("the pull request merged with Dispatch up; %s reached done", l.key)
+	l.waitEndedSteps(merged, "the merge reached done", []stepWant{stepRecordsTen[9]})
+}
+
+// waitEndedSteps checks the ended records that dispatch steps prints within the outbox's longest
+// backoff and one lease of the event that lets Dispatch take them.
+func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {
+	l.t.Helper()
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
 	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
 	// one more lease.
 	within := record.RetryBackoffMost + outboxLease
-	started := time.Now()
+	deadline := since.Add(within)
 	var last error
 	var lines []stepLine
-	if !testwait.Holds(within, 2*time.Second, func() bool {
+	if !testwait.Holds(time.Until(deadline), 2*time.Second, func() bool {
 		output, code := l.steps()
 		if code != 0 {
 			last = fmt.Errorf("exit %d: %s", code, output)
@@ -169,9 +182,13 @@ func (l *stepRecordsLive) outage() {
 		last = holdsLines(parsed.lines, want, false)
 		return last == nil
 	}) {
-		t.Fatalf("within %s of Dispatch's start `dispatch steps` did not hold the four steps that ran while it was stopped: %v", within, last)
+		l.t.Fatalf("`dispatch steps` did not print the expected ended records within %s after %s: %v", within, event, last)
 	}
-	l.note("the records reached Dispatch %s after its start:", time.Since(started).Round(time.Second))
+	elapsed := time.Since(since)
+	if elapsed > within {
+		l.t.Fatalf("`dispatch steps` printed the expected ended records %s after %s, want within %s", elapsed, event, within)
+	}
+	l.note("`dispatch steps` printed %d ended records %s after %s:", len(want), elapsed.Round(time.Second), event)
 	for _, w := range want {
 		l.note("  %s", findLine(lines, w).text)
 	}
