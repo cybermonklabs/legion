@@ -719,23 +719,15 @@ const githubOrigin = "https://github.com"
 // up to rateLimitWaitBound waiting before this read starts, so the two together can take about
 // twice rateLimitWaitBound where the caller's bound allows that long.
 func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, error) {
-	home, err := os.MkdirTemp("", "legion-ls-remote-")
+	url := origin + "/" + slug + ".git"
+	c, removeHome, err := anonymousGit(url, "ls-remote", url, "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("the empty home for git ls-remote could not be made: %w", err)
 	}
-	defer os.RemoveAll(home)
+	defer removeHome()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&lsRemoteBound))
 	defer cancel()
-	url := origin + "/" + slug + ".git"
-	status, printed, err := g.run(ctx, child{
-		argv: gitArgv("-c", "credential.helper=",
-			"-c", "http.extraHeader=", "-c", "http."+url+".extraHeader=", "-c", "http."+url+"//.extraHeader=",
-			"-c", "http.proactiveAuth=none", "-c", "http."+url+"//.proactiveAuth=none",
-			"ls-remote", url, "HEAD"),
-		dir:     "/",
-		inherit: func([]string) func(name, value string) bool { return lsRemoteInherits },
-		env:     []string{"HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
-	})
+	status, printed, err := g.run(ctx, c)
 	if err != nil {
 		return "", procgroup.Said(err, printed)
 	}
@@ -743,6 +735,27 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 		return "", fmt.Errorf("git ls-remote of %s exited %d: %s", shownText(slug), status, strings.TrimSpace(printed))
 	}
 	return Public, nil
+}
+
+// anonymousGit prepares a Git command with no caller or clone configuration and an empty home.
+// Guard.lsRemote's doc comment explains each setting, including why the credential resets name
+// the exact URL. The caller removes the home after the command finishes.
+func anonymousGit(url string, args ...string) (child, func(), error) {
+	home, err := os.MkdirTemp("", "legion-ls-remote-")
+	if err != nil {
+		return child{}, nil, err
+	}
+	resets := []string{
+		"-c", "credential.helper=",
+		"-c", "http.extraHeader=", "-c", "http." + url + ".extraHeader=", "-c", "http." + url + "//.extraHeader=",
+		"-c", "http.proactiveAuth=none", "-c", "http." + url + "//.proactiveAuth=none",
+	}
+	return child{
+		argv:    gitArgv(append(resets, args...)...),
+		dir:     "/",
+		inherit: func([]string) func(name, value string) bool { return lsRemoteInherits },
+		env:     []string{"HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
+	}, func() { _ = os.RemoveAll(home) }, nil
 }
 
 // lsRemoteBound is the longest the read with no credential runs (Guard.lsRemote): as long as the

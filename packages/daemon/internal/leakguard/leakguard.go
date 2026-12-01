@@ -117,8 +117,8 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
-	// Stderr receives lines about a fork parent the guard could not read or a scratch
-	// repository it could not remove. Nil means os.Stderr.
+	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
+	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// PrivateCopyBase is the directory a guard under a deployment's digest makes the copy of the
 	// check it runs under (Guard.sharedCheck, privateCopy), in place of this package's

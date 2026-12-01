@@ -17,6 +17,10 @@ import (
 
 // heldReadBound limits ls-remote because the hook's context has no deadline. Seven reads of
 // cybermonklabs/legion's 5,749 branches and tags from an issue pod took 0.58–0.67 s (median 0.63 s).
+// It also bounds each network read of a fork's parent (the lookup, the parent's ls-remote and
+// the fetch), so a push's held reads can take at most 8 min. The parent's ls-remote took
+// 0.33–0.42 s for can1357/oh-my-pi and BerriAI/litellm; the oh-my-pi fetch took 1.53 s, and
+// fetching every tip of BerriAI/litellm with no haves took 6.39 s.
 var heldReadBound = 2 * time.Minute
 
 func init() {
@@ -29,24 +33,29 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 // readsNoConfigFile disables the system and user config files, including the XDG config file.
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
-// advertised returns what the destination holds as rev-list's exclusions, one ^<sha> line per
-// commit. It keeps the advertised branch and tag tips that dir has, including the commit an
-// annotated tag peels to. It reads url with `git ls-remote --heads --tags`, run in
-// / with no git configuration but its own command line (heldReadInherits, readsNoConfigFile,
-// heldReadCredential): git hands the hook a URL dir's configuration has rewritten once, and a read
-// under that configuration can rewrite it again to another repository. A relative local path is
-// read against dir (againstDir), as git read it for the push. An empty url names no destination,
-// and a read that cannot run, fails or outlasts heldReadBound is an error naming url without its
-// credential, never a destination read as holding nothing. A line whose first field is no object
-// id (isObjectID) holds nothing. One cat-file --batch-check in dir, fetching nothing, is handed
-// each remaining sha as "<sha> <sha>" and prints the object it resolves to, then the asked sha;
-// a sha holds only where git resolved it to itself as a commit. A sha dir lacks prints
-// "<sha> missing", and a full-length id of the other hash resolves to another id, so neither
-// holds: git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in a SHA-256
-// repository as a ref name or an abbreviated id.
-func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, err error) {
+// advertised returns the destination's advertised branch and tag tips that the clone has as
+// rev-list exclusions, including the commit an annotated tag peels to. destinationTips reads
+// the refs, advertisedIDs keeps their distinct object ids, and commitTips checks what the clone
+// has. A fork parent's tips are read separately.
+func (g *Guard) advertised(ctx context.Context, dir, url string) (string, error) {
+	ids, err := g.destinationTips(ctx, dir, url)
+	if err != nil {
+		return "", err
+	}
+	not, _, err := g.commitTips(ctx, dir, ids, fetchesNothing)
+	return not, err
+}
+
+// destinationTips reads url with `git ls-remote --heads --tags`, run in / with no git
+// configuration but its own command line (heldReadInherits, readsNoConfigFile, heldReadCredential).
+// Git hands the hook a URL the clone's configuration has rewritten once, and a read under that
+// configuration can rewrite it again to another repository. A relative local path is read
+// against dir (againstDir), as git read it for the push. An empty url names no destination.
+// A read that cannot run, fails or outlasts heldReadBound is an error naming url without its
+// credential, never a destination read as holding nothing.
+func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string, error) {
 	if url == "" {
-		return "", errors.New("the hook was handed no URL, so there is no destination to read")
+		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
 	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&heldReadBound))
 	defer cancel()
@@ -59,12 +68,18 @@ func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, er
 		stderr:  &stderr,
 	})
 	if err != nil {
-		return "", fmt.Errorf("git ls-remote %s: %w", redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
+		return nil, fmt.Errorf("git ls-remote %s: %w", redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
 	}
 	if status != 0 {
-		return "", fmt.Errorf("git ls-remote %s exited %d: %s", redact.URLCredentials(url), status, gitSaid(stderr.String()))
+		return nil, fmt.Errorf("git ls-remote %s exited %d: %s", redact.URLCredentials(url), status, gitSaid(stderr.String()))
 	}
-	var shas strings.Builder
+	return advertisedIDs(out), nil
+}
+
+// advertisedIDs takes distinct full object ids from ls-remote, in the order git printed them.
+// A line whose first field is no object id (isObjectID) holds nothing.
+func advertisedIDs(out string) []string {
+	var ids []string
 	seen := map[string]bool{}
 	for line := range strings.Lines(out) {
 		sha, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
@@ -72,29 +87,48 @@ func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, er
 			continue
 		}
 		seen[sha] = true
+		ids = append(ids, sha)
+	}
+	return ids
+}
+
+// commitTips runs one cat-file --batch-check in dir with env, which fetches nothing. It hands
+// git each id as "<sha> <sha>". Git prints the object it resolves to, then the asked sha; a sha
+// holds only where git resolved it to itself as a commit. A sha dir lacks prints "<sha> missing"
+// and is returned as missing. A full-length id of the other hash can resolve to another id:
+// git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in a SHA-256 repository
+// as a ref name or an abbreviated id. Neither holds. Other objects are ignored; an annotated
+// tag's peeled line already names its commit. The parent's ids pass through here before the
+// fetch and, for any ids fetched, again with the scratch repository as an alternate.
+func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, missing []string, err error) {
+	if len(ids) == 0 {
+		return "", nil, nil
+	}
+	var shas strings.Builder
+	for _, sha := range ids {
 		shas.WriteString(sha)
 		shas.WriteByte(' ')
 		shas.WriteString(sha)
 		shas.WriteByte('\n')
 	}
-	if shas.Len() == 0 {
-		return "", nil
-	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
+	types, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	var exclusions strings.Builder
 	// Git prints "<objectname> <objecttype> <rest>", or "<sha> missing".
 	for line := range strings.Lines(types) {
 		sha, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if kind, asked, _ := strings.Cut(rest, " "); kind == "commit" && asked == sha {
+		switch kind, asked, _ := strings.Cut(rest, " "); {
+		case kind == "commit" && asked == sha:
 			exclusions.WriteByte('^')
 			exclusions.WriteString(sha)
 			exclusions.WriteByte('\n')
+		case kind == "missing" && isObjectID(sha):
+			missing = append(missing, sha)
 		}
 	}
-	return exclusions.String(), nil
+	return exclusions.String(), missing, nil
 }
 
 // heldReadInherits drops GIT_DIR, which Git passes to a hook when run with --git-dir, and every
@@ -135,8 +169,8 @@ func againstDir(dir, url string) string {
 // a revision name, a revision expression, a sha in capitals and a sha shorter than 40 digits hold
 // nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
 // hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
-// SHA-256 repository as a ref name or an abbreviated id. advertised's echo comparison keeps both
-// out.
+// SHA-256 repository as a ref name or an abbreviated id. commitTips's echo comparison keeps
+// both out of the exclusions.
 func isObjectID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }
