@@ -1,0 +1,455 @@
+// Package gitx runs git for the carry: one runner with a fixed environment, reads of trees and
+// blobs, edits of a tree through a temporary index, and the carry's one merge-tree run. Every
+// command reads git's store by --git-dir, so it works in a git checkout and in a jj workspace,
+// colocated or not.
+package gitx
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
+// workspace is the store jj names (`jj git root`), since jj keeps each of its commits there.
+type Repo struct {
+	Dir, GitDir string
+}
+
+// Open finds the checkout that holds dir: the jj workspace when `jj root` answers for dir, else
+// the git checkout. jj is asked first because a colocated jj workspace is a git checkout too.
+func Open(ctx context.Context, dir string) (*Repo, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" {
+		store, err := jjLine(ctx, root, "git", "root")
+		if err != nil {
+			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
+		}
+		return &Repo{Dir: root, GitDir: store}, nil
+	}
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
+	cmd.Dir = abs
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, err, strings.TrimSpace(stderr.String()))
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+	}
+	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
+}
+
+func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "jj", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("jj %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// inheritedGit is the part of the caller's environment that would point git at another store,
+// index or configuration than this Repo's: the runner sets each of these itself or leaves it out.
+var inheritedGit = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+	"GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+}
+
+// environment is what every git command of the carry runs with. No system or global
+// configuration and no system or global attributes file, so a merge driver, a rename setting or
+// a conflict style of the person's own cannot change what the carry computes; C messages, so
+// what git prints parses the same everywhere. The repository's own configuration and
+// .gitattributes still apply: they are the repository's, and reviewed.
+func environment(extra []string) []string {
+	env := make([]string, 0, len(os.Environ())+len(extra)+4)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(inheritedGit, name) || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C")
+	return append(env, extra...)
+}
+
+// exitError is a git command that ran and exited non-zero.
+type exitError struct {
+	args   []string
+	code   int
+	stderr string
+}
+
+func (e *exitError) Error() string {
+	return fmt.Sprintf("git %s: exit status %d: %s", strings.Join(e.args, " "), e.code, e.stderr)
+}
+
+// exec runs git with args, stdin as its standard input, and extra appended to the environment.
+func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
+	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.Dir = r.Dir
+	cmd.Env = environment(extra)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return stdout.Bytes(), &exitError{args: args, code: exit.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
+		}
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return stdout.Bytes(), nil
+}
+
+// Run runs git with args against this Repo's store, from its root, with stdin (nil for none) as
+// its standard input, and returns its standard output. A failure names the command, its exit and
+// its standard error.
+func (r *Repo) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	return r.exec(ctx, nil, stdin, args...)
+}
+
+// Line runs git and returns its output with surrounding space removed.
+func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
+	out, err := r.Run(ctx, nil, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// exitCode is the exit status of a git command that ran and failed, or -1.
+func exitCode(err error) int {
+	var exit *exitError
+	if errors.As(err, &exit) {
+		return exit.code
+	}
+	return -1
+}
+
+// Commit is the SHA of the commit rev names, or an error where rev names none.
+func (r *Repo) Commit(ctx context.Context, rev string) (string, error) {
+	return r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+}
+
+// Tree is the SHA of the tree rev names (a commit's tree, or a tree).
+func (r *Repo) Tree(ctx context.Context, rev string) (string, error) {
+	return r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
+}
+
+// MergeBases lists every merge base of a and b (git merge-base --all), none for unrelated
+// histories.
+func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
+	out, err := r.Run(ctx, nil, "merge-base", "--all", a, b)
+	if exitCode(err) == 1 && len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// IsAncestor reports whether commit a is an ancestor of commit b, or b itself.
+func (r *Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
+	_, err := r.Run(ctx, nil, "merge-base", "--is-ancestor", a, b)
+	if exitCode(err) == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Entry is one entry of a tree, as git ls-tree prints it: its mode, its type (blob, or commit for
+// a submodule), its object and its full path.
+type Entry struct {
+	Mode, Type, OID, Path string
+}
+
+// LsTree lists every non-tree entry of tree, recursively, in git's order.
+func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
+	out, err := r.Run(ctx, nil, "ls-tree", "-r", "-z", "--full-tree", tree)
+	if err != nil {
+		return nil, err
+	}
+	var entries []Entry
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		meta, path, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return nil, fmt.Errorf("git ls-tree %s printed %q, which is no entry", tree, record)
+		}
+		entries = append(entries, Entry{Mode: fields[0], Type: fields[1], OID: fields[2], Path: path})
+	}
+	return entries, nil
+}
+
+// Blob is the content of the blob oid.
+func (r *Repo) Blob(ctx context.Context, oid string) ([]byte, error) {
+	return r.Run(ctx, nil, "cat-file", "blob", oid)
+}
+
+// Blobs reads the content of each blob of oids in one git cat-file --batch, keyed by its id.
+func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, error) {
+	if len(oids) == 0 {
+		return map[string][]byte{}, nil
+	}
+	var in bytes.Buffer
+	for _, oid := range oids {
+		in.WriteString(oid)
+		in.WriteByte('\n')
+	}
+	out, err := r.Run(ctx, in.Bytes(), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	blobs := make(map[string][]byte, len(oids))
+	reader := bufio.NewReader(bytes.NewReader(out))
+	for _, oid := range oids {
+		header, err := reader.ReadString('\n')
+		if err != nil {
+			return nil, fmt.Errorf("git cat-file --batch ended before %s: %w", oid, err)
+		}
+		fields := strings.Fields(header)
+		if len(fields) != 3 || fields[1] != "blob" {
+			return nil, fmt.Errorf("git cat-file --batch answered %q for %s, which is no blob", strings.TrimSpace(header), oid)
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return nil, fmt.Errorf("git cat-file --batch answered %q for %s: %w", strings.TrimSpace(header), oid, err)
+		}
+		content := make([]byte, size)
+		if _, err := io.ReadFull(reader, content); err != nil {
+			return nil, fmt.Errorf("git cat-file --batch: the content of %s: %w", oid, err)
+		}
+		if _, err := reader.Discard(1); err != nil {
+			return nil, fmt.Errorf("git cat-file --batch: after %s: %w", oid, err)
+		}
+		blobs[oid] = content
+	}
+	return blobs, nil
+}
+
+// HashBlob writes data into the store as a blob and returns its id.
+func (r *Repo) HashBlob(ctx context.Context, data []byte) (string, error) {
+	out, err := r.Run(ctx, data, "hash-object", "-w", "--stdin")
+	return strings.TrimSpace(string(out)), err
+}
+
+// Edit is one change to a tree's entry: Delete removes Path, otherwise Path is set to the object
+// OID with mode Mode.
+type Edit struct {
+	Path   string
+	Mode   string
+	OID    string
+	Delete bool
+}
+
+// EditTree applies edits to tree through a temporary index file, deletions first, and returns
+// the new tree. The checkout's own index and work tree are not read or written.
+func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
+	scratch, err := os.MkdirTemp("", "legion-carry-index-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(scratch)
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
+	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
+		return "", err
+	}
+	var deletes, sets bytes.Buffer
+	for _, e := range edits {
+		if e.Delete {
+			deletes.WriteString(e.Path)
+			deletes.WriteByte(0)
+			continue
+		}
+		fmt.Fprintf(&sets, "%s %s\t%s\x00", e.Mode, e.OID, e.Path)
+	}
+	if deletes.Len() > 0 {
+		if _, err := r.exec(ctx, env, deletes.Bytes(), "update-index", "-z", "--force-remove", "--stdin"); err != nil {
+			return "", err
+		}
+	}
+	if sets.Len() > 0 {
+		if _, err := r.exec(ctx, env, sets.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+			return "", err
+		}
+	}
+	out, err := r.exec(ctx, env, nil, "write-tree")
+	return strings.TrimSpace(string(out)), err
+}
+
+// scratchIdentity is the author and committer of the parentless commits MergeTree wraps a tree
+// in. The date is fixed, so one tree is always wrapped in one commit.
+var scratchIdentity = []string{
+	"GIT_AUTHOR_NAME=legion-carry", "GIT_AUTHOR_EMAIL=legion-carry@localhost.invalid", "GIT_AUTHOR_DATE=1700000000 +0000",
+	"GIT_COMMITTER_NAME=legion-carry", "GIT_COMMITTER_EMAIL=legion-carry@localhost.invalid", "GIT_COMMITTER_DATE=1700000000 +0000",
+}
+
+// CommitTree makes a commit of tree with parents and message, with env (an identity, say) added
+// to the environment, and returns its id. No ref names it.
+func (r *Repo) CommitTree(ctx context.Context, env []string, tree string, parents []string, message string) (string, error) {
+	args := []string{"commit-tree", tree}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	out, err := r.exec(ctx, env, []byte(message), args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// asCommit is a commit merge-tree can take for rev: rev's commit, or, where rev names a tree, a
+// parentless commit of that tree. git 2.43's merge-tree refuses a tree for any of its arguments.
+func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
+	kind, err := r.Line(ctx, "cat-file", "-t", rev)
+	if err != nil {
+		return "", err
+	}
+	if kind != "tree" {
+		return r.Commit(ctx, rev)
+	}
+	return r.CommitTree(ctx, scratchIdentity, rev, nil, "legion-carry: a tree for merge-tree\n")
+}
+
+// Stage is one unmerged index entry that merge-tree reports: its mode, its object, its stage (1
+// the base, 2 ours, 3 theirs) and its path.
+type Stage struct {
+	Mode   string
+	OID    string
+	Number int
+	Path   string
+}
+
+// MergeResult is what the one merge-tree run gives: the merged tree (conflicted files holding
+// diff3 marker text), whether it merged clean, every unmerged entry, and the distinct paths of
+// those entries.
+type MergeResult struct {
+	Tree       string
+	Clean      bool
+	Conflicted []string
+	Stages     []Stage
+}
+
+// MergeTree merges ours and theirs over base in one run of
+//
+//	git -c merge.conflictStyle=diff3 -c merge.directoryRenames=conflict merge-tree --write-tree -z --no-messages --merge-base=<base> <ours> <theirs>
+//
+// Each argument may name a commit or a tree. Without --name-only, the run prints the tree and
+// then a "<mode> <object> <stage>\t<path>" record for each unmerged entry, which is exactly what
+// git update-index --index-info takes, so the stages come from the run itself.
+func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeResult, error) {
+	var commits [3]string
+	for i, rev := range []string{base, ours, theirs} {
+		c, err := r.asCommit(ctx, rev)
+		if err != nil {
+			return MergeResult{}, err
+		}
+		commits[i] = c
+	}
+	out, err := r.Run(ctx, nil, "-c", "merge.conflictStyle=diff3", "-c", "merge.directoryRenames=conflict",
+		"merge-tree", "--write-tree", "-z", "--no-messages", "--merge-base="+commits[0], commits[1], commits[2])
+	clean := err == nil
+	if err != nil && exitCode(err) != 1 {
+		return MergeResult{}, err
+	}
+	records := strings.Split(string(out), "\x00")
+	result := MergeResult{Tree: records[0], Clean: clean}
+	if result.Tree == "" {
+		return MergeResult{}, fmt.Errorf("git merge-tree printed no tree: %q", out)
+	}
+	for _, record := range records[1:] {
+		if record == "" {
+			break
+		}
+		meta, path, ok := strings.Cut(record, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 {
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, which is no unmerged entry", record)
+		}
+		number, err := strconv.Atoi(fields[2])
+		if err != nil || number < 1 || number > 3 {
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, whose stage is not 1, 2 or 3", record)
+		}
+		result.Stages = append(result.Stages, Stage{Mode: fields[0], OID: fields[1], Number: number, Path: path})
+		if !slices.Contains(result.Conflicted, path) {
+			result.Conflicted = append(result.Conflicted, path)
+		}
+	}
+	if !clean && len(result.Stages) == 0 {
+		return MergeResult{}, fmt.Errorf("git merge-tree reported a conflict and named no unmerged path")
+	}
+	if clean && len(result.Stages) > 0 {
+		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %v", result.Conflicted)
+	}
+	return result, nil
+}
+
+// Grep lists the paths of tree whose content holds any of the fixed strings, among the paths
+// pathspecs selects (every path for none). Binary files are skipped.
+func (r *Repo) Grep(ctx context.Context, tree string, fixed []string, pathspecs []string) ([]string, error) {
+	if len(fixed) == 0 {
+		return nil, nil
+	}
+	args := []string{"grep", "-l", "-z", "-I", "-F", "--no-color"}
+	for _, f := range fixed {
+		args = append(args, "-e", f)
+	}
+	args = append(args, tree, "--")
+	args = append(args, pathspecs...)
+	out, err := r.Run(ctx, nil, args...)
+	if exitCode(err) == 1 && len(out) == 0 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		if record == "" {
+			continue
+		}
+		_, path, ok := strings.Cut(record, ":")
+		if !ok {
+			return nil, fmt.Errorf("git grep printed %q, which names no path of %s", record, tree)
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// DiffPaths lists every path whose entry differs between the trees of a and b, with no rename
+// detection.
+func (r *Repo) DiffPaths(ctx context.Context, a, b string) ([]string, error) {
+	out, err := r.Run(ctx, nil, "diff-tree", "-r", "-z", "--no-renames", "--name-only", a, b)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for record := range strings.SplitSeq(string(out), "\x00") {
+		if record != "" {
+			paths = append(paths, record)
+		}
+	}
+	return paths, nil
+}
