@@ -24,7 +24,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that holds a guide to the facts it must state reads it through `packages/daemon/internal/testdoc`, out of its package's committed extract: a copy of the regions it checks, in the guide's own bytes, beside the test.
   `Region` reads the region the extract names by two markers, from the test's own package directory, and fails naming what it cannot find once; `RequireDocFacts` fails naming each fact whose phrase that region does not carry; `RegionBullets` and `BulletNaming` read its list items.
   A test in `packages/daemon/internal/textcheck` holds each region of the extract to the guide's lines between the same two markers, so the product test reads no guide and an edit of the guide alone still fails a test CI runs.
-  Which facts a region must state stays each test's own, and so does a list whose shape is its own, such as the reclaim paragraph's two lists under their headings (`packages/daemon/internal/textcheck/reclaim_doc_test.go`).
+  It does not decide which facts a region must state, which stays each test's own, and it does not read a list whose shape is its own, such as the reclaim paragraph's two lists under their headings, which `packages/daemon/internal/textcheck/reclaim_doc_test.go` reads itself.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
@@ -96,7 +96,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 (`insufficient_privilege`) and 55006 (`object_in_use`) refusals until its context ends. A test
 that creates one database (`testdb.PlainDatabase` and `internal/store`'s `emptyStore`) takes
 `testwait.TeardownContext(t)` in its cleanup, bounded to stay before go test's alarm and finite
-under `-timeout 0`. A clone teardown after `testpg.Main` takes `testwait.TeardownDeadline`: the
+under `-timeout 0`. A clone teardown after `testdb.Template.Main` takes `testwait.TeardownDeadline`: the
 binary's parsed `-timeout` plus its post-test grace, because Go stops its own alarm when `m.Run`
 returns.
 
@@ -322,11 +322,14 @@ itself, whose tests import its sources by relative path.
   (`.github/workflows/ci-job-pi-legion.yaml`). Those of `scripts/e2e/lib/held-port.test.ts` stay
   there too, although the `test` job that runs it restores no Go cache now that the daemon's Go
   suite is `daemon-go`'s. The condition is the rename: `fillNativesCache` in
-  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root, and a
-  directory rename under `$HOME` panics the gVisor sandbox of a Legion pod and kills every role in
-  it. So the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its
-  own volume, which Legion's runtime does for every role (`/legion/scratch/cache`). With
-  `XDG_CACHE_HOME` unset in a pod, that cache is no longer a tool's cache but the pod's death.
+  `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root. A directory
+  rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
+  Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no
+  longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`). So
+  under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the
+  pod points it at its own volume. Legion's runtime does that for every role
+  (`/legion/scratch/cache`). With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is
+  no longer a tool's cache but the pod's death.
 
 - The real-binary harness's stand-in server (`serveStandin` in
   `packages/pi-shared/test/omp-harness.ts`, and claude-envoy's copy of it) takes two pieces of
@@ -958,7 +961,9 @@ The harness's wrapper checks the configured `PassTimeout`; the fake preserves
 `context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
 pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
 decision from a completed pass that matches each durable record of the pull request's subject,
-then check NATS. Filing alone precedes verify-mode publication and is not an absence witness.
+which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
+leave out a key written again while it lists), then check NATS. Filing alone precedes
+verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
@@ -1134,12 +1139,33 @@ A settlement timer's callback therefore holds the service and the room's state w
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
 A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
 
+## The server `LEGION_TEST_PG_DSN` names
+
+The daemon's Go tests run against the server `LEGION_TEST_PG_DSN` names. CI's daemon-go jobs give
+them the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL 18.6 with
+pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`, and 18 is Cloud
+SQL's major too. On a development box, start that image with the three lines the daemon's skip
+message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
+test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
+`docker run` line names the image by digest.
+
+In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
+([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
+
+A server of another major is not the same test: it can plan a statement another way.
+`internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
+18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
+`claim_sessions` whole at the test's size. The daemon's three other tests
+that read a plan pass on all three servers. The PostgreSQL 16.16 row of
+`.github/ci-images.yaml` is the server `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
+starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
+
 ## A database a Go test creates
 
 A Go test that creates a Postgres database writes `create database … strategy file_copy`, as
-`packages/envoy/internal/dispatch/store/storetest`, the daemon's `internal/testpg` and Envoy's
-`internal/testpg/testdb` do. Without
-it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
+`packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
+Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every
+page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's
 migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log. A file
 copy writes a few hundred bytes. `storetest`'s own test fails when a clone writes more than a
@@ -1197,12 +1223,15 @@ applies the files that leaves them as they are reuses the template the earlier c
 `testdb.Database` is still there for a test that wants an empty database: `internal/record`'s own tests
 apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated
 clone would not let them do.
-`internal/store`'s own tests take that same `Database`, from the package
-`packages/daemon/internal/testpg/testdb` that holds it: `internal/testpg` imports `internal/store`
-to migrate the template its `Clone` copies, so a test binary of `internal/store` cannot import
-`internal/testpg` back, and the half of the fixture that needs no schema sits in `testdb`, which
-imports no package of the module except `internal/testwait`, which imports none, and so is open to
-every package of it.
+`internal/store` cannot import `internal/testpg`, which imports it. Both use
+`packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy
+clones and waits for every drop: `testpg.Main` supplies the daemon's migration for the packages
+that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's
+tests. The store's `migratedStore` takes a clone of that migrated schema. Its `emptyStore` makes an
+empty database and runs no migration, for the migration, upgrade and rollback tests.
+`testdb` imports no package of the module except `internal/testwait`.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
+After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless
 the command line names a `-parallel` (`storeTestParallelism`). A pool writes its refusals, and
 `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test

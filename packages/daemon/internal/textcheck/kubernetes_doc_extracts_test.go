@@ -1,7 +1,8 @@
 package textcheck
 
 //ci:reads docs/kubernetes.md TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it under ../../../.. (shippedText)
-//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's regions to (readExtract)
+//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
+//ci:reads packages/daemon/internal/launcher/testpg_disk_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../launcher/testpg_disk_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
 
 import (
 	"errors"
@@ -13,40 +14,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testdoc"
 )
 
-// One doc test holds a region of docs/kubernetes.md to the code that region documents:
+// Two doc tests hold regions of docs/kubernetes.md to the code those regions document:
 // internal/runtime/sandbox's eviction_doc_test.go holds the guide's section on what ended a pod,
 // the paragraphs under **What ended the pod.** in "The disk dies with its pod", to the runtime's
 // reading of a pod's end — its log line, its two readings, the cluster's reasons and the reason
-// that needs the condition. That comparison is in two halves, because a test that reads the guide
-// puts the guide in its job's filter — a declared read applies to every compiled source file of a
-// run — and a documentation-only edit would then start the whole daemon Go lane. The product half
-// reads a copy of its region committed beside its package (eviction_doc_extract.txt in
-// internal/runtime/sandbox) through internal/testdoc; this half holds each region of that copy to
-// the guide itself. Neither half alone is the guarantee: together they hold the region to the
-// guide and to the code.
+// that needs the condition; and internal/launcher's testpg_disk_doc_test.go holds the line a reset
+// of the test database writes, and the command that shows it, to the program's name. That
+// comparison is in two halves, because a test that reads the guide puts the guide in its job's
+// filter — a declared read applies to every compiled source file of a run — and a
+// documentation-only edit would then start the whole daemon Go lane. The product halves read a
+// copy of their regions committed beside each of the two packages (eviction_doc_extract.txt in
+// internal/runtime/sandbox, and testpg_disk_doc_extract.txt in internal/launcher) through
+// internal/testdoc; this half holds each region of every copy to the guide itself. Neither half
+// alone is the guarantee: together they hold each region to the guide and to the code.
 //
-// What it proves: each region of the copy is the run of the guide's lines, byte for byte, that the
-// region's own two markers bound, and those are the markers the product test reads it by, since
+// What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
+// region's own two markers bound, and those are the markers its product test reads it by, since
 // internal/testdoc fails a test whose markers name no region of its copy. What it does not: that a
-// region states a fact or a constant, which is the product half's, and anything of the guide no
+// region states a fact or a constant, which is the product half's, and anything of a region no
 // copy carries.
 const (
-	// The committed copy, read from the package whose test reads it, and the guide, read under
-	// ../../../.. by shippedText.
-	sandboxEvictionExtract = "../runtime/sandbox/eviction_doc_extract.txt"
-	extractsGuide          = "docs/kubernetes.md"
+	// The committed copies, each read from the package whose test reads it, and the guide, read
+	// under ../../../.. by shippedText.
+	sandboxEvictionExtract    = "../runtime/sandbox/eviction_doc_extract.txt"
+	launcherTestPGDiskExtract = "../launcher/testpg_disk_doc_extract.txt"
+	extractsGuide             = "docs/kubernetes.md"
 )
 
-// Each region of the committed copy is the guide's own lines between the region's two markers.
-// An edit to either side alone fails here: a sentence reworded in the guide and not in the copy
-// would otherwise never reach the product test, which reads the copy and not the guide; and a
+// Each region of the committed copies is the guide's own lines between the region's two
+// markers. An edit to either side alone fails here: a sentence reworded in the guide and not in a
+// copy would otherwise never reach the product test, which reads the copy and not the guide; and a
 // region copied from another place, or a marker the guide no longer bounds that region by, would
 // hold that test's facts to lines the guide does not carry where an operator reads them. The
 // failure prints the guide's lines, so the fix is a paste.
 func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
 	guide := strings.Split(shippedText(t, extractsGuide), "\n")
 	flat, lineOf := testdoc.FlattenKeepingLines(guide)
-	for _, extract := range []string{sandboxEvictionExtract} {
+	for _, extract := range []string{sandboxEvictionExtract, launcherTestPGDiskExtract} {
 		for _, region := range kubernetesExtractRegions(t, extract) {
 			first, last, ok := kubernetesGuideRun(t, flat, lineOf, extract, region)
 			if !ok {
@@ -77,15 +81,15 @@ func TestTheKubernetesDocExtractsAreTheGuidesOwnLines(t *testing.T) {
 }
 
 // kubernetesExtractRegions reads a committed copy into its regions by the one parse the product
-// half reads it by (testdoc.ExtractRegions), which fails the test by name for a copy whose shape
+// halves read it by (testdoc.ExtractRegions), which fails the test by name for a copy whose shape
 // cannot be read. One parse for both halves lets no misreading pass: each region it answers is
 // held here to the guide's own lines, found by this file's own search of the guide
 // (kubernetesGuideRun), so a region the parse read wrong is one the guide does not carry between
 // its markers.
 //
 // A copy that holds no region is the one failure the parse leaves to its caller, and it stops
-// the test here by name: the file is still there, the parse matched nothing, and the product half
-// would then be held to regions nobody is reading, which reads exactly like a pass.
+// the test here by name: the file is still there, the parse matched nothing, and the product
+// halves would then be held to regions nobody is reading, which reads exactly like a pass.
 func kubernetesExtractRegions(t *testing.T, extract string) []testdoc.ExtractRegion {
 	t.Helper()
 	regions := testdoc.ExtractRegions(t, extract, readExtract(t, extract))
