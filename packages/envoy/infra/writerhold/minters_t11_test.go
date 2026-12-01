@@ -47,9 +47,13 @@ func t11ScriptReport(t *testing.T, now time.Time) map[string]any {
 	require.NotEmpty(t, report["findings"], "the script's report named no finding; this row would prove nothing")
 	report["run_at"] = now.Add(-time.Minute).Format(time.RFC3339)
 	report["unknown"] = []any{}
-	// The row-m report was recorded before the script wrote `allowances`; a run given none writes [].
-	if _, ok := report["allowances"]; !ok {
-		report["allowances"] = []any{}
+	// The row-m report was recorded before the script wrote `allowances`, `credited` and
+	// `residuals`, and before the auditor's entrypoint added `renders`; a run given no allowance
+	// and crediting nothing writes [] for each, and the row reads no render.
+	for _, list := range []string{"allowances", "credited", "residuals", "renders"} {
+		if _, ok := report[list]; !ok {
+			report[list] = []any{}
+		}
 	}
 	return report
 }

@@ -51,9 +51,10 @@ The writer hold's two stream commands. update makes each missing protected strea
 configuration and raises each by a start's own rules, inside a streams-update hold; census, once
 every cutover row's family is done, removes each stream and consumer the declared set does not
 name, inside a streams-census, cutover or hub-restore hold. With no --hold each prepares and sets a
-hold of its own workflow (streams-update, streams-census), checking --minters-report as hold set
-does; with --hold it runs in that hold, setting it first, with --minters-report too, when its hold
-set is not done. The hold stays set: envoy-infra hold release --hold ID ends it.
+hold of its own workflow (streams-update, streams-census), running the minter auditor as the Job
+--minters-job names, as hold set does; with --hold it runs in that hold, setting it first, with
+--minters-job too, when its hold set is not done. The hold stays set: envoy-infra hold release
+--hold ID ends it.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
 daemon/<P>. --family is optional: when any is given, the values must be exactly the rows' families,
@@ -70,7 +71,7 @@ daemon's consumers and prints each LEFT. A store it cannot match or read leaves 
 settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
           --session-max-age (ENVOY_SESSION_MAX_AGE)
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --minters-report, --nats URL (repeatable), --probe-token-file,
+--signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
 Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 `
@@ -387,7 +388,7 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	madeReport := func(r streams.Report, err error) bool {
 		return err == nil || len(r.Changes)+len(r.Failures)+len(r.Unknown) > 0
 	}
-	c := HeldCommand{HoldID: o.holdID, Reason: o.reason, MintersReport: o.MintersReport}
+	c := HeldCommand{HoldID: o.holdID, Reason: o.reason, MintersJob: o.MintersJob}
 	switch o.word {
 	case "update":
 		c.Workflow, c.Command = holdrecord.WorkflowStreamsUpdate, CommandStreamsUpdate

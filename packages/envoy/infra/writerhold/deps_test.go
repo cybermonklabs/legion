@@ -30,7 +30,7 @@ func TestCommandOnRunsTheHoldOnTheCallersStack(t *testing.T) {
 		t.Logf("envoy-infra hold %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout.String(), stderr.String())
 		return code, stdout.String(), stderr.String()
 	}
-	prepare := []string{actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the seam", "--minters-report", h.report}
+	prepare := []string{actionPrepare, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "the seam", "--minters-job", h.mintersJob()}
 
 	code, stdout, _ := runOn(deps, prepare...)
 	require.Zero(t, code, "prepare through CommandOn")

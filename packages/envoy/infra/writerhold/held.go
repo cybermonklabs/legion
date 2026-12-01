@@ -28,8 +28,9 @@ type HeldCommand struct {
 	HoldID string
 	// Reason is the hold row's reason when RunHeld prepares the hold, and its intent's.
 	Reason string
-	// MintersReport is checked (PreflightMinters) when RunHeld prepares the hold.
-	MintersReport string
+	// MintersJob is the minter auditor Job PreflightMinters runs and checks when RunHeld sets the
+	// hold.
+	MintersJob string
 	// Absent are the protected streams the command's targets may be missing: the preflight and
 	// the command's own reading record an absent one as expected absence, and stop on any other.
 	Absent []string
@@ -47,8 +48,9 @@ type HeldCommand struct {
 // RunHeld runs c inside its hold and returns the hold's id. With no HoldID it prepares a hold of
 // c's workflow and sets it (Set), its preflight recording c's targets as expected absence; with one
 // whose `hold set` has no done entry, it runs Set on it, the set of a hold `hold prepare` made or
-// `hold set`'s rerun. Every set it runs checks the minter report first, as `hold set` does
-// (PreflightMinters), printing each allowance and recording it in the set's done entry. Then, on
+// `hold set`'s rerun. Every set it runs runs the minter auditor and checks its report first, as
+// `hold set` does (PreflightMinters), printing each allowance, credit and residual and recording
+// each allowance in the set's done entry. Then, on
 // the operator's connection under the held grant: its admission (holdrecord.Admit:
 // the row held under the hold id, c's command admitted in the workflow, its intent written), the
 // protected streams read, c's change, the postcheck (Postcheck) against what the change says it
@@ -66,12 +68,12 @@ func RunHeld(ctx context.Context, records *holdrecord.Client, op *Operator, c He
 	var recorded map[string]string
 	checked := false
 	preflight := func() error {
-		allowances, err := PreflightMinters(ctx, op.Hub.Client, c.MintersReport, now)
+		minters, err := PreflightMinters(ctx, op, c.MintersJob, now)
 		if err != nil {
 			return err
 		}
-		printAllowances(stdout, allowances)
-		recorded, checked = allowanceOutputs(allowances), true
+		printMinterReading(stdout, minters)
+		recorded, checked = minterOutputs(minters), true
 		return nil
 	}
 	if id == "" {

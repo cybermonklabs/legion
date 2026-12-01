@@ -1,6 +1,7 @@
 package writerhold
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 )
 
 // minterNow is the preflight's clock in the minter rows.
@@ -77,13 +80,35 @@ func reportAt(runAt time.Time, findings []map[string]any, unknown []MinterUnknow
 	if unknown == nil {
 		unknown = []MinterUnknown{}
 	}
-	return map[string]any{"run_at": runAt.Format(time.RFC3339), "findings": findings, "unknown": unknown, "allowances": []any{}}
+	return map[string]any{"run_at": runAt.Format(time.RFC3339), "findings": findings, "credited": []any{}, "residuals": []any{},
+		"unknown": unknown, "allowances": []any{}, "renders": testRenders()}
+}
+
+// testRenders are the renders the auditor's entrypoint adds to a report: one object's, with
+// placeholder values.
+func testRenders() []map[string]string {
+	return []map[string]string{{"object": "rbac/cluster-grants", "commit": "0123456789abcdef0123456789abcdef01234567",
+		"run_id": "1234567890", "generation": "1764000000000000"}}
 }
 
 // preflightErr is PreflightMinters' error alone, for the rows that check its refusal or its pass.
 func preflightErr(ctx context.Context, client kubernetes.Interface, reportPath string, now func() time.Time) error {
-	_, err := PreflightMinters(ctx, client, reportPath, now)
+	_, err := preflightReport(ctx, client, reportPath, now)
 	return err
+}
+
+// preflightReport runs PreflightMinters with the accepted list in client and the minter auditor on
+// holdtest's fake API server, whose run pod's log is the file at reportPath, read at the log's get
+// (a file that is not there answers the get 500). An empty reportPath gives no --minters-job.
+func preflightReport(ctx context.Context, client kubernetes.Interface, reportPath string, now func() time.Time) (MinterReading, error) {
+	auditor := holdtest.NewMintersAuditor(func() ([]byte, error) { return os.ReadFile(reportPath) })
+	defer auditor.Close()
+	job := ""
+	if reportPath != "" {
+		job = "minters-run"
+	}
+	op := &Operator{Hub: KubeHub{Client: client}, Auditor: auditor.Client()}
+	return PreflightMinters(ctx, op, job, now)
 }
 
 // TestHoldPreflightTheMinterReport shows the preflight's minter check (§3a "Who can mint the
@@ -126,7 +151,7 @@ func TestHoldPreflightTheMinterReport(t *testing.T) {
 			"names holders that envoy-operator/envoy-operator-accepted-minters does not accept: "+legionCI+" (role "+adminRole+" on "+rootProject+")")
 	})
 	t.Run("the control: the report names legion-ci@ as a holder", func(t *testing.T) {
-		_, findings, _, _, err := readMinterReport(withCI)
+		_, findings, _, _, err := readReportFile(t, withCI)
 		require.NoError(t, err)
 		var principals []string
 		for _, f := range findings {
@@ -157,7 +182,11 @@ func TestHoldPreflightTheMinterReport(t *testing.T) {
 		requireUnknown(t, preflightErr(ctx, client(list), old, now), StepPreflight, "findings[0] lacks its role, resource, permissions and granted_at")
 	})
 	t.Run("an UNKNOWN step", func(t *testing.T) {
-		report := minterReportFile(t, reportAt(fresh, nil, []MinterUnknown{{Step: "project IAM policy", Reason: "legion-reader lacks resourcemanager.projects.getIamPolicy"}}))
+		// The check exits 2 on an unknown step with no finding, so its report is never read.
+		unknown := []MinterUnknown{{Step: "project IAM policy", Reason: "legion-reader lacks resourcemanager.projects.getIamPolicy"}}
+		requireUnknown(t, preflightErr(ctx, client(list), minterReportFile(t, reportAt(fresh, nil, unknown)), now), StepPreflight, "exited 2 (Error)")
+		// Beside a finding it exits 1, and the report's unknown step stops the hold.
+		report := minterReportFile(t, reportAt(fresh, []map[string]any{finding(applier, adminRole, infraProject, createToken)}, unknown))
 		requireUnknown(t, preflightErr(ctx, client(list), report, now), StepPreflight, "could not read: project IAM policy (legion-reader lacks resourcemanager.projects.getIamPolicy)")
 	})
 	for _, c := range []struct {
@@ -273,6 +302,8 @@ func scriptReport(t *testing.T, at time.Time, keepUnknown bool) (string, []map[s
 	var report map[string]any
 	require.NoError(t, json.Unmarshal(raw, &report))
 	report["run_at"] = at.UTC().Format(time.RFC3339)
+	// The auditor's entrypoint adds the renders it read to the check's report.
+	report["renders"] = testRenders()
 	if !keepUnknown {
 		report["unknown"] = []any{}
 	}
@@ -283,6 +314,14 @@ func scriptReport(t *testing.T, at time.Time, keepUnknown bool) (string, []map[s
 	return minterReportFile(t, report), findings
 }
 
+// readReportFile is readMinterReport of the report file at path.
+func readReportFile(t *testing.T, path string) (time.Time, []MinterFinding, []MinterUnknown, MinterReading, error) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return readMinterReport(path, data)
+}
+
 // The minter check against the script's own report, not one written by hand: every finding the
 // script writes is accepted by an entry with its principal and a right equal to its role, and the
 // report passes; the same report with one finding's principal accepted for another role is refused
@@ -291,6 +330,15 @@ func scriptReport(t *testing.T, at time.Time, keepUnknown bool) (string, []map[s
 // field, is UNKNOWN and refused. It fails when the check's reading of a finding does not match the
 // script's output (a field it requires that the script never writes, or one it writes in another
 // form), so a format drift between the two is seen here.
+//
+// The script's credits and residuals (#5297) are read whole, in its shape, and decide nothing: its
+// header says "a CREDIT or ALLOWANCE line is neither" a finding nor an UNKNOWN, and its run exits 0
+// with them, and each residual's own text says the hold's preflight reads the hold's writers apart
+// from that check. So the passing report returns each credit and residual as the script wrote it,
+// for the hold to print, and a report with no credited list or no residuals, a credit or a residual
+// that lacks a field, or one with a field the script does not write, is UNKNOWN naming it. The
+// control, red first, is the reader as it stood at bf6852b1e6, which refused the script's report
+// whole (`json: unknown field "credited"`).
 func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 	ctx := t.Context()
 	now := func() time.Time { return minterNow }
@@ -302,7 +350,49 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 		accepted = append(accepted, AcceptedMinter{Principal: f["principal"].(string), Right: f["role"].(string),
 			Clause: "8(d)", Answer: fmt.Sprintf("https://example.invalid/answers/%d", i)})
 	}
-	require.NoError(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), report, now), "the script's report with every finding accepted")
+	reading, err := preflightReport(ctx, client(acceptedMinters(t, accepted)), report, now)
+	require.NoError(t, err, "the script's report with every finding accepted")
+
+	// The credits and residuals, as the script wrote them, are what the check hands its caller.
+	raw, err := os.ReadFile(report)
+	require.NoError(t, err)
+	var written struct {
+		Credited  []MinterCredit   `json:"credited"`
+		Residuals []MinterResidual `json:"residuals"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &written))
+	require.NotEmpty(t, written.Credited, "the script's report credits nothing; the rows below would prove nothing")
+	require.NotEmpty(t, written.Residuals, "the script's report names no residual; the rows below would prove nothing")
+	require.Equal(t, written.Credited, reading.Credited)
+	require.Equal(t, written.Residuals, reading.Residuals)
+	var printed bytes.Buffer
+	printMinterReading(&printed, reading)
+	require.Contains(t, printed.String(), "the minter report credits "+written.Credited[0].Principal+"'s "+written.Credited[0].Right)
+	require.Contains(t, printed.String(), "(tracked by "+written.Residuals[0].TrackedBy+")")
+
+	// changed is the script's report, its run_at fresh, with change made to it.
+	changed := func(t *testing.T, change func(report map[string]any)) string {
+		var r map[string]any
+		require.NoError(t, json.Unmarshal(raw, &r))
+		change(r)
+		return minterReportFile(t, r)
+	}
+	for _, c := range []struct {
+		name   string
+		change func(map[string]any)
+		what   string
+	}{
+		{"no credited list", func(r map[string]any) { delete(r, "credited") }, "lacks its credited list or its residuals"},
+		{"no residuals", func(r map[string]any) { delete(r, "residuals") }, "lacks its credited list or its residuals"},
+		{"a credit with no policy", func(r map[string]any) { delete(r["credited"].([]any)[1].(map[string]any), "policy") }, "credited[1] lacks its policy"},
+		{"a credit with an empty live digest", func(r map[string]any) { r["credited"].([]any)[0].(map[string]any)["live"] = "" }, "credited[0] lacks its live"},
+		{"a residual with no issue", func(r map[string]any) { delete(r["residuals"].([]any)[0].(map[string]any), "tracked_by") }, "residuals[0] lacks its tracked_by"},
+		{"a residual with a field the script does not write", func(r map[string]any) { r["residuals"].([]any)[0].(map[string]any)["scope"] = "x" }, `unknown field "scope"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			requireUnknown(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), changed(t, c.change), now), StepPreflight, c.what)
+		})
+	}
 
 	// Every entry of findings[0]'s principal and role accepts it for another role.
 	other := append([]AcceptedMinter(nil), accepted...)
@@ -321,6 +411,7 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 	for i, f := range findings {
 		sentences[i] = map[string]any{"principal": f["principal"], "right": f["right"]}
 	}
-	sentenceReport := minterReportFile(t, map[string]any{"run_at": minterNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339), "findings": sentences, "unknown": []any{}, "allowances": []any{}})
-	requireUnknown(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), sentenceReport, now), StepPreflight)
+	sentenceReport := minterReportFile(t, map[string]any{"run_at": minterNow.Add(-5 * time.Minute).UTC().Format(time.RFC3339), "findings": sentences,
+		"credited": []any{}, "residuals": []any{}, "unknown": []any{}, "allowances": []any{}, "renders": testRenders()})
+	requireUnknown(t, preflightErr(ctx, client(acceptedMinters(t, accepted)), sentenceReport, now), StepPreflight, "findings[0] lacks its role")
 }

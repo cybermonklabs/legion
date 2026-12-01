@@ -27,17 +27,28 @@ import (
 
 // heldStack is a command row's surrounding: holdtest's whole stack (the broker's real hold routes
 // on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
-// Kubernetes objects with the chart's render), the Operator a run of `envoy-infra hold` reaches
-// the hub through, the disks behind the claims, and the Deps that hand both to a run.
+// Kubernetes objects with the chart's render), the minter auditor's namespace on holdtest's fake
+// API server, the Operator a run of `envoy-infra hold` reaches both through, the disks behind the
+// claims, and the Deps that hand both to a run.
 type heldStack struct {
-	t     *testing.T
-	s     *holdtest.Stack
-	op    *Operator
-	disks *holdtest.Disks
-	keys  *memoryKeys
-	d     Deps
-	// report is the minter report's path: a report of now with no finding.
+	t       *testing.T
+	s       *holdtest.Stack
+	op      *Operator
+	disks   *holdtest.Disks
+	keys    *memoryKeys
+	d       Deps
+	auditor *holdtest.MintersAuditor
+	// report is the minter report's path, which the auditor's run pod logs: a report of now with
+	// no finding.
 	report string
+	// jobs counts the minter auditor Jobs the runs named (mintersJob).
+	jobs int
+}
+
+// mintersJob is the name of a new minter auditor Job, for a run's --minters-job.
+func (h *heldStack) mintersJob() string {
+	h.jobs++
+	return fmt.Sprintf("minters-run-%d", h.jobs)
 }
 
 // stackDisks is Disks over holdtest's disks, by the disk's name, answering ErrDiskNotFound for
@@ -98,6 +109,9 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 		RestartLimit: 3 * time.Minute,
 	}
 	h := &heldStack{t: t, s: s, op: op, disks: disks, keys: &memoryKeys{versions: map[string][][]byte{}}}
+	h.auditor = holdtest.NewMintersAuditor(func() ([]byte, error) { return os.ReadFile(h.report) })
+	t.Cleanup(h.auditor.Close)
+	op.Auditor = h.auditor.Client()
 	h.d = Deps{
 		Records:  func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return s.Broker.Client(t), nil },
 		Keys:     func(context.Context) (KeyStore, error) { return h.keys, nil },
@@ -108,7 +122,8 @@ func newHeldStackWith(t *testing.T, opts holdtest.Options) *heldStack {
 	return h
 }
 
-// acceptMinters writes the accepted list, empty, and a minter report of now with no finding.
+// acceptMinters writes the accepted list, empty, and a minter report of now with no finding, which
+// the minter auditor's run pod logs.
 func (h *heldStack) acceptMinters(t *testing.T) {
 	t.Helper()
 	_, err := h.s.Kube.Client.CoreV1().ConfigMaps(AcceptedMintersNamespace).Create(context.Background(), &corev1.ConfigMap{
@@ -117,7 +132,8 @@ func (h *heldStack) acceptMinters(t *testing.T) {
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	h.report = filepath.Join(t.TempDir(), "minters.json")
-	report, err := json.Marshal(map[string]any{"run_at": time.Now().UTC().Format(time.RFC3339), "findings": []any{}, "unknown": []any{}, "allowances": []any{}})
+	report, err := json.Marshal(map[string]any{"run_at": time.Now().UTC().Format(time.RFC3339), "findings": []any{}, "credited": []any{}, "residuals": []any{},
+		"unknown": []any{}, "allowances": []any{}, "renders": testRenders()})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(h.report, report, 0o600))
 }
@@ -127,12 +143,12 @@ var commonArgs = []string{"--broker-url", "https://broker.holdtest", "--token-fi
 	"--verify-keys", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "--signing-key-secret", "projects/holdtest/secrets/" + SigningKeySecret}
 
 // run runs `envoy-infra hold <args>` in the stack, with the common flags and, for prepare and set,
-// the minter report, and returns its exit code and output.
+// a new minter auditor Job (mintersJob), and returns its exit code and output.
 func (h *heldStack) run(args ...string) (int, string, string) {
 	h.t.Helper()
 	full := append(append([]string{}, args...), commonArgs...)
 	if args[0] == actionPrepare || args[0] == actionSet {
-		full = append(full, "--minters-report", h.report)
+		full = append(full, "--minters-job", h.mintersJob())
 	}
 	if args[0] == actionSet || args[0] == actionProve {
 		full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")

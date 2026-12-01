@@ -112,9 +112,9 @@ const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --
              buckets-restore hold (--workflow recreate|restore, or --hold ID), as its first command
 
 With no --hold, create, recreate and restore prepare and set a hold of their workflow themselves
-(--minters-report, as envoy-infra hold set takes it); with --hold they run in that hold, setting it
-first, with --minters-report too, when its hold set is not done. The hold stays set: envoy-infra
-hold release --hold ID ends it.
+(--minters-job, the minter auditor's Job, as envoy-infra hold set takes it); with --hold they run
+in that hold, setting it first, with --minters-job too, when its hold set is not done. The hold
+stays set: envoy-infra hold release --hold ID ends it.
 
   --hold ID            the hold to run in
   --reason R           why, as the hold records it
@@ -124,7 +124,7 @@ hold release --hold ID ends it.
   --to DIR             backup's directory, new or empty
 
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
---signing-key-secret, --minters-report, --nats URL (repeatable), --probe-token-file,
+--signing-key-secret, --minters-job, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
 
 On one machine with no auth service, a missing bucket is created as the environment's NATS user
@@ -339,11 +339,11 @@ func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps)
 	// the broker; the recreate's change reads it, by then set, when RunHeld runs it.
 	var records *holdrecord.Client
 	c := writerhold.HeldCommand{
-		HoldID:        o.holdID,
-		Reason:        o.reason,
-		MintersReport: o.MintersReport,
-		Absent:        streams(o.buckets),
-		Inputs:        map[string]string{},
+		HoldID:     o.holdID,
+		Reason:     o.reason,
+		MintersJob: o.MintersJob,
+		Absent:     streams(o.buckets),
+		Inputs:     map[string]string{},
 	}
 	for _, bucket := range o.buckets {
 		c.Inputs["bucket."+bucket] = bucket

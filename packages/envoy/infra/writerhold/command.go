@@ -40,8 +40,8 @@ const (
 const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen [options]
 
   status   --broker-url U --token-file F --verify-keys K [--hold ID]
-  prepare  --workflow W --reason R --minters-report F   (and the writer's options below)
-  set      (--hold ID | --workflow W --reason R) --minters-report F [--restored T=D]... [--snapshot T=S]...
+  prepare  --workflow W --reason R --minters-job J   (and the writer's options below)
+  set      (--hold ID | --workflow W --reason R) --minters-job J [--restored T=D]... [--snapshot T=S]...
   abort    --hold ID --reason R
   release  --hold ID --reason R
   restore  [--bootstrap | --hold ID] --reason R
@@ -54,6 +54,8 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
   Every command that reaches the hub: --nats URL... and --probe-token-file F, and the hub's
   Kubernetes objects through --kube-namespace (envoy), --statefulset (envoy-nats) and --configmap
   (envoy-nats-config), with the in-cluster or KUBECONFIG configuration.
+  prepare and set: --minters-job J, the Job they create from CronJob envoy-minters-audit/minters-auditor
+  to run the minter auditor; its one pod's log is the minter report.
 
 Exit codes: 0 done; 1 refused, naming what; 2 a usage error, or UNKNOWN: a reading that is not
 whole, which is never a pass.
@@ -155,7 +157,7 @@ func (o options) usageProblem() string {
 	switch o.action {
 	case actionPrepare:
 		add(need("workflow", o.workflow))
-		add(need("minters-report", o.MintersReport))
+		add(need("minters-job", o.MintersJob))
 		if o.holdID != "" {
 			add("--hold is not taken: prepare makes the hold's id")
 		}

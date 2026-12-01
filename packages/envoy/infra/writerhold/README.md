@@ -51,8 +51,8 @@ record) or `held`.
 
 | Command | What it does |
 |---|---|
-| `hold prepare --workflow W --reason R --minters-report F` | Checks the minter report against `envoy-operator/envoy-operator-accepted-minters`, moves the row to `prepare` under a new hold id, and starts the hold's journal. It prints each allowance the minter run was given, then the id. |
-| `hold set (--hold ID \| --workflow W --reason R) --minters-report F` | Runs §3a's steps, listed below, and moves the row to `held`. It prints each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. |
+| `hold prepare --workflow W --reason R --minters-job J` | Runs the minter auditor as the Job `J` and checks its report against `envoy-operator/envoy-operator-accepted-minters` (see "The minter auditor's run" below), moves the row to `prepare` under a new hold id, and starts the hold's journal. It prints each allowance the minter run was given, and each credit and residual the report names, then the id. |
+| `hold set (--hold ID \| --workflow W --reason R) --minters-job J` | Runs §3a's steps, listed below, and moves the row to `held`. It prints each allowance the minter run was given (`--service-agent`, `--rbac-only-member`, `--fleet none`, the report's `allowances`) and records each in its `done` entry as `minters_allowance.<i>`; an allowance refuses nothing, and a report with no `allowances` list, or an allowance it cannot read whole, is UNKNOWN. It prints each credit and residual the report names too, and records neither. |
 | `hold abort --hold ID --reason R` | The way out of a hold: see "Abort" below. |
 | `hold release --hold ID --reason R` | Ends a hold whose stops all left nothing changed, or whose workflow is complete. In hub-restore, each claim must first be on its expected disk, and after its row move it reads the disks again: a disk that changed between its check and its move (a restore outside any hold) is named, and it exits 1 with the hold released; a read that fails is UNKNOWN and claims no change. On a row restored `released` from `prepare`, whose hold has not ended, it is refused, naming `hold abort`. |
 | `hold restore [--bootstrap \| --hold ID] --reason R` | Writes a lost row back. See "Restore" below. |
@@ -66,6 +66,59 @@ that writes the hold takes `--signing-key-secret`. `set` and `prove` also need:
 - `--probe-token-file`;
 - the hub's Kubernetes objects, through `--kube-namespace` (`envoy`), `--statefulset` (`envoy-nats`)
   and `--configmap` (`envoy-nats-config`), read with the in-cluster or KUBECONFIG configuration.
+
+### The minter auditor's run
+
+`hold prepare`, `hold set` and a held command that sets its own hold take `--minters-job J`, the
+name of a new Job. The preflight, as the operator's ServiceAccount `envoy-operator/envoy-operator`,
+in namespace `envoy-minters-audit`, makes exactly the calls the deployment's Role
+`minters-auditor-job-read` grants it:
+
+1. `get` on the CronJob `minters-auditor`;
+2. `create` of the Job `J` from it, as `kubectl create job --from=cronjob/minters-auditor J` does:
+   the CronJob's `jobTemplate`, the annotation `cronjob.kubernetes.io/instantiate: manual` and a
+   controller ownerReference to the CronJob;
+3. `get` on the Job, every 10 s until it finishes, complete or failed: the check exits 1 on a
+   finding, and the CronJob's `backoffLimit` of 0 fails the Job on that. A Job that has not
+   finished after 30 minutes is UNKNOWN, naming the Job and its state;
+4. `list` on pods, by `batch.kubernetes.io/job-name=J`, read raw, so every key of each pod's spec is
+   seen. It gets no pod and creates none: the Job controller does. A label proves nothing, so the
+   run is refused, naming each pod, unless the list holds exactly one pod, with a controller
+   ownerReference to the Job's UID;
+5. the pod judged by the producer's pinned form; then its container's status, from the same list:
+   it must have terminated with 0 (no finding) or 1 (a finding), the exits after which the
+   auditor's entrypoint prints the report. A container not terminated, or any other code (2 is
+   the check's or the entrypoint's UNKNOWN), is UNKNOWN, naming the code or the state;
+6. only then `get` on its `pods/log`. The log is the check's own lines (`PASS`, `FINDING`,
+   `UNKNOWN`), then the report as `jq` prints it: the report is the log from its last line that is
+   exactly `{` to its end, which must decode as one JSON object with nothing after it. A log with
+   no such line, or whose tail does not decode, is UNKNOWN. A report that does not say what the
+   exit says, a finding or an unknown step after 0, or no finding after 1, is UNKNOWN naming both.
+
+The pinned form is the producer's four partitions, copied from the deployment's
+`cluster-grants/mintersauditor.go` at `f8b3b79c06fc5f8c20128659ed414688200202c6` into
+`testdata/mintersauditor-partitions.go.txt`, and held as Go in `mintersform.go`: for `PodSpec`,
+`Container`, `PodSecurityContext` and `SecurityContext`, each pinned field with its clause and each
+inert field with its reason. `TestHoldRunsTheMinterAuditor` holds the Go table's names to the
+copy's, both ways. The pod must satisfy every pinned field's clause, with the image and the ordered
+environment bound to the live CronJob's pod template; a clause that admits a default judges it (a
+`securityContext` absent, or holding only `seccompProfile` `RuntimeDefault` and an empty
+`capabilities.add`; `nodeName` as the scheduler bound it); an inert field is not judged. A key the
+copy neither pins nor names inert, in the pod spec, in a container, or in either `securityContext`,
+is refused, naming its path (`spec.containers[0].securityContext.<key>`).
+
+The report stops the hold unless its `run_at` is under one hour old, its `unknown` list is empty,
+and every finding is accepted by an entry of `envoy-operator-accepted-minters`: an entry with the
+finding's principal whose `right` is the finding's role, or, for an entry with a `cluster`, whose
+`right` is the role or `"*"` and whose cluster is the finding's resource after `cluster:` (the
+operator's cluster by its bare name, every other as `<project>/<location>/<name>`). `"*"` is read
+only on an entry with a cluster, and an entry's `reason` is text alone, which changes no match. An
+entry that does not read, or that has another field, is UNKNOWN, naming its place in the list. The
+report's `credited` and `residuals` (the script's CREDIT and ALLOWANCE lines) and `renders` (each
+render object the entrypoint gave the check: its `object`, `commit`, `run_id` and `generation`)
+are read whole, each entry with every field the script or the entrypoint writes, and printed; they
+refuse nothing, since the script's run exits 0 with them. `hold set` records each render in its
+`done` entry as `minters_render.<i>`, beside the allowances.
 
 ### Rotating the hold signing key
 
@@ -81,8 +134,9 @@ again, verify-only, and run the restore again.
 ### `hold set`'s steps
 
 1. The preflight: the render from ConfigMap `envoy-nats-config` and StatefulSet `envoy-nats`, the
-   minter report, each server's `/varz`, `/routez`, `/leafz` and `/gatewayz`, and each protected
-   stream. While the row is still `prepare`, the probe runs once and must be admitted, so its
+   minter auditor's run and its report, each server's `/varz`, `/routez`, `/leafz` and
+   `/gatewayz`, and each protected stream. While the row is still `prepare`, the probe runs once
+   and must be admitted, so its
    refusal in that hold cannot come from its own credential; a probe the hub refuses here stops
    `hold set`, naming the probe's error, before its intent and its move of the row. The probe's
    token is verified first as the auth service verifies it, against the published keys of the
@@ -111,8 +165,8 @@ Its rerun, `hold set --hold ID`, goes through the hold's admission like every co
 the one-command lock and writes a new intent before it restarts anything, then runs the steps
 again, and its done entry follows that intent. A buckets or streams command given `--hold` of a
 hold whose `hold set` is not done (one `hold prepare` made, or one whose set stopped) runs that set
-first, and that set checks `--minters-report` as `hold set` does, printing each allowance and
-recording it in its done entry.
+first, and that set runs the minter auditor from `--minters-job` as `hold set` does, printing each
+allowance and recording it in its done entry.
 
 ### Every exit after an intent writes its stop
 

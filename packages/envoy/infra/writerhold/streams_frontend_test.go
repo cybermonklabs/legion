@@ -31,7 +31,7 @@ func TestTheStreamsWordsRefuseASeedAndNameThemselves(t *testing.T) {
 	}
 	run := func(args ...string) (int, string) {
 		full := append(append([]string{}, args...), commonArgs...)
-		full = append(full, "--nats", "nats://127.0.0.1:1", "--minters-report", "/dev/null", "--probe-token-file", "/dev/null", "--replicas", "3")
+		full = append(full, "--nats", "nats://127.0.0.1:1", "--minters-job", "minters-run", "--probe-token-file", "/dev/null", "--replicas", "3")
 		var stdout, stderr bytes.Buffer
 		code := StreamsCommandOn(context.Background(), full, &stdout, &stderr, unreachable)
 		return code, stderr.String()
@@ -84,9 +84,9 @@ func TestTheHoldAndStreamsWordsRefuseANATSURLTheyCannotReadBeforeAnyDial(t *test
 			args    []string
 		}{
 			{"envoy-infra hold set", CommandOn, []string{actionSet, "--workflow", string(holdrecord.WorkflowBucketsCreate), "--reason", "a reason",
-				"--minters-report", "/dev/null", "--probe-token-file", "/dev/null"}},
+				"--minters-job", "minters-run", "--probe-token-file", "/dev/null"}},
 			{"envoy-infra streams update", StreamsCommandOn, []string{"update", "--family", "session", "--reason", "a reason",
-				"--minters-report", "/dev/null", "--probe-token-file", "/dev/null", "--replicas", "3"}},
+				"--minters-job", "minters-run", "--probe-token-file", "/dev/null", "--replicas", "3"}},
 		} {
 			args := append(append(append([]string{}, word.args...), commonArgs...), "--nats", c.url)
 			var stdout, stderr bytes.Buffer

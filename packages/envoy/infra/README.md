@@ -3980,8 +3980,8 @@ and its refusals, and how to read a hold with `envoy-infra hold status`.
 
 ```text
 envoy-infra hold status   [--hold ID]
-envoy-infra hold prepare  --workflow W --reason R --minters-report F
-envoy-infra hold set      (--hold ID | --workflow W --reason R) --minters-report F [--restored T=D]... [--snapshot T=S]...
+envoy-infra hold prepare  --workflow W --reason R --minters-job J
+envoy-infra hold set      (--hold ID | --workflow W --reason R) --minters-job J [--restored T=D]... [--snapshot T=S]...
 envoy-infra hold abort    --hold ID --reason R
 envoy-infra hold release  --hold ID --reason R
 envoy-infra hold restore  [--bootstrap | --hold ID] --reason R
@@ -3994,7 +3994,12 @@ token, read at each use) and `--verify-keys` (`BROKER_NATS_HOLD_SIGNING_KEYS`); 
 writes the hold takes `--signing-key-secret`; `set` and `prove` take `--nats` (repeatable) and
 `--probe-token-file`; the hub's Kubernetes objects are `--kube-namespace` (`envoy`),
 `--statefulset` (`envoy-nats`) and `--configmap` (`envoy-nats-config`), read with the in-cluster
-configuration or KUBECONFIG's. `hold set` runs §3a's steps: the preflight (the render, the minter
+configuration or KUBECONFIG's. `prepare` and `set` take `--minters-job J`: they create the Job `J`
+from the CronJob `envoy-minters-audit/minters-auditor`, as `kubectl create job --from=cronjob` does,
+wait for it to finish, refuse its one pod unless the Job controls it and it is in the auditor's
+pinned form, take the check's exit code (0 or 1, else UNKNOWN) from that pod's status, and read the
+report its log ends with (writerhold/README.md, "The minter auditor's run"). `hold set` runs §3a's
+steps: the preflight (the render, the minter
 report against `envoy-operator/envoy-operator-accepted-minters`, each server's monitoring reads,
 each protected stream, and the probe's first run, which must be admitted while the row is still
 prepare, so its refusal in the hold cannot come from its own credential), the row moved to held,
@@ -4039,7 +4044,7 @@ envoy-infra buckets backup   (--workflow recreate|restore | --hold ID) --reason 
 ```
 
 With no `--hold`, `create` and `restore` prepare and set a hold of their workflow
-(`buckets-create`, `buckets-restore`) themselves, which takes `--minters-report` and
+(`buckets-create`, `buckets-restore`) themselves, which takes `--minters-job` and
 `--probe-token-file` as `hold set` does; with `--hold ID` they run in that hold. `recreate` runs
 only with `--hold`: it deletes each bucket, so the hold's table admits it only after a done
 `buckets backup` of its hold, and `buckets backup --workflow recreate --to DIR` sets that hold.

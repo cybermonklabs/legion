@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -22,6 +23,11 @@ import (
 type Operator struct {
 	Hub   KubeHub
 	Disks Disks
+	// Auditor is the operator's client of the minter auditor's namespace, envoy-minters-audit,
+	// where PreflightMinters runs the auditor's Job (runMinterAuditor): a client of an API server
+	// (kubernetes.NewForConfig), since it lists the run's pods raw. A real run's is Hub.Client's,
+	// as the ServiceAccount envoy-operator/envoy-operator.
+	Auditor kubernetes.Interface
 	// Connect dials the hub as the operator, on a connection made with
 	// nats.CustomInboxPrefix(natsgrant.OperatorInbox). The auth service decides it under the hold
 	// row's phase at that moment, so a command that moves the row connects again.
@@ -141,15 +147,16 @@ func readStep1(ctx context.Context, op *Operator) (map[string]string, error) {
 	return step1, nil
 }
 
-// prepare is `hold prepare`: the minter report checked, then the row moved from released to
-// prepare with a new hold id and the hold's journal inserted for its workflow. Clients are still
-// admitted. It prints each allowance the minter run was given, then the hold id.
+// prepare is `hold prepare`: the minter auditor run and its report checked, then the row moved from
+// released to prepare with a new hold id and the hold's journal inserted for its workflow. Clients
+// are still admitted. It prints each allowance the minter run was given, and each credit and
+// residual its report names, then the hold id.
 func prepare(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time, stdout io.Writer) error {
-	allowances, err := PreflightMinters(ctx, op.Hub.Client, o.MintersReport, now)
+	minters, err := PreflightMinters(ctx, op, o.MintersJob, now)
 	if err != nil {
 		return err
 	}
-	printAllowances(stdout, allowances)
+	printMinterReading(stdout, minters)
 	id, err := startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason)
 	if err != nil {
 		return err
@@ -614,11 +621,11 @@ func onExpectedDisks(ctx context.Context, op *Operator, d holdrecord.Done) error
 // hub-restore, or `hold release` with nothing changed is admitted. A rerun that finds the row held
 // under its hold id is admitted again (Set), writes a new intent and runs the held steps again.
 func set(ctx context.Context, records *holdrecord.Client, op *Operator, o options, now func() time.Time, stdout io.Writer) error {
-	allowances, err := PreflightMinters(ctx, op.Hub.Client, o.MintersReport, now)
+	minters, err := PreflightMinters(ctx, op, o.MintersJob, now)
 	if err != nil {
 		return err
 	}
-	printAllowances(stdout, allowances)
+	printMinterReading(stdout, minters)
 	id := o.holdID
 	if id == "" {
 		if id, err = startHold(ctx, records, op, holdrecord.Workflow(o.workflow), o.reason); err != nil {
@@ -626,7 +633,7 @@ func set(ctx context.Context, records *holdrecord.Client, op *Operator, o option
 		}
 		fmt.Fprintf(stdout, "prepared hold %s\n", id)
 	}
-	reading, err := Set(ctx, records, op, id, o.reason, restoreInputs(o), allowanceOutputs(allowances))
+	reading, err := Set(ctx, records, op, id, o.reason, restoreInputs(o), minterOutputs(minters))
 	if err != nil {
 		return err
 	}
@@ -654,7 +661,8 @@ func restoreInputs(o options) map[string]string {
 
 // Set runs hold set's steps on the hold holdID, prepared already, and returns the report's clean
 // reading. inputs are its intent's (hub-restore's restore inputs), and recorded are entries its done
-// entry records beside the restart's (the preflight's minter allowances, minters_allowance.<i>).
+// entry records beside the restart's (the preflight's minter allowances and renders,
+// minters_allowance.<i> and minters_render.<i>).
 // `envoy-infra buckets` and the streams words run it for the hold of their one command. Unless its
 // own intent is pending (the rerun of a set that crashed), it is admitted through holdrecord.Admit
 // before anything changes, whatever the row's phase: the first run with the row prepare, and the

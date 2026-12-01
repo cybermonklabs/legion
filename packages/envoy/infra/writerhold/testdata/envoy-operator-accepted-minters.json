@@ -1,0 +1,81 @@
+[
+  {
+    "principal": "serviceAccount:infra-applier@acme-example.iam.gserviceaccount.com",
+    "right": "roles/container.admin",
+    "clause": "the deploying person's applier, which applies the cluster stack from main",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000001"
+  },
+  {
+    "principal": "serviceAccount:infra-applier@acme-example.iam.gserviceaccount.com",
+    "right": "roles/cloudsql.admin",
+    "clause": "the deploying person's applier, which applies the cluster stack from main",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000002"
+  },
+  {
+    "principal": "serviceAccount:broker-ci@acme-example.iam.gserviceaccount.com",
+    "right": "projects/acme-example/roles/brokerCiSecrets",
+    "clause": "a CI account that applies a stack only from main through its own workflow",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000003"
+  },
+  {
+    "principal": "serviceAccount:renders-ci@acme-example.iam.gserviceaccount.com",
+    "right": "roles/storage.objectAdmin",
+    "clause": "a CI account that writes the renders' bucket from main",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000004",
+    "reason": "renders-ci@ writes the renders that renders.internal.example serves to the auditor, from example/infra/renders on main"
+  },
+  {
+    "principal": "principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/acme-example.svc.id.goog/namespace.kubernetes/example-namespace",
+    "right": "roles/iam.workloadIdentityUser",
+    "clause": "a namespace of the pool that runs a platform controller",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000005"
+  },
+  {
+    "principal": "serviceAccount:grade-ci@acme-example.iam.gserviceaccount.com",
+    "right": "*",
+    "clause": "a CI account bound on a cluster of the pool other than the operator's",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000006",
+    "cluster": "acme-example/us-east1/grade-cluster",
+    "reason": "grade-ci@ is cluster-admin on grade-cluster (example/grade/main.go), a cluster of the pool"
+  },
+  {
+    "principal": "serviceAccount:broker-ci@acme-example.iam.gserviceaccount.com",
+    "right": "*",
+    "clause": "a CI account that applies a stack only from main through its own workflow",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000007",
+    "cluster": "operator-cluster",
+    "reason": "broker-ci@ is the broker stack's applier, bound on the operator's cluster"
+  },
+  {
+    "principal": "system:serviceaccount:kueue-system:kueue-controller-manager",
+    "right": "*",
+    "clause": "a platform controller of the cluster",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000008",
+    "cluster": "operator-cluster",
+    "reason": "the batch queue's controller, installed by example/cluster/kueue"
+  },
+  {
+    "principal": "system:serviceaccount:kueue-system:kueue-controller-manager",
+    "right": "*",
+    "clause": "a platform controller of the cluster",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000009",
+    "cluster": "acme-example/us-central1/batch-cluster",
+    "reason": "the batch queue's controller on the batch cluster"
+  },
+  {
+    "principal": "user:kube-apiserver",
+    "right": "*",
+    "clause": "the cluster's own control plane",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000010",
+    "cluster": "operator-cluster",
+    "reason": "the API server's own identity"
+  },
+  {
+    "principal": "user:kube-apiserver",
+    "right": "*",
+    "clause": "the cluster's own control plane",
+    "answer": "https://dispatch.example-tailnet.ts.net/issues/ACME-1/artifact/go-live-ledger-md#a-00000000-0000-4000-8000-000000000011",
+    "cluster": "acme-example/us-east1/grade-cluster",
+    "reason": "the API server's own identity"
+  }
+]

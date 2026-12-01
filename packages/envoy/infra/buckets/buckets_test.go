@@ -284,7 +284,7 @@ func TestACreateWithEveryBucketThereNeedsNoHold(t *testing.T) {
 		},
 	}
 	args := []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
-		"--verify-keys", "k", "--signing-key-secret", "s", "--minters-report", "r", "--probe-token-file", "p", "--nats", uri}
+		"--verify-keys", "k", "--signing-key-secret", "s", "--minters-job", "r", "--probe-token-file", "p", "--nats", uri}
 	run := func(buckets ...string) (int, string, string) {
 		full := slices.Clone(args)
 		for _, bucket := range buckets {
@@ -379,7 +379,7 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 			args []string
 		}{
 			{"the held path", []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
-				"--verify-keys", "k", "--signing-key-secret", "s", "--minters-report", "r", "--probe-token-file", "p", "--nats", c.url}},
+				"--verify-keys", "k", "--signing-key-secret", "s", "--minters-job", "r", "--probe-token-file", "p", "--nats", c.url}},
 			{"--break-glass", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", c.url,
 				"--connz", "http://127.0.0.1:1"}},
 		} {
@@ -438,7 +438,7 @@ func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
 func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 	const nowhere = "nats://127.0.0.1:1"
 	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
-		"--signing-key-secret", "s", "--minters-report", "m", "--probe-token-file", "p"}
+		"--signing-key-secret", "s", "--minters-job", "m", "--probe-token-file", "p"}
 	breakGlass := []string{"--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--connz", "http://127.0.0.1:1"}
 	for _, c := range []struct {
 		env  string

@@ -1,0 +1,227 @@
+// Copied verbatim from the deployment repository's cluster-grants/mintersauditor.go at f8b3b79c06fc5f8c20128659ed414688200202c6, lines 272-497 (its pull request #7449): the minter auditor's pinned form, not compiled here.
+// mintersAuditorPinnedPodFields is each pod-spec field the pinned form constrains, to its CEL over
+// s, the spec's path. A clause that the API server's defaults or Autopilot's mutation could make
+// false for the declared pod is written as "absent, or the harmless value". bound is true for a
+// Pod object, whose UPDATE carries the scheduler's nodeName. Every field of the SDK's PodSpec is
+// here or in mintersAuditorInertPodFields, and every field of the SDK's PodSecurityContext, which
+// the securityContext clause holds, is in mintersAuditorPinnedPodSecurityFields or
+// mintersAuditorInertPodSecurityFields (TestTheMinterAuditorPinnedFormDecidesEveryField).
+func mintersAuditorPinnedPodFields(s, image string, env []mintersAuditorEnvVar, bound bool) map[string]string {
+	f := func(field string) string { return s + `.` + field }
+	absent := func(field string) string { return `!has(` + f(field) + `)` }
+	empty := func(field string) string { return `(!has(` + f(field) + `) || ` + f(field) + `.size() == 0)` }
+	off := func(field string) string { return `(!has(` + f(field) + `) || ` + f(field) + ` == false)` }
+	nodeName := `(!has(` + f("nodeName") + `) || ` + f("nodeName") + ` == "")`
+	if bound {
+		nodeName = `(request.operation == "UPDATE" || ` + nodeName + `)`
+	}
+	auditor := strconv.Quote(mintersAuditorServiceAccount)
+	return map[string]string{
+		"automountServiceAccountToken": `has(` + f("automountServiceAccountToken") + `) && ` + f("automountServiceAccountToken") + ` == false`,
+		"containers": `has(` + f("containers") + `) && ` + f("containers") + `.size() == 1 && ` + f("containers") + `.all(c, ` +
+			strings.Join(sortedValues(mintersAuditorPinnedContainerFields("c", image, env)), ` && `) + `)`,
+		"dnsConfig":             absent("dnsConfig"),
+		"dnsPolicy":             `(!has(` + f("dnsPolicy") + `) || ` + f("dnsPolicy") + ` == "ClusterFirst")`,
+		"enableServiceLinks":    `has(` + f("enableServiceLinks") + `) && ` + f("enableServiceLinks") + ` == false`,
+		"ephemeralContainers":   empty("ephemeralContainers"),
+		"evictionResponders":    absent("evictionResponders"),
+		"hostAliases":           empty("hostAliases"),
+		"hostIPC":               off("hostIPC"),
+		"hostNetwork":           off("hostNetwork"),
+		"hostPID":               off("hostPID"),
+		"initContainers":        empty("initContainers"),
+		"nodeName":              nodeName,
+		"resourceClaims":        empty("resourceClaims"),
+		"schedulingGroup":       absent("schedulingGroup"),
+		"securityContext":       mintersAuditorSecurityContext(f("securityContext"), mintersAuditorPinnedPodSecurityFields),
+		"serviceAccount":        `(!has(` + f("serviceAccount") + `) || ` + f("serviceAccount") + ` == ` + auditor + `)`,
+		"serviceAccountName":    `has(` + f("serviceAccountName") + `) && ` + f("serviceAccountName") + ` == ` + auditor,
+		"shareProcessNamespace": off("shareProcessNamespace"),
+		"volumes":               empty("volumes"),
+		"workloadRef":           absent("workloadRef"),
+	}
+}
+
+// mintersAuditorInertPodFields is each pod-spec field the pinned form leaves open, to why: none
+// runs a command, adds a credential or a mount, or changes what the container reads.
+var mintersAuditorInertPodFields = map[string]string{
+	"activeDeadlineSeconds":         "a time bound on the run",
+	"affinity":                      "placement only; Autopilot may set it",
+	"hostUsers":                     "false only moves the pod into a user namespace, with fewer privileges",
+	"hostname":                      "the pod's own host name",
+	"hostnameOverride":              "the pod's own host name",
+	"imagePullSecrets":              "credentials to pull the image, whose bytes the digest fixes",
+	"nodeSelector":                  "placement only; Autopilot may set it",
+	"os":                            "the node operating system the pod asks for",
+	"overhead":                      "resource accounting, which the RuntimeClass admission sets",
+	"preemptionPolicy":              "scheduling priority; the Priority admission sets it",
+	"priority":                      "scheduling priority; the Priority admission sets it",
+	"priorityClassName":             "scheduling priority",
+	"readinessGates":                "conditions the pod's readiness waits on",
+	"resources":                     "pod-level amounts of cpu, memory and hugepages alone; the API refuses another resource name and every claim there (k8s.io/api v0.36.2 core/v1/types.go:4451-4453)",
+	"restartPolicy":                 "a Job takes Never or OnFailure; a restart reruns the pinned container",
+	"runtimeClassName":              "which of the cluster's runtimes runs the pinned container",
+	"schedulerName":                 "placement only; the API server defaults it",
+	"schedulingGates":               "placement only: holds the pod back from scheduling",
+	"setHostnameAsFQDN":             "the pod's own host name",
+	"subdomain":                     "the pod's own DNS name",
+	"terminationGracePeriodSeconds": "a time bound on shutdown; the API server defaults it",
+	"tolerations":                   "placement only; the DefaultTolerationSeconds admission and Autopilot add some",
+	"topologySpreadConstraints":     "placement only",
+}
+
+// mintersAuditorPinnedContainerFields is each container field the pinned form constrains, to its
+// CEL over c, the container. Each probe and the lifecycle hooks can carry an exec command, which
+// the kubelet runs in the container, so with the auditor's Google identity, without pods/exec.
+// Every field of the SDK's Container is here or in mintersAuditorInertContainerFields, and every
+// field of the SDK's SecurityContext, which the securityContext clause holds, is in
+// mintersAuditorPinnedContainerSecurityFields or mintersAuditorInertContainerSecurityFields
+// (TestTheMinterAuditorPinnedFormDecidesEveryField).
+func mintersAuditorPinnedContainerFields(c, image string, env []mintersAuditorEnvVar) map[string]string {
+	f := func(field string) string { return c + `.` + field }
+	absent := func(field string) string { return `!has(` + f(field) + `)` }
+	empty := func(field string) string { return `(!has(` + f(field) + `) || ` + f(field) + `.size() == 0)` }
+	off := func(field string) string { return `(!has(` + f(field) + `) || ` + f(field) + ` == false)` }
+	envClauses := []string{`has(` + f("env") + `) && ` + f("env") + `.size() == ` + strconv.Itoa(len(env))}
+	for i, e := range env {
+		at := f(`env[` + strconv.Itoa(i) + `]`)
+		envClauses = append(envClauses, at+`.name == `+strconv.Quote(e.name)+` && has(`+at+`.value) && `+at+`.value == `+strconv.Quote(e.value)+` && !has(`+at+`.valueFrom)`)
+	}
+	sc := f("securityContext")
+	amounts := `["cpu", "memory", "ephemeral-storage"]`
+	return map[string]string{
+		"args":               empty("args"),
+		"command":            empty("command"),
+		"env":                `(` + strings.Join(envClauses, ` && `) + `)`,
+		"envFrom":            empty("envFrom"),
+		"image":              f("image") + ` == ` + strconv.Quote(image),
+		"lifecycle":          absent("lifecycle"),
+		"livenessProbe":      absent("livenessProbe"),
+		"ports":              empty("ports"),
+		"readinessProbe":     absent("readinessProbe"),
+		"restartPolicy":      absent("restartPolicy"),
+		"restartPolicyRules": absent("restartPolicyRules"),
+		// resources.claims names entries of the pod's resourceClaims (k8s.io/api v0.36.2
+		// core/v1/types.go:2890), so a claim reaches the container only through that neighbour,
+		// which is pinned empty; and a request or limit of an extended resource hands the
+		// container a device with no resourceClaims entry at all: a device plugin's, or, under
+		// DRAExtendedResource, a ResourceClaim the scheduler makes itself (types.go:4586-4592 and
+		// PodStatus.extendedResourceClaimStatus, :5453-5456). A device is a mount the writer would
+		// choose, so this field does not lean on the neighbour: it admits no claim, and no amount
+		// but the three Autopilot writes.
+		"resources": `(!has(` + f("resources") + `) || ((!has(` + f("resources") + `.claims) || ` + f("resources") + `.claims.size() == 0) && ` +
+			`(!has(` + f("resources") + `.requests) || ` + f("resources") + `.requests.all(k, k in ` + amounts + `)) && ` +
+			`(!has(` + f("resources") + `.limits) || ` + f("resources") + `.limits.all(k, k in ` + amounts + `))))`,
+		"securityContext": mintersAuditorSecurityContext(sc, mintersAuditorPinnedContainerSecurityFields),
+		"startupProbe":    absent("startupProbe"),
+		"stdin":           off("stdin"),
+		"stdinOnce":       off("stdinOnce"),
+		// The kubelet makes an empty file on the host and mounts it read-write at this path inside
+		// the container, at whatever absolute path the object names: the SDK's own words for the
+		// field are that the termination message file "is mounted into the container's filesystem".
+		// Left open, a writer the fence admits blanks any one file of the digest-pinned image with
+		// it. At /opt/legion/operator-token-minters/step-admin-tag.sh that silences a whole check
+		// of the audit of the writer itself: operator-token-minters.sh guards its parts with
+		// [ -r ] and not [ -s ], so sourcing the emptied file is a successful no-op under
+		// set -euo pipefail, that part is the last one sourced, the report carries no census of the
+		// steps that ran, and the run prints no finding and nothing unknown and exits 0. So the
+		// path is pinned to the kubelet's own default, where no file of the image lies.
+		"terminationMessagePath": `(!has(` + f("terminationMessagePath") + `) || ` + f("terminationMessagePath") + ` == "/dev/termination-log")`,
+		"tty":                    off("tty"),
+		"volumeDevices":          empty("volumeDevices"),
+		"volumeMounts":           empty("volumeMounts"),
+		"workingDir":             `(!has(` + f("workingDir") + `) || ` + f("workingDir") + ` == "")`,
+	}
+}
+
+// mintersAuditorInertContainerFields is each container field the pinned form leaves open, to why.
+var mintersAuditorInertContainerFields = map[string]string{
+	"imagePullPolicy":          "when the kubelet pulls the image, whose bytes the digest fixes",
+	"name":                     "the container's label",
+	"resizePolicy":             "whether a resource resize restarts the container",
+	"terminationMessagePolicy": "how the kubelet reads a termination message; FallbackToLogsOnError copies the tail of the log, which the same readers already have, into the pod's status",
+}
+
+// mintersAuditorSecurityContext is the CEL that holds when the securityContext at sc is absent, as
+// the declared pod leaves it, or meets every clause of fields(sc). A sub-field no clause of
+// fields names is open, which is why the reflection test reads the SDK's two securityContext
+// types beside PodSpec and Container.
+func mintersAuditorSecurityContext(sc string, fields func(string) map[string]string) string {
+	return `(!has(` + sc + `) || (` + strings.Join(sortedValues(fields(sc)), ` && `) + `))`
+}
+
+// mintersAuditorConfined is the CEL that holds when the profile at field is absent or names
+// RuntimeDefault, which is what Autopilot writes. Unconfined takes the node's own confinement off
+// the pinned entrypoint, the process that holds the auditor's Google identity, and Localhost names
+// a profile on the node by a name the object chooses, which this program does not see and which
+// may be as permissive as Unconfined under another name, so both are refused.
+func mintersAuditorConfined(field string) string {
+	return `(!has(` + field + `) || (has(` + field + `.type) && ` + field + `.type == "RuntimeDefault"))`
+}
+
+// mintersAuditorPinnedPodSecurityFields is each field of the pod's securityContext the pinned form
+// constrains, to its CEL over sc, that securityContext's path. The declared pod carries no
+// securityContext, so each clause is "absent, or the value Autopilot's mutation leaves": it writes
+// seccompProfile RuntimeDefault there, which mintersAuditorConfined admits.
+func mintersAuditorPinnedPodSecurityFields(sc string) map[string]string {
+	f := func(field string) string { return sc + `.` + field }
+	return map[string]string{
+		"appArmorProfile": mintersAuditorConfined(f("appArmorProfile")),
+		"seccompProfile":  mintersAuditorConfined(f("seccompProfile")),
+		// Nothing the API server or Autopilot writes sets a label here, and a label of the object's
+		// choosing, spc_t, is SELinux's Unconfined.
+		"seLinuxOptions": `!has(` + f("seLinuxOptions") + `)`,
+		"sysctls":        `(!has(` + f("sysctls") + `) || ` + f("sysctls") + `.size() == 0)`,
+		"windowsOptions": `!has(` + f("windowsOptions") + `)`,
+	}
+}
+
+// mintersAuditorInertPodSecurityFields is each field of the pod's securityContext the pinned form
+// leaves open, to why. The ids and the volume ownership are the whole of it: the pinned form
+// admits no volume for an id to own, and an id the run cannot work under stops the run where a
+// reader sees it, never leaving a clean report. entrypoint.sh runs under set -euo pipefail, makes
+// its work directory with mktemp -d and prints "UNKNOWN entrypoint: cannot build the gcloud
+// context ..." and exits 2 when a cluster's kubeconfig cannot be written, and
+// operator-token-minters.sh prints "UNKNOWN run: ..." and exits 2 when a part of the check is not
+// readable.
+var mintersAuditorInertPodSecurityFields = map[string]string{
+	"fsGroup":                  "the group that owns a mounted volume; the pinned form admits no volume",
+	"fsGroupChangePolicy":      "when the kubelet relabels a mounted volume's ownership; the pinned form admits no volume",
+	"runAsGroup":               "the group id each container runs as; the container's filesystem is the image's",
+	"runAsNonRoot":             "refuses the pod when the image's user is root; it can only stop the run",
+	"runAsUser":                "the user id each container runs as; the container's filesystem is the image's",
+	"seLinuxChangePolicy":      "how the kubelet relabels a mounted volume for SELinux; the pinned form admits no volume",
+	"supplementalGroups":       "more group ids for each container; the container's filesystem is the image's",
+	"supplementalGroupsPolicy": "whether the kubelet keeps the image's own groups beside supplementalGroups",
+}
+
+// mintersAuditorPinnedContainerSecurityFields is each field of the container's securityContext the
+// pinned form constrains, to its CEL over sc, that securityContext's path. Autopilot's mutation
+// writes capabilities.drop and allowPrivilegeEscalation false there, which these clauses admit.
+func mintersAuditorPinnedContainerSecurityFields(sc string) map[string]string {
+	f := func(field string) string { return sc + `.` + field }
+	off := func(field string) string { return `(!has(` + f(field) + `) || ` + f(field) + ` == false)` }
+	return map[string]string{
+		"allowPrivilegeEscalation": off("allowPrivilegeEscalation"),
+		"appArmorProfile":          mintersAuditorConfined(f("appArmorProfile")),
+		"capabilities": `(!has(` + f("capabilities") + `) || !has(` + f("capabilities") + `.add) || ` +
+			f("capabilities") + `.add.size() == 0)`,
+		"privileged":     off("privileged"),
+		"procMount":      `(!has(` + f("procMount") + `) || ` + f("procMount") + ` == "Default")`,
+		"seLinuxOptions": `!has(` + f("seLinuxOptions") + `)`,
+		"seccompProfile": mintersAuditorConfined(f("seccompProfile")),
+		"windowsOptions": `!has(` + f("windowsOptions") + `)`,
+	}
+}
+
+// mintersAuditorInertContainerSecurityFields is each field of the container's securityContext the
+// pinned form leaves open, to why. Each can stop the run where a reader sees it, and none of them
+// changes what the pinned entrypoint reads: the ids reach the image's own filesystem alone, and a
+// read-only root filesystem fails entrypoint.sh's mktemp -d before the check runs
+// (mintersAuditorInertPodSecurityFields says where each failure prints).
+var mintersAuditorInertContainerSecurityFields = map[string]string{
+	"readOnlyRootFilesystem": "a read-only root filesystem stops the run before the check: entrypoint.sh makes its work directory with mktemp -d and writes each cluster's kubeconfig and each render object there",
+	"runAsGroup":             "the group id the container runs as; the container's filesystem is the image's",
+	"runAsNonRoot":           "refuses the pod when the image's user is root; it can only stop the run",
+	"runAsUser":              "the user id the container runs as; the container's filesystem is the image's",
+}

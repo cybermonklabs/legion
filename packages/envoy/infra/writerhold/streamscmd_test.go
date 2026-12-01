@@ -56,7 +56,7 @@ func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (in
 // --replicas, and a reason unless they give one.
 func (h *heldStack) streamsArgs(args ...string) []string {
 	full := append(append([]string{}, args...), commonArgs...)
-	full = append(full, "--minters-report", h.report, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
+	full = append(full, "--minters-job", h.mintersJob(), "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
 	if !slices.Contains(args, "--replicas") {
 		full = append(full, "--replicas", "3")
 	}
@@ -379,7 +379,7 @@ func TestHoldReleaseAfterAStreamsCensus(t *testing.T) {
 func TestStreamsCommandOnRunsAHeldWordOnTheCallersStack(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
-	args := append([]string{"update", "--reason", "the seam", "--replicas", "3", "--minters-report", h.report,
+	args := append([]string{"update", "--reason", "the seam", "--replicas", "3", "--minters-job", h.mintersJob(),
 		"--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null"}, commonArgs...)
 	deps := Deps{
 		Records:  func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return h.s.Broker.Client(t), nil },
