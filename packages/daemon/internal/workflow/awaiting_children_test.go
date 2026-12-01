@@ -750,7 +750,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 //
 // The fault it catches is the exemption read for the role of the issue's phase, not the role of the
 // step of the starting task (its control: samePhaseExempt reading the role of the first step that
-// runs at the phase of the issue it is handed, workerAt, as on the base, which reads a's checker
+// runs at the phase of the issue it is handed, workerAt, which reads a's checker
 // for b's start and decides each row the other way).
 func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	t.Parallel()
@@ -815,7 +815,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 //
 // The fault it catches is a stop that names the role of the first step that runs at the issue's
 // phase, not the role of the step of the task it holds (its control: StopForChildren reading its
-// role through workerAt, as on the base, which retires the linter's claim and tells the linter for
+// role through workerAt, which retires the linter's claim and tells the linter for
 // b's stop, and finds no undelivered start of the linter beside the checker's).
 func TestTheStopForChildrenEndsTheStepOfTheTaskItHolds(t *testing.T) {
 	t.Parallel()
@@ -906,7 +906,7 @@ func TestTheStopForChildrenEndsTheStepOfTheTaskItHolds(t *testing.T) {
 // holds: LEGION-208 stands in awaiting_children holding reviewing, b at step 2 and a at step 1, and
 // no reviewer is started. Once the child is done, the return starts b's reviewer, reviewer-2, at
 // step 2, and LEGION-208 stands in implementing, where its tasks put it, a's phase coming first in
-// today's order. A parent of one task waits over the phase its task stands at, as on the base
+// today's order. A parent of one task waits over the phase its task stands at
 // (TestAReturnOnAWalkWithNoTesterStartsTheReviewer, TestAnOpenChildHoldsTheStartOfADeploymentStep).
 //
 // The fault it catches is a wait kept only where its start is the phase the tasks derive, the first
@@ -966,7 +966,7 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 //
 // The fault it catches is a move that writes the status of the phase its tasks derive, the first
 // of them in today's order, where the issue's write keeps the wait (its control: arrive writing
-// the status of issuePhaseOfTasks over the moved walks, as before, under which a's move writes
+// the status of issuePhaseOfTasks over the moved walks, under which a's move writes
 // testing and then the issue's write writes in_progress).
 func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 	t.Parallel()
@@ -1027,8 +1027,9 @@ func planOf(tasks ...record.PlanTask) *record.StoredPlan {
 // tasks put it (derivedStanding). With task a at its implementer's step, task b at its reviewer's
 // and c, which needs both, waiting, a wait holding reviewing, b's, or implementing, a's, stands in
 // awaiting_children, and one holding testing, where no task stands, stands in implementing, where
-// the tasks put the issue. A plan of one task reads as on the base: its task at its reviewer's step
-// keeps a wait holding reviewing and not one holding implementing, and a held task keeps none.
+// the tasks put the issue. A plan of one task reads the issue's one wait: its task at its
+// reviewer's step keeps a wait holding reviewing and not one holding implementing, and a held
+// task keeps none.
 //
 // The fault it catches is a wait kept only where its start is the phase the tasks derive, the first
 // of them in today's order (its control: derivedStanding comparing the start with that phase, under
@@ -1066,7 +1067,7 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 
 // Each task of a parent of several tasks stands where the start its own row holds puts it while the
 // parent waits on its open Dispatch children (scopeStanding and derivedStanding over
-// record.PlanTask.HeldStart, choice 1 of dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5).
+// record.PlanTask.HeldStart).
 // With task a running at its reviewer's step and holding no start, and task b at its reviewer's
 // step holding the start of reviewing, the copy read for b stands in awaiting_children and the copy
 // read for a at reviewing, its own phase, though the issue's wait holds reviewing; and a write of the
@@ -1111,20 +1112,18 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 
 // A parent of several tasks keeps the start that its open Dispatch children hold of each task on
 // that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
-// each of them to its own task's agent (awaitChildren, ReturnFromChildren; choice 1 of
-// dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5). LEGION-208 runs task a and
-// task b each at its implementer's step, each step its own agent's, and c, which needs both, waits;
-// a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's step,
-// whose start the child holds, and then a's implementation moves a on to its own, whose start the
-// child holds too, while LEGION-208 already waits. While the child is open no reviewer is started.
-// Once the child is done, the return starts both reviewers, each once, at reviewing: a's on the
-// claim of a's reviewer and b's on the claim of b's reviewer-2. Neither task holds a start after it,
-// and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
+// each of them to its own task's agent (awaitChildren, ReturnFromChildren). LEGION-208 runs task a
+// and task b each at its implementer's step, each step its own agent's, and c, which needs both,
+// waits; a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's
+// step, whose start the child holds, and then a's implementation moves a on to its own, whose
+// start the child holds too, while LEGION-208 already waits. While the child is open no reviewer
+// is started. Once the child is done, the return starts both reviewers, each once, at reviewing:
+// a's on the claim of a's reviewer and b's on the claim of b's reviewer-2. Neither task holds a
+// start after it, and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
 //
 // The fault it catches is the issue's one wait holding the start of one task (its control,
-// p4-children-two-starts.patch: the issue's wait alone, as before tasks held starts of their own,
-// under which a's hold writes its start over b's and the return starts a's reviewer alone, so b's
-// reviewer-2 never starts).
+// p4-children-two-starts.patch: the issue's wait alone, under which a's hold writes its start over
+// b's and the return starts a's reviewer alone, so b's reviewer-2 never starts).
 func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1173,18 +1172,16 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 }
 
 // The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
-// record.PlanTask.HeldStart, choice 1 of
-// dispatch://INFRA-4113/comment/82e67897-28e7-44dd-aef4-a80881cf1cf5). LEGION-208 runs task a and
-// task b each at its implementer's step, each step its own agent's, and c, which needs both, waits;
-// a Dispatch child of LEGION-208 is open. b's implementation moves b on to its reviewer's step, whose
-// start the child holds, while a's implementer works on at a's step 1. Once the child is done, the
-// return starts b's reviewer-2 alone: a's implementer is given no start beyond the ones it had, a
-// stays running at its step 1, and LEGION-208 stands in implementing, a's phase coming first in
-// today's order, with no wait.
+// record.PlanTask.HeldStart). LEGION-208 runs task a and task b each at its implementer's step,
+// each step its own agent's, and c, which needs both, waits; a Dispatch child of LEGION-208 is
+// open. b's implementation moves b on to its reviewer's step, whose start the child holds, while
+// a's implementer works on at a's step 1. Once the child is done, the return starts b's reviewer-2
+// alone: a's implementer is given no start beyond the ones it had, a stays running at its step 1,
+// and LEGION-208 stands in implementing, a's phase coming first in today's order, with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
 // stands (its control, p4-children-no-guess.patch: the return starts every running task at its
-// place, the architect's choice 2, under which a's implementer, already at work, is started again).
+// place, under which a's implementer, already at work, is started again).
 func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1352,7 +1349,7 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 //
 // The fault it catches is a return that writes the status of the phase of the first task it sends
 // and then the status of the phase its tasks put the parent in (its control,
-// p4-children-one-status.patch: the status of b's reviewing first, as before, under which Dispatch
+// p4-children-one-status.patch: the status of b's reviewing first, under which Dispatch
 // is written needs_review and then the right status, two writes, the first one wrong).
 func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing.T) {
 	t.Parallel()

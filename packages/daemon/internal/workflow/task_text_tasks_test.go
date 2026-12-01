@@ -377,7 +377,7 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 // start's task, composed with a's text "Do a.". A version that changes the text of b, which runs,
 // and of c, which waits, and leaves a's, is taken; the send of a's held task after it (SentTask,
 // the daemon's supervise.Deps.TaskText) is that task as it was composed, whole, with no text of b
-// or of c (dispatch://INFRA-3570/comment/0261e548-c317-4568-a081-5ef0404540ab).
+// or of c.
 //
 // The fault it catches is a send that makes the held task's text again from the newest version
 // without reading which task the held task names (its control: SentTask taking the text of the

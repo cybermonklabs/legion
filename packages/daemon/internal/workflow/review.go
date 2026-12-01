@@ -1789,8 +1789,7 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 
 // taskLabel is what a notice or a prompt about the returns of w's task puts before its reason:
 // `task <id>: ` for a run with plan rows, which can hold more than one task, so its owner reads
-// whose returns they were, and "" for a run with none, which has no task to name and reads as it
-// did before plans.
+// whose returns they were, and "" for a run with none, which has no task to name.
 func taskLabel(w Walk) string {
 	if !w.Stored {
 		return ""
@@ -1800,9 +1799,9 @@ func taskLabel(w Walk) string {
 
 // taskSentence is what a message on the issue about the returns of w's task ends with: ` Task:
 // <id>.`, the sentence a step's task names its task by (standingText), for a run with plan rows,
-// which can hold more than one task, and "" for a run with none, which reads as it did before
-// plans. The message keeps its fixed start, which a reader of a fleet greps the cap's messages and
-// the hooks' firings out by, where a notice or a prompt puts the task before its reason (taskLabel).
+// which can hold more than one task, and "" for a run with none, which has no task to name. The
+// message keeps its fixed start, which a reader of a fleet greps the cap's messages and the hooks'
+// firings out by, where a notice or a prompt puts the task before its reason (taskLabel).
 func taskSentence(w Walk) string {
 	if !w.Stored {
 		return ""

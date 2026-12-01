@@ -1099,10 +1099,9 @@ const (
 // the slot start its worker once. The superseded step never starts, which is right — the task has
 // left it, so its role never had work to do, while the role the later transition names has it. A
 // row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start, as every start was before tasks ran side by side. Where there is no such
-// row — the first start, or one the lane has already leased because the slot came — the same
-// statement writes the caller's own row, which is what the daemon has always done for
-// back-to-back transitions.
+// taken out by any start. Where there is no such row — the first start, or one the lane has
+// already leased because the slot came — the same statement writes the caller's own row, which
+// is what the daemon has always done for back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row

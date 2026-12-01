@@ -58,15 +58,15 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
 // each task's needs, so tasks that need nothing of each other start in one transaction.
 //
-// Each start gives its task its branch first (startTaskCopy), as the first step of a plan of one
-// always gave it before its move, and then does what the move out of admitted does (transition): a
-// first step whose role the deployment no longer defines starts no role, and the task stops where
-// it stands (stopLostRole); else the task arrives at its first step, running (arrive: the Dispatch
-// status of the phase its tasks then put the issue in, the move, the issue's write, its movement and
-// the run's start), the step's role is started (start, which starts the owner's acceptance under the
-// agent its step names where that is the first step), the reconcile of the tree's news is queued
-// (queueMovedNews), and the merge forward follows the start (mergeForwardOnEntry). No start names a
-// pull request, as the move out of admitted never named one.
+// Each start gives its task its branch first (startTaskCopy), and then does what the move out of
+// admitted does (transition): a first step whose role the deployment no longer defines starts no
+// role, and the task stops where it stands (stopLostRole); else the task arrives at its first
+// step, running (arrive: the Dispatch status of the phase its tasks then put the issue in, the
+// move, the issue's write, its movement and the run's start), the step's role is started (start,
+// which starts the owner's acceptance under the agent its step names where that is the first
+// step), the reconcile of the tree's news is queued (queueMovedNews), and the merge forward
+// follows the start (mergeForwardOnEntry). No start names a pull request, as the move out of
+// admitted names none.
 //
 // The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
 // (childrenHolding), so none is read there. Every other start is the first step of a run already
@@ -78,12 +78,10 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), and the architect is told the gate's opening once, after that
-// start (noticeFor), so the rows read status, node, start, notice for every plan, as the one task
-// of a plan of one always wrote them; a gate that starts no task writes neither, as the move of a
-// plan of one into a lost role never did. Each task's scope is read on stored as the writes before
-// it left it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the
-// task its branch (startTaskCopy) and where it writes the issue and its status (arrive's
-// tasksStanding).
+// start (noticeFor), so the rows read status, node, start, notice for every plan; a gate that
+// starts no task writes neither. Each task's scope is read on stored as the writes before it left
+// it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
+// branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil

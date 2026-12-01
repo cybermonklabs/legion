@@ -265,13 +265,12 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 // open the open children that hold it and now the moment of the move, with the plan it read, nil
 // where it read none. Where s's run keeps the start on the issue alone (waitsByTask: a plan of one
 // task, a run with no plan rows), it is held with the moment of the move and the key of each of
-// open, as before tasks held starts of their own, and no plan is read. Where the run keeps a start
-// on each task, it first writes held on s's task (record.Store.SetHeldStart, Walk.HeldStart), in
-// the transaction of the move, and the wait is written from the tasks' starts as the store holds
-// them then, read once, so no read sees the two disagree: the start, the task and the reason of
-// the first task, in task id order, that holds one; the moment the wait began, which the move of a
-// later task leaves as it is; and the children the issue's wait is on, with each of open it does
-// not hold yet added (addOpenChildren).
+// open, and no plan is read. Where the run keeps a start on each task, it first writes held on s's
+// task (record.Store.SetHeldStart, Walk.HeldStart), in the transaction of the move, and the wait
+// is written from the tasks' starts as the store holds them then, read once, so no read sees the
+// two disagree: the start, the task and the reason of the first task, in task id order, that holds
+// one; the moment the wait began, which the move of a later task leaves as it is; and the children
+// the issue's wait is on, with each of open it does not hold yet added (addOpenChildren).
 func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, open []record.OpenChild, now time.Time) (record.ChildrenWait, *record.StoredPlan, error) {
 	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now}
 	if !waitsByTask(*s) {
@@ -396,8 +395,7 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 // merging raised (acceptedEntry), and answers that role's phases row. The role is that of the step
 // of s's own task (Walk.endingRole: the step at the task's place on a task with plan rows, the
 // phase's role on an issue with none), not the role of the first step that runs at the phase the
-// copy stands in, which at step, where every role of the deployment runs, can be another task's
-// (R8 of dispatch://INFRA-6524).
+// copy stands in, which at step, where every role of the deployment runs, can be another task's.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, bool, error) {
 	entry, err := e.phaseRow(ctx, tx, s.issue.Key, s.walk.endingRole(s.issue.Phase))
 	if err != nil {
@@ -738,7 +736,7 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     wait, and Dispatch is written the status of that phase once (tasksStanding), never the
 //     status of the phase a sent task goes back to where that is another. A parent of one task
 //     and a run with no plan rows send the issue's held start, on the task that stands in
-//     awaiting_children over it, as before tasks held starts of their own.
+//     awaiting_children over it.
 //   - News of the approved design reaches the return as it reaches every move into a phase. The
 //     start the return makes carries what its holder is owed when the start runs, as every
 //     entry's start does (the daemon's start executor), so the held task is sent with that news
@@ -779,7 +777,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	// the phase they put it in (tasksStanding, read once for both), so Dispatch is written that
 	// status alone, and none of the phase a sent task goes back to where the tasks put the issue
 	// elsewhere. For a parent of one task and a run with no plan rows that phase is the one the task
-	// goes back to, as before.
+	// goes back to.
 	first := &backs[0].back
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *first)
 	if err != nil {
@@ -855,7 +853,7 @@ type childrenBack struct {
 // the issue's own wait, on the task whose copy stands in awaiting_children over its start
 // (standingScopeOn, scopeStanding), whose pull request the return reads (pullRequestOfTaskIn): the
 // one task of a plan of one, a run with no plan rows (noPlanScope) and a wait the release before
-// wrote, as before tasks held starts of their own.
+// wrote.
 func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]childrenBack, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {

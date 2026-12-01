@@ -142,8 +142,7 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 // place that role works (taskPlaceOf, stepToken), whatever role's phases row names, since the
 // latest entry of that row can be another task's step, and there is none where role works no place
 // of the task. Everywhere else it is the claim of the agent that works role's step now
-// (workerClaim): the claim role's phases row names, and the role's own where that row runs no step,
-// as before tasks counted their own returns.
+// (workerClaim): the claim role's phases row names, and the role's own where that row runs no step.
 func (e *Engine) hookWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, bool, error) {
 	if !hookReachesTaskAlone(s) {
 		worker, err := e.workerClaim(ctx, tx, s.issue, role)

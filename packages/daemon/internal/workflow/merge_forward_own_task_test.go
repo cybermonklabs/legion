@@ -1,12 +1,12 @@
 package workflow
 
-// A merge forward is asked, held, asked again, named and dropped on the pull request of the task it
-// acts for, never on the pull request of the task that merges (R8 of dispatch://INFRA-6524): the move
-// of a task's step reads the task of the step that enters (mergeForwardOnEntry), and a move into
-// implementing drops that task's ask alone; the hold of a worker sent its work again, the ask again
-// at a launch and the clause of a failed claim's notice read the task whose running step the role's
-// agent holds (holdSentWorker, askAgain, owedAskClause); and a leave of the issue drops the ask of
-// each task's pull request (clearMergeForward).
+// A merge forward is asked, held, asked again, named and dropped on the pull request of the task
+// it acts for, never on the pull request of the task that merges: the move of a task's step reads
+// the task of the step that enters (mergeForwardOnEntry), and a move into implementing drops
+// that task's ask alone; the hold of a worker sent its work again, the ask again at a launch and
+// the clause of a failed claim's notice read the task whose running step the role's agent holds
+// (holdSentWorker, askAgain, owedAskClause); and a leave of the issue drops the ask of each task's
+// pull request (clearMergeForward).
 
 import (
 	"context"

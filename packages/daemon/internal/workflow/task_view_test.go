@@ -235,7 +235,7 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 // review and writes the issue in reviewing with needs_review, in one row more.
 //
 // It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move, as on the release before.
+// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -259,8 +259,8 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 // TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
 //
 // The fault it catches is a settlement that wakes the owner of an acceptance only while no step
-// takes work (its control: settlementWaker in INFRA-4112's order, under which only b's implementer
-// wakes).
+// takes work (its control: settlementWaker answering the workers of the steps that take work alone
+// wherever one does, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

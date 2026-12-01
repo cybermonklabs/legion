@@ -152,14 +152,14 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// mergeForwardOnEntry is what a move does with the merge forward of the pull request of the task
-// whose step enters, s's, once the move has put s's copy in the phase it now stands in and written
-// that phase's start (transition). It reads where the move put the copy, never the phase the move
-// left, and s's walk as the move left it. The pull request is that of s's task
-// (record.Store.PullRequestOfTask, TaskScope.pullRequestTask), not that of the task that merges
-// (R8 of dispatch://INFRA-6524): the issue's own for a plan of one task and a run with no plan
-// rows. It is read again in the transaction, since the copy a transition is handed can be none,
-// one read before the transaction's other writes, or another task's.
+// mergeForwardOnEntry is what a move does with the merge forward of the pull request of the
+// task whose step enters, s's, once the move has put s's copy in the phase it now stands in
+// and written that phase's start (transition). It reads where the move put the copy, never
+// the phase the move left, and s's walk as the move left it. The pull request is that of s's
+// task (record.Store.PullRequestOfTask, TaskScope.pullRequestTask), not that of the task that
+// merges: the issue's own for a plan of one task and a run with no plan rows. It is read again
+// in the transaction, since the copy a transition is handed can be none, one read before the
+// transaction's other writes, or another task's.
 //
 //   - A move into implementing drops the merge forward the record holds on that pull request alone
 //     (clearMergeForwardOf), not on another task's: the implementer works the head there, and a
@@ -438,12 +438,11 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is
 // never held (heldWorker), and a pull request that is not open holds nobody
 // (record.OpenMergeForward). The ready of another claim of role holds nobody (claimReady): that
-// claim does not work role's step, and a hold reaches the claim that does. The pull request is that
-// of the task whose running step role's agent holds (agentTask, over the claim of the worker on
-// role's step, on stored, the plan of issue's run: the plan of the scope of the task its caller
-// sends, and claimReady's one read), not that of the task that merges (R8 of
-// dispatch://INFRA-6524), read as its row alone among each task's
-// (record.Store.TaskPullRequestRows), since nothing here writes it back.
+// claim does not work role's step, and a hold reaches the claim that does. The pull request is
+// that of the task whose running step role's agent holds (agentTask, over the claim of the worker
+// on role's step, on stored, the plan of issue's run: the plan of the scope of the task its caller
+// sends, and claimReady's one read), not that of the task that merges, read as its row alone among
+// each task's (record.Store.TaskPullRequestRows), since nothing here writes it back.
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role) error {
 	if !record.InWorkflow(issue) {
 		return nil
@@ -474,7 +473,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // askAgain sends the record's ask of the pull request of the task whose running step the agent of
-// token holds (agentTask, R8 of dispatch://INFRA-6524) again to the role it asks, at launch, a
+// token holds (agentTask) again to the role it asks, at launch, a
 // launch of token later than the one the ask was last told (record.MergeForward.SentLaunch), while
 // the merge of the head is still owed to that role where issue stands (record.OwedMergeForward)
 // and no row of that ask is queued for that role and head (record.Store.QueuedMergeForwardAsk).
@@ -629,7 +628,7 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // (dispatch://INFRA-4112). token is the failed claim (intake.ClaimFailed.Claim, "" for a fact
 // built without it), and the pull request is that of the task whose running step its agent holds
 // (agentTask, on the plan of s, the scope the failure is read on), not that of the task that
-// merges (R8 of dispatch://INFRA-6524).
+// merges.
 func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token) (string, error) {
 	issue := s.issue
 	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, token)
@@ -755,8 +754,8 @@ func (e *Engine) oneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, a,
 
 // clearMergeForward drops the merge forward the record holds for the pull request of each task of
 // issue (record.Store.TaskPullRequests), on a move into awaiting_children (awaitChildren) and when
-// the issue leaves the workflow (leave), which stop the work of every task of the issue (R8 of
-// dispatch://INFRA-6524): the ask, its landing and the review it asked for are of a stretch of work
+// the issue leaves the workflow (leave), which stop the work of every task of the issue: the ask,
+// its landing and the review it asked for are of a stretch of work
 // that is over, and a later conflict is asked about afresh. A move into implementing drops the
 // entering task's alone (mergeForwardOnEntry, clearMergeForwardOf). It answers each pull request
 // whose merge forward it dropped, as the record held it before the clear, so the move into
@@ -1003,18 +1002,16 @@ func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequ
 // agentTask is the task of issue's run whose pull request a reader of the merge forward owed to or
 // holding role's agent reads (holdSentWorker, askAgain, owedAskClause), as record.PullRequest.Task
 // keys it: the task whose running step the agent of token holds (record.Issue.StepOfAgent, the
-// agent read as factAgent reads a fact's claim of role, a held step among them), R8 of
-// dispatch://INFRA-6524. An agent that holds no running step - an implementer whose ask is owed,
-// or whose claim failed, while its task stands at a later step - is read on the task of the step
-// whose entry wrote its claim on role's phases row (record.PhaseRow.StepTask, the step
-// record.WorkerClaim reads that claim from), else on the task that merges
-// (record.StoredPlan.MergingTask). stored is the plan of issue's run, which the caller read: the
-// plan of the scope it holds (TaskScope.plan), or its own read where it holds none. A run with no
-// plan rows (stored nil) reads "", whose row is the issue's own, and each reading of a plan of one
-// task reads its one task, which holds the issue's branch (record.StoredPlan.TaskOfBranch), so
-// either reads the pull request every reader read before tasks had pull requests of their own. It
-// reads through store, since askAgain runs in the daemon's executor with no engine
-// (MergeForwardAskEnded).
+// agent read as factAgent reads a fact's claim of role, a held step among them). An agent that
+// holds no running step - an implementer whose ask is owed, or whose claim failed, while its task
+// stands at a later step - is read on the task of the step whose entry wrote its claim on role's
+// phases row (record.PhaseRow.StepTask, the step record.WorkerClaim reads that claim from),
+// else on the task that merges (record.StoredPlan.MergingTask). stored is the plan of issue's
+// run, which the caller read: the plan of the scope it holds (TaskScope.plan), or its own read
+// where it holds none. A run with no plan rows (stored nil) reads "", whose row is the issue's
+// own, and each reading of a plan of one task reads its one task, which holds the issue's branch
+// (record.StoredPlan.TaskOfBranch), so either reads the issue's own pull request. It reads through
+// store, since askAgain runs in the daemon's executor with no engine (MergeForwardAskEnded).
 func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
 	if stored == nil {
 		return "", nil

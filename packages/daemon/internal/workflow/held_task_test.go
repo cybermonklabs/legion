@@ -156,14 +156,14 @@ func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 	}
 }
 
-// An issue held at the release before tasks were held goes on as it did: an issue of one task,
-// `implementer tester reviewer`, held from testing, whose task stands at its tester's step, is
-// retried by its owner with no claim named. The retry restarts the tester, the issue stands in
-// testing with no hold, and its task runs at step 2 with no hold reason, whether the store holds
-// the task running beside the issue's hold, as the release before wrote it, or held, as the
-// upgrade writes it (store migration 20261129171703_task_held: the row is seeded as that
-// migration's backfill leaves it, through record.Store.HoldTask, since this package's database is
-// migrated before any row is written).
+// An issue held at the upgrade goes on from its hold: an issue of one task, `implementer tester
+// reviewer`, held from testing, whose task stands at its tester's step, is retried by its owner
+// with no claim named. The retry restarts the tester, the issue stands in testing with no hold,
+// and its task runs at step 2 with no hold reason, whether the store holds the task running beside
+// the issue's hold, as the release before wrote it, or held, as the upgrade writes it (store
+// migration 20261129171703_task_held: the row is seeded as that migration's backfill leaves it,
+// through record.Store.HoldTask, since this package's database is migrated before any row is
+// written).
 //
 // The fault it catches is a retry that releases the issue and leaves its task held, so that no
 // path that resumes work reaches the step again (its control: retryPhase without the release of
@@ -212,9 +212,8 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 // reason, and its held notice names no task either; and a retry that names no claim releases the
 // one held task.
 //
-// The fault it catches is a held notice of a plan of one task that names the task, which a plan of
-// one never did (its control: textNamesTask true for every plan with rows, so each summary reads
-// `task a, step 2`).
+// The fault it catches is a held notice of a plan of one task that names the task (its control:
+// textNamesTask true for every plan with rows, so each summary reads `task a, step 2`).
 func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -261,15 +260,14 @@ func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
 	}
 }
 
-// A later version of the plan of an issue held at the release by a failed claim is judged as the
-// release before judged it: LEGION-208, of one task, `implementer tester reviewer`, held from
-// testing, its task at its tester's step held as the upgrade leaves the running task of an issue
-// held then (store migration 20261129171703_task_held: held, with the issue's hold reason, none for
-// a failed claim; seeded through record.Store.HoldTask, since this package's database is migrated
-// before any row is written). A version that changes the task's steps is refused, naming the task,
-// as the release before refused it for the task it held running beside the issue's hold, and
-// writes nothing. The owner's retry then releases the hold, and the task goes on at its step, the
-// tester started again.
+// A later version of the plan of an issue held at the release by a failed claim counts its
+// held task as one that runs: LEGION-208, of one task, `implementer tester reviewer`, held
+// from testing, its task at its tester's step held as the upgrade leaves the running task of an
+// issue held then (store migration 20261129171703_task_held: held, with the issue's hold reason,
+// none for a failed claim; seeded through record.Store.HoldTask, since this package's database is
+// migrated before any row is written). A version that changes the task's steps is refused, naming
+// the task, and writes nothing. The owner's retry then releases the hold, and the task goes on at
+// its step, the tester started again.
 //
 // The fault it catches is a held task read as one that does not run, whose steps a version may
 // change (its control: compareVersion refusing a change of a running task alone, under which Legion

@@ -4046,13 +4046,12 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // and created_at. Where the issue owes no such row, row is written with its own values, which is
 // the first start of a phase. So two transitions of one task before its worker runs leave one
 // start, the later one, and its caller (workflow.StartOrOwe) has one call to make either way. The
-// task is the plan task whose step the start starts (SuperviseRequest.PlanTask): a start that names
-// one takes out a pending start of the same plan task, or one that names none (a start of a run
-// with no plan rows, or one the release before wrote, which names no plan task), and a start that
-// names none takes out only one that names none, as every start did before tasks ran side by side.
-// So the starts of two tasks' steps stand side by side, whatever agents work them, while the start
-// of a task's later step takes the place of its earlier step's, of another agent and another role
-// as well, as a run of one task always had it.
+// task is the plan task whose step the start starts (SuperviseRequest.PlanTask): a start that
+// names one takes out a pending start of the same plan task, or one that names none (a start of a
+// run with no plan rows, or one the release before wrote, which names no plan task), and a start
+// that names none takes out only one that names none. So the starts of two tasks' steps stand side
+// by side, whatever agents work them, while the start of a task's later step takes the place of
+// its earlier step's, of another agent and another role as well.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that

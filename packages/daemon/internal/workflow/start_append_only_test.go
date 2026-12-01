@@ -131,8 +131,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 // the gate's opening owes the implementer's agent its start, and the implementer's step passes
 // before the slot comes, which owes the reviewer's agent its start in its place, since a pending
 // start is matched by its plan task (record.Store.EnqueueStart, record.SuperviseRequest.PlanTask).
-// So a run of one task keeps one start and its place in the waiting line, as it did before tasks
-// ran side by side.
+// So a run of one task keeps one start and its place in the waiting line.
 //
 // The fault it catches is a pending start replaced only for its own claim (its control: the claim
 // condition in place of the plan task's, which leaves the implementer's start beside the

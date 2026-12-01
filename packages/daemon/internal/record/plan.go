@@ -353,8 +353,7 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 // task, from the task's own start, rather than from the issue's wait alone (Issue.ChildrenWait).
 // The move into awaiting_children writes a start on a task of a plan of several, and none on the
 // task of a plan of one, so the wait of an issue of one task, and a wait a release before this one
-// wrote, are read from the issue as before. A nil plan, of a generation with no plan rows, holds
-// none.
+// wrote, are read from the issue. A nil plan, of a generation with no plan rows, holds none.
 func (p *StoredPlan) HoldsStarts() bool {
 	return p != nil && slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.HeldStart != HeldStart{} })
 }
@@ -363,15 +362,15 @@ func (p *StoredPlan) HoldsStarts() bool {
 // one is: the one rule by which a pull request on branch is a task's (PullRequest.Task). A task
 // whose row holds branch is its task. A task whose row holds none (BranchOf reads the issue's own
 // branch for it, claim.IssueBranch) holds that branch, while no task's row holds it, in two cases
-// alone. It started (unstarted), as a task a release before tasks had branches of their own did,
-// on that branch; each start now gives a task its branch (AssignTaskBranch, which counts the
-// issue's branch given while a started task holds none). Or it has not started and takes the
-// issue's branch at its first start (takesIssueBranch). Any other task that has not started was
-// given no branch, and its first start can give it another than the issue's, so it holds none: no
-// pull request on the issue's branch is its own before then. A started task holds the branch
-// before one that has not. In the daemon a row of a started task holds no branch only for that
-// task of the release before, which ran plans of one task (plan.Supported); where several such
-// started tasks hold the branch, it is no one task's, and the answer is none.
+// alone. It started (unstarted) on that branch; each start now gives a task its branch
+// (AssignTaskBranch, which counts the issue's branch given while a started task holds none). Or
+// it has not started and takes the issue's branch at its first start (takesIssueBranch). Any
+// other task that has not started was given no branch, and its first start can give it another
+// than the issue's, so it holds none: no pull request on the issue's branch is its own before
+// then. A started task holds the branch before one that has not. In the daemon a row of a started
+// task holds no branch only for that task of the release before, which ran plans of one task
+// (plan.Supported); where several such started tasks hold the branch, it is no one task's, and the
+// answer is none.
 func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 	if branch == "" {
 		return "", false

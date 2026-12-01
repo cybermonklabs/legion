@@ -23,13 +23,13 @@ import (
 // a task that starts after the first task to start was removed does not take the issue's branch,
 // and a removed id that comes back takes a later give of its slug.
 //
-// One case is different, so that a plan of one task goes on as on main: where the plan holds this
-// task alone and the generation gave each name it gave to the one task of a plan of one
-// (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
+// One case is different, so that a plan of one task keeps the issue's branch: where the plan
+// holds this task alone and the generation gave each name it gave to the one task of a plan of
+// one (plan_branches.one_task), the names the generation gave are not counted, and the task takes
+// the issue's branch again. That is the one task a later version of a plan of one task gives in
+// place of its stopped task, which goes on on the issue's branch and its pull request, as the task
+// before it did. Once the generation gave a name to a task of a plan of several, no name is given
+// twice in it, whatever its plan holds later.
 //
 // The name is written on the task's row and among the names the generation gave, with whether the
 // plan held the task alone. The generation's task rows are locked first, so two transactions that

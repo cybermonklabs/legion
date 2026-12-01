@@ -447,11 +447,10 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // the task of the step it was made for, whatever the plan's count of tasks, so no word of held is
 // read for it: its continue line holds the issue's title, which a person wrote. A version that
 // changes the text of another task, or that replaces its task with a task of another id, gives it
-// no text of that other task. A held task that names no plan task, which a release before this one
-// queued, is of the plan's one task where the plan holds one, as that release read every held
-// task. A task whose own task stored no longer holds keeps the text its step was composed with,
-// and so does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan
-// rows, of the merge, an operator's own.
+// no text of that other task. A held task that names no plan task, which a release before this
+// one queued, is of the plan's one task where the plan holds one. A task whose own task stored no
+// longer holds keeps the text its step was composed with, and so does a task that holds no owner's
+// part (HoldsTaskText): the task of an issue with no plan rows, of the merge, an operator's own.
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" && len(stored.Tasks) == 1 {
 		task = stored.Tasks[0].Task

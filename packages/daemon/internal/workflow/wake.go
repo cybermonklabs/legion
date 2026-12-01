@@ -663,10 +663,10 @@ type settlementWake struct {
 // that acceptance (owningArchitect, the one tellChecks tells): issue's own architect while its claim
 // holds its role, a released claim among them (supervise.HoldsRole), else the nearest one above it
 // whose claim does, else the tree root's. The wake is that owner's, of its own issue at its own
-// generation (wakeReleased), since its pod is that issue's. An issue of one task in accepting has no
-// step that takes work, so it wakes its owner alone, and one in any other phase wakes no owner, as
-// before tasks: admitted, the architect's other phase, has no pull request that settles, and a held
-// acceptance holds its step (record.RunningStep.Held).
+// generation (wakeReleased), since its pod is that issue's. An issue of one task in accepting has
+// no step that takes work, so it wakes its owner alone, and one in any other phase wakes no owner:
+// admitted, the architect's other phase, has no pull request that settles, and a held acceptance
+// holds its step (record.RunningStep.Held).
 func (e *Engine) settlementWaker(ctx context.Context, tx pgx.Tx, issue *record.Issue) ([]settlementWake, error) {
 	var wakes []settlementWake
 	if open := OpenStepsOf(*issue); len(open) > 0 {

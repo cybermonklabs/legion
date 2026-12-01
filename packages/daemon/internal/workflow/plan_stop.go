@@ -34,12 +34,12 @@ import (
 // step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
 // architect is the owner itself and runs no process of Legion's for the step, and a phase no role
 // works. The stop's row names the claim of the agent that ran the step of s's task, read here in
-// the fact's transaction (stepWorker: the claim of the role's row, as before tasks were held,
-// unless that row runs another task's step, whose entry came after the entry of the stopped
-// step), and the outbox stops that claim: a restart of the task before the row runs enters the
-// first step and writes its agent on the role's row, and a row resolved when it runs would stop
-// that agent and leave the stopped step's running. The task's state is the caller's to have read:
-// a task done or left is no task to stop (StopTask refuses it).
+// the fact's transaction (stepWorker: the claim of the role's row, unless that row runs another
+// task's step, whose entry came after the entry of the stopped step), and the outbox stops that
+// claim: a restart of the task before the row runs enters the first step and writes its agent
+// on the role's row, and a row resolved when it runs would stop that agent and leave the stopped
+// step's running. The task's state is the caller's to have read: a task done or left is no task to
+// stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -202,7 +202,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // executor publishes it only where that is another claim, since the caller is answered by its own
 // call. Where tasks of the plan need the stopped task and are neither done nor left
 // (tasksWaitingOn), the notice names them and says that each other task goes on; a plan of one
-// task has no such task, so its notice says what it said before tasks.
+// task has no such task, so its notice says nothing of them.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route

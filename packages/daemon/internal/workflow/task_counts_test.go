@@ -13,11 +13,12 @@ import (
 // tell names the task: the architect's notice at review_round_cap and each prompt a work-back hook
 // sends start `task <id>: `, since a run with plan rows can hold more than one task and the owner
 // must know which one went round. A run with no plan rows has no task to name, and its notice and
-// prompts read as they did before plans (the twin below).
+// prompts name none (the twin below).
 //
 // The fault this holds: a notice or a prompt that names no task, which with two tasks at one time
-// cannot say whose review went round. Its control is the code before this change, under which the
-// notice reads `Issue reached review_round_cap=3: …` and the prompt is the hook's own text alone.
+// cannot say whose review went round. Its control is taskLabel answering "" for every run, under
+// which the notice reads `Issue reached review_round_cap=3: …` and the prompt is the hook's own
+// text alone.
 func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -52,8 +53,8 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 }
 
-// The twin: an issue with no plan rows names no task, and its notice, its prompts and its messages
-// on the issue read as before.
+// The twin: an issue with no plan rows names no task in its notice, its prompts or its messages on
+// the issue.
 func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -177,8 +178,8 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 // changes once and a's five times, so a reaches review_round_cap at its third round, and its fifth
 // return fires the hook a deployment runs that names none (config.DefaultHooks). The cap's message
 // and the firing's message keep the fixed start a reader of a fleet greps them out by, and each
-// ends `Task: a.`: a's counts, said as a's and not b's. An issue with no plan rows posts both lines
-// as before (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
+// ends `Task: a.`: a's counts, said as a's and not b's. An issue with no plan rows posts both
+// lines with no task sentence (TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt).
 //
 // The fault it catches is a message that tells the count of one task of several as the issue's,
 // so its reader cannot say whose rounds or returns they were (its control: the task's sentence

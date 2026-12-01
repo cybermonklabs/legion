@@ -1,6 +1,6 @@
--- 20261129171703_task_held.up.sql — a task held where it stands, for the reason of its hold, the
--- start of a task that the open Dispatch children of its issue hold, and the plan task of a claim's
--- pending task (dispatch://INFRA-4113).
+-- 20261129171703_task_held.up.sql — a task held where it stands, for the reason of its hold,
+-- the start of a task that the open Dispatch children of its issue hold, and the plan task of a
+-- claim's pending task.
 --
 -- plan_tasks.state takes held (record.TaskHeld): the task stands at the place it stood, and its
 -- release writes it running at the same place (record's HoldTask and ReleaseTask).
@@ -21,22 +21,22 @@
 -- start holds both (plan_tasks_children_wait_task_check, plan_tasks_children_wait_reason_check).
 -- The issue keeps its one wait (issues.children_wait_start and the columns beside it), which the
 -- move into awaiting_children writes from its tasks' starts in the same transaction, and which
--- alone holds the start of a plan of one task and of a run with no plan rows, as before.
+-- alone holds the start of a plan of one task and of a run with no plan rows.
 --
 -- pending_task_deliveries.plan_task is the plan task whose step a claim's pending task starts
 -- (supervise.Delivery.PlanTask), as the start that queued it named it (record.SuperviseRequest's
 -- PlanTask), and '' for a task that names none: the task of a run with no plan rows, an operator's
 -- own and the daemon's own, and every task the upgrade finds. The send of a held task reads the
--- text of its own task by it (workflow.SentTask), and reads a task that names none as of its plan's
--- one task where the plan holds one, as the release before read every held task.
+-- text of its own task by it (workflow.SentTask), and reads a task that names none as of its
+-- plan's one task where the plan holds one.
 --
 -- Each task the upgrade finds keeps its row, with no hold reason and no start held, but one: the
 -- running task of each issue held at the upgrade, at the issue's generation, is written held with
 -- the issue's hold reason, an issue's NULL reason being '', the hold of a failed claim. An issue
 -- held because its task was stopped (task-stopped) has that task stopped already, and the update
 -- leaves it so. An issue that waits on its children at the upgrade keeps its wait on the issue
--- alone, where the release before wrote it, and the workflow reads that wait as before wherever no
--- task of the issue holds a start of its own. It changes no outbox kind and no outbox row.
+-- alone, where the release before wrote it, and the workflow reads that wait wherever no task of
+-- the issue holds a start of its own. It changes no outbox kind and no outbox row.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
@@ -69,8 +69,8 @@
 -- boots after the transaction, and with the columns dropped and the row deleted, store.apply runs
 -- this file again at the roll forward, which adds the columns again, with no start held on any
 -- task and no plan task on any pending task, and holds the running task of each issue held then.
--- A task held with its issue reads running beside the issue's own hold after the way back, which the
--- release before reads as it always did.
+-- A task held with its issue reads running beside the issue's own hold after the way back, which
+-- the release before reads.
 --
 -- begin;
 -- update outbox set payload = payload - 'planTask'

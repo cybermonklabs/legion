@@ -1459,7 +1459,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // (scopeOfAgent, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
 // plan holds several tasks is held only where no other task runs, and the held notice names the
 // task and its step (heldSummary); an issue of one task is held with its task, and its notice names
-// none, as before tasks were held. The tree's architect failing holds nothing, since a phase is its
+// none. The tree's architect failing holds nothing, since a phase is its
 // worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
 // not done the controller hears it from a row of its own, because every notice of the tree that no
 // child's own architect takes reaches that architect and nobody inside the tree is left to act on
@@ -1644,8 +1644,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the
 	// phase its place derives, which Hold.From names. The task is held with it, for the failed
 	// claim (holdTask), whatever the plan's count of tasks, and the issue is written where its
-	// tasks put it (putScope): held, for a plan of one task, as the issue was before tasks, and for
-	// a plan of several only where no other task runs.
+	// tasks put it (putScope): held, for a plan of one task, and for a plan of several only where
+	// no other task runs.
 	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from}
 	if err := e.holdTask(ctx, tx, &s, ""); err != nil {
 		return intake.Result{}, err
@@ -2793,10 +2793,10 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 // refused (planHoldRefusal) with nothing changed. The decision is of the held tasks (heldScopes),
 // each read on the copy of the issue read for it, whatever the plan's count of tasks: the task whose
 // step the claim it names works, where it names one, else each held task of the run, in task id
-// order. So an issue of one task decides its one hold as before tasks were held, and an issue of
-// several releases or escalates each task its failed claims held and moves no task that runs. A
-// decision where no task stands held changes nothing. Each held task after the first is read again
-// from the record the decision on the task before it wrote (scopeAgain).
+// order. So an issue of one task decides its one hold, and an issue of several releases or
+// escalates each task its failed claims held and moves no task that runs. A decision where no task
+// stands held changes nothing. Each held task after the first is read again from the record the
+// decision on the task before it wrote (scopeAgain).
 func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.RetryOrEscalate) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -2974,7 +2974,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // reviewer's answer to its request. The pull request the round and the restarted worker's task
 // read is the one of s's task (childrenHoldingSamePhaseStart, scopePullRequest): of one task of a
 // plan of several, that task's own; of a plan of one task, and of a run with no plan rows, the
-// issue's, as before tasks had pull requests of their own.
+// issue's.
 //
 // freshSession is the operator's `--fresh-session`: the start it queues retries the claim in a
 // new session rather than the one it recorded. An architect's retry of a held phase asks for
@@ -3916,7 +3916,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	}
 	// The journal names the task, and the phase the issue stands in beside the task's, only where
 	// the plan holds a choice of tasks (textNamesTask): a plan of one task, and a run with no plan
-	// rows, keep the line they always had.
+	// rows, name neither.
 	if !textNamesTask(*s) {
 		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {

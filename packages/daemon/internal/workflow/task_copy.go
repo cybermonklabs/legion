@@ -18,10 +18,10 @@ import (
 // tasks, gets one task_branch row (record.TaskBranch), which makes its branch on GitHub at the work
 // of its needs; no start waits for that row. The task that holds the issue's own branch and needs
 // none queues nothing: the issue_branch row its first step queues makes that branch (gateOpened).
-// So the one task of a plan of one takes legion/<KEY> and queues no row, as every task did before
-// tasks had branches of their own. Its callers are the two starts of a task at its first step: the
-// start of each ready task (startReady) and the start again of a stopped one (startAtFirstStep). A
-// task the plan does not hold is refused, naming it (AssignTaskBranch).
+// So the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
+// starts of a task at its first step: the start of each ready task (startReady) and the start
+// again of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
+// (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
