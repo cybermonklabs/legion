@@ -125,8 +125,17 @@ const routesHeader = "# The Legion daemon's answer engine writes this file from 
 // as it resolves apiKey, resolveConfigValue in config/resolve-config-value.ts at the pin, and
 // runs one command once for both); and each model the provider lists or overrides has its output
 // limit (maxTokens) set to the output_tokens bound, with any omitMaxOutputTokens dropped so every
-// request carries the limit. A provider answers.providers names that the file does not, or that
-// names no key, is refused.
+// request carries the limit. So does each model of the provider that answers.prices prices (a key's
+// provider is the name before the first "/" and its model the rest, as config's readAnswerPrices
+// reads it) and that the provider neither lists nor overrides: such a model is one of Oh My Pi's
+// own built-in models, which a route of baseUrl, apiKey and api alone serves at the provider's
+// endpoint and key but at Oh My Pi's own output limit, so it gets an override of its own
+// (modelOverrides, made where the route holds no map of them) that holds the bound alone, and a
+// session on it passes run.checkModel's output limit check rather than ending NoProvider with no
+// model call. The routes' maps are written with their keys sorted (yaml.Marshal), so one routes
+// file and one answers block give the same bytes whatever order answers.prices is read in
+// (writeAgentFile). A provider answers.providers names that the file does not, or that names no
+// key, is refused.
 func (e *Engine) routes() ([]byte, error) {
 	raw, err := os.ReadFile(e.answers.RoutesFile)
 	if err != nil {
@@ -152,18 +161,34 @@ func (e *Engine) routes() ([]byte, error) {
 		route["baseUrl"] = endpoint.BaseURL
 		route["apiKey"] = command
 		rekey(route["headers"], original, command)
+		listed := map[string]bool{}
 		for _, model := range listOf(route["models"]) {
 			e.bound(model, original, command)
+			if fields, ok := model.(map[string]any); ok {
+				if id, ok := fields["id"].(string); ok {
+					listed[id] = true
+				}
+			}
 		}
-		if overrides, ok := route["modelOverrides"].(map[string]any); ok {
-			for id, override := range overrides {
-				if override == nil {
-					override = map[string]any{}
-					overrides[id] = override
-				}
-				if model, ok := override.(map[string]any); ok {
-					e.bound(model, original, command)
-				}
+		overrides, _ := route["modelOverrides"].(map[string]any)
+		for priced := range e.answers.Prices {
+			name, id, _ := strings.Cut(priced, "/")
+			if _, overridden := overrides[id]; name != string(provider) || listed[id] || overridden {
+				continue
+			}
+			if overrides == nil {
+				overrides = map[string]any{}
+				route["modelOverrides"] = overrides
+			}
+			overrides[id] = map[string]any{}
+		}
+		for id, override := range overrides {
+			if override == nil {
+				override = map[string]any{}
+				overrides[id] = override
+			}
+			if model, ok := override.(map[string]any); ok {
+				e.bound(model, original, command)
 			}
 		}
 		kept[string(provider)] = route
