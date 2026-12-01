@@ -112,7 +112,8 @@
 # LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is required)
 # the key of the project the run is for: the labels owner and project of the bridge pod under
 # LEGION_E2E_POD_REACHABILITY=bridge, required in both modes. Each value is a lower-case letter
-# first, then only lower-case letters, digits, _ and -, at most 63 characters, and prerequisites
+# first, a lower-case letter or a digit last, and only lower-case letters, digits,
+# _ and - between, at most 63 characters, and prerequisites
 # refuses a run that lacks either, or whose value breaks that rule, before the run reads or writes
 # the cluster. The project label's input is not LEGION_E2E_PROJECT: that is the name under which
 # this script hands the Go harness the run's own s4a- project label, which no operator sets.

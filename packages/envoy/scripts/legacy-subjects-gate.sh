@@ -218,7 +218,8 @@
 set -euo pipefail
 
 # The rule of a label value, which --owner and the project are each held to as given.
-readonly label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+readonly label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-gate.sh: $1" >&2
@@ -289,9 +290,9 @@ done
 [ -d "$(dirname -- "$record")" ] && [ -w "$(dirname -- "$record")" ] ||
   usage "--record $record: its directory $(dirname -- "$record") is no directory the gate can write"
 [ -n "$owner" ] || usage "--owner <login> is required: the login of the person who answers for the run, which labels each Job the gate creates"
-[[ $owner =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
+[[ $owner =~ $label_shape ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
 [ -n "$project" ] || usage "--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which labels each Job the gate creates"
-[[ $project =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
+[[ $project =~ $label_shape ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
 for entry in ${outside[@]+"${outside[@]}"}; do
   [[ $entry =~ ^[A-Za-z0-9._-]+=https?://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || usage "--listener $entry is not <machine>=https://host[:port]"
   [[ $entry =~ =https:// ]] || [ "$insecure" = 1 ] ||

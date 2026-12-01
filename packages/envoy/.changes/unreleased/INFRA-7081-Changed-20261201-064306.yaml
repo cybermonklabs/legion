@@ -6,8 +6,9 @@ body: |-
   `project` labels on each Job it creates and on that Job's pod template, the gate's census Job
   included. Neither script writes the local login (`id -un`, or `unknown`) as the owner any more.
   A run with no `--owner`, with no project, or with a value that breaks the rule of a label value
-  (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63
-  characters) is a usage error (exit 2) that reads nothing and creates no Job.
+  (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters,
+  digits, `_` and `-` between, at most 63 characters) is a usage error (exit 2) that reads nothing
+  and creates no Job.
 time: 2026-12-01T06:43:06Z
 custom:
     Issue: INFRA-7081

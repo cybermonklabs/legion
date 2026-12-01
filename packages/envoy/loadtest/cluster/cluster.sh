@@ -132,14 +132,14 @@
 # the login of the person who answers for the run (--owner: required, with no default), and
 # project=<key>, the key of the project the run is for (--project, else LEGION_PROJECT where it is
 # set and not empty; no other default), as label values in double quotes (up_owner_project). Each
-# value follows the rule of a label value as it is given (LABEL_RULE: ^[a-z][a-z0-9_-]{0,62}$); up
-# rewrites none, and refuses with exit 2, before it reads or writes anything of the cluster, a
-# missing value or one that breaks the rule, naming the input that gives it. up records both in
-# state.json (owner, project), and every render of a manifest takes them from there, as it takes
-# the session. A run whose state.json records no owner or no project (one that a cluster.sh from
-# before these labels started) is refused by every command that drives it, before it changes
-# anything (require_owner_project, in use_run), naming up --owner; status, collect and down still
-# read it, pack it and remove it.
+# value follows the rule of a label value as it is given (LABEL_RULE:
+# ^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$); up rewrites none, and refuses with exit 2, before it reads
+# or writes anything of the cluster, a missing value or one that breaks the rule, naming the input
+# that gives it. up records both in state.json (owner, project), and every render of a manifest
+# takes them from there, as it takes the session. A run whose state.json records no owner or no
+# project (one that a cluster.sh from before these labels started) is refused by every command
+# that drives it, before it changes anything (require_owner_project, in use_run), naming up
+# --owner; status, collect and down still read it, pack it and remove it.
 #
 # The stored-order checker: up builds a static envoy-dispatch from --dispatch-commit's own tree
 # (git archive of this checkout's git store, built in a scratch directory), so the checker's
@@ -364,7 +364,7 @@ ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
 # The rule of a label value that the runner pod's owner and project labels are each held to as
 # given (The owner and project labels, above; valid label_rule), in the words up's refusals use.
-LABEL_RULE="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+LABEL_RULE="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE_PREFIX=mirror.gcr.io/pgvector/pgvector:0.8.1-pg
@@ -564,7 +564,7 @@ valid() {
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
-    label_rule) re='^[a-z][a-z0-9_-]{0,62}$' ;;
+    label_rule) re='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
     *) die "valid: no kind $1" ;;
   esac

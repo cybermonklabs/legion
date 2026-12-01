@@ -56,8 +56,9 @@
 #                                   project=$LEGION_PROJECT where no label gives it and
 #                                   LEGION_PROJECT is set. A `label=` line of --job-settings gives
 #                                   either as a flag does. Each of the two values is a lower-case
-#                                   letter first, then only lower-case letters, digits, _ and -, at
-#                                   most 63 characters: a run that lacks either, or whose value
+#                                   letter first, a lower-case letter or a digit last, and only
+#                                   lower-case letters, digits, _ and - between,
+#                                   at most 63 characters: a run that lacks either, or whose value
 #                                   breaks that rule, is refused before anything reads or writes
 #                                   the cluster.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way (the cost
@@ -207,8 +208,9 @@ usage: scripts/e2e/repository-cache-burst-job.sh --image <ref>@sha256:<64 hex>
   --label            a label on the Job and on its pod template; repeatable. owner=<login>, the
                      login of the person who answers for the run, is required, and so is
                      project=<key> where LEGION_PROJECT is unset; a label= line of --job-settings
-                     gives either too. Each of the two values is a lower-case letter first, then
-                     only lower-case letters, digits, _ and -, at most 63 characters.
+                     gives either too. Each of the two values is a lower-case letter first, a
+                     lower-case letter or a digit last, and only lower-case letters, digits,
+                     _ and - between, at most 63 characters.
   --annotation       an annotation on the Job and on its pod template; repeatable.
   --service-account  the pod's ServiceAccount (default none: the namespace's default account).
   --disk             the disk volume's size (default 120Gi).
@@ -368,8 +370,8 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
 # for the run, has no default, and project is LEGION_PROJECT where no label gives it. A label= line
 # of --job-settings gives either as --label does. A value is refused, never rewritten, when it
 # breaks the rule.
-owner_project_shape='^[a-z][a-z0-9_-]{0,62}$'
-owner_project_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+owner_project_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+owner_project_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"

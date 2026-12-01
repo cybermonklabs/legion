@@ -1687,8 +1687,8 @@ class LabelTest(Base):
             self.assertIn(wanted, self.refusal(project=""))
 
     def test_a_value_that_breaks_the_rule_of_a_label_value_is_refused_by_the_input_that_gave_it(self):
-        rule = ("breaks the rule of a label value: a lower-case letter first, then only lower-case letters, "
-                "digits, _ and -, at most 63 characters")
+        rule = ("breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, "
+                "and only lower-case letters, digits, _ and - between, at most 63 characters")
         for value in ("Alice.B", PERSON, "1alice", "a" * 64):
             with self.subTest(value=value):
                 self.assertIn(f"--owner {value} {rule}", self.refusal(owner=value))

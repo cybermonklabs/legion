@@ -100,8 +100,9 @@
 # - LEGION_E2E_OWNER (required, no default) is the login of the person who answers for the run, and
 #   LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is
 #   required) the key of the project the run is for: the labels owner and project of the bridge
-#   pod under bridge, required in both modes. Each value is a lower-case letter first, then only
-#   lower-case letters, digits, _ and -, at most 63 characters, and prerequisites refuses a run that
+#   pod under bridge, required in both modes. Each value is a lower-case letter first, a
+#   lower-case letter or a digit last, and only lower-case letters, digits, _ and - between,
+#   at most 63 characters, and prerequisites refuses a run that
 #   lacks either, or whose value breaks that rule, before the run creates anything. The project
 #   label's input is not LEGION_E2E_PROJECT, which in the stage proofs names the run's own scratch
 #   Dispatch project (this run makes its own, CCS<n>), never the project the run is for.

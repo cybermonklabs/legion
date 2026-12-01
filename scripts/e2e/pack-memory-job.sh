@@ -63,10 +63,11 @@
 #                                   project=<key>, the key of the project the run is for, which
 #                                   this adds as project=$LEGION_PROJECT where no --label gives
 #                                   it and LEGION_PROJECT is set. Each of the two values is a
-#                                   lower-case letter first, then only lower-case letters, digits,
-#                                   _ and -, at most 63 characters: a run that lacks either, or
-#                                   whose value breaks that rule, is refused before anything reads
-#                                   or writes the cluster.
+#                                   lower-case letter first, a lower-case letter or a digit last,
+#                                   and only lower-case letters, digits, _ and - between,
+#                                   at most 63 characters: a run that lacks either, or whose value
+#                                   breaks that rule, is refused before anything reads or writes
+#                                   the cluster.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way.
 #   --cpu <quantity>                the container's CPU, request and limit (default 8).
 #   --memory <quantity>             its memory, request and limit (default 32Gi): the controls
@@ -175,7 +176,8 @@ usage: scripts/e2e/pack-memory-job.sh --image <ref>@sha256:<64 hex>
   --label          a label on the Job and on its pod template; repeatable. owner=<login>, the login
                    of the person who answers for the run, is required, and so is project=<key>
                    where LEGION_PROJECT is unset; each of the two values a lower-case letter first,
-                   then only lower-case letters, digits, _ and -, at most 63 characters.
+                   a lower-case letter or a digit last, and only lower-case letters, digits,
+                   _ and - between, at most 63 characters.
   --annotation     an annotation on the Job and on its pod template; repeatable.
   --cpu            CPU, request and limit (default 8).
   --memory         memory, request and limit (default 32Gi).
@@ -299,8 +301,8 @@ map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML,
 # value, which is stricter than the label check below: owner, the login of the person who answers
 # for the run, has no default, and project is LEGION_PROJECT where no --label gives it. A value is
 # refused, never rewritten, when it breaks the rule.
-owner_project_shape='^[a-z][a-z0-9_-]{0,62}$'
-owner_project_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+owner_project_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+owner_project_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 declare -A seen=()
 for pair in "${labels[@]}"; do
   [[ $pair == *=* ]] || refuse "the label $pair is no key=value pair"

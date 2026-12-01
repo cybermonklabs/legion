@@ -44,7 +44,8 @@
 set -euo pipefail
 
 # The rule of a label value, which --owner and the project are each held to as given.
-readonly label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+readonly label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 
 usage() {
   [ -z "${1:-}" ] || echo "legacy-subjects-purge.sh: $1" >&2
@@ -73,9 +74,9 @@ done
 [ -n "$context" ] || usage "--context <kube-context> is required"
 [ -n "$reading" ] || usage "--reading <record> is required: the driver purges only on a reading that read (a1), (a2), (a3) and (b) true"
 [ -n "$owner" ] || usage "--owner <login> is required: the login of the person who answers for the run, which labels the Job the driver creates"
-[[ $owner =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
+[[ $owner =~ $label_shape ]] || usage "--owner $owner breaks the rule of a label value: $label_rule"
 [ -n "$project" ] || usage "--project <key> is required, or LEGION_PROJECT set: the key of the project the run is for, which labels the Job the driver creates"
-[[ $project =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
+[[ $project =~ $label_shape ]] || usage "$project_input$project breaks the rule of a label value: $label_rule"
 for tool in kubectl jq base64 od; do
   command -v "$tool" >/dev/null 2>&1 || usage "$tool is required and is not on PATH"
 done

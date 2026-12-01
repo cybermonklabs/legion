@@ -326,7 +326,7 @@ done_case
 new_case "an owner or a project the labels refuse calls nothing, and its refusal states the rule"
 purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner Alice.B --project acme
 expect_status 2
-expect_line "legacy-subjects-purge.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+expect_line "legacy-subjects-purge.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 purge_bare --context example-cluster --reading "$FAKE/reading.json" --owner alice@example.com --project acme
 expect_status 2
 expect_line "--owner alice@example.com breaks the rule of a label value: "

@@ -136,7 +136,8 @@
 #   LEGION_E2E_LABEL_PROJECT (LEGION_PROJECT where it is unset or empty; one of the two is
 #   required) the key of the project the run is for: the labels owner and project of the run's two
 #   bare pods, the memory hog and the reachability pod. Each value is a lower-case letter first,
-#   then only lower-case letters, digits, _ and -, at most 63 characters, and prerequisites refuses
+#   a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between,
+#   at most 63 characters, and prerequisites refuses
 #   a run that lacks either, or whose value breaks that rule, before the run reads or writes the
 #   cluster or Dispatch. The project label's input is not LEGION_E2E_PROJECT: that is the run's own
 #   scratch Dispatch project (above), an upper-case key whose lowercase is run_label.

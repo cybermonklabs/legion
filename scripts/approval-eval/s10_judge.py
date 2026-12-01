@@ -182,9 +182,9 @@ Options:
   --service-account <name>
                         The ServiceAccount the sandbox runs as. Default: s10-judge-sandbox.
 
-The owner and the project each follow the rule of a label value: a lower-case letter first, then
-only lower-case letters, digits, _ and -, at most 63 characters. A value that breaks it is refused,
-never rewritten.
+The owner and the project each follow the rule of a label value: a lower-case letter first, a
+lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63
+characters. A value that breaks it is refused, never rewritten.
 
 Environment:
   APPROVAL_EVAL_RESERVE=read:<reference>, APPROVAL_EVAL_CLAIM_RUN=<start reply id>
@@ -217,8 +217,9 @@ class Stopped(Exception):
 # ---------- flags and the admission ----------
 
 # The rule of a value of the labels `owner` and `project`, which each sandbox Job carries.
-LABEL_VALUE = r"[a-z][a-z0-9_-]{0,62}"
-LABEL_RULE = "a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+LABEL_VALUE = r"[a-z]([a-z0-9_-]{0,61}[a-z0-9])?"
+LABEL_RULE = ("a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, "
+              "_ and - between, at most 63 characters")
 
 
 class _Parser(argparse.ArgumentParser):

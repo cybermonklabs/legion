@@ -1418,7 +1418,7 @@ logged_steps() {
 up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --production-repo example/deploy)
 up_args=("${up_base[@]}" --owner alice --project acme)
 # The rule of a label value that the owner and the project are held to, in up's words.
-readonly label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+readonly label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 # Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000

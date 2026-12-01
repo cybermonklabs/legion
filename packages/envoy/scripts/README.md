@@ -1347,10 +1347,10 @@ packages/envoy/scripts/legacy-subjects-purge.sh --context <kube-context> --readi
 `--owner <login>` is the login of the person who answers for the run, and `--project <key>` the key
 of the project the run is for; without `--project`, `LEGION_PROJECT` gives it. The gate and the
 purge write them as the `owner` and `project` labels of each Job they create, on the Job and on
-its pod template. Each value starts with a lower-case letter and holds only lower-case letters,
-digits, `_` and `-`, at most 63 characters, and is refused, never rewritten, when it breaks that
-rule: a run with no owner, no project, or such a value is a usage error (exit 2) that reads and
-creates nothing.
+its pod template. Each value is a lower-case letter first, a lower-case letter or a digit last,
+and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and is refused,
+never rewritten, when it breaks that rule: a run with no owner, no project, or such a value is a
+usage error (exit 2) that reads and creates nothing.
 
 A listener outside the cluster is read over `https`; `--insecure` takes an `http://` URL, whose
 answer anyone on the way could read or change. `--bus-alias <nats-urls>` names another `NATS_URLS`

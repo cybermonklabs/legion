@@ -105,10 +105,11 @@
 #   --project <key>                  the key of the project the run is for, written as the label
 #                                    `project` beside it. `LEGION_PROJECT` gives it where this
 #                                    flag does not, and one of the two is required. Each of the two
-#                                    values is a lower-case letter first, then only lower-case
-#                                    letters, digits, _ and -, at most 63 characters: a run that
-#                                    lacks either, or whose value breaks that rule, is refused
-#                                    before anything reads or writes the cluster.
+#                                    values is a lower-case letter first, a lower-case letter or
+#                                    a digit last, and only lower-case letters, digits,
+#                                    _ and - between, at most 63 characters: a run that lacks
+#                                    either, or whose value breaks that rule, is refused before
+#                                    anything reads or writes the cluster.
 #   --namespace <namespace>          optional: the namespace to run in. The default is the one the
 #                                    pod's own credential names, read from
 #                                    /var/run/secrets/kubernetes.io/serviceaccount/namespace.
@@ -206,8 +207,9 @@ usage: scripts/e2e/leak-guard-image-job.sh --image <ref>@sha256:<64 hex> --owner
                   the Job and on its pod template; required, with no default.
   --project       the key of the project the run is for, written as the label project beside it;
                   LEGION_PROJECT gives it where this flag does not, and one of the two is required.
-                  Each of the two values is a lower-case letter first, then only lower-case
-                  letters, digits, _ and -, at most 63 characters.
+                  Each of the two values is a lower-case letter first, a lower-case letter or
+                  a digit last, and only lower-case letters, digits, _ and - between,
+                  at most 63 characters.
   --namespace     the namespace to run in; the default is the one the pod's credential names.
   --prefix        the Job's metadata.generateName, ending in a hyphen.
   --dry-run       render the manifest, validate it with kubectl, create nothing, and exit.
@@ -269,8 +271,8 @@ fi
 # The person who answers for the run and the project it is for, the labels owner and project on
 # each arm's Job and on its pod template. The owner has no default; the project is LEGION_PROJECT
 # where --project does not give it. A value is refused, never rewritten, when it breaks the rule.
-label_shape='^[a-z][a-z0-9_-]{0,62}$'
-label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 [ -n "$owner" ] || refuse "--owner <login> is required: the login of the person who answers for the run, written as the label owner on the Job and on its pod template; it has no default"
 [[ $owner =~ $label_shape ]] || refuse "--owner $owner breaks the rule of a label value: $label_rule"
 [ -n "$project" ] || refuse "--project <key> is required where LEGION_PROJECT is unset or empty: the key of the project the run is for, written as the label project on the Job and on its pod template"

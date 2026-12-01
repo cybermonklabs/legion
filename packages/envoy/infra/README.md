@@ -2473,16 +2473,18 @@ container reads it. Run it with a login that may create pods in `<namespace>`, `
 its digest, `RUN` either subcommand, `OWNER` the login of the person who answers for the run, and
 `PROJECT` the key of the project the run is for, which `LEGION_PROJECT` gives where it is set. The
 pod carries `OWNER` and `PROJECT` as its `owner` and `project` labels, and nothing is created when
-either is not a label value: a lower-case letter first, then only lower-case letters, digits, `_`
-and `-`, at most 63 characters. The pod gets a name of its own (`generateName`), so a pod
-an earlier run left is never read as this one; nothing runs after a failed create; and once the
-pod exists, its logs and its exit code are printed and it is deleted:
+either is not a label value: a lower-case letter first, a lower-case letter or a digit last, and
+only lower-case letters, digits, `_` and `-` between, at most 63 characters. The pod gets a name
+of its own (`generateName`), so a pod an earlier run left is never read as this one; nothing runs
+after a failed create; and once the pod exists, its logs and its exit code are printed and it is
+deleted:
 
 ```sh
 IMG=<envoyImage> RUN=versions OWNER=<login> PROJECT=${LEGION_PROJECT:-<key>}
-rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
-{ [[ $OWNER =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "OWNER '$OWNER' breaks the rule of a label value: $rule" >&2; false; }; } &&
-{ [[ $PROJECT =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "PROJECT '$PROJECT' (else LEGION_PROJECT) breaks the rule of a label value: $rule" >&2; false; }; } &&
+shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+{ [[ $OWNER =~ $shape ]] || { echo "OWNER '$OWNER' breaks the rule of a label value: $rule" >&2; false; }; } &&
+{ [[ $PROJECT =~ $shape ]] || { echo "PROJECT '$PROJECT' (else LEGION_PROJECT) breaks the rule of a label value: $rule" >&2; false; }; } &&
 P=$(kubectl -n <namespace> get deployment <hostname> -o json |
   jq --arg img "$IMG" --arg run "$RUN" --arg owner "$OWNER" --arg project "$PROJECT" '
   .spec.template.spec as $app

@@ -3273,9 +3273,10 @@ The bare runner pod also carries the labels `owner=<login>`, the login of the pe
 for the run (`up --owner`, required, with no default), and `project=<key>`, the key of the project
 the run is for (`up --project`, else `LEGION_PROJECT` where it is set and not empty; no other
 default), each written in double quotes. Each value follows the rule of a label value: a
-lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters
-(`^[a-z][a-z0-9_-]{0,62}$`); an email address is not one. `up` rewrites no value: it refuses, with
-exit status 2 and before it reads or writes anything of the cluster, a missing value or one that
+lower-case letter first, a lower-case letter or a digit last, and only lower-case letters,
+digits, `_` and `-` between, at most 63 characters (`^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$`);
+an email address is not one. `up` rewrites no value: it refuses, with exit status 2 and before
+it reads or writes anything of the cluster, a missing value or one that
 breaks the rule, naming the input that gives it. `up` records both in `state.json` (`owner`,
 `project`), and every render of a manifest takes them from there. A run whose `state.json` records
 no owner or no project, one that a `cluster.sh` from before these labels started, is refused by

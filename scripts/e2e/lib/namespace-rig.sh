@@ -37,8 +37,8 @@ op() { timeout --foreground 300 kubectl --context "$operator" -n "$namespace" "$
 # owner_project_labels PODS: label_owner and label_project from the caller's environment, each held
 # to the rule of a label value (the header, above).
 owner_project_labels() {
-  local shape='^[a-z][a-z0-9_-]{0,62}$' input
-  local rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+  local shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$' input
+  local rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
   label_owner=${LEGION_E2E_OWNER:-}
   if [ -n "${LEGION_E2E_LABEL_PROJECT:-}" ]; then
     label_project=$LEGION_E2E_LABEL_PROJECT input=LEGION_E2E_LABEL_PROJECT

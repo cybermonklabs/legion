@@ -1025,7 +1025,7 @@ done_case
 new_case "an owner or a project the labels refuse reads nothing, and its refusal states the rule"
 run_gate_bare --owner Alice.B --project acme --context example-cluster --record "$FAKE/record.json"
 expect_status 2
-expect_line "legacy-subjects-gate.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
+expect_line "legacy-subjects-gate.sh: --owner Alice.B breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
 for value in Alice.B Alice alice@example.com 1alice _alice "$(printf 'a%.0s' {1..64})"; do
   run_gate_bare --owner "$value" --project acme --context example-cluster --record "$FAKE/record.json"
   [ "$status" = 2 ] || fail "--owner $value: exit status $status, want 2; output:"$'\n'"$output"

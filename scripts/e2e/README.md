@@ -120,7 +120,7 @@ Each item below names a script, then what it proves.
   Legion pod only
 
   - The labels `owner` and `project` on each arm's Job and on its pod template: the login of the person who answers for the run (`--owner`, with no default), and the key of the project the run is for (`--project`, else `LEGION_PROJECT`).
-    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
 
 - `pack-memory-job.sh`
 
@@ -143,7 +143,7 @@ Each item below names a script, then what it proves.
   Legion pod only
 
   - Two labels are the run's own and required of every run: `--label owner=<login>`, the login of the person who answers for the run, with no default, and `--label project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no `--label` gives it and `LEGION_PROJECT` is set.
-    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
+    It refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
 
 - `repository-cache-burst-job.sh`
 
@@ -176,7 +176,7 @@ Each item below names a script, then what it proves.
 
   - Inputs and running.
     Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), `kubectl` and `jq`, the image to test by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class, storage class, labels and annotations (`--node-selector`, `--storage-class`, `--label`, `--annotation`, or one file of them, `--job-settings`, whose lines are `<name>=<value>` with the names `node-selector`, `storage-class`, `namespace`, `service-account`, `label` and `annotation`), whose values are in that deployment's own declaration and in no file of this repository.
-    Two more labels, the run's own, are required of every run: `owner=<login>`, the login of the person who answers for the run, with no default, and `project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no label gives it and `LEGION_PROJECT` is set, each given by `--label` or by a `label=` line of `--job-settings`; it refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), before it reads or writes the cluster.
+    Two more labels, the run's own, are required of every run: `owner=<login>`, the login of the person who answers for the run, with no default, and `project=<key>`, which the harness adds as `project=$LEGION_PROJECT` where no label gives it and `LEGION_PROJECT` is set, each given by `--label` or by a `label=` line of `--job-settings`; it refuses a run that lacks either, or whose value breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), before it reads or writes the cluster.
     The pod's CPU, memory and disk are inputs too (`--fetch-cpu`, `--fetch-memory`, `--double-cpu`, `--double-memory`, `--disk`), and the harness prints their totals for the cost annotations.
     The default disk, 120Gi, is sized for the default repository (`nodejs/node`, one pack and index of 1,777,396,269 bytes, measured 2026-11-26 in Job `infra-5789-cache-burst-fbmgg`): the cache's clone, the double's copy and 20 fresh issue roots at once, each the clone's packs, jj's import of them and a checkout of the default branch's files; the probe reads the clone's real size and the bytes of its default branch's files and refuses (void) when the volume cannot hold 20 roots beside it.
     The default fetchers' CPU, 16, is sized for 20 `git fsck --connectivity-only` runs at once: on firefox's history, 20 of them on 8 CPU ran out of both the bucket attempt's 15-minute bound and `/tar`'s 30-minute bound, and on the default repository 16 CPU ran each of the 20 fills of the burst's runs of 2026-11-26, before the provision took the fill over, in 91 to 208 s; a provision runs its jj steps and its checkout after its fill.
@@ -1519,7 +1519,7 @@ Set, the run's pods preempt lower-priority work on a full node, and only a highe
 A priority-0 bridge pod on a full GKE node was preempted by the cluster's `kube-dns` mid-run on 2026-10-26, which is why the input exists.
 `LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
 the labels `owner` and `project` of the bridge pod under `bridge`, required in both modes.
-Each value is a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable.
 The project label's input is not `LEGION_E2E_PROJECT`, which in the stage proofs names the run's own scratch Dispatch project (this run makes its own), never the project the run is for.
 `LEGION_E2E_CLAUDE_KEY_FILE` (required) names a file holding the key the Claude Code implementer reaches its model with, an Anthropic API key or the gateway key of the endpoint `LEGION_E2E_MODEL_BASE_URL` names;
 the run copies it once (0600), holds the endpoint to accepting it (`GET /v1/models`, the key in a 0600 header file and never an argv), and creates the providers Secret the runtime names for the project with it, which `provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY}` hands every pod
@@ -1753,7 +1753,7 @@ Four independent inputs — never auto-detected from one another
 — GKE's shape; [below](#the-bridge-legion_e2e_pod_reachabilitybridge)) and `LEGION_E2E_MODEL_ROUTE` (`gateway`, today's shape, or `key-file`, for a cluster with no model gateway in front of Anthropic).
 `LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
 the labels `owner` and `project` of the bridge pod under `bridge` ([below](#the-bridge-legion_e2e_pod_reachabilitybridge)), required in both modes.
-Each value is a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster.
 The project label's input is not `LEGION_E2E_PROJECT`: that is the name under which the script hands the Go harness the run's own `s4a-` project label, which no operator sets.
 The script needs:
 
@@ -2520,7 +2520,7 @@ Every project names the person its unowned work lands on, and the agents' bearer
 the repository carries no person's email.
 `LEGION_E2E_OWNER` (required, no default) is the login of the person who answers for the run, and `LEGION_E2E_LABEL_PROJECT` (`LEGION_PROJECT` where it is unset or empty; one of the two is required) the key of the project the run is for:
 the labels `owner` and `project` of the run's two bare pods, the memory hog and the reachability pod.
-Each value is a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster or Dispatch.
+Each value is a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters, and `prerequisites` refuses a run that lacks either, or whose value breaks that rule, naming the variable, before the run reads or writes the cluster or Dispatch.
 The project label's input is not `LEGION_E2E_PROJECT`, which is the run's own scratch Dispatch project (**One run at a time per identity**, below), an upper-case key whose lowercase is `run_label`.
 `LEGION_E2E_ENVOY_TOKEN_SECRET_ID` is the Secrets Manager id of the production Envoy listener's API token, which `prerequisites` reads with the devbox admin role.
 Both bearers land in 0600 files under the run's scratch directory.
@@ -8824,7 +8824,7 @@ Each item below names a function, then what it does.
   sets `label_owner` and `label_project`, the labels `owner` and `project` the run writes on PODS (a phrase its refusals name, such as `the bridge pod`), which `lib/bridge-tunnel.sh`'s `bridge_start` and the caller's own pods read:
   the owner is `LEGION_E2E_OWNER`, with no default, and the project `LEGION_E2E_LABEL_PROJECT`, else `LEGION_PROJECT`.
   The caller calls it in `prerequisites`.
-  It refuses, through the caller's `fail`, a missing value or one that breaks the rule of a label value (a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters), naming its input, and never rewrites a value
+  It refuses, through the caller's `fail`, a missing value or one that breaks the rule of a label value (a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters), naming its input, and never rewrites a value
 
 - `snapshot FILE`
 

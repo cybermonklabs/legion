@@ -8544,7 +8544,7 @@ Detached, the sequence is outside what the tool kills; the last line holds the c
 The four lines in angle brackets are the only ones a role fills in: the issue key, the owner, and the two lines it reads from the deployment's declaration.
 The owner is the login of the person who answers for the run, and it has no default.
 The project is the key of the project the run is for, which `LEGION_PROJECT` gives in a Legion pod; a role that runs outside one exports `LEGION_PROJECT=<key>` before it starts the sequence, which inherits it.
-The sequence writes both as the labels `owner` and `project` on the Job and on its pod template, and it stops before it creates anything when either is missing or breaks the rule of a label value: a lower-case letter first, then only lower-case letters, digits, `_` and `-`, at most 63 characters.
+The sequence writes both as the labels `owner` and `project` on the Job and on its pod template, and it stops before it creates anything when either is missing or breaks the rule of a label value: a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, `_` and `-` between, at most 63 characters.
 
 ```sh
 sequence=$(mktemp "${TMPDIR:-/tmp}/sequence.XXXXXX")              # not the checkout: see above
@@ -8552,9 +8552,10 @@ cat > "$sequence" <<'SEQUENCE'
 set -euo pipefail
 owner=<the login of the person who answers for the run>
 project=${LEGION_PROJECT:-}
-label_rule="a lower-case letter first, then only lower-case letters, digits, _ and -, at most 63 characters"
-[[ $owner =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "sequence: the owner '$owner' breaks the rule of a label value: $label_rule" >&2; exit 2; }
-[[ $project =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || { echo "sequence: the project '$project' (LEGION_PROJECT) is missing or breaks the rule of a label value: $label_rule" >&2; exit 2; }
+label_shape='^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?$'
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+[[ $owner =~ $label_shape ]] || { echo "sequence: the owner '$owner' breaks the rule of a label value: $label_rule" >&2; exit 2; }
+[[ $project =~ $label_shape ]] || { echo "sequence: the project '$project' (LEGION_PROJECT) is missing or breaks the rule of a label value: $label_rule" >&2; exit 2; }
 echo "sequence: process $$; a deliberate stop is: kill -TERM -- -$$"
 workload=""                                    # the Job's create sets it; the trap reads it
 run=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
