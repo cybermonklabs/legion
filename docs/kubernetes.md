@@ -6224,10 +6224,13 @@ A push has these records:
 
 - Each added line, labelled by its file's path.
   The report's `on line <n>` is the line in that file.
-  A commit of at most one parent is read from the blobs of the files it changes (`git cat-file --batch`), so `.gitattributes` changes nothing, whether the pushed commit adds it or the destination holds it already: every file is text unless a zero byte is in its first 8,000 bytes, which is git's own test, and a binary file adds no line.
+  A commit of at most one parent is read from the blobs of the files it changes (`git cat-file --batch`).
+  Every file is text unless a zero byte is in its first 8,000 bytes, which is git's own test, and a binary file adds no line.
+  So `-diff`, `binary` and the rest of `.gitattributes` change nothing, whether the pushed commit adds the file or the tree holds it already, but for one attribute: a file with a zero byte is text where `diff` is set on its path, as git's own diff reads it, while `diff=<driver>` leaves it binary.
+  The push asks that of one `git check-attr --stdin -z diff` in the repository it is made from, for each path whose blob holds a zero byte.
   A line is added where the file it is compared with does not hold it anywhere: the parent's file at the same path, or the file a rename moved, and nothing for an added file.
   So a line that the parent's file already holds at another place adds no record, and a pure rename or a change of mode adds none.
-  A text file above 32 MiB (33,554,432 bytes), the commit's own or the file it is compared with, refuses the push as a setup failure before it is read: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
+  A text file above 32 MiB (33,554,432 bytes), the commit's own, or the file it is compared with where the commit's file has a line to compare with it, refuses the push as a setup failure before it is read: `legion leak-check pre-push` exits 2, and the message names the commit, the path, the size and the bound.
   A merge's added lines are read from its combined diff (`git diff-tree -c`), each line marked as added against one of its parents.
 
 A gh call has these records:
