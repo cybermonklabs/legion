@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -19,7 +18,8 @@ import (
 // first window pinned in that life read after CONNECTED. A later count ends the life even when the
 // report was missed; removing the listener stands in for that missed report.
 //
-// The row drives the watch itself (lifeCheckEvery is set past the row) and decides by events:
+// The row drives the watch itself (its client's clock, which the row never moves, holds the watch's
+// period off) and decides by events:
 //   - one missed report: a listener removed before one drop leaves the old life current until one
 //     check ends it; the windows it carried are refused and a fresh window pins;
 //   - a drop between the life and connected reads: the old life closes before the pin can record it,
@@ -40,11 +40,8 @@ import (
 // window clock, which only a pin ends. Each gives up only when NATS does not change state or a pin
 // never comes, and names what it waited for.
 func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
-	every := lifeCheckEvery.Swap(int64(time.Hour))
-	t.Cleanup(func() { lifeCheckEvery.Store(every) })
-
 	t.Run("one missed report", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the missed report"); err != nil {
@@ -60,7 +57,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
 		// The hook below holds a reconnect's handshake (Hold) until the pin has read its count; the
 		// attempt ends only when the row releases it, with a connect timeout of the test's own. The
@@ -127,7 +124,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	})
 
 	t.Run("a clean reconnect", func(t *testing.T) {
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the clean reconnect"); err != nil {
@@ -166,10 +163,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // listener in place of the old: it then ended whatever life was current, and the new window
 // answered ErrUnavailable although its connection never dropped after its pin.
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
-	every := lifeCheckEvery.Swap(int64(time.Hour))
-	t.Cleanup(func() { lifeCheckEvery.Store(every) })
-
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, old, "control: the old window's first send to pin the connection before the drop"); err != nil {
