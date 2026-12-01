@@ -1120,7 +1120,7 @@ type linkedMerge struct {
 }
 
 // linkedReadUpdatedAt is GitHub's updated_at of the stand-in's merged read, later than every row a
-// test seeds at the database's now(), so the read-through's write applies.
+// test seeds at the database's now(), so the refresh's write applies (refreshMerge).
 const linkedReadUpdatedAt = "2126-11-01T00:00:00Z"
 
 // serve answers the read of pull request number of repo with merge, updated at
