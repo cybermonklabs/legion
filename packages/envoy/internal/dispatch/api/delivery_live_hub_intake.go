@@ -562,7 +562,9 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 // markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
 // rebuild or a publishing has no burst left to gather, since the refresher writes what it moves in
 // one transaction, whose changes arrive in one drain. Its page has meanwhile waited for the
-// refresher's pass, which shares with the recompute the 2 s R14 gives the change.
+// refresher's pass, which shares with the recompute the 2 s R14 gives the change. A view that
+// follows a leader g holds (deliveryLiveSpec.leader) is answered by that leader's read alone, so
+// its mark marks the leader too (markLeaderLocked): the one read the mark asks for.
 func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, cause string) {
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
@@ -572,6 +574,17 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 		view.immediate, view.cause = true, cause
 	}
 	signal(g.wakeWork)
+	h.markLeaderLocked(g, view, now, cause)
+}
+
+// markLeaderLocked marks the leader of view for a recompute, with cause, where view follows one g
+// holds (deliveryLiveSpec.leader), and does nothing for a view that follows none: a follower is
+// never read for itself while its leader is held (runDue), so what moves it is answered by the
+// leader's next read, which the mark asks for. A leader follows none, so this ends with it.
+func (h *deliveryHub) markLeaderLocked(g *hubGeneration, view *deliveryView, now time.Time, cause string) {
+	if leader := g.views[view.spec.leader]; leader != nil {
+		h.markDirtyLocked(g, leader, now, cause)
+	}
 }
 
 // touchedBy is whether a delivery change can move the view's answer (plan v4 Task 7 Step 7's

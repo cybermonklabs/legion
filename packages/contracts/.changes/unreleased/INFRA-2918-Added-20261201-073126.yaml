@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch API contract carries the Evals tab's layout: `GET /api/v1/projects/{key}/evals-layout`
+  (`EvalLayoutResponse`: the evals list's page with each eval cut down to what a box is sized from,
+  and `card`, the primary series of each eval the repeated `card` query key names) and the
+  `evals-layout` live view, whose snapshot and deltas carry that body, its evals sent by id.
+time: 2026-12-01T07:31:26.000000000Z
+custom:
+    Issue: INFRA-2918

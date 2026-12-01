@@ -5,6 +5,7 @@ import (
 	"log"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -71,7 +72,8 @@ func (h *deliveryHub) work(g *hubGeneration) {
 // the worker once it has ended. A view is computed by one recompute at a time, which sends its
 // frames in the hold of the lock that ends it, so the deltas of one view go out in the order of its
 // reads; each recompute's read takes a pool mark of its own (readContext), so the reads that run at
-// once refuse each other no connection.
+// once refuse each other no connection. A view that follows a leader the generation holds
+// (deliveryLiveSpec.leader) is never picked: its leader's recompute answers it too (read).
 func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -80,7 +82,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	var cause string
 	for _, view := range g.views {
 		at, why, ok := view.dueAt()
-		if ok && !at.After(now) && g.canStartLocked(view) && (due == nil || at.Before(dueAt)) {
+		if ok && !at.After(now) && g.canStartLocked(view) && !g.followsLocked(view) && (due == nil || at.Before(dueAt)) {
 			due, dueAt, cause = view, at, why
 		}
 	}
@@ -146,6 +148,40 @@ func (g *hubGeneration) canStartLocked(view *deliveryView) bool {
 func besideSerial(spec deliveryLiveSpec) bool {
 	reads := spec.classes().reads
 	return reads == viewReadsEvals || reads == viewReadsEvalItems
+}
+
+// followsLocked is whether view is answered by the read of a leader g holds
+// (deliveryLiveSpec.leader), so it never reads for itself: runDue and nextWakeLocked pass it over.
+// A view that names no leader names the key "", which no view is held under.
+func (g *hubGeneration) followsLocked(view *deliveryView) bool {
+	return g.views[view.spec.leader] != nil
+}
+
+// followedRead is a view the recompute of its leader answers beside it, and the body derived for it
+// (deliveryLiveClasses.derive), encoded by the follower's own kind.
+type followedRead struct {
+	view *deliveryView
+	body deliveryLiveEncoded
+}
+
+// followedLocked is the views of g that follow view (deliveryLiveSpec.leader) and that no recompute
+// of their own is under way for, as view's read takes its change position: the views that read
+// answers beside view, whose marks it takes over with view's. A follower whose own recompute is
+// under way, begun while its leader was not yet held, answers itself.
+func (g *hubGeneration) followedLocked(view *deliveryView) []followedRead {
+	var followed []followedRead
+	for _, other := range g.views {
+		if other.spec.leader == view.spec.key && !other.computing {
+			followed = append(followed, followedRead{view: other})
+		}
+	}
+	return followed
+}
+
+// holdsFollowedLocked is whether g still holds one's view as the view the read took the marks of,
+// and no recompute of its own has begun for it since: the read's end answers it only then.
+func (g *hubGeneration) holdsFollowedLocked(one followedRead) bool {
+	return g.views[one.view.spec.key] == one.view && !one.view.computing
 }
 
 // dueAt is when the view is next due, and why: a dirty one when dirtyDue says, a clean one with an
@@ -219,7 +255,7 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 		}
 	}
 	for _, view := range g.views {
-		if at, _, ok := view.dueAt(); ok && g.canStartLocked(view) {
+		if at, _, ok := view.dueAt(); ok && g.canStartLocked(view) && !g.followsLocked(view) {
 			consider(at)
 		}
 	}
@@ -257,6 +293,10 @@ type deliveryViewRead struct {
 	// listTimes is where an evals view's list read records how long its steps took
 	// (readProjectEvalList), nil for a recompute that times nothing (recomputeTrace).
 	listTimes *evalReadTimes
+	// followed is the views this read answers beside its own (deliveryLiveSpec.leader): those
+	// that followed the view as the read took its change position, with each one's body derived
+	// from this read's once it is encoded.
+	followed []followedRead
 }
 
 // slowRecompute is the shortest time from a recompute's due moment to its end that the hub logs
@@ -372,6 +412,11 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	code, message, refused := classes.reads.refusal(err)
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
+	for _, one := range read.followed {
+		if !one.view.computing {
+			one.view.readingSeq = 0
+		}
+	}
 	if classes.unownedP0 {
 		// The open P0 issues the read found stand whatever its later reads answered, with what
 		// the events heard since its position decided over them; their record ends here either
@@ -386,37 +431,47 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	sent := 0
 	switch {
 	case g.views[spec.key] != view:
-		// Every sub left while it read, and the generation stopped if they were the last.
-	case refused:
-		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
-		for sub := range view.subs {
-			if !sub.told {
-				sub.conn.Send(liveRefusal(sub.id, code, message))
-				sub.told = true
-				sent++
+		// Every sub left while it read, and the generation stopped if they were the last. The views
+		// that followed it are left without the leader whose read took their marks over: each is
+		// marked again, to read alone, or to be answered by the leader a later subscribe made.
+		for _, one := range read.followed {
+			if g.holdsFollowedLocked(one) {
+				h.markDirtyLocked(g, one.view, now, cause)
 			}
 		}
+	case refused:
+		// Each follower is told what its leader is, the follower first, as it is sent a body.
+		for _, one := range read.followed {
+			if g.holdsFollowedLocked(one) {
+				sent += one.view.refuseLocked(read.seq, code, message)
+			}
+		}
+		sent += view.refuseLocked(read.seq, code, message)
 	case err != nil:
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
 		}
-		// A read that failed past its position took the marks over and is marked again here; one
-		// that failed before it took over nothing, and the view is still dirty from them.
-		if !view.dirty {
-			view.dirty, view.firstDirty, view.cause = true, now, cause
+		// A read that failed past its position took the marks over, its followers' with them, and
+		// each is marked again here; one that failed before it took over nothing, and the view is
+		// still dirty from them.
+		view.retryLocked(now, cause)
+		for _, one := range read.followed {
+			if g.holdsFollowedLocked(one) {
+				one.view.retryLocked(now, cause)
+			}
 		}
-		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
 	default:
 		if g.epoch != epoch {
 			// The change log was reset while it read, so its position names nothing in the new
 			// one, and no change of the new log was recorded at it.
 			read.seq, read.changedAt = 0, nil
 		}
+		sent = h.installFollowedLocked(g, &read)
 		view.rules, view.pop, view.pipe, view.readFrom = read.rules, read.pop, read.pipe, read.from
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
 		view.from, view.at, view.expiry, view.through = read.from, read.at, read.expiry, read.through
 		view.issues, view.ancestors, view.sessions, view.components = read.issues, read.ancestors, read.sessions, read.components
-		sent = h.sendLocked(g, view)
+		sent += h.sendLocked(g, view)
 		if classes.reads != viewReadsDelivery {
 			// A view that reads no delivery row holds no delivery rules, so it judges no
 			// freshness: the verdict stays the one the delivery views' own reads set.
@@ -438,6 +493,12 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	// answer it installed, or the last one when it installed none (recheckHeardLocked), and the
 	// record is cleared.
 	h.recheckHeardLocked(g, view, now)
+	if g.views[spec.key] == view && view.dirty {
+		// A view that follows a leader now held, and is dirty, is answered by that leader's read
+		// alone (runDue), as one that read for itself before the leader was held can be: the
+		// leader is marked for it.
+		h.markLeaderLocked(g, view, now, view.cause)
+	}
 	subscribers := len(view.subs)
 	h.mu.Unlock()
 	if trace != nil {
@@ -449,6 +510,52 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	}
 }
 
+// refuseLocked tells each sub of view not yet told that its read answered the refusal code and
+// message state, at seq, and leaves the view holding no body; it answers how many it told.
+func (view *deliveryView) refuseLocked(seq int64, code, message string) int {
+	view.body, view.expiry, view.seq = nil, time.Time{}, seq
+	told := 0
+	for sub := range view.subs {
+		if !sub.told {
+			sub.conn.Send(liveRefusal(sub.id, code, message))
+			sub.told = true
+			told++
+		}
+	}
+	return told
+}
+
+// retryLocked marks view again after a read of it failed past its change position, which took its
+// marks over, and holds its next read back deliveryLiveRetry.
+func (view *deliveryView) retryLocked(now time.Time, cause string) {
+	if !view.dirty {
+		view.dirty, view.firstDirty, view.cause = true, now, cause
+	}
+	view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
+}
+
+// installFollowedLocked installs on each view that followed the view whose read this is, and that g
+// still holds with no recompute of its own begun (holdsFollowedLocked), the body derived for it
+// from that read, at the position the leader's answer takes (read.seq and read.changedAt as
+// recompute leaves them), and sends its subs; it answers how many frames it sent. A follower has
+// no expiry: its body states nothing that moves with the clock. recompute calls it before it
+// installs and sends the leader's own, so a page subscribed to both is sent the follower's frame
+// first.
+func (h *deliveryHub) installFollowedLocked(g *hubGeneration, read *deliveryViewRead) int {
+	sent := 0
+	for index := range read.followed {
+		one := &read.followed[index]
+		if !g.holdsFollowedLocked(*one) {
+			continue
+		}
+		follower := one.view
+		follower.body, follower.seq, follower.changedAt = &one.body, read.seq, read.changedAt
+		follower.from, follower.at, follower.expiry, follower.through = read.from, read.at, time.Time{}, read.through
+		sent += h.sendLocked(g, follower)
+	}
+	return sent
+}
+
 // read is recompute's read and compute, outside the hub's lock, on g's context. Once it holds the
 // newest change position it takes over the view's marks, under the lock: every change, event and
 // subscribe that marked the view until then was committed before the reads that follow, which
@@ -458,6 +565,14 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 // began leaves dirty set: the position may name the old log, so the marks are taken over only
 // while the generation stands at the epoch the recompute read. Where trace is not nil, it records
 // there how long each step took.
+//
+// The views that follow this one (deliveryLiveSpec.leader) are answered by this read: the
+// ones no recompute of their own is under way for are taken as the position is, in the hold of the
+// lock that takes this view's marks over, so their marks are taken over with its and a read of
+// theirs would answer nothing this one does not. Once this view's body is encoded each one's is
+// derived from it (deliveryLiveClasses.derive) and encoded by its own kind, and recompute installs
+// them with this one's. A body that cannot be derived or encoded fails the whole read, which is
+// read again.
 //
 // A view that shows the unowned P0 list then reads the open P0 issues (delivery.OpenP0Keys), which
 // recompute installs as the generation's set, so an issue whose priority, or that of an issue
@@ -494,6 +609,15 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		// the position may name the old log, and the reset's own mark recomputes the view again.
 		view.takeMarksLocked(taken)
 	}
+	read.followed = g.followedLocked(view)
+	for _, one := range read.followed {
+		// The follower is answered by this read as the view is: a change at or before the position
+		// marks it no more than it marks the view, and the marks made before it are this read's.
+		one.view.readingSeq = read.seq
+		if g.epoch == epoch {
+			one.view.takeMarksLocked(taken)
+		}
+	}
 	if classes.unownedP0 {
 		g.p0Heard = map[string]bool{}
 	}
@@ -518,6 +642,10 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	read.body, err = encodeDeliveryBody(spec.kind, body)
 	if err == nil && read.ageStep > 0 {
 		read.body.foldRefresherAgeStep(read.ageStep)
+	}
+	for index := 0; err == nil && index < len(read.followed); index++ {
+		follower := read.followed[index].view.spec
+		read.followed[index].body, err = encodeDeliveryBody(follower.kind, follower.classes().derive(follower, body))
 	}
 	if trace != nil {
 		trace.encode = time.Since(began)
@@ -604,19 +732,9 @@ func (h *deliveryHub) readLegionReadView(ctx context.Context, spec deliveryLiveS
 // architecture import moves. An unnarrowed view names no issue and no session, and reads no
 // component.
 func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, narrowing, err := h.server.readProjectEvalList(ctx, spec.evalsQuery(now), spec.project, now, read.listTimes)
+	answer, err := h.readEvalList(ctx, spec, spec.evalsQuery(now), now, read)
 	if err != nil {
 		return nil, err
-	}
-	read.through = answer.Window.To
-	if answer.Compare != nil && answer.Compare.To.After(read.through) {
-		read.through = answer.Compare.To
-	}
-	if narrowing != nil && narrowing.issues != nil {
-		read.issues, read.sessions, read.components = narrowing.issues, narrowing.sessions, narrowing.components
-		if read.ancestors, err = delivery.IssueAncestors(ctx, h.server.deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap); err != nil {
-			return nil, err
-		}
 	}
 	if seconds := answer.Freshness.RefresherAgeSeconds; seconds != nil {
 		age := time.Duration(*seconds) * time.Second
@@ -627,6 +745,52 @@ func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, 
 		}
 	}
 	return answer, nil
+}
+
+// readEvalList is the list read of GET /api/v1/projects/{key}/evals for query at now, through the
+// function the route answers with (readProjectEvalList), and what the view whose read it is records
+// of it: through, the end of the days the answer folded (the later of its window's and its compare
+// range's), and, for a narrowed query, the issues, sessions and components its rows name, with the
+// ancestors of each issue. An evals view and an evals-layout view that reads alone read it alike.
+func (h *deliveryHub) readEvalList(ctx context.Context, spec deliveryLiveSpec, query url.Values, now time.Time, read *deliveryViewRead) (evalListResponse, error) {
+	answer, narrowing, err := h.server.readProjectEvalList(ctx, query, spec.project, now, read.listTimes)
+	if err != nil {
+		return evalListResponse{}, err
+	}
+	read.through = answer.Window.To
+	if answer.Compare != nil && answer.Compare.To.After(read.through) {
+		read.through = answer.Compare.To
+	}
+	if narrowing != nil && narrowing.issues != nil {
+		read.issues, read.sessions, read.components = narrowing.issues, narrowing.sessions, narrowing.components
+		if read.ancestors, err = delivery.IssueAncestors(ctx, h.server.deps.Store.Pool, slices.Sorted(maps.Keys(read.issues)), parentDepthCap); err != nil {
+			return evalListResponse{}, err
+		}
+	}
+	return answer, nil
+}
+
+// readEvalsLayoutView is an evals-layout view's read when no evals view of its query is held to
+// answer it (deliveryLiveSpec.leader): the list read of its own query but its `card`
+// (readEvalList), cut down by the function the route answers with (evalLayoutOf). So the body is
+// the route's for the same query, byte for byte, as an evals view's is, and the layout of an evals
+// view's own read (deriveEvalsLayoutView) is its body. It states no age, so it has no expiry, and
+// it is never narrowed, so it names no issue and no session.
+func (h *deliveryHub) readEvalsLayoutView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	query := spec.evalsQuery(now)
+	query.Del(evalLayoutCardKey)
+	answer, err := h.readEvalList(ctx, spec, query, now, read)
+	if err != nil {
+		return nil, err
+	}
+	return evalLayoutOf(answer, spec.query[evalLayoutCardKey]), nil
+}
+
+// deriveEvalsLayoutView is an evals-layout view's body from the body its leader's read answered,
+// the evals view's list read of the same query (deliveryLiveClasses.derive): the layout of it for
+// the view's cards, by the function the route and the view's own read answer with.
+func deriveEvalsLayoutView(spec deliveryLiveSpec, leader any) any {
+	return evalLayoutOf(leader.(evalListResponse), spec.query[evalLayoutCardKey])
 }
 
 // readEvalItemsView is an items view's read: the items read of

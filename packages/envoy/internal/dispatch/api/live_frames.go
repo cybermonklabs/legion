@@ -25,14 +25,16 @@ import (
 // key, counts two levels deep, and the other fields whole. The events view is the event feed,
 // event by event, and the agent view one session's live conversation.
 
-// The nine delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
+// The ten delivery-hub views a page can subscribe to, by the GET route each mirrors. The first
 // three answer the Delivery and Pipeline pages' bodies; the fourth is the Legion board of one
 // project (legion_board.go), the fifth one issue's Legion state (legion_issue.go), and the ninth
 // the newest read of one project's daemon, the board's header's read alone (legion_read.go). No
 // Legion view has a window: each shows what the daemon's state says now. The sixth is one
 // project's evals (evals.go), the list read over a window and a compare range; the seventh is the
 // rows behind one eval's numbers (evals_items.go), the items read over the same; the eighth is one
-// project's timeline rows (project_timeline.go), newest first, as many as its limit.
+// project's timeline rows (project_timeline.go), newest first, as many as its limit; the tenth is
+// the small part of one project's evals the Evals tab's boxes are sized from (evals_layout.go),
+// which follows the evals view of the same query.
 const (
 	deliveryLiveTimeline        = "timeline"
 	deliveryLiveMeasures        = "measures"
@@ -40,6 +42,7 @@ const (
 	legionBoardView             = "legion"
 	legionIssueView             = "legion_issue"
 	evalsView                   = "evals"
+	evalsLayoutView             = "evals-layout"
 	evalItemsView               = "items"
 	deliveryLiveProjectTimeline = "project-timeline"
 	legionReadView              = "legion-read"
@@ -69,10 +72,12 @@ type DeliveryLiveWindow struct {
 // (the compare range, the repositories, the kind and the page); an items view names its Project,
 // the Slug of the eval whose rows it shows, its Window and its Query, what the page would send to
 // GET /api/v1/projects/{key}/evals/{slug}/items without from/to (the compare range, the series, the
-// row kind and row, the repositories, the sort and the page); and a project-timeline view names its
+// row kind and row, the repositories, the sort and the page); a project-timeline view names its
 // Project, its Window and its Query, the query string the page would send to
 // GET /api/v1/projects/{key}/timeline without from/to and offset (the search, every facet and the
-// limit).
+// limit); and an evals-layout view names its Project, its Window and its Query, what the page would
+// send to GET /api/v1/projects/{key}/evals-layout without from/to (the evals view's own query, no
+// facet, and the evals to carry a card of: `card`).
 type DeliveryLiveView struct {
 	Kind    string              `json:"kind"`
 	Window  *DeliveryLiveWindow `json:"window,omitempty"`
@@ -403,6 +408,12 @@ type deliveryLiveClasses struct {
 	// read is the kind's own read and compute, outside the hub's lock: it fills the parts of the
 	// read its kind holds and answers the body, which the caller encodes by these classes.
 	read func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
+	// derive, set on a kind whose views follow another view's read (deliveryLiveSpec.leader), is
+	// the body of a following view of spec from the body its leader's read answered, which it
+	// never reads for itself while that leader is held: the leader's read answers both, and every
+	// follower's body is derived from it by one function the kind's own read calls as well, so the
+	// two answer alike. A kind that follows nothing has none.
+	derive func(spec deliveryLiveSpec, leader any) any
 }
 
 // deliveryLiveKinds is each view kind's classes. The timeline's waiting entries have no id, and
@@ -545,6 +556,26 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		reads: viewReadsEvals,
 		parse: parseEvalsLiveView,
 		read:  (*deliveryHub).readEvalsView,
+	},
+	// The small part of one project's evals the Evals tab's boxes are sized from: the body of
+	// GET /api/v1/projects/{key}/evals-layout, which evalLayoutOf cuts from the list read, whole
+	// but for its items, which are sent eval by eval, by id, as the evals view's are. It carries no
+	// freshness, so it has no expiry, and is never narrowed (parseEvalLayoutQuery), so it reads the
+	// evals view's rows alone and is marked as an unnarrowed evals view is, which is why its reads
+	// are the evals view's.
+	//
+	// It follows the evals view of the same query, which the view's parse names as its leader
+	// (parseEvalsLayoutLiveView): while that view is held the leader's read answers both, from one
+	// list read, the layout first (deliveryHub.recompute), and the layout reads nothing itself; with
+	// none held it reads the list alone (readEvalsLayoutView).
+	evalsLayoutView: {
+		body:   reflect.TypeFor[evalLayoutResponse](),
+		lists:  []string{"items"},
+		whole:  map[string][]string{"total": nil, "limit": nil, "offset": nil, "window": nil, "compare": nil},
+		reads:  viewReadsEvals,
+		parse:  parseEvalsLayoutLiveView,
+		read:   (*deliveryHub).readEvalsLayoutView,
+		derive: deriveEvalsLayoutView,
 	},
 	// One eval's rows: the body of GET /api/v1/projects/{key}/evals/{slug}/items, read by the
 	// route's own function (readProjectEvalItems). Its rows carry no id, and one row key can stand

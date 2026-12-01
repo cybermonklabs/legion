@@ -332,6 +332,35 @@ type evalListQuery struct {
 	Offset int `query:"offset"`
 }
 
+// evalLayoutQuery is GET /api/v1/projects/{key}/evals-layout's query: the evals list's own keys but
+// the search and the facets, which would narrow the pull-request evals and so the sizes the layout
+// is read for, and `card` (parseEvalLayoutQuery). A key it does not take is refused, `session`, a
+// facet of the list, among them.
+type evalLayoutQuery struct {
+	// From is the window's start, RFC3339; absent it is seven days before To. The window is the
+	// UTC days [from, to) covers.
+	From string `query:"from"`
+	// To is the window's end, RFC3339, exclusive; absent it is now. The window spans at most 84
+	// days.
+	To string `query:"to"`
+	// CompareFrom is the compare range's start, RFC3339, named with CompareTo or not at all.
+	CompareFrom string `query:"compare_from"`
+	// CompareTo is the compare range's end, RFC3339, exclusive; the range spans at most 84 days
+	// and need not be as long as the window.
+	CompareTo string `query:"compare_to"`
+	// Kind keeps the evals of one kind.
+	Kind string `query:"kind" enum:"delivery,legion,ci,experiment"`
+	// Repo, repeatable, folds these repositories' day rows in place of the project's own.
+	Repo []string `query:"repo"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+	// Card, repeatable, names by slug the evals whose primary series the answer carries whole, as
+	// the evals list answers it: at most 10, each of at most 512 bytes.
+	Card []string `query:"card"`
+}
+
 // evalsQuery is GET /api/v1/evals's query: the projects read, and every key the project read
 // takes, the `session` facet among them.
 type evalsQuery struct {

@@ -1197,8 +1197,9 @@ func TestAnEvalWhoseNumbersMovedIsTheOneItemSent(t *testing.T) {
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a heartbeat, a freshness verdict, an error, the event feed's
 // start, one of its events and its end, an agent view's responder verdict, the one agent frame
-// whose data Dispatch writes itself, an evals view's snapshot, the delta of a reading and a
-// registration, and the snapshot after them, which applying that delta to the first gives whole,
+// whose data Dispatch writes itself, an evals view's snapshot, the layout view's snapshot of that
+// body (the evals-layout view follows the evals view), the delta of a reading and a registration,
+// and the snapshot after them, which applying that delta to the first gives whole,
 // an items view's snapshot of pr-ci's failing jobs, the delta of a job's second failure and
 // another job's first, and the snapshot after them, a bounded items view's snapshot of a step
 // reading before the window and one it keeps, a project-timeline view's snapshot of its two
@@ -1240,10 +1241,13 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 
 	// ACME's evals: a reading moved pr-size's mean, and lead-time was registered, which sorts
 	// between deploy-frequency and pr-size; the pass that wrote their rows left the folded rows
-	// younger, so the freshness goes whole.
+	// younger, so the freshness goes whole. The layout view follows the evals view, so its snapshot
+	// is the layout (evalLayoutOf) of the body the evals snapshot holds, with pr-size's card.
 	evalsAt := liveEvalsWindow.To.Add(-time.Hour)
-	evalsHeld := mustEncodeLive(t, evalsView, liveEvalsOf(evalsAt.Add(-time.Hour), 40,
-		liveEval("deploy-frequency", 1, 3), liveEval("pr-size", 1, 120), liveEval("review-time", 2, 30)))
+	evalsHeldBody := liveEvalsOf(evalsAt.Add(-time.Hour), 40,
+		liveEval("deploy-frequency", 1, 3), liveEval("pr-size", 1, 120), liveEval("review-time", 2, 30))
+	evalsHeld := mustEncodeLive(t, evalsView, evalsHeldBody)
+	layoutHeld := mustEncodeLive(t, evalsLayoutView, evalLayoutOf(evalsHeldBody, []string{"pr-size"}))
 	evalsNext := mustEncodeLive(t, evalsView, liveEvalsOf(evalsAt, 5,
 		liveEval("deploy-frequency", 1, 3), liveEval("lead-time", 1, 45), liveEval("pr-size", 1, 140), liveEval("review-time", 2, 30)))
 	evalsDelta, ok := liveDiff(t, evalsHeld, evalsNext)
@@ -1332,6 +1336,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		"ended.json":                   liveEnded("events-1", liveEndedBehind),
 		"agent.json":                   liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
 		"evals_snapshot.json":          evalsHeld.snapshot("evals-1", 43, &evalsHeldAt),
+		"evals_layout_snapshot.json":   layoutHeld.snapshot("evals-layout-1", 43, &evalsHeldAt),
 		"evals_delta.json":             evalsDelta,
 		"evals_after.json":             evalsNext.snapshot("evals-1", 44, &evalsAt),
 		"items_snapshot.json":          itemsHeld.snapshot("items-1", 45, &itemsHeldAt),

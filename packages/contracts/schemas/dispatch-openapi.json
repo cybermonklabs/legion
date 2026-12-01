@@ -13221,6 +13221,128 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/projects/{key}/evals-layout": {
+      "get": {
+        "description": "The small part of the project's evals list that the Evals tab's boxes are sized from: the page GET /api/v1/projects/{key}/evals answers for the same from, to, compare_from, compare_to, kind, repo, limit and offset, {items, total, limit, offset, window, compare} with no freshness, each eval cut down to its id (\u003cproject_key\u003e/\u003cslug\u003e), the definition's slug, name, unit, kind and source, its verdict, and each listed series' series, unit, agg, listed, data_since, via_repository, window, compare, change and narrowed exactly as the list states them, with day_statistics (the sorted ids of the statistics any day of the window states, a null value among them) and compare_stated (null where the list's compare_days is null; else the sorted ids of the statistics some day of the compare range, at an offset from its first day of at least 0 and under the shorter of the two ranges' lengths, holds a value of, the last point of a day counting). ?card=, repeated, names by slug the evals whose primary series (the first marked primary, else the first) the item carries whole in card, the very value the list answers; every other item's card is null: at most 10, each of at most 512 bytes, a slug no eval of the page holds naming nothing. No search and no facet narrows it, so the answer is the list's for the unnarrowed query; the same body is the snapshot of the evals-layout live view. 400 INVALID_QUERY names a malformed key, an empty card, a card past its bound or more than 10 of them, or a key the route does not take (any but those named here), session among them; 404 PROJECT_NOT_FOUND an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1ProjectsByKeyEvalsLayout",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "delivery",
+                "legion",
+                "ci",
+                "experiment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "card",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalLayoutResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/projects/{key}/evals/{slug}": {
       "get": {
         "description": "One eval's versions, newest first, one page {items, total, limit, offset} of the list's item shape, each with charts, the version's declared charts ([] for none), which no list read answers: the newest states the window's values as the list read does (the same window, compare range, repo and freshness, repo held to the list read's bounds), every older version its definition alone; and doc_text, the method the eval's section of the project's evals-md document holds (null where the document holds none). 400 INVALID_QUERY names a malformed key, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND an unknown project and EVAL_NOT_FOUND a slug no eval of it holds. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -25480,6 +25602,221 @@
           "judge",
           "value",
           "met"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutDefinition": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "unit",
+          "kind",
+          "source"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutItem": {
+        "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalSeriesValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "definition": {
+            "$ref": "#/components/schemas/EvalLayoutDefinition"
+          },
+          "id": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLayoutSeries"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "definition",
+          "verdict",
+          "series",
+          "card"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutResponse": {
+        "properties": {
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLayoutItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvalRange"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "compare"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutSeries": {
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare_stated": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "data_since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "day_statistics": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "narrowed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "via_repository": {
+            "type": "integer"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "series",
+          "unit",
+          "agg",
+          "listed",
+          "data_since",
+          "via_repository",
+          "window",
+          "compare",
+          "change",
+          "narrowed",
+          "day_statistics",
+          "compare_stated"
         ],
         "type": "object"
       },

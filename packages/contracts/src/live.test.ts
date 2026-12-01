@@ -6,6 +6,7 @@ import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
 import evalsAfter from "../fixtures/live/evals_after.json";
 import evalsDelta from "../fixtures/live/evals_delta.json";
+import evalsLayoutSnapshot from "../fixtures/live/evals_layout_snapshot.json";
 import evalsSnapshot from "../fixtures/live/evals_snapshot.json";
 import event from "../fixtures/live/event.json";
 import eventsStart from "../fixtures/live/events_start.json";
@@ -47,6 +48,9 @@ import {
   type DispatchEvent,
   type EvalItemRow,
   type EvalItemsResponse,
+  type EvalLayoutItem,
+  type EvalLayoutResponse,
+  type EvalLayoutSeries,
   type EvalListItem,
   type EvalListResponse,
   type EventsLiveResume,
@@ -125,6 +129,7 @@ const VIEW_KINDS = allOf<LiveView["kind"]>()([
   "legion_issue",
   "legion-read",
   "evals",
+  "evals-layout",
   "items",
   "project-timeline",
   "events",
@@ -206,6 +211,44 @@ const EVAL_ITEM_KEYS = allOf<keyof EvalListItem>()([
   "owner",
   "series",
   "verdict",
+]);
+const EVALS_LAYOUT_KEYS = allOf<keyof EvalLayoutResponse>()([
+  "items",
+  "total",
+  "limit",
+  "offset",
+  "window",
+  "compare",
+]);
+/** A layout body's fields sent whole: every one but its list. */
+const EVALS_LAYOUT_WHOLE = EVALS_LAYOUT_KEYS.filter((key) => key !== "items");
+const EVAL_LAYOUT_ITEM_KEYS = allOf<keyof EvalLayoutItem>()([
+  "id",
+  "definition",
+  "verdict",
+  "series",
+  "card",
+]);
+const EVAL_LAYOUT_DEFINITION_KEYS = allOf<keyof EvalLayoutItem["definition"]>()([
+  "slug",
+  "name",
+  "unit",
+  "kind",
+  "source",
+]);
+const EVAL_LAYOUT_SERIES_KEYS = allOf<keyof EvalLayoutSeries>()([
+  "series",
+  "unit",
+  "agg",
+  "listed",
+  "data_since",
+  "via_repository",
+  "window",
+  "compare",
+  "change",
+  "narrowed",
+  "day_statistics",
+  "compare_stated",
 ]);
 const MAPS = allOf<DeliveryLiveMap>()([
   "issue_titles",
@@ -382,6 +425,72 @@ test("an evals delta upserts the evals that moved by id and sets the fields that
     ...leaves(evalsDelta.revs.items, 2),
     ...leaves(evalsDelta.revs.fields, 1),
   ]) {
+    expect(revision).toMatch(REVISION);
+  }
+});
+
+test("an evals-layout snapshot is the evals snapshot's body cut down: its evals by id, the figures the list's own, one card, every other field whole", () => {
+  const frame = evalsLayoutSnapshot;
+  expect(keysOf(frame)).toEqual(sorted(SNAPSHOT_KEYS));
+  expect(frame.type).toBe("snapshot");
+  // The layout view follows the evals view, so one read answers both: the same position.
+  expect(frame.seq).toBe(evalsSnapshot.seq);
+  expect(frame.changed_at).toBe(evalsSnapshot.changed_at);
+  expect(keysOf(frame.body)).toEqual(sorted(EVALS_LAYOUT_KEYS));
+  expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
+  expect(keysOf(frame.revs.items)).toEqual(["items"]);
+  expect(frame.revs.maps).toEqual({});
+  expect(frame.revs.counts).toEqual({});
+  expect(keysOf(frame.revs.fields)).toEqual(sorted(EVALS_LAYOUT_WHOLE));
+  // The same evals in the same order, over the same days and page, as the snapshot it follows.
+  expect(frame.body.items.map((item) => item.id)).toEqual(
+    evalsSnapshot.body.items.map((item) => item.id)
+  );
+  expect(sorted(frame.body.items.map((item) => item.id))).toEqual(keysOf(frame.revs.items.items));
+  for (const key of ["total", "limit", "offset", "window", "compare"] as const) {
+    expect(frame.body[key]).toEqual(evalsSnapshot.body[key]);
+  }
+  evalsSnapshot.body.items.forEach((source, index) => {
+    const item = frame.body.items[index];
+    expect(keysOf(item)).toEqual(sorted(EVAL_LAYOUT_ITEM_KEYS));
+    expect(keysOf(item.definition)).toEqual(sorted(EVAL_LAYOUT_DEFINITION_KEYS));
+    // An eval's id is its eval id, `<project>/<slug>`, which the list's definition carries whole.
+    expect(item.id).toBe(source.definition.eval_id);
+    expect(item.definition).toEqual({
+      slug: source.definition.slug,
+      name: source.definition.name,
+      unit: source.definition.unit,
+      kind: source.definition.kind,
+      source: source.definition.source,
+    });
+    expect(item.verdict).toEqual(source.verdict);
+    // The one eval the query names carries its primary series whole, the list's own; every other
+    // eval carries none.
+    expect(item.card).toEqual(item.definition.slug === "pr-size" ? source.series[0] : null);
+    expect(item.series).toHaveLength(source.series.length);
+    item.series.forEach((series, at) => {
+      const own = source.series[at];
+      expect(keysOf(series)).toEqual(sorted(EVAL_LAYOUT_SERIES_KEYS));
+      for (const key of [
+        "series",
+        "unit",
+        "agg",
+        "listed",
+        "data_since",
+        "via_repository",
+        "window",
+        "compare",
+        "change",
+        "narrowed",
+      ] as const) {
+        expect(series[key]).toEqual(own[key]);
+      }
+      // No day states anything in the fixture's series, and its compare range holds no day.
+      expect(series.day_statistics).toEqual([]);
+      expect(series.compare_stated).toEqual([]);
+    });
+  });
+  for (const revision of [...leaves(frame.revs.items, 2), ...leaves(frame.revs.fields, 1)]) {
     expect(revision).toMatch(REVISION);
   }
 });

@@ -17,11 +17,11 @@ import (
 // answers the error frame refusing it: INVALID_FRAME for a view of no known shape, and for one the
 // route would refuse, the code that route answers. What each kind reads of a view is its own
 // entry's `parse` (live_frames.go), so the only things decided here are what every kind shares:
-// that the kind is one of the nine, that only a kind that shows one project
-// (deliveryLiveClasses.namesProject: a project's daemon, its evals, an eval's items or its
-// timeline) is given a project, and that only the items view (viewReads.namesEval) is given a
-// slug; a legion_issue view, the one such kind that names no project, refuses one itself
-// (parseLegionIssueLiveView).
+// that the kind is one of the ten, that only a kind that shows one project
+// (deliveryLiveClasses.namesProject: a project's daemon, its evals, the layout of its evals, an
+// eval's items or its timeline) is given a project, and that only the items view
+// (viewReads.namesEval) is given a slug; a legion_issue view, the one such kind that names no
+// project, refuses one itself (parseLegionIssueLiveView).
 //
 // An issue is refused by nothing here. The socket's decode (decodeSocketClientFrame, a plain
 // json.Unmarshal, which type-checks every member its struct declares) accepts an `issue` member
@@ -32,10 +32,10 @@ import (
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, measures, pipeline, legion, legion_issue, legion-read, evals, items or project-timeline")
+		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, measures, pipeline, legion, legion_issue, legion-read, evals, evals-layout, items or project-timeline")
 	}
 	if view.Project != nil && !classes.namesProject() {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only a legion, a legion-read, an evals, an items or a project-timeline view names a project")
+		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only a legion, a legion-read, an evals, an evals-layout, an items or a project-timeline view names a project")
 	}
 	if view.Slug != nil && !classes.reads.namesEval() {
 		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only an items view names a slug")
@@ -163,7 +163,47 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	spec.project, spec.narrowed, spec.freshness = project, request.narrowing != nil, request.kind == evals.KindDelivery
-	spec.key = evalsView + "|" + project + "|" + named + "|" + spec.query.Encode()
+	spec.key = evalsViewKey(project, named, spec.query)
+	return nil
+}
+
+// evalsViewKey is the key the evals view of project over the window named (readWindow) is held
+// under, where query is its own, without from and to: the one rule that keys an evals view, which
+// the evals-layout view that follows it reads its leader's key by (parseEvalsLayoutLiveView).
+func evalsViewKey(project, named string, query url.Values) string {
+	return evalsView + "|" + project + "|" + named + "|" + query.Encode()
+}
+
+// parseEvalsLayoutLiveView reads an evals-layout view: the project whose evals' layout it shows,
+// its window and its query, the query string GET /api/v1/projects/{key}/evals-layout would be sent
+// without from and to, which is an evals view's own (the compare range, the repositories, the kind
+// and the page) and `card`, the slugs whose primary series the layout carries whole. A project that
+// is no project key is refused PROJECT_NOT_FOUND, and a query the route refuses is refused here, by
+// the route's own reading of it (parseEvalLayoutQuery, then the list read's, as an evals view's
+// is): no facet or search, `session` among them, so the view is never narrowed. It follows the
+// evals view of the same project, window and query but for `card` (deliveryLiveSpec.leader),
+// whose key is the one evalsViewKey builds for them: while that view is held, its read answers
+// this one too.
+func parseEvalsLayoutLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
+	project, refusal := readLiveProject(view, "an evals-layout view", errProjectNotFound().code.V1Name())
+	if refusal != nil {
+		return refusal
+	}
+	named, refusal := spec.readWindowAndQuery(view, "an evals-layout view")
+	if refusal != nil {
+		return refusal
+	}
+	_, list, err := parseEvalLayoutQuery(spec.evalsQuery(time.Now().UTC()))
+	if err != nil {
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
+	}
+	if _, err := parseEvalListQuery(list, evalListQueryKeys); err != nil {
+		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
+	}
+	own := maps.Clone(spec.query)
+	delete(own, evalLayoutCardKey)
+	spec.project, spec.leader = project, evalsViewKey(project, named, own)
+	spec.key = evalsLayoutView + "|" + project + "|" + named + "|" + spec.query.Encode()
 	return nil
 }
 

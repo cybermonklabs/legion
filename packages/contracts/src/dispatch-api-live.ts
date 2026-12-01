@@ -4,6 +4,7 @@ import type {
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
   EvalItemsResponse,
+  EvalLayoutResponse,
   EvalListResponse,
   LegionBoardResponse,
   LegionIssueResponse,
@@ -39,7 +40,13 @@ export type DeliveryLiveWindow =
  *  `GET /api/v1/projects/{key}/evals` would be sent as its `query`: the compare range
  *  (`compare_from`, `compare_to`), the repositories (`repo`), the kind (`kind`) and the page
  *  (`limit`, `offset`). Its snapshot and deltas carry an `EvalListResponse`, its evals sent by
- *  id. An items view names the project and the `slug` of the eval whose rows it shows, its
+ *  id. An evals-layout view names the project, its window and the evals view's own query (no
+ *  facet) with the slugs whose primary series it carries whole as `card`, repeated (at most 10,
+ *  each at most 512 bytes), which `GET /api/v1/projects/{key}/evals-layout` would be sent as its
+ *  `query`: the small part of the evals the Evals tab's boxes are sized from. Its snapshot and
+ *  deltas carry an `EvalLayoutResponse`, its evals sent by id, and it follows the evals view of
+ *  the same query but for `card`: one read of the list answers both, the layout's frame first. An
+ *  items view names the project and the `slug` of the eval whose rows it shows, its
  *  window, and the rest of what `GET /api/v1/projects/{key}/evals/{slug}/items` would be sent as
  *  its `query`: the compare range, the series (`series`), the row kind and row (`row_kind`,
  *  `row`), the repositories, the sources (`source`), the order (`sort`), the page, or the
@@ -60,6 +67,12 @@ export type DeliveryLiveView =
   | { readonly kind: "legion-read"; readonly project: string }
   | {
       readonly kind: "evals";
+      readonly project: string;
+      readonly window: DeliveryLiveWindow;
+      readonly query: string;
+    }
+  | {
+      readonly kind: "evals-layout";
       readonly project: string;
       readonly window: DeliveryLiveWindow;
       readonly query: string;
@@ -87,6 +100,7 @@ interface DeliveryLiveLists {
   readonly session_groups: NonNullable<DeliveryTimelineWithMeasures["session_groups"]>;
   readonly items:
     | NonNullable<EvalListResponse["items"]>
+    | NonNullable<EvalLayoutResponse["items"]>
     | NonNullable<ProjectTimelineResponse["items"]>;
 }
 
@@ -184,6 +198,7 @@ export type DeliveryLiveBody =
   | LegionIssueResponse
   | LegionReadResponse
   | EvalListResponse
+  | EvalLayoutResponse
   | EvalItemsResponse
   | ProjectTimelineResponse;
 

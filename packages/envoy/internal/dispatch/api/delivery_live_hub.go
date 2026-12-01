@@ -450,7 +450,13 @@ type deliveryLiveSpec struct {
 	// a write of one of those sources' bookkeeping moves, and the change log does not carry: the
 	// write's delivery_freshness notification marks it (applyFreshness). Every other view does not.
 	freshness bool
-	key       string
+	// leader is the key of the view whose read answers this one while that view is held, and ""
+	// for a view that reads for itself: an evals-layout view names the evals view of its own query
+	// (parseEvalsLayoutLiveView). A view that follows a held leader is never recomputed by itself
+	// (runDue): its marks mark the leader (markDirtyLocked), whose read answers it too (read,
+	// recompute); once the leader is dropped it reads alone.
+	leader string
+	key    string
 }
 
 // deliveryFreshnessHeard is the freshness of the delivery reads' sources as the hub last heard it,
