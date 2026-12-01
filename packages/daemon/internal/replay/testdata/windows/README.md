@@ -45,6 +45,9 @@ This file gives the conventions every window is written and worked by, once: the
 | `drawn-touching-merges` | a draw counts the merges that change a path of the issue's profile, and a stretch with none draws no conflict | `legion-v20.42.5` |
 | `drawn-work-conflict` | drawn work keeps its source's recorded conflict on the main branch, and draws it by its source's profile on the branch that draws | `main`, on two branches |
 | `random-experiment` | a workflow experiment in the `random` mode is drawn for each issue the daemon records, keyed to no issue: the run names those draws as unkeyed, and a comparison pairs no run of the window | `main` |
+| `blocker-reopens-after-start` | a link wait that a blocker's reopen begins after its waiting issue started ends at its recorded offset from the reopen | `main` |
+| `child-moved-back-under` | a children wait that begins again in the same visit, with no line, ends at its recorded offset from its own start | `main` |
+| `link-wait-begun-by-a-send-back` | a link wait that a send-back into implementing begins, on a link added in accepting, ends at its recorded offset from the send-back | `main` |
 
 The three windows of R10, the start of a P0 issue outside the cap, run it under `main`, which starts a P0 issue outside the cap since cybermonklabs/legion#5488.
 They and the five windows of the priority Dispatch resolves below also ran it under `p0-at-once`, the candidate that started a P0 issue outside the cap before that change; once `main` was that rule in every choice but its name, the repository kept `p0-at-once` no more, and its rows went from each `expect.json`, each the same as the row under `main` but for the rule's name.
@@ -189,10 +192,10 @@ The two may differ by the reconstruction error the tool reports; these windows h
 - `Timing` (assumption 4) places a link's removal, a child moved out, a gate's closing and the close of an outside blocker (an issue Legion does not work, of this project or another).
   Under `wall` each happens at its recorded time.
   Under `offset` each happens at the replay's start of the wait it ends plus its recorded offset from the record's start of that wait.
-  The wait's start is its anchor: for a link, the later of the link's addition and the waiting issue's start;
-  for a child moved out or a gate closing, the start of the parent's children wait (the later of the gate's opening and the child's filing);
-  for an outside blocker's close, the start of the link wait it ends.
-  An event that ends no wait in the record, or whose wait never begins in the replay, happens at its recorded time.
+  The wait's start is its anchor, the replay's own start of the same wait.
+  A link wait, which a link's removal or an outside blocker's close ends, starts at the latest of the waiting issue's first slot of its run, the link's addition and what began the wait in the record, each at the replay's moment of it: a blocker's reopen (`blocker-reopens-after-start`), the link's addition while the issue was started, or the issue's move into a phase where a wait on another issue counts from one where none does, such as a send-back from accepting (`link-wait-begun-by-a-send-back`), which is the replay's move of the same place among such moves of the issue's run.
+  A children wait, which a child moved out ends, starts where the replay's pass judged the parent waiting for its children, the wait of the same place among the children waits of the parent's run: the first at its line, the later of the gate's opening and the child's filing, and each that begins again in the same visit, with no line, at the pass that began it (`child-moved-back-under`).
+  An event that ends no wait in the record happens at its recorded time, and so does one that ends a link wait of an issue the replay never starts; one whose wait the replay never begins otherwise takes no place, and the run counts it in `divergence.unanchored`.
   A Legion blocker's own `done` is no timed event: it is the replay's own merge of that blocker.
 
 - `Answer` (assumption 5) places a person's answer to an ask and a person's review of a spec version.

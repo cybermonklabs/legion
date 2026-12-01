@@ -201,12 +201,16 @@ type driver struct {
 	claims map[claim.Token]supervise.Claim
 
 	// inFlight is the issues in flight in the replay, started is when each issue of its current
-	// entry first took a slot, childWait when each issue's children wait began, and placed when
-	// each recorded event was placed, by its index in the script.
-	inFlight  map[string]bool
-	started   map[string]time.Time
-	childWait map[string]time.Time
-	placed    map[int]time.Time
+	// entry first took a slot, childWaits each issue's children waits of its current entry as the
+	// replay's passes began them (readChildWaits), moves the moment of each move of each issue's
+	// current entry into a phase where a wait on another issue counts from one where none does
+	// (movesIntoWait), in order, and placed when each recorded event was placed, by its index in
+	// the script.
+	inFlight   map[string]bool
+	started    map[string]time.Time
+	childWaits map[string]*childrenWaits
+	moves      map[string][]time.Time
+	placed     map[int]time.Time
 	// anchored is the events whose place waits for the replay's start of the wait they ended,
 	// starting, by issue, the events whose place waits for the replay's first start of that issue
 	// (anchorStart, placeStarted), and reopens, by issue, each reopen of the daemon's own session
@@ -623,10 +627,11 @@ func (d *driver) factID(kind string, parts ...any) string {
 
 // observe reads the daemon's lines the last fact wrote: the moves that open a segment no start
 // opens and the leaves that apply a held sign-off again, the slots that put an issue in flight,
-// the children waits that place the events that ended them, the moves and the merger's asks a
-// conflict that waits for merging follows (waitMoves, mergerMergesForward), the first slots that
-// move a root's rank under the recorded order of first starts (take), and what the run's
-// assumptions are named from.
+// the moves into a phase where a wait on another issue counts (moves), the moves and the merger's
+// asks a conflict that waits for merging follows (waitMoves, mergerMergesForward), the first slots
+// that move a root's rank under the recorded order of first starts (take), and what the run's
+// assumptions are named from; then the children waits the newest pass began (readChildWaits), and
+// places the events whose wait the replay has now begun (placeAnchored).
 func (d *driver) observe() error {
 	// A slot taken after a slot released in one fact is a freed slot given out in the pass that freed
 	// it (assumption 11), unless the issue starts outside the cap (admit.P0StartLine), which takes no
@@ -667,6 +672,9 @@ func (d *driver) observe() error {
 			d.endedGitLoops(key, to)
 			d.openOnPhase(key, to)
 			d.queueFreshRetries(key, to)
+			if movesIntoWait(from, to) {
+				d.moves[key] = append(d.moves[key], d.clock.Instant())
+			}
 			if err := d.waitMoves(key, to); err != nil {
 				return err
 			}
@@ -675,7 +683,8 @@ func (d *driver) observe() error {
 				return err
 			}
 			delete(d.started, key)
-			delete(d.childWait, key)
+			delete(d.childWaits, key)
+			delete(d.moves, key)
 			if err := d.cancelWork(key); err != nil {
 				return err
 			}
@@ -717,9 +726,6 @@ func (d *driver) observe() error {
 			d.released = true
 		case waitsForChildrenLine:
 			d.used[4] = true
-			if _, ok := d.childWait[key]; !ok {
-				d.childWait[key] = d.clock.Instant()
-			}
 		case gateClosedLine:
 			d.used[4] = true
 		case mergeForwardAskedLine:
@@ -738,6 +744,7 @@ func (d *driver) observe() error {
 			d.used[11] = true
 		}
 	}
+	d.readChildWaits()
 	d.placeAnchored()
 	return nil
 }
@@ -1151,10 +1158,11 @@ func (d *driver) queuePriorityChanges() {
 // under a rule with the new P0 start), reads its report into the run — the issues it named, and
 // into the divergence the turns it wrote no claim of under each assumption, the slots the trace
 // inferred and the difference of the trace's slots from the record's count, the assumptions of the
-// turns and of the slots being named among those the run rests on where it counted any — and the
-// moment each children wait the start state marked told began (childWait), as the line of its
-// telling would have set it; hands the records it wrote to the snapshot timeline, and reads back
-// the claims it wrote for the stub. Under
+// turns and of the slots being named among those the run rests on where it counted any — and each
+// children wait the record shows standing at the start (childWaitsStandingAt), which began before
+// it, so that the replay's first pass that judges the parent waiting begins no wait of it
+// (readChildWaits); hands the records it wrote to the snapshot timeline, and reads back the claims
+// it wrote for the stub. Under
 // a rule that places the line by first slots it keeps the first slot of each issue in the run it
 // stands in (firstSlotBefore, keepFirstSlot), the start state holding no slot's moment once the
 // slot went back; and under a rule that places it by arrival it keeps each issue's arrival, the
@@ -1189,7 +1197,9 @@ func (d *driver) seed() error {
 		if report.InferredSlots > 0 {
 			d.used[assumeSlotFromBeforeTheReach] = true
 		}
-		maps.Copy(d.childWait, report.ChildrenTold)
+		for _, key := range childWaitsStandingAt(d.trace, d.window.From) {
+			d.childWaits[key] = &childrenWaits{standing: true}
+		}
 		issues, err := d.records.Issues(ctx, tx)
 		if err != nil {
 			return err
@@ -1445,7 +1455,11 @@ func (d *driver) placeReopens(key string) {
 }
 
 // placeAnchored places each event whose anchor, the replay's start of the wait it ended in the
-// record, the replay has now reached (Branch.Timing).
+// record, the replay has now reached (Branch.Timing, waitStart): at its recorded offset from that
+// start, or at once where that has passed. An event whose wait the replay has not begun keeps
+// waiting; one whose wait never begins in the replay takes no place, and the window's end counts it
+// unanchored (Divergence.Unanchored), but for a link wait of an issue the replay never starts,
+// which comes at its recorded time (placeUnbegun).
 func (d *driver) placeAnchored() {
 	kept := d.anchored[:0]
 	for _, i := range d.anchored {
@@ -1466,8 +1480,8 @@ func (d *driver) placeAnchored() {
 // the wait it ended (Branch.Timing offset), at its recorded time, the clock's instant, where that
 // wait cannot begin (the windows' README, "The knobs": an event whose wait never begins in the
 // replay happens at its recorded time): a link wait of an issue the replay has not started, its
-// link standing, since an issue whose blocker is unfinished does not start, and so never waits on
-// it as a started issue does.
+// link standing and the event that began the wait applied, since an issue whose blocker is
+// unfinished does not start, and so never waits on it as a started issue does.
 func (d *driver) placeUnbegun(i int) {
 	event := &d.script.events[i]
 	if _, placed := d.placed[i]; placed || event.wait.kind != WaitLink {
@@ -1476,37 +1490,108 @@ func (d *driver) placeUnbegun(i int) {
 	if _, started := d.started[event.wait.issue]; started {
 		return
 	}
-	if event.wait.added >= 0 {
-		if added, placed := d.placed[event.wait.added]; !placed || added.After(d.clock.Instant()) {
+	now := d.clock.Instant()
+	for _, j := range [...]int{event.wait.added, event.wait.began} {
+		if at, placed := d.placed[j]; j >= 0 && (!placed || at.After(now)) {
 			return
 		}
 	}
-	d.placeEvent(i, d.clock.Instant())
+	d.placeEvent(i, now)
 }
 
 // waitStart is the replay's start of the wait an anchor names, and whether the replay has reached
-// it: for a link wait, the later of the replay's moment of the event that added the link and the
-// waiting issue's start; for a children wait, the moment the replay's pass began it.
+// it. A link wait starts at the latest of the waiting issue's first slot of its run and what the
+// record's wait began on, each where the replay has come to it: the event that added the link and
+// the event that began the wait (a blocker's reopen, or that addition), each at the replay's moment
+// of it, and the move that began the wait, the waiting issue's move of its run in the same place
+// among its moves into a phase where a wait on another issue counts (moves). A children wait
+// starts where the replay's pass began the children wait of the parent's run in the same place
+// (readChildWaits): the first, or one that began again in the same visit.
 func (d *driver) waitStart(wait waitAnchor) (time.Time, bool) {
 	switch wait.kind {
 	case WaitLink:
-		started, ok := d.started[wait.issue]
+		start, ok := d.started[wait.issue]
 		if !ok {
 			return time.Time{}, false
 		}
-		if wait.added < 0 {
-			return started, true
+		now := d.clock.Instant()
+		for _, i := range [...]int{wait.added, wait.began} {
+			if i < 0 {
+				continue
+			}
+			at, placed := d.placed[i]
+			if !placed || at.After(now) {
+				return time.Time{}, false
+			}
+			start = maxTime(start, at)
 		}
-		added, placed := d.placed[wait.added]
-		if !placed || added.After(d.clock.Instant()) {
-			return time.Time{}, false
+		if wait.move > 0 {
+			moves := d.moves[wait.issue]
+			if len(moves) < wait.move {
+				return time.Time{}, false
+			}
+			start = maxTime(start, moves[wait.move-1])
 		}
-		return maxTime(started, added), true
+		return start, true
 	case WaitChildren:
-		began, ok := d.childWait[wait.issue]
-		return began, ok
+		if waits := d.childWaits[wait.issue]; waits != nil && wait.nth < len(waits.starts) {
+			return waits.starts[wait.nth], true
+		}
 	}
 	return time.Time{}, false
+}
+
+// childrenWaits is an issue's children waits of its current entry as the replay's passes began
+// them (readChildWaits): the moment each began, in order, and whether one stands.
+type childrenWaits struct {
+	starts   []time.Time
+	standing bool
+}
+
+// readChildWaits takes into childWaits each children wait of an issue's first phase that the
+// newest pass began or ended, from the view the pass hands the snapshot timeline: a parent the
+// pass judges waiting for its open Dispatch children (record.LineFacts.ChildWaits) begins a wait
+// at the clock's instant where none stood, and one it no longer judges waiting ends its wait. So
+// each wait of a run is read where the replay's own pass began it: the first, which the daemon
+// tells by a line once for the tree's generation (admit's tellChildrenFirst), and each that begins
+// again in the same visit with no line (traceBuilder.childrenWaitAgain).
+func (d *driver) readChildWaits() {
+	view := d.snap.view
+	if view == nil {
+		return
+	}
+	judged := view.Facts.ChildWaits
+	for key, waits := range d.childWaits {
+		if _, waiting := judged[key]; !waiting {
+			waits.standing = false
+		}
+	}
+	now := d.clock.Instant()
+	for key := range judged {
+		waits := d.childWaits[key]
+		if waits == nil {
+			waits = &childrenWaits{}
+			d.childWaits[key] = waits
+		}
+		if !waits.standing {
+			waits.starts, waits.standing = append(waits.starts, now), true
+		}
+	}
+}
+
+// childWaitsStandingAt is each issue of t whose children wait, as the record shows it, began before
+// at and stands at it, by key: the start state is the record's (assumption 6), so such a wait began
+// before the replay's first pass, which begins none of it.
+func childWaitsStandingAt(t Trace, at time.Time) []string {
+	var keys []string
+	for _, key := range slices.Sorted(maps.Keys(t.Issues)) {
+		if slices.ContainsFunc(t.Issues[key].Waits, func(wait Wait) bool {
+			return wait.Kind == WaitChildren && wait.Start.Before(at) && (wait.End.IsZero() || !wait.End.Before(at))
+		}) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // dispatchEvent applies the recorded event events[i] to the shadow at the clock's instant, read

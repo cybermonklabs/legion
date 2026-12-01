@@ -337,9 +337,18 @@ type waitAnchor struct {
 	kind  WaitKind
 	start time.Time
 	// added is the event that added the link a link wait stands on, and blocker the issue it
-	// names.
+	// names. began is the event at the wait's start that began it: a blocker's reopen, or the
+	// waiting issue's own addition of the link; -1 where no event began it. move is the place of
+	// the waiting issue's move that began it among the moves of its run, from the window's start
+	// on, into a phase where a wait on another issue counts from one where none does
+	// (movesIntoWait), counting from 1; 0 where no move began it.
 	added   int
 	blocker string
+	began   int
+	move    int
+	// nth is, for a children wait, how many children waits of the waiting issue's run began
+	// before it, from the window's start on.
+	nth int
 }
 
 // inFlightAt is how many issues the record holds in flight at at.
@@ -952,8 +961,11 @@ func versionWritten(event *scriptEvent) (string, int) {
 // waitEnders is, by the index of the event, each event that ended a wait in the record: the last
 // unfinished link taken off (link_removed, the waiting issue's own event), an outside blocker's
 // close (blocker_done of an issue Legion does not work), and the last open child moved out from
-// under its parent (child_moved_out, the child's event), each with the wait it ended. own is each
-// issue's issue events, by their index, in order.
+// under its parent (child_moved_out, the child's event), each with the wait it ended: a link wait
+// with what began it (linkAnchor), and a children wait with how many children waits of the parent's
+// run began before it from the window's start on (childWaitsBefore), the first and each that began
+// again in the same visit (traceBuilder.childrenWaitAgain) alike. own is each issue's issue events,
+// by their index, in order.
 func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 	ended := map[int]waitAnchor{}
 	find := func(key string, at time.Time) int {
@@ -973,7 +985,7 @@ func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 			switch {
 			case wait.Kind == WaitLink && wait.EndedBy == WaitLinkRemoved:
 				if i := find(key, wait.End); i >= 0 {
-					ended[i] = s.linkAnchor(own[key], iss, wait)
+					ended[i] = s.linkAnchor(t.From, own, iss, wait)
 				}
 			case wait.Kind == WaitLink && wait.EndedBy == WaitBlockerDone:
 				for _, blocker := range wait.On {
@@ -982,7 +994,7 @@ func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 						continue
 					}
 					if i := find(blocker, wait.End); i >= 0 {
-						anchor := s.linkAnchor(own[key], iss, wait)
+						anchor := s.linkAnchor(t.From, own, iss, wait)
 						anchor.blocker = blocker
 						ended[i] = anchor
 					}
@@ -990,7 +1002,8 @@ func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 			case wait.Kind == WaitChildren && wait.EndedBy == WaitChildMovedOut:
 				for _, child := range wait.On {
 					if i := find(child, wait.End); i >= 0 {
-						ended[i] = waitAnchor{issue: key, kind: WaitChildren, start: wait.Start, added: -1}
+						ended[i] = waitAnchor{issue: key, kind: WaitChildren, start: wait.Start, added: -1, began: -1,
+							nth: childWaitsBefore(iss, t.From, wait.Start)}
 					}
 				}
 			}
@@ -999,13 +1012,18 @@ func (s *script) waitEnders(t Trace, own map[string][]int) map[int]waitAnchor {
 	return ended
 }
 
-// linkAnchor is the anchor of an event that ended wait, a link wait of iss: the wait's start, and
-// the event of iss that added the link it began on: the first of the issue events of iss, up to
-// the wait's start, that each name a blocker the wait is on, with no event between them that
-// names none. own is the issue events of iss, by their index, in order.
-func (s *script) linkAnchor(own []int, iss *IssueTrace, wait Wait) waitAnchor {
-	anchor := waitAnchor{issue: iss.Key, kind: WaitLink, start: wait.Start, added: -1}
-	for _, i := range own {
+// linkAnchor is the anchor of an event that ended wait, a link wait of iss: the wait's start; the
+// event of iss that added the link it began on, the first of the issue events of iss, up to the
+// wait's start, that each name a blocker the wait is on, with no event between them that names
+// none; and what began the wait at its start, each way the trace begins one (traceBuilder.linkWaits)
+// but the first slot of the issue's run, which the replay's own start of the run gives: that
+// addition where it came at the start, a blocker's reopen at the start (reopenAt), and the issue's
+// move then into a phase where a wait on another issue counts from one where none does, by its
+// place among such moves of the run from from, the window's start, on (waitMove). own is each
+// issue's issue events, by their index, in order.
+func (s *script) linkAnchor(from time.Time, own map[string][]int, iss *IssueTrace, wait Wait) waitAnchor {
+	anchor := waitAnchor{issue: iss.Key, kind: WaitLink, start: wait.Start, added: -1, began: -1, move: waitMove(iss, from, wait.Start)}
+	for _, i := range own[iss.Key] {
 		event := &s.events[i]
 		if event.at.After(wait.Start) {
 			break
@@ -1019,7 +1037,68 @@ func (s *script) linkAnchor(own []int, iss *IssueTrace, wait Wait) waitAnchor {
 			anchor.added = i
 		}
 	}
+	if anchor.added >= 0 && s.events[anchor.added].at.Equal(wait.Start) {
+		anchor.began = anchor.added
+	}
+	for _, blocker := range wait.On {
+		if i := s.reopenAt(own[blocker], wait.Start); i >= 0 {
+			anchor.began = i
+			break
+		}
+	}
 	return anchor
+}
+
+// reopenAt is the issue event of a blocker at at that leaves it unfinished where the issue event
+// before it showed it done, -1 for none. own is the blocker's issue events, by their index, in
+// order.
+func (s *script) reopenAt(own []int, at time.Time) int {
+	for _, i := range own {
+		event := &s.events[i]
+		if event.at.After(at) {
+			break
+		}
+		if event.at.Equal(at) && event.prev >= 0 && event.parsed.Issue.Status != record.DoneStatus &&
+			s.events[event.prev].parsed.Issue.Status == record.DoneStatus {
+			return i
+		}
+	}
+	return -1
+}
+
+// waitMove is the place of iss's move at start into a phase where a wait on another issue counts
+// from one where none does (movesIntoWait) among such moves of its run from from on, counting
+// from 1; 0 where it made no such move at start.
+func waitMove(iss *IssueTrace, from, start time.Time) int {
+	if entry := iss.entryAt(start); entry != nil {
+		from = maxTime(from, entry.At)
+	}
+	moves := 0
+	for _, visit := range iss.Visits {
+		in := visit.In
+		if in == nil || in.At.Before(from) || in.At.After(start) || !movesIntoWait(in.From, in.To) {
+			continue
+		}
+		moves++
+		if in.At.Equal(start) {
+			return moves
+		}
+	}
+	return 0
+}
+
+// childWaitsBefore is how many children waits of iss began before start in its run, from from on.
+func childWaitsBefore(iss *IssueTrace, from, start time.Time) int {
+	if entry := iss.entryAt(start); entry != nil {
+		from = maxTime(from, entry.At)
+	}
+	before := 0
+	for _, wait := range iss.Waits {
+		if wait.Kind == WaitChildren && !wait.Start.Before(from) && wait.Start.Before(start) {
+			before++
+		}
+	}
+	return before
 }
 
 // recordLines is what a replay reads of the window's log beside its trace: the lines of acts it

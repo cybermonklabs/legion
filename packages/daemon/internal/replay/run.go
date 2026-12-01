@@ -411,7 +411,7 @@ func Run(ctx context.Context, cfg RunConfig) (RunResult, error) {
 		log:    slog.New(&clockHandler{inner: slog.NewJSONHandler(written, &slog.HandlerOptions{Level: slog.LevelInfo}), clock: clock, tap: tap}),
 		shadow: newShadow(w.Project, starts.ranks()), firstStarts: starts, token: token,
 		claims:   map[claim.Token]supervise.Claim{},
-		inFlight: map[string]bool{}, started: map[string]time.Time{}, childWait: map[string]time.Time{}, placed: map[int]time.Time{},
+		inFlight: map[string]bool{}, started: map[string]time.Time{}, childWaits: map[string]*childrenWaits{}, moves: map[string][]time.Time{}, placed: map[int]time.Time{},
 		signOffs: map[string]bool{}, drops: map[string]string{}, used: map[int]bool{1: true, assumeRootRanksByNextStart: starts != nil},
 		snap:     newSnapshots(w.From, w.To, w.End(), in.ranks),
 		counters: Divergence{Refused: []RefusedMove{}, Finished: map[int]int{}, TurnsLeftOut: map[int]int{}, DrawnWork: drawn},

@@ -91,9 +91,6 @@ type SeedReport struct {
 	// SlotCount is the trace's check of the slots it holds against the slots in use the slot line at
 	// the window's start says (Trace.SlotCount), whose difference is no issue's.
 	SlotCount SlotCount
-	// ChildrenTold is the moment the record told each issue's children wait whose telling the start
-	// state marked (childrenToldMarks), by key: the moment that wait began.
-	ChildrenTold map[string]time.Time
 }
 
 // SeedAndReport writes the start state Seed writes and answers its whole report (SeedReport).
@@ -108,8 +105,7 @@ func SeedAndReport(ctx context.Context, tx pgx.Tx, records record.Store, claims 
 		return SeedReport{}, fmt.Errorf("replay: seed the start state of %s: %w", t.Project, err)
 	}
 	s := seeder{ctx: ctx, tx: tx, records: records, claims: claims, engine: engine, t: t, at: at, rule: t.ruleAt(at), token: token,
-		placed: map[string]record.Issue{}, epochs: map[string]uint64{}, slotted: map[string]struct{}{}, leftOut: map[int]int{},
-		childrenTold: map[string]time.Time{}}
+		placed: map[string]record.Issue{}, epochs: map[string]uint64{}, slotted: map[string]struct{}{}, leftOut: map[int]int{}}
 	keys := slices.Sorted(maps.Keys(t.Issues))
 	for _, key := range keys {
 		if err := s.mirror(t.Issues[key]); err != nil {
@@ -134,8 +130,7 @@ func SeedAndReport(ctx context.Context, tx pgx.Tx, records record.Store, claims 
 			s.unplaced(fact.Issue, "the trace could not place a fact of it that stands at the window's start: %s", fact.Reason)
 		}
 	}
-	return SeedReport{Unplaced: s.report, LeftOut: s.leftOut, InferredSlots: s.inferred, SlotCount: t.SlotCount,
-		ChildrenTold: s.childrenTold}, nil
+	return SeedReport{Unplaced: s.report, LeftOut: s.leftOut, InferredSlots: s.inferred, SlotCount: t.SlotCount}, nil
 }
 
 // startDoubts is each fact of t the trace could not place that leaves in doubt what a start state
@@ -189,13 +184,11 @@ type seeder struct {
 	// slotted is each issue the start state wrote a slot row or the mark of a release for a wait
 	// for (slots), which the mark of a return still owed to a tree's members reads (membersOwed).
 	slotted map[string]struct{}
-	// report is each issue named, leftOut the turns written no claim of by assumption, inferred
-	// the slots written that the trace inferred, and childrenTold the children waits whose telling
-	// was marked (SeedReport).
-	report       []Unplaced
-	leftOut      map[int]int
-	inferred     int
-	childrenTold map[string]time.Time
+	// report is each issue named, leftOut the turns written no claim of by assumption, and inferred
+	// the slots written that the trace inferred (SeedReport).
+	report   []Unplaced
+	leftOut  map[int]int
+	inferred int
 }
 
 // unplaced names an issue the start state cannot place, once for each reason.
@@ -587,8 +580,7 @@ func (s *seeder) told() error {
 // re-admission opening a run the daemon tells anew. The daemon tells a wait once for its tree's
 // generation (admit's tellChildrenFirst), so without the mark the replay's daemon would tell again,
 // at its first pass, a wait the record told before the start: a notice the record never sent and a
-// line of a wait the trace would read as a second one. Each moment it marks is reported
-// (SeedReport.ChildrenTold).
+// line of a wait the trace would read as a second one.
 func (s *seeder) childrenToldMarks() error {
 	for _, key := range s.placedKeys() {
 		issue, iss := s.placed[key], s.t.Issues[key]
@@ -605,11 +597,9 @@ func (s *seeder) childrenToldMarks() error {
 		if i < 0 {
 			continue
 		}
-		told := iss.Waits[i].Start
-		if _, err := s.records.TellChildrenFirst(s.ctx, s.tx, key, issue.Tree, root.Generation, told); err != nil {
+		if _, err := s.records.TellChildrenFirst(s.ctx, s.tx, key, issue.Tree, root.Generation, iss.Waits[i].Start); err != nil {
 			return fmt.Errorf("replay: seed the telling of %s's children wait: %w", key, err)
 		}
-		s.childrenTold[key] = told
 	}
 	return nil
 }

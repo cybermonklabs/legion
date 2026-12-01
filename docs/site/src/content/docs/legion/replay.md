@@ -2650,6 +2650,10 @@ The number of recorded loops that a run passes over and the number that it adds,
 Doubtful, and the direction is unknown.
 The tool runs both as branches.
 `main` places each such event at its recorded offset from the start of the wait that it ends, and `main+timing=wall` at its recorded time.
+The start of the wait is the replay's own start of the same wait.
+A link wait starts at the latest of the waiting issue's first slot in its run, the link's addition and what began the wait in the record, each where the replay applies or makes it: a blocker's reopen, the link's addition while the issue was started, or the issue's move into a phase where a wait on another issue counts from one where none does, such as a send-back from accepting, which is the replay's move in the same place among such moves of the issue's run.
+A children wait starts where the replay's admission pass judges the parent waiting for its children, the wait in the same place among the children waits of the parent's run: the first, and each that begins again in the same visit with no line of its own.
+An event whose wait the replay never begins enters at its recorded time where the waiting issue never starts, and otherwise takes no place, which `run.json` counts in `divergence.unanchored`.
 Under the rule that made the record, both give the record's times.
 
 **Evidence in a recorded window.** _The events that end each wait, and who made them._

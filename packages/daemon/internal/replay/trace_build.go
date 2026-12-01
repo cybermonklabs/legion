@@ -2355,6 +2355,13 @@ func measuredPhase(p phase.Phase) bool {
 	return beforeReview(p) || p == phase.AwaitingChildren
 }
 
+// movesIntoWait says whether a move from from to to enters a phase in which the measures count an
+// issue's waits on other issues (measuredPhase) from one in which they count none: a move that can
+// begin a link wait on a link already standing (linkWaits), such as a send-back from accepting.
+func movesIntoWait(from, to phase.Phase) bool {
+	return !measuredPhase(from) && measuredPhase(to)
+}
+
 // coverTakesStartedParents says whether rule's cover takes a started parent's wait on its open
 // Dispatch children where the parent stands: a start that may take a cover (record.TakeCover)
 // under a wait that stops no phase, which names the started parents (record.SlotRule.StartedParents)

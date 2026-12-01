@@ -3,6 +3,7 @@ package replay
 import (
 	"context"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -204,13 +205,14 @@ func TestAVerdictMovesTheGateOnlyOnItsDocumentAtItsVersion(t *testing.T) {
 // start (childrenToldMarks), so the replay's daemon tells none of them again: in
 // toldBeforeStartWindow the record told ACME-1's wait at 08:20, the start state at 10:00 holds the
 // mark at ACME-1's generation, a second telling of it finds it told, and a replay of the window
-// writes no line of that wait. Both of its timelines count one wait, from the start to ACME-2's
-// close at 11:00: child_done for an hour.
+// writes no line of that wait. The replay reads that wait as one standing at the start
+// (childWaitsStandingAt), which its first pass begins no wait of. Both of its timelines count one
+// wait, from the start to ACME-2's close at 11:00: child_done for an hour.
 func TestTheStartStateMarksAChildrenWaitTheRecordTold(t *testing.T) {
 	t.Parallel()
 	window := toldBeforeStartWindow(t)
 	st := seedStore(t)
-	_, report := seedReported(t, st, window, window.From, func(tx pgx.Tx) {
+	trace, _ := seedReported(t, st, window, window.From, func(tx pgx.Tx) {
 		told, err := record.NewStore().TellChildrenFirst(context.Background(), tx, "ACME-1", "ACME-1", 1, window.From)
 		if err != nil {
 			t.Fatalf("tell ACME-1's children wait: %v", err)
@@ -219,8 +221,9 @@ func TestTheStartStateMarksAChildrenWaitTheRecordTold(t *testing.T) {
 			t.Errorf("the start state holds no mark of ACME-1's children wait, which the record told at 08:20")
 		}
 	})
-	if at, marked := report.ChildrenTold["ACME-1"]; !marked || !at.Equal(clock(8, 20)) {
-		t.Errorf("the start state reports the children waits it marked told as %v, want ACME-1's at 08:20", report.ChildrenTold)
+	if standing := childWaitsStandingAt(trace, window.From); !slices.Equal(standing, []string{"ACME-1"}) {
+		t.Errorf("the children waits standing at the start are those of %v, want ACME-1's alone, which the record told at 08:20 and ended at 11:00",
+			standing)
 	}
 
 	out := t.TempDir()
