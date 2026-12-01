@@ -32,9 +32,9 @@ import (
 // (RateLimit). A 2xx of GitHub's own is an error, since GitHub's download answers with a
 // redirect, and so is a redirect that names no location.
 //
-// GitHub's request is sent and its answer read as request sends and reads a REST call (send,
-// keepAnsweredLimit), through noRedirect: under the token's shared limit, marked sent and its
-// failures noted on the attempt ctx carries, its answer read for a limit. Storage's request is no
+// GitHub's request is sent and its answer read as request sends and reads a REST call
+// (requestVia), through noRedirect: under the token's shared limit, marked sent and its failures
+// noted on the attempt ctx carries, its answer read for a limit. Storage's request is no
 // API request: no shared limit holds it, it carries no token the rate reading counts, and it is
 // noted nowhere. Its errors name the artifact and never the location, whose query is the signature
 // that grants the read.
@@ -43,12 +43,10 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 		return nil, 0, nil, ErrNoAppKey
 	}
 	target := c.base + repoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
-	scope := c.TokenScope(token)
-	body, status, header, err := c.send(ctx, c.noRedirect, scope, http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.requestVia(ctx, c.noRedirect, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
-	c.keepAnsweredLimit(ctx, scope, http.MethodGet, target, status, header, body)
 	switch status / 100 {
 	case 2:
 		return nil, 0, nil, fmt.Errorf("GET %s: GitHub answered %s, not a redirect to the artifact's storage", ShownBody(target), StatusText(status, body))

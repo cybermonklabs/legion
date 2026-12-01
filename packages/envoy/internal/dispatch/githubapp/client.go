@@ -1331,12 +1331,20 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //
-// It is send with GitHub's own REST limit read, once (keepAnsweredLimit). Every REST call of this
-// package goes through here but ReadPastHold's and ArtifactZip's, which keep the limit their answer
-// names the same way. GraphQL calls send itself and reads, notes and records the limit in its
-// answer itself, which is another detection and another scope (recordGraphQLLimit).
+// It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
+// http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
+// keeps the limit its answer names the same way, and ArtifactZip's, which goes through requestVia
+// with noRedirect. GraphQL calls send itself and reads, notes and records the limit in its answer
+// itself, which is another detection and another scope (recordGraphQLLimit).
 func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	responseBody, status, header, err := c.send(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+	return c.requestVia(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+}
+
+// requestVia is request through via, the HTTP client send sends the call through: send, then
+// keepAnsweredLimit on an answer it read. request's via is the client's http and ArtifactZip's
+// noRedirect.
+func (c *Client) requestVia(ctx context.Context, via *http.Client, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+	responseBody, status, header, err := c.send(ctx, via, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
 	if err != nil {
 		return responseBody, status, header, err
 	}

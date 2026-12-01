@@ -452,13 +452,12 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-// TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows: the run read gives what
+// TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows: the run read gives what
 // a reader of a CI-results run holds it to, as GitHub's answer names it: its path, event, status,
-// conclusion, branch, commit and attempt, its repository and its head's, and each reusable
-// workflow it called, with the ref and the commit GitHub ran it at, in GitHub's order. A call
-// pinned to a commit names no ref, and a run whose head repository GitHub names as null and that
-// called nothing reads as an empty head repository and no referenced workflow.
-func TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows(t *testing.T) {
+// conclusion, branch, commit and attempt, its repository, and each reusable workflow it called,
+// with the ref and the commit GitHub ran it at, in GitHub's order. A call pinned to a commit names
+// no ref, and a run that called nothing reads as no referenced workflow.
+func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *testing.T) {
 	t.Parallel()
 	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
 	fake := newFakeGitHub(t)
@@ -467,15 +466,14 @@ func TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows(t 
 			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci-results-push.yaml", "event": "push",
 			"status": "completed", "conclusion": "success", "head_branch": "feature", "head_sha": head,
 			"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
-			"repository":      map[string]any{"full_name": "acme/widgets"},
-			"head_repository": map[string]any{"full_name": "fork/widgets"},
+			"repository": map[string]any{"full_name": "acme/widgets"},
 			"referenced_workflows": []map[string]any{
 				{"path": "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", "sha": called, "ref": "refs/heads/main"},
 				{"path": "acme/widgets/.github/workflows/lint.yaml@" + called, "sha": called},
 			},
 		}
 		if r.PathValue("run_id") == "8" {
-			run["id"], run["path"], run["event"], run["head_repository"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", nil, []any{}
+			run["id"], run["path"], run["event"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", []any{}
 		}
 		mustEncode(t, w, run)
 	})
@@ -490,8 +488,8 @@ func TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows(t 
 		run.HeadBranch == nil || *run.HeadBranch != "feature" || run.HeadSHA != head {
 		t.Fatalf("run = %+v, want GitHub's id, attempt, path, event, status, conclusion, branch and commit", run)
 	}
-	if run.Repository != "acme/widgets" || run.HeadRepository != "fork/widgets" {
-		t.Fatalf("repository, head repository = %q, %q; want acme/widgets, fork/widgets", run.Repository, run.HeadRepository)
+	if run.Repository != "acme/widgets" {
+		t.Fatalf("repository = %q, want acme/widgets", run.Repository)
 	}
 	want := []ReferencedWorkflow{
 		{Path: "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", Ref: "refs/heads/main", SHA: called},
@@ -506,8 +504,8 @@ func TestFetchWorkflowRunReadsThePathTheRepositoriesAndTheReferencedWorkflows(t 
 		t.Fatalf("FetchWorkflowRun: %v", err)
 	}
 	if scheduled.Path != ".github/workflows/ci-results.yaml" || scheduled.Event == nil || *scheduled.Event != "schedule" ||
-		scheduled.Repository != "acme/widgets" || scheduled.HeadRepository != "" || len(scheduled.ReferencedWorkflows) != 0 {
-		t.Fatalf("scheduled run = %+v, want its path and event, its repository, no head repository and no referenced workflow", scheduled)
+		scheduled.Repository != "acme/widgets" || len(scheduled.ReferencedWorkflows) != 0 {
+		t.Fatalf("scheduled run = %+v, want its path and event, its repository and no referenced workflow", scheduled)
 	}
 }
 
@@ -579,12 +577,12 @@ func TestRunReadsTellNotFoundAndRefusedApart(t *testing.T) {
 
 // TestListWorkflowRunAttemptJobsReadsARecordedAnswer: testdata/run-attempt-jobs.json is GitHub's
 // answer to GET /repos/cybermonklabs/legion/actions/runs/46572710309/attempts/1/jobs, recorded on
-// 2026-12-01 and cut to five of its jobs and the fields the read decodes: two jobs of the workflow
+// 2026-12-01 and cut to five of its jobs and a few fields of each: two jobs of the workflow
 // itself, one of them skipped, two jobs of a called workflow, which GitHub names `<caller> /
 // <job>`, and a leg of one. The read asks for that attempt's jobs with no filter and gives each
-// job's id, the check run its check_run_url names, its name, status, conclusion, attempt and
-// commit. Here each job's check run has the job's id, as each of the 100 jobs of that answer's first
-// page had; GitHub does not document that, and the read takes the check run from check_run_url.
+// job the check run its check_run_url names, its name, conclusion and commit. Here each job's
+// check run has the job's id, as each of the 100 jobs of that answer's first page had; GitHub does
+// not document that, and the read takes the check run from check_run_url.
 func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 	t.Parallel()
 	const commit = "9c715778818bddbafebc9b15e6ab5b11b8e246d4"
@@ -605,7 +603,7 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 		t.Fatalf("ListWorkflowRunAttemptJobs: %v", err)
 	}
 	want := []struct {
-		id         int64
+		checkRun   int64
 		name       string
 		conclusion string
 	}{
@@ -619,9 +617,9 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 		t.Fatalf("listed %d jobs, want %d", len(jobs), len(want))
 	}
 	for i, job := range jobs {
-		if job.ID != want[i].id || job.CheckRunID != want[i].id || job.Name != want[i].name || job.Status != "completed" ||
-			job.Conclusion == nil || *job.Conclusion != want[i].conclusion || job.RunAttempt != 1 || job.HeadSHA != commit {
-			t.Errorf("job %d = %+v, want id and check run %d, %q, completed, %s, attempt 1, at %s", i, job, want[i].id, want[i].name, want[i].conclusion, commit)
+		if job.CheckRunID != want[i].checkRun || job.Name != want[i].name ||
+			job.Conclusion == nil || *job.Conclusion != want[i].conclusion || job.HeadSHA != commit {
+			t.Errorf("job %d = %+v, want check run %d, %q, %s, at %s", i, job, want[i].checkRun, want[i].name, want[i].conclusion, commit)
 		}
 	}
 }
@@ -645,37 +643,10 @@ func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
 	}
 }
 
-// TestListWorkflowRunAttemptJobsAsksForATokenPerPage: an attempt's jobs pages each ask for a
-// token, as the latest attempt's do, so a page answered after the previous page's token expired is
-// asked for with a new one, and every page is read.
-func TestListWorkflowRunAttemptJobsAsksForATokenPerPage(t *testing.T) {
-	fake := newFakeGitHub(t)
-	refuse, expired := expiringTokens(t, fake)
-	fake.handle("GET /repos/acme/widgets/actions/runs/7/attempts/2/jobs", func(w http.ResponseWriter, r *http.Request) {
-		if refuse(w, r) {
-			return
-		}
-		switch r.URL.Query().Get("page") {
-		case "1":
-			time.Sleep(400 * time.Millisecond)
-			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(runJobsPageSize)})
-		default:
-			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(5)})
-		}
-	})
-	jobs, err := ListWorkflowRunAttemptJobs(t.Context(), fake.newTestClient(), "acme", "widgets", 7, 2)
-	if err != nil {
-		t.Fatalf("ListWorkflowRunAttemptJobs across a token's expiry: %v", err)
-	}
-	if len(jobs) != runJobsPageSize+5 || expired.Load() != 0 {
-		t.Fatalf("listed %d jobs, want %d; %d requests carried an expired token, want none", len(jobs), runJobsPageSize+5, expired.Load())
-	}
-}
-
 // TestListWorkflowRunArtifactsReadsEveryPageOfTheName: the artifacts read asks for the run's
 // artifacts of the name given, GitHub's most to a page, reads every page up to the total GitHub
-// names, and gives each artifact's id, name, size, digest, expiry, run and download link as
-// GitHub's answer names them, in the shape of a recorded listing
+// names, and gives each artifact's id, name, size, digest, expiry and run as GitHub's answer names
+// them, in the shape of a recorded listing
 // (packages/dispatch/e2e/__tests__/fixtures/shard-weights-run/run-46005406939-artifacts.json). A
 // null digest and a null run read as empty.
 func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
@@ -719,10 +690,7 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
-	first := FetchedArtifact{
-		ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
-		ArchiveDownloadURL: "https://api.github.com/repos/acme/widgets/actions/artifacts/15201889647/zip",
-	}
+	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}

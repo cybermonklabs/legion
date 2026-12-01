@@ -62,11 +62,10 @@ var (
 // the schema's constraint would refuse, so an unrecognized or future GitHub conclusion value is
 // handled by that documented policy rather than causing this package to panic or guess.
 //
-// Path, Status, Repository, HeadRepository and ReferencedWorkflows are what a CI-results reader
-// holds a run to: GitHub's path (the workflow file the run is of, .github/workflows/<file>), its
-// status (queued, in_progress, completed, ...), repository.full_name and head_repository.full_name
-// (a fork's, for a fork's pull request; empty where GitHub names none), and every reusable
-// workflow the run called, in GitHub's order.
+// Path, Status, Repository and ReferencedWorkflows are what a CI-results reader holds a run to:
+// GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
+// in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
+// in GitHub's order.
 type FetchedRun struct {
 	RunID               int64
 	RunAttempt          *int
@@ -83,7 +82,6 @@ type FetchedRun struct {
 	Path                string
 	Status              string
 	Repository          string
-	HeadRepository      string
 	ReferencedWorkflows []ReferencedWorkflow
 }
 
@@ -99,17 +97,13 @@ type ReferencedWorkflow struct {
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
 // production job that applied from one that stood down (Production.Conclusion).
 //
-// ID is GitHub's job id. CheckRunID is the id of the job's check run, read from the check_run_url
-// GitHub gives each job (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not
-// document that a job's id is its check run's, so nothing here takes one for the other.
-// RunAttempt is the attempt the job ran in (zero where GitHub names none), and HeadSHA the commit
-// it ran at.
+// CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
+// (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
+// id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
+// job ran at.
 type FetchedJob struct {
-	ID          int64
 	CheckRunID  int64
 	Name        string
-	Status      string
-	RunAttempt  int
 	HeadSHA     string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
@@ -165,7 +159,6 @@ type workflowRunItem struct {
 	Event               string               `json:"event"`
 	Path                string               `json:"path"`
 	Repository          *repositoryItem      `json:"repository"`
-	HeadRepository      *repositoryItem      `json:"head_repository"`
 	ReferencedWorkflows []ReferencedWorkflow `json:"referenced_workflows"`
 	PullRequests        []struct {
 		Number int `json:"number"`
@@ -202,7 +195,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		Path:                item.Path,
 		Status:              item.Status,
 		Repository:          item.Repository.fullName(),
-		HeadRepository:      item.HeadRepository.fullName(),
 		ReferencedWorkflows: item.ReferencedWorkflows,
 	}
 	if item.HeadCommit != nil {
@@ -341,11 +333,8 @@ type jobsPayload struct {
 }
 
 type jobItem struct {
-	ID          int64      `json:"id"`
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
-	Status      string     `json:"status"`
-	RunAttempt  int        `json:"run_attempt"`
 	HeadSHA     string     `json:"head_sha"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`
@@ -369,8 +358,8 @@ func ListWorkflowRunJobs(ctx context.Context, client *githubapp.Client, owner, r
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the
 // run's latest, via GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs,
-// paginated fully as ListWorkflowRunJobs is (readRunPages), each job with its id, its check run's
-// id, its status, its attempt and its commit.
+// paginated fully as ListWorkflowRunJobs is (readRunPages), each job with its check run's id and
+// its commit.
 func ListWorkflowRunAttemptJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d/jobs?", url.PathEscape(owner), url.PathEscape(repo), runID, attempt)
 	return readRunPages(ctx, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, DecodeJobsPage)
@@ -423,7 +412,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			ID: j.ID, CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, Status: j.Status, RunAttempt: j.RunAttempt, HeadSHA: j.HeadSHA,
+			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -448,16 +437,15 @@ func checkRunOf(checkRunURL string) int64 {
 // FetchedArtifact is one artifact of a run, as GitHub's artifacts listing names it. Digest is
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
 // be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none.
-// ArchiveDownloadURL is GitHub's link to the zip's download; ReadArtifactFile asks for the
-// download by the artifact's id under the client's own API base, and never follows this link.
+// ReadArtifactFile asks for the zip's download by the artifact's id under the client's own API
+// base.
 type FetchedArtifact struct {
-	ID                 int64
-	Name               string
-	SizeInBytes        int64
-	Digest             string
-	Expired            bool
-	RunID              int64
-	ArchiveDownloadURL string
+	ID          int64
+	Name        string
+	SizeInBytes int64
+	Digest      string
+	Expired     bool
+	RunID       int64
 }
 
 // artifactsPayload is GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts's answer, limited
@@ -465,13 +453,12 @@ type FetchedArtifact struct {
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
-		ID                 int64  `json:"id"`
-		Name               string `json:"name"`
-		SizeInBytes        int64  `json:"size_in_bytes"`
-		Digest             string `json:"digest"`
-		Expired            bool   `json:"expired"`
-		ArchiveDownloadURL string `json:"archive_download_url"`
-		WorkflowRun        struct {
+		ID          int64  `json:"id"`
+		Name        string `json:"name"`
+		SizeInBytes int64  `json:"size_in_bytes"`
+		Digest      string `json:"digest"`
+		Expired     bool   `json:"expired"`
+		WorkflowRun struct {
 			ID int64 `json:"id"`
 		} `json:"workflow_run"`
 	} `json:"artifacts"`
@@ -502,7 +489,7 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	for i, a := range payload.Artifacts {
 		artifacts[i] = FetchedArtifact{
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
-			RunID: a.WorkflowRun.ID, ArchiveDownloadURL: a.ArchiveDownloadURL,
+			RunID: a.WorkflowRun.ID,
 		}
 	}
 	return artifacts, payload.TotalCount, nil
