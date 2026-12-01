@@ -515,14 +515,8 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 
 // The groups of settings a refusal row needs before the broker reads the setting it is about:
 // the cluster's issuer and audience, those and the exchange audience, the Google audience with a
-// caller of that kind, those and one listed fleet, and the hub the NATS auth service answers.
-// natsHub adds the hub the auth service answers, which a BROKER_NATS_SERVICES row needs before
-// the broker reads the entry at all.
-func natsHub(t *testing.T, env map[string]string) map[string]string {
-	t.Helper()
-	return withNATS(t, env)
-}
-
+// caller of that kind, and those and one listed fleet. withNATS adds the hub the NATS auth service
+// answers.
 func cluster2(env map[string]string) map[string]string {
 	fill(env, "BROKER_K8S_OIDC_ISSUER", varIssuer)
 	if env["BROKER_K8S_OIDC_AUDIENCE"] == "" {

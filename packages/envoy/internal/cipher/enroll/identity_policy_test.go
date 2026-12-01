@@ -45,20 +45,6 @@ func fleets(services map[string]string) *exchange.Set {
 	return registryOf(machines).Policy()
 }
 
-// kubernetesPolicy is the listed identities the identity registry composes from a Kubernetes
-// provider listing accounts, as cmd/cipherd composes them.
-func kubernetesPolicy(accounts []kubernetes.AccountEntry) (*exchange.Set, error) {
-	pods, err := kubernetes.New(kubernetes.Config{Accounts: accounts})
-	if err != nil {
-		return nil, err
-	}
-	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
-	if err != nil {
-		return nil, err
-	}
-	return registry.Policy(), nil
-}
-
 // podDecisions is the Kubernetes provider of a test's accounts, whose decision of a pod's trade a
 // test compares an enrollment with, as the token exchange decides it.
 type podDecisions struct{ provider *kubernetes.Provider }
