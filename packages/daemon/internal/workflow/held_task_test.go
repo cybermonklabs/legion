@@ -69,8 +69,9 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // own pull request.
 //
 // The fault it catches is a failed claim judged by the claim the reviewer's phases row names, which
-// the entry of a's review overwrote (its control: claimFailed's fence on workerClaim, the base's
-// read of the role's row, under which the second failure of reviewer-2 holds nothing).
+// the entry of a's review overwrote (its control: claimFailed's fence on workerClaim, which reads
+// the claim the role's phases row names, under which the second failure of reviewer-2 holds
+// nothing).
 func TestAFailedClaimHoldsItsTaskAndTheOtherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

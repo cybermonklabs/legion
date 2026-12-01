@@ -43,8 +43,8 @@ func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks)
 // s's plan holds a choice of tasks, so each task keeps the start its issue's open children hold and
 // the return sends each of them to its own task's agent (ReturnFromChildren), with the issue's wait
 // written from those starts; and on the issue alone (record.Issue.ChildrenWait) for a plan of one
-// task and a run with no plan rows, since an issue of one task differs from main only in the words
-// that name its task. The readers of a wait read it by what the tasks hold
+// task: it writes its wait on the issue, as a run with no plan rows does, and only the words that
+// name its task differ. The readers of a wait read it by what the tasks hold
 // (record.StoredPlan.HoldsStarts), not by this count.
 func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
@@ -52,10 +52,9 @@ func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) >
 // prompts (hookWorker): where s's plan holds a choice of tasks, the agents of s's task alone, each
 // at the claim of its own step of the task, and no role the task has no step of, since the role's
 // phases row, and its own claim, can name an agent of another task: at the hook of a task, Legion
-// prompts only the agents of that task. A plan of one task, and a run with no plan rows, prompt
-// each role the hook names at the claim its phases row names, because an issue of one task differs
-// from main only in the words that name its task (taskLabel, taskSentence): a prompt fewer, or
-// another claim, would be a difference more.
+// prompts only the agents of that task. A plan of one task prompts each role the hook names at the
+// claim its phases row names, as a run with no plan rows does: the same roles at the same claims,
+// and only the words that name its task differ (taskLabel, taskSentence).
 func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
 // heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its

@@ -90,11 +90,20 @@ func heldTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 }
 
 // sentAt is held, the task role's agent was given at its step's start, as its send gives it on the
-// plan in force of key now (SentTask), for the plan task that start named: the task of the step
-// the role's phases row runs (record.PhaseRow.StepTask), which the start that wrote held wrote.
+// plan in force of key now (SentTask), for the plan task that start named: the plan task of the
+// role's newest queued start whose task is held (record.SuperviseRequest.PlanTask), which the
+// daemon carries onto the claim's pending task (supervise.Delivery.PlanTask) for its send.
 func sentAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, held string) string {
 	t.Helper()
-	task := roleRowOf(t, pool, engine, key, role).StepTask
+	task, queued := "", false
+	for _, start := range roleStartsOf(t, pool, key, role) {
+		if start.Task == held {
+			task, queued = start.PlanTask, true
+		}
+	}
+	if !queued {
+		t.Fatalf("%s's outbox holds no start of the %s whose task is the one its agent holds", key, role)
+	}
 	return SentTask(held, task, planStandingOf(t, pool, engine, key, issueOf(t, pool, engine, key).Generation).plan)
 }
 
