@@ -59,7 +59,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 		{"a 404 naming no holder under another reason", http.StatusNotFound, `{"error":"…","reason":"holder_lapsed"}`, "", "", refused},
 		{"a 404 naming no holder and no reason", http.StatusNotFound, `{"error":"no such route"}`, "", "", refused},
 		{"a 200 naming no holder", http.StatusOK, `{"role":"legion-x"}`, "", "", refused},
-		{"an unreadable 404", http.StatusNotFound, `not json`, "", "", refused},
+		{"an unreadable 404", http.StatusNotFound, `not json`, "", "", transient},
 		{"a wrong bearer", http.StatusUnauthorized, `{"error":"unauthorized"}`, "", "", refused},
 		{"a claim record the listener cannot decode", http.StatusInternalServerError, `{"error":"envoy: the claim record of role legion-x is unreadable: …"}`, "", "", refused},
 		{"a listener whose bus does not answer", http.StatusServiceUnavailable, `{"error":"…"}`, "", "", transient},

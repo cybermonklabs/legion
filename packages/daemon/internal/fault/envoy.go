@@ -39,9 +39,8 @@ const (
 )
 
 // EnvoyStatus sorts the status of the listener's answer before a caller reads
-// its body. In a role lookup a 404 selects the role-refusal body, rather than
-// establishing that a holder is gone. A publish's failure may likewise depend
-// on both status and body. EnvoyPublishFailure decides that after the read.
+// its body. In a role lookup a 404 selects the role-refusal body, which
+// EnvoyRoleRefusalBody reads. EnvoyPublishFailure reads a publish's refusal.
 func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	f := Error{Boundary: EnvoyBoundary, Op: op}
 	if status == http.StatusOK {
@@ -86,6 +85,20 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	return 0, *Unknown(EnvoyBoundary, op, nil)
 }
 
+// EnvoyRoleRefusalBody reads a role lookup's 404. A complete JSON object with
+// a non-empty error is a readable refusal, even if an older listener omits the
+// reason. Any other body tells neither caller whether the role has a holder.
+func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listenerwire.RoleRefusal, Error) {
+	if readErr != nil || cut {
+		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, readErr)
+	}
+	var refusal listenerwire.RoleRefusal
+	if json.Unmarshal(body, &refusal) != nil || refusal.Error == "" {
+		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, nil)
+	}
+	return refusal, Error{Boundary: EnvoyBoundary, Op: op}
+}
+
 const (
 	EnvoyReceiptTimeout     = "receipt_timeout"
 	EnvoyDeliveryFailed     = "delivery_failed"
@@ -93,10 +106,11 @@ const (
 	EnvoyHolderUnresponsive = "holder_unresponsive"
 	EnvoyPublishDeniedCode  = "publish_denied"
 	EnvoyMessageRefusedCode = "message_refused"
-	// The listener's writeBusUnavailable prefixes its own NATS grant denial
-	// with this text. Earlier compatible releases use the same prefix.
-	publishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
 )
+
+// EnvoyPublishDeniedPrefix is the listener's error text the policy matches
+// when the listener's own NATS grant denies a publish.
+const EnvoyPublishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
 
 // EnvoyDelivery carries the fields the listener returned about a failed role
 // delivery. Class and Code distinguish the cases the caller acts on.
@@ -133,7 +147,7 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 			break
 		}
 		var denied listenerwire.APIError
-		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, publishDeniedPrefix) {
+		if json.Unmarshal(body, &denied) == nil && strings.HasPrefix(denied.Error, EnvoyPublishDeniedPrefix) {
 			result.Class, result.Code, result.Message = Permanent, EnvoyPublishDeniedCode, denied.Error
 		}
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
