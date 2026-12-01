@@ -1530,8 +1530,9 @@ repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&crea
 per half day, since the API returns at most 1,000 runs for a query). Per UTC hour of creation:
 00 126, 01 76, 02 86, 03 60, 04 100, 05 124, 06 115, 07 140, 08 161, 09 162, 10 124, 11 136,
 12 171, 13 111, 14 83, 15 68, 16 61, 17 102, 18 111, 19 78, 20 98, 21 105, 22 94, 23 72. Hour 03
-has one run fewer, but lies between dispatch-browser-nightly.yaml's full lane and e2e.yaml's
-nightly; hour 16 is clear of every other schedule of the repository. A dispatched every-job run on
+has one run fewer, but lay between dispatch-browser-nightly.yaml's full lane and the nightly run
+of the hosted scripts, which the repository no longer has; hour 16 is clear of every other schedule
+of the repository. A dispatched every-job run on
 main took 45 min (run 46386407029), 56 min (46239011106) and 117 min (44273912999), so a run
 started at 16:37 ends well before any other schedule starts. Minute 37 is off the hour: GitHub's
 documentation of `schedule` says "High load times include the start of every hour"
