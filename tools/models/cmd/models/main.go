@@ -41,7 +41,7 @@ func executeContext(ctx context.Context, dir string, args []string, stdout, stde
 	var runStatus runExit
 	switch {
 	case ctxErr != nil:
-		if err != nil && err != ctxErr && !errors.As(err, &usage) && !errors.As(err, &runStatus) {
+		if err != nil && !errors.Is(err, ctxErr) && !errors.As(err, &usage) && !errors.As(err, &runStatus) {
 			fmt.Fprintf(stderr, "models: %v\n", err)
 		}
 		fmt.Fprintln(stderr, "models: interrupted")

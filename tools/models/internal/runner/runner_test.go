@@ -142,6 +142,90 @@ func TestGoInputsRequireTheSelectedDepth(t *testing.T) {
 	}
 }
 
+func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
+	for _, stage := range []string{"tools", "setup"} {
+		t.Run(stage, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}}
+			m.Faults = []manifest.Fault{{Name: "break-mutex", Violates: "mutex"}}
+			m.Depths["ci"] = manifest.Depth{Exhaustive: &manifest.Search{}}
+			s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) {
+				return map[string]string{"QUINT": "/example/quint"}, nil
+			}
+			if stage == "tools" {
+				dir := t.TempDir()
+				if err := os.Chmod(dir, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MODELS_TOOLS_DIR", dir)
+				s.Tools = nil // Use the real permission check.
+			} else {
+				s.Root = filepath.Join(s.Root, "missing-checkout")
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Fatalf("checker started after %s failure: %v", stage, c.Args)
+				return checker.Output{}
+			}
+			models := []selection.Model{{Model: m, Stages: []string{"typecheck", "exhaustive"}}}
+			options := Options{
+				Depth: "ci", Report: filepath.Join(s.work, "report.jsonl"), Summary: filepath.Join(s.work, "summary.md"),
+			}
+			code, err := s.Run(t.Context(), models, options)
+			if code != 1 || err != nil || !strings.Contains(stdout.String(), "NORESULT fixture "+stage+":") || strings.Contains(stdout.String(), "break-mutex") {
+				t.Fatalf("exit=%d, error=%v, stdout:\n%s", code, err, stdout)
+			}
+			for _, path := range []string{options.Report, options.Summary} {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Contains(data, []byte("fixture")) || bytes.Contains(data, []byte("break-mutex")) {
+					t.Errorf("%s: %v\n%s", path, err, data)
+				}
+			}
+		})
+	}
+}
+
+func TestTemporalPropertiesWithoutExhaustive(t *testing.T) {
+	for _, tc := range []struct {
+		name, depth string
+		stages      []string
+		detail      string
+	}{
+		{"simulate-stage", "ci", []string{"simulate"}, "temporal properties require exhaustive"},
+		{"sim-depth", "sim", nil, "temporal properties require exhaustive"},
+		{"exhaustive-selected", "ci", []string{"simulate", "exhaustive"}, "search stage is not available"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, stdout := fixture(t)
+			m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}, Exhaustive: &manifest.Search{}}
+			m.Properties = []manifest.Property{
+				{Name: "live", Kind: "hold", Temporal: true},
+				{Name: "filtered", Kind: "hold", Temporal: true},
+			}
+			options := selection.Options{
+				Models: []string{m.ID}, Properties: []string{"live"}, Depth: tc.depth, Stages: tc.stages, Jobs: 1,
+			}
+			if tc.depth == "sim" {
+				options.Seed, options.Samples = new("1"), new(10)
+			}
+			models, err := selection.Select(t.Context(), s.Root, []manifest.Model{m}, options, nil, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				t.Fatalf("search stand-ins ran %v", c.Args)
+				return checker.Output{}
+			}
+			s.options.Depth = tc.depth
+			s.model(t.Context(), models[0], nil)
+			want := report.Row{Model: m.ID, Property: "live", Stage: "exhaustive", Backend: report.Pipeline,
+				Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: tc.detail}}
+			if s.results.ExitCode() != 3 || !slices.Equal(s.results.Rows, []report.Row{want}) || stdout.String() != want.Line()+"\n" {
+				t.Fatalf("exit=%d, rows=%+v, stdout:\n%s", s.results.ExitCode(), s.results.Rows, stdout)
+			}
+		})
+	}
+}
+
 func TestSelectedPlantedFaultsAreNotRun(t *testing.T) {
 	s, m, stdout := fixture(t)
 	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{}}

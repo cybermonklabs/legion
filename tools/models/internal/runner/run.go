@@ -122,16 +122,19 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if m.Kind == "lean" && goSelected && slices.Contains(stages, "fuzz") {
 		fuzz = depth.Fuzz
 	}
+	checksCompleted := false
 	if m.Kind == "quint" && toolsErr != nil {
 		s.record(report.Row{Model: m.ID, Stage: "tools", Verdict: noResult(manifest.OneLine(toolsErr.Error())), Backend: "ci-tools manifest"})
 	} else if err := s.runChecks(ctx, model, depth, goTests, fuzz); err != nil {
 		s.record(report.Row{Model: m.ID, Stage: "setup", Verdict: noResult(manifest.OneLine(err.Error())), Backend: report.Pipeline})
+	} else {
+		checksCompleted = true
 	}
 	if len(s.results.Rows) == start {
 		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult("no selected check ran at this depth"), Backend: report.Pipeline})
 	}
 	s.recordMissing(model, start, fuzz)
-	if ctx.Err() == nil {
+	if checksCompleted && ctx.Err() == nil {
 		s.recordFaults(model, depth)
 	}
 }
@@ -144,10 +147,20 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 			return err
 		}
 		// Search stages are recorded as NOTRUN, so they never count as a proof.
+		searchSelected := func(stage string) bool {
+			return slices.Contains(stages, stage) && searchAtDepth(stage, s.options.Depth, depth)
+		}
 		for _, prop := range m.Properties {
 			for _, stage := range report.DecidingStages(prop) {
-				if searchAtDepth(stage, s.options.Depth, depth) && slices.Contains(stages, stage) {
+				if searchSelected(stage) {
 					s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: stage, Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "search stage is not available"}, Backend: report.Pipeline})
+				}
+			}
+		}
+		if searchSelected("simulate") && !searchSelected("exhaustive") {
+			for _, prop := range m.Properties {
+				if prop.Temporal {
+					s.record(report.Row{Model: m.ID, Property: prop.Name, Stage: "exhaustive", Backend: report.Pipeline, Verdict: verdict.Verdict{Status: verdict.NotRun, Detail: "temporal properties require exhaustive"}})
 				}
 			}
 		}
