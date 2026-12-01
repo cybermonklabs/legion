@@ -7303,6 +7303,7 @@ reviewer, merger):
      With `--no-pager` git starts no pager, whatever the clone's configuration names (`pager.pack-refs`, or `core.pager` where `pager.pack-refs` is true), even where a caller gives git a terminal for its standard output.
      The pack moves no ref outside `refs/jj/`, and each ref stays at its commit.
      The pack does not start while `.git/refs`, `.git/refs/jj` or any entry under `.git/refs/jj` is a symlink, because git follows such a link while it reads the loose refs and its prune deletes each ref-like file it packed there, outside the clone; the pass writes its line, and the next pass reads the clone again.
+     Before each pack, the launcher writes `.git/refs/jj/keep/.keep` again where it is missing (`workspace.KeepPackDirectories`), with no link followed: after it packs a loose ref, git's prune removes each parent directory under `refs/` that empties, and jj, which writes each keep ref through a lock file in `refs/jj/keep`, does not make that directory again, so a jj writing beside a pack of every keep ref would fail; git and jj read no ref whose name begins with a dot, and the launcher counts none.
      The launcher starts the pack through its `pidGuard`, so the orphan reaper leaves the pack's exit to the pack's own wait, and the memory guard does not choose it.
 
    - Its bound and its lines.

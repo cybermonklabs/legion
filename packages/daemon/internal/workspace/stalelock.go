@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -177,27 +178,77 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 // open runs from this guard to git's own opens, the limit GitLocksOf names: a link made after
 // this check and before git reads that directory.
 func PackRefsCommand(workspace Workspace) (args, env []string, dir string, err error) {
+	gitDir, err := guardPackClone(workspace)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
+	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
+}
+
+// PackKeepFile is the file KeepPackDirectories keeps in .git/refs/jj/keep.
+const PackKeepFile = ".keep"
+
+// KeepPackDirectories writes .git/refs/jj/keep/.keep (PackKeepFile) in workspace's clone where it
+// is missing, with refs, refs/jj and refs/jj/keep where they are missing, behind the guard
+// PackRefsCommand runs. After it packs a loose ref, git's prune deletes the ref's file and then each
+// parent directory under refs that is now empty, so a pack that packs every keep ref would remove
+// refs/jj/keep. jj writes each keep ref through a lock file in that directory and does not make the
+// directory again when it is gone, so a jj that writes beside the pack would fail. The file keeps
+// the directory from emptying, and git and jj read no ref whose name begins with a dot. Each
+// directory is made with no link followed (os.Mkdir, then a read of what is there without following
+// it), and the file is opened with O_NOFOLLOW and without O_TRUNC, so an existing file keeps its
+// content and a link in its place is refused, as the guard refuses every link under refs/jj.
+func KeepPackDirectories(workspace Workspace) error {
+	gitDir, err := guardPackClone(workspace)
+	if err != nil {
+		return err
+	}
+	keep := filepath.Join(gitDir, "refs", "jj", "keep")
+	for _, dir := range []string{filepath.Dir(filepath.Dir(keep)), filepath.Dir(keep), keep} {
+		if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
+		}
+		switch info, err := os.Lstat(dir); {
+		case err != nil:
+			return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
+		case info.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("refusing to keep the refs directories of %s: %s is a symlink, which git never creates", workspace.Clone, dir)
+		case !info.IsDir():
+			return fmt.Errorf("refusing to keep the refs directories of %s: %s is no directory", workspace.Clone, dir)
+		}
+	}
+	file, err := os.OpenFile(filepath.Join(keep, PackKeepFile), os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return fmt.Errorf("keep the refs directories of %s: %w", workspace.Clone, err)
+	}
+	return file.Close()
+}
+
+// guardPackClone is the clone's git directory once the layout guard has held the workspace and its
+// clone to the directories Location names, the git directory is a directory that is no symlink,
+// and no symlink stands at refs, refs/jj or under refs/jj (refusePackLinks); otherwise a refusal.
+func guardPackClone(workspace Workspace) (string, error) {
 	if workspace.Dir == "" || workspace.Clone == "" {
-		return nil, nil, "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
+		return "", errors.New("refusing to pack the refs of no workspace and clone: no layout guard can hold an empty path")
 	}
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
 	gitDir := filepath.Join(workspace.Clone, ".git")
 	info, err := os.Lstat(gitDir)
 	switch {
 	case err != nil:
-		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %w", workspace.Clone, err)
+		return "", fmt.Errorf("refusing to pack the refs of %s: %w", workspace.Clone, err)
 	case info.Mode()&fs.ModeSymlink != 0:
-		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is a symlink, which git never creates", workspace.Clone, gitDir)
+		return "", fmt.Errorf("refusing to pack the refs of %s: %s is a symlink, which git never creates", workspace.Clone, gitDir)
 	case !info.IsDir():
-		return nil, nil, "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
+		return "", fmt.Errorf("refusing to pack the refs of %s: %s is no directory", workspace.Clone, gitDir)
 	}
 	if err := refusePackLinks(workspace.Clone, gitDir); err != nil {
-		return nil, nil, "", err
+		return "", err
 	}
-	args = []string{"--git-dir=" + gitDir, "--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "pack-refs", "--include", "refs/jj/*"}
-	return args, slices.Concat(isolatedGitConfig, []string{"GIT_NO_LAZY_FETCH=1"}), workspace.Clone, nil
+	return gitDir, nil
 }
 
 // refusePackLinks is a refusal naming the first symlink among gitDir/refs, gitDir/refs/jj and

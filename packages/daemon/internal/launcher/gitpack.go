@@ -153,6 +153,11 @@ func (s *gitLockSweep) pack(ctx, bounded context.Context, kind gitPassKind) {
 		return
 	}
 	args, env, dir, err := workspace.PackRefsCommand(s.ws)
+	if err == nil {
+		// The file that keeps refs/jj/keep from emptying when the pack prunes its last keep ref,
+		// which a jj writing beside the pack would fail on (workspace.KeepPackDirectories).
+		err = workspace.KeepPackDirectories(s.ws)
+	}
 	if err != nil {
 		failed("did not start: %q", err.Error())
 		return
@@ -335,14 +340,15 @@ func lstatOrNil(path string) fs.FileInfo {
 	return info
 }
 
-// looseRefsUnder is the count of loose refs under dir: each regular file whose name does not end
-// in .lock, read with filepath.WalkDir, which follows no symlink. A missing dir holds none, and a
-// directory the walk cannot read counts none: the count decides only whether a pass packs, and
-// git's own read of the refs is what packs them.
+// looseRefsUnder is the count of loose refs under dir: each regular file whose name neither begins
+// with a dot, as workspace.PackKeepFile does, which git reads no ref of, nor ends in .lock, read
+// with filepath.WalkDir, which follows no symlink. A missing dir holds none, and a directory the
+// walk cannot read counts none: the count decides only whether a pass packs, and git's own read of
+// the refs is what packs them.
 func looseRefsUnder(dir string) int {
 	count := 0
 	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ".lock") {
+		if err == nil && entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") && !strings.HasSuffix(entry.Name(), ".lock") {
 			count++
 		}
 		return nil

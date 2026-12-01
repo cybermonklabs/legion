@@ -79,9 +79,9 @@ func keepRefs(prefix string, n int) []string {
 	return refs
 }
 
-// looseJJ is every loose ref under refs/jj: each regular file there whose name does not end in
-// .lock. It is read here and not through the sweep's own count, so a count that went wrong fails
-// a row rather than agreeing with it.
+// looseJJ is every loose ref under refs/jj: each regular file there whose name neither begins
+// with a dot, which git reads no ref of, nor ends in .lock. It is read here and not through the
+// sweep's own count, so a count that went wrong fails a row rather than agreeing with it.
 func (c *packClone) looseJJ() []string {
 	c.t.Helper()
 	var loose []string
@@ -91,7 +91,7 @@ func (c *packClone) looseJJ() []string {
 			return nil
 		case err != nil:
 			return err
-		case entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ".lock"):
+		case entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") && !strings.HasSuffix(entry.Name(), ".lock"):
 			loose = append(loose, path)
 		}
 		return nil
@@ -1134,6 +1134,37 @@ func TestRefPackFollowsNoLink(t *testing.T) {
 				t.Errorf("the pass over the linked %s changed the files outside the clone from %q to %q", path, before, after)
 			}
 		})
+	}
+}
+
+// After it packs a loose ref, git's prune removes each parent directory that empties, so a pack of
+// every keep ref would remove refs/jj/keep, where jj writes the next keep ref through a lock file
+// and fails when the directory is gone. The launcher keeps a dot-file there before each pack: after
+// a pack that leaves no loose ref under refs/jj, refs/jj and refs/jj/keep are still there with the
+// dot-file, the dot-file counts as no loose ref, and a jj new in the workspace right after exits 0.
+func TestRefPackKeepsRefsJJKeepWithItsDotFile(t *testing.T) {
+	t.Parallel()
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 10)...)
+	log := &lockedBuffer{}
+	s := c.sweep(log, procRoot(t, os.Getpid()))
+	s.pass(context.Background(), true)
+	c.requireLoose(log, 0)
+	requireLineStarting(t, log, packedLine(s, 10, 0))
+	keep := filepath.Join(c.gitDir, "refs", "jj", "keep")
+	for _, dir := range []string{filepath.Dir(keep), keep} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("after the pack %s is no directory (%v); the log:\n%s", dir, err, log.String())
+		}
+	}
+	if info, err := os.Lstat(filepath.Join(keep, workspace.PackKeepFile)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("after the pack refs/jj/keep holds no regular %s (%v); the log:\n%s", workspace.PackKeepFile, err, log.String())
+	}
+	if out, err := c.run.Try(c.dir, "jj", "new", "--color=never"); err != nil {
+		t.Fatalf("jj new right after the pack: %v\n%s", err, out)
+	}
+	if said, err := c.run.Try(c.clone, "git", "for-each-ref", "refs/jj"); err != nil || strings.Contains(said, "warning") || strings.Contains(said, workspace.PackKeepFile) {
+		t.Fatalf("git for-each-ref refs/jj beside the dot-file answered %v:\n%s", err, said)
 	}
 }
 

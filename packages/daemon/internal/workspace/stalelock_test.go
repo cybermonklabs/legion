@@ -460,6 +460,102 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 	})
 }
 
+// KeepPackDirectories makes refs, refs/jj and refs/jj/keep where they are missing and writes the
+// dot-file in refs/jj/keep, leaves a dot-file already there with its content, and writes nothing
+// through a link: a refs/jj/keep, or a dot-file, that is a symlink is refused and what it names
+// stays as it was.
+func TestKeepPackDirectoriesFollowsNoLink(t *testing.T) {
+	t.Parallel()
+	keepOf := func(ws Workspace) string { return filepath.Join(ws.Clone, ".git", "refs", "jj", "keep") }
+
+	t.Run("a clone with no refs gets the directories and the dot-file", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		if err := KeepPackDirectories(ws); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Lstat(filepath.Join(keepOf(ws), PackKeepFile)); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("KeepPackDirectories left no regular %s (%v)", PackKeepFile, err)
+		}
+	})
+
+	t.Run("a dot-file already there keeps its content", func(t *testing.T) {
+		t.Parallel()
+		ws := packLayout(t)
+		dot := filepath.Join(keepOf(ws), PackKeepFile)
+		if err := os.MkdirAll(filepath.Dir(dot), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dot, []byte("kept\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := KeepPackDirectories(ws); err != nil {
+			t.Fatal(err)
+		}
+		if content, err := os.ReadFile(dot); err != nil || string(content) != "kept\n" {
+			t.Fatalf("KeepPackDirectories changed the dot-file already there to %q (%v)", content, err)
+		}
+	})
+
+	for name, plant := range map[string]func(t *testing.T, ws Workspace) (link, named string){
+		"a refs/jj/keep that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
+			named := filepath.Join(t.TempDir(), "named")
+			if err := os.Mkdir(named, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := keepOf(ws)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(named, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, named
+		},
+		"a dot-file that is a symlink": func(t *testing.T, ws Workspace) (string, string) {
+			named := filepath.Join(t.TempDir(), "named")
+			if err := os.WriteFile(named, []byte("named\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(keepOf(ws), PackKeepFile)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(named, link); err != nil {
+				t.Fatal(err)
+			}
+			return link, named
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ws := packLayout(t)
+			link, named := plant(t, ws)
+			before, err := os.ReadDir(filepath.Dir(named))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := KeepPackDirectories(ws); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("KeepPackDirectories over %s answered %v, want a refusal naming the link", link, err)
+			}
+			after, err := os.ReadDir(filepath.Dir(named))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != len(before) {
+				t.Fatalf("KeepPackDirectories over %s wrote into the directory the link names: %v, was %v", link, after, before)
+			}
+			if info, err := os.Stat(named); err == nil && info.Mode().IsRegular() {
+				if content, _ := os.ReadFile(named); string(content) != "named\n" {
+					t.Fatalf("KeepPackDirectories wrote through the link %s into %s: %q", link, named, content)
+				}
+			} else if entries, _ := os.ReadDir(named); len(entries) != 0 {
+				t.Fatalf("KeepPackDirectories wrote %v through the link %s", entries, link)
+			}
+		})
+	}
+}
+
 // PackLeftoversOf, where the launcher reads the files a stopped pack can have left, answers the
 // clone's top-level packed-refs.lock and packed-refs.new and every lock under refs/jj, and nothing
 // else: no other lock of the clone, no ref, no packed-refs.new that is a directory. It answers
