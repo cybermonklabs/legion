@@ -159,7 +159,6 @@ export function renderDispatchTools() {
         .join("\n");
       const parts = [
         `Name: ${goString(spec.name)}`,
-        `Label: ${renderToolLabel(spec.label)}`,
         `Description: ${goString(spec.description)}`,
         `Arguments: []ToolField{\n${fields}\n}`,
         `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
@@ -173,6 +172,9 @@ export function renderDispatchTools() {
           `Routes: []ToolRoute{\n${routes.map((route) => `${renderToolRoute(route)},`).join("\n")}\n}`
         );
       }
+      // Last, apart from the words of the fields above, so a change of a description or an
+      // example and a change of a label are changes of lines that do not touch.
+      parts.push(`Label: ${renderToolLabel(spec.label)}`);
       return `{\n${parts.join(",\n")},\n},`;
     })
     .join("\n");
