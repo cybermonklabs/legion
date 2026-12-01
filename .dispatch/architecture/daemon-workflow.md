@@ -34,15 +34,22 @@ An admission pass reads the signals once through the reader that `Admission.UseS
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
 The admission cap counts an issue from its start until it closes or leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
-A parent in `awaiting_children` gives its slot back also after its approval, since that phase is in no `KeepsSlotIn`, keeps its binding and comes back through the line; a parent held before its retro holds none until its retro starts.
+A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
+It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
 `record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
 The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
 It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
-The engine writes it in the transaction of the `review_approved` transition, and only under a rule with `BindsPastReview`, marking the slot owed (`record.Store.BindSlot`).
-The admission pass gives each issue whose live binding owes a slot and that holds none one slot after the releases and `childrenWaits` and before the promotion, outside the cap but counted against it, and clears the mark (admit's `restoreOwedSlots`); `Admission.SettleFact` does the same after the engine's settle, so a slot is in place before the start it waits for can be claimed.
+In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
+After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
+It gives a slot to each issue that needs one and holds none, then clears the owed mark.
+The grant can exceed the cap but counts against it.
+`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
 `StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
-The binding ends at a leave of the workflow and at the close of a merged issue (`leave`, `endTaskWithLeave`, `closeMerged`), at a pull request of another number (`putPullRequest`), at a restart of the task (`restartTask`), at a plan version that changes or removes its task (`writeVersion`), and at a new generation (`record.Store.ClearGeneration`); `ClearSlotBinding` also takes the slot mark off the issue's queued starts of those three phases.
-The re-admission of an orphan that carries its task carries its binding (admit's `readmit`, `MoveSlotBinding`); every other move to another tree leaves it dead.
+The binding ends when an issue leaves the workflow (`leave`), closes after its merge (`closeMerged`), or gets a different pull request (`putPullRequest`).
+It also ends when the task restarts (`restartTask`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
+Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
+When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
+Other moves leave any binding to the old tree inactive.
 Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
 Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
 A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").

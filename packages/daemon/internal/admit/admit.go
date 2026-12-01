@@ -2108,11 +2108,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
 		if oldBinding != nil {
-			if err := a.store.MoveSlotBinding(ctx, tx, stored.Key, oldTree, oldGeneration, stored.Tree, stored.Generation); err != nil {
-				return err
-			}
 			moved := *oldBinding
 			moved.Tree, moved.Generation = stored.Tree, stored.Generation
+			if err := a.store.BindSlot(ctx, tx, stored.Key, moved); err != nil {
+				return err
+			}
 			stored.SlotBinding = &moved
 		}
 		// The record of the carried run's start and its retro goes with it, so the orphan's close

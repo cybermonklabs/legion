@@ -2173,7 +2173,7 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, clearedIssueRecord, issue.Key, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, describe)
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
@@ -2184,17 +2184,25 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedTree, clearedTreeRecords, tree, describe)
+	return s.clearGeneration(ctx, tx, clearedTree, tree, describe)
 }
 
-// The issues a clear covers, with the key as $1: one issue's (ClearGeneration) or every issue
-// of a tree's (ClearTreeGeneration), over a table keyed by issue or over issues itself.
+// clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
+type clearIssueBy string
+
 const (
-	clearedIssue       = "issue = $1"
-	clearedTree        = "issue in (select key from issues where tree = $1)"
-	clearedIssueRecord = "key = $1"
-	clearedTreeRecords = "tree = $1"
+	clearedIssue clearIssueBy = "key"
+	clearedTree  clearIssueBy = "tree"
 )
+
+// relatedRows selects rows by their issue column. A clear by key reaches its rows even if the
+// issue itself is absent; a clear by tree finds the keys through the issues that belong to it.
+func (by clearIssueBy) relatedRows() string {
+	if by == clearedIssue {
+		return "issue = $1"
+	}
+	return "issue in (select key from issues where " + string(by) + " = $1)"
+}
 
 // forgetKept runs forget in tx over what the clear owes it, before the clear deletes the gates
 // forget's rule reads: the decisions tree keeps on issue, or on any of its issues when issue is
@@ -2224,11 +2232,11 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 			owed.Decisions = append(owed.Decisions, d.Mark())
 		}
 	}
-	where, key := clearedTree, tree
+	by, key := clearedTree, tree
 	if issue != "" {
-		where, key = clearedIssue, issue
+		by, key = clearedIssue, issue
 	}
-	queued, err := queuedChanges(ctx, tx, where, key)
+	queued, err := queuedChanges(ctx, tx, by, key)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -2281,12 +2289,12 @@ func changesRequestKind(kind NoticeKind) bool {
 	}
 }
 
-// queuedChanges is every person's changes request the outbox holds on the issues where selects
-// with key as $1, a row a runner has leased included, oldest first: each row ChangesRequest
+// queuedChanges is every person's changes request the outbox holds on the selected issue or tree,
+// a row a runner has leased included, oldest first: each row ChangesRequest
 // accepts, read as the Notice it is (QueuedChanges). A row the select names that the rule refuses
 // is an error, since the two have drifted apart.
-func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedChanges, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+where+`
+func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
 		and ((kind = $2 and payload->>'kind' in ($3, $4))
 			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
 		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
@@ -2319,11 +2327,10 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 	return queued, nil
 }
 
-// clearGeneration runs each statement with key as $1, where selecting the cleared issues' rows by
-// their issue column (clearedIssue, clearedTree) and issueWhere selecting the issues themselves
-// (clearedIssueRecord, clearedTreeRecords) to clear their bindings. The design gates go with
-// them, in a statement of their own (clearGates), whose emptied issues it answers, and the rows
-// of what each issue's holders took of those gates go beside them.
+// clearGeneration clears bindings by issue key or tree and the corresponding records in other
+// tables by their issue column, with key as $1. It clears the design gates in a statement of its
+// own (clearGates) and answers the issues whose gates it emptied. What each holder took of those
+// gates goes with them.
 //
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
@@ -2336,7 +2343,8 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 // one-time rename pass moves it to a configured rename's new name with the issue's other rows, and
 // where it merges the moved row into one the new name already holds, that row names the moved
 // row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, issueWhere, key, describe string) ([]string, error) {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key, describe string) ([]string, error) {
+	where := by.relatedRows()
 	tag, err := tx.Exec(ctx, `with cleared as (
 			delete from pull_requests where `+where+` and state <> 'open' returning issue, repo, number, head_updated_at)
 		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
@@ -2348,8 +2356,10 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, issueW
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
 	for _, statement := range []string{
-		clearSlotBindingSQL + issueWhere + " and slot_binding_tree is not null",
 		// An open pull request is kept across a new generation, but the last one's reading of it is
 		// not: its checks settlement is of a head nobody has judged since, and the
 		// review round's decision goes with the phases below, and so does its head run, whose
@@ -4011,8 +4021,11 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
 // release — and each of them is a start of its own that must still run. None of them is ever
 // taken out here.
-const pendingPhaseStart = `issue = $1 and kind = 'supervise'
-				and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
+const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
+
+// phaseStartRow recognises a phase worker's queued start without selecting its issue.
+const phaseStartRow = `kind = 'supervise'
+	and payload->>'op' = 'start' and payload ? 'task' and payload ? 'phase'`
 
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start

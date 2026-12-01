@@ -377,7 +377,7 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // back with the cover's end and never from the line.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
 	rule := facts.Rule.OrMain()
-	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.InSlotlessPhase(issue)) {
+	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
 		return nil
 	}
 	if _, covered := facts.Covers[issue.Key]; covered {

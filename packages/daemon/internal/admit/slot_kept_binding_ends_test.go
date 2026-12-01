@@ -158,14 +158,26 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 
 	t.Run("a reset of the tree generation", func(t *testing.T) {
 		pool, admission, binding, _ := setup(t, false, true)
+		signOffForKeptSlot(t, pool, admission, work)
+		standsIn(t, pool, work, phase.Retro, "the approved member queued its retro start")
 		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
+		// Parking drops the original start with the member's suspended claims. Queue a
+		// start through the normal writer to exercise a pending row at the reset boundary.
+		oweMemberStart(t, pool, pathsRoot, work, phase.Retro)
+		id, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
+		if !marked {
+			t.Fatalf("member's queued retro start %d was not marked before the reset", id)
+		}
 		pwApplied(t, pool, admission, "dispatch", "reset-tree", status(pathsRoot, "todo", 3))
 		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
 			t.Fatalf("re-admitted tree root = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.Lingers())
 		}
 		assertEndedApproval(t, pool, work, "the tree reset, even though only its root was set to todo")
+		if got, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer); got != id || marked {
+			t.Fatalf("member's queued retro start after the reset = %d, marked %t; want original start %d unmarked", got, marked, id)
+		}
 		takesSlot(t, pool)
 	})
 

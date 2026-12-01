@@ -2713,8 +2713,6 @@ type Store interface {
 	ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error
 	// ClearSlotOwed marks an approval whose slot has been accounted for.
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
-	// MoveSlotBinding carries a live approval with its task into another tree and generation.
-	MoveSlotBinding(ctx context.Context, tx pgx.Tx, issue string, fromTree string, fromGeneration uint64, toTree string, toGeneration uint64) error
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
 	// column nowhere, so no stale copy of an issue can write a movement away.

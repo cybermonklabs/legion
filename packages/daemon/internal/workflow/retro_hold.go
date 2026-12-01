@@ -273,13 +273,9 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	}
 	parent.Phase, parent.Hold, parent.Status = phase.Retro, nil, status
 	if binding := parent.LiveSlotBinding(); binding != nil && e.cfg.SlotRule.KeepsSlotAt(parent, phase.Retro) {
-		owed := *binding
-		owed.Owed = true
-		if err := e.store.BindSlot(ctx, tx, parent.Key, owed); err != nil {
+		if err := e.oweSlot(ctx, tx, &parent, *binding); err != nil {
 			return false, err
 		}
-		parent.SlotBinding = &owed
-		noteSlotOwed(ctx)
 	}
 	if err := e.WriteIssue(ctx, tx, parent); err != nil {
 		return false, err

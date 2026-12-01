@@ -3136,6 +3136,18 @@ func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
 	return claim.Role(w.Steps[place.Position-2].Role), nil
 }
 
+// oweSlot records the approval with a request for admission to account for its slot in this
+// fact. It updates the issue too, so a start written before admission sees the binding.
+func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, binding record.SlotBinding) error {
+	binding.Owed = true
+	if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
+		return err
+	}
+	issue.SlotBinding = &binding
+	noteSlotOwed(ctx)
+	return nil
+}
+
 func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
 	// The row comes from the table of the issue's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk).
@@ -3163,12 +3175,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
 		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
-			PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now(), Owed: true}
-		if err := e.store.BindSlot(ctx, tx, issue.Key, binding); err != nil {
+			PullRequest: pr.Number, ReviewEntry: handoff.Entry, Head: handoff.Decision.Head, ApprovedAt: e.now()}
+		if err := e.oweSlot(ctx, tx, &issue, binding); err != nil {
 			return err
 		}
-		issue.SlotBinding = &binding
-		noteSlotOwed(ctx)
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's

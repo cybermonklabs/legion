@@ -1499,9 +1499,7 @@ func KeepsSlot(issue Issue) bool {
 
 // InSlotlessPhase says whether issue stands, as StandsAt reads it, in accepting, retro or merging:
 // the phases after the review of the default steps, where the daemon's own rule keeps a slot only
-// for an issue with a live binding (PastReviewSlotPhase, SlotRule.KeepsSlotAt). It reads the phase
-// alone and no binding, so it answers as the rule before the binding did, under which those three
-// phases held no slot for any issue.
+// for an issue with a live binding (PastReviewSlotPhase, SlotRule.KeepsSlotAt).
 //
 // Its readers mean the phases after the review of the default steps whatever rule they judge
 // under, and whatever slot the issue holds: the cover's wait (blockers.CoverWaits).

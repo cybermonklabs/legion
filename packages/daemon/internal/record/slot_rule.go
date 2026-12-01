@@ -286,7 +286,7 @@ func (r SlotRule) OrMain() SlotRule {
 // the hold (StandsAt). It also lists accepting, retro and merging, which require a live binding
 // (KeepsSlotAt). Every other phase holds none, including done, which has finished, and
 // awaiting_children, a parent waiting on its open children, which work under slots of their
-// own (the spec of #4592, R11). A step after accepting whose phase keeps a slot waits for one
+// own. A step after accepting whose phase keeps a slot waits for one
 // (workflow.StartOrOwe).
 //
 // It is written as one list, in the rule value, so that a later change adds or removes one entry

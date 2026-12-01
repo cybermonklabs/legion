@@ -41,12 +41,6 @@ type slotRuleReader struct {
 	changes []string
 	// rule is record.MainRule with this row's choice changed and nothing else.
 	rule record.SlotRule
-	// keepsUnboundIn is the phase that must keep a slot even without a binding for a kept rule
-	// to read this row's change to BindsPastReview the same way. Empty means no such phase.
-	keepsUnboundIn phase.Phase
-	// requiresLinkRelease says the row can show its change only under a rule that gives back a
-	// slot for a link wait.
-	requiresLinkRelease bool
 	// outcome seeds one store of its own, runs the admission pass under the rule it is handed
 	// through the daemon's own chain of handlers (Handlers), and reads back what the row's choice
 	// decides, as a sentence.
@@ -381,10 +375,9 @@ func slotRuleReaders() []slotRuleReader {
 	}
 	rows = append(rows,
 		slotRuleReader{
-			reader:         "record.NeedsSlot in releaseSlots: the mark of a release for a wait",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Accepting,
+			reader:  "record.NeedsSlot in releaseSlots: the mark of a release for a wait",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -422,10 +415,9 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "the line offers a returning issue a slot only where its phase keeps one",
 		},
 		slotRuleReader{
-			reader:         "record.HeldReasonOf",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Accepting,
+			reader:  "record.HeldReasonOf",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -441,10 +433,9 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "an unbound issue in accepting is at work under main, or unclassified if its phase keeps a slot it does not hold",
 		},
 		slotRuleReader{
-			reader:         "record.HeldReasonOf: the word of a stopped task",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Accepting,
+			reader:  "record.HeldReasonOf: the word of a stopped task",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -463,10 +454,9 @@ func slotRuleReaders() []slotRuleReader {
 				"an issue with no slot there is unclassified",
 		},
 		slotRuleReader{
-			reader:         "admit's slotFor",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Accepting,
+			reader:  "admit's slotFor",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -481,10 +471,9 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "a promotion opens an unbound carried root in accepting without a slot under main, or with a slot if accepting alone keeps one",
 		},
 		slotRuleReader{
-			reader:         "workflow's startOrOwe mark and the SQL that reads it (outboxInOrder, OwedStarts)",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Retro,
+			reader:  "workflow's startOrOwe mark and the SQL that reads it (outboxInOrder, OwedStarts)",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -522,11 +511,9 @@ func slotRuleReaders() []slotRuleReader {
 			why:     "a started issue that waits on an unfinished blocked_by link gives its slot back for the wait only under a rule whose link wait does",
 		},
 		slotRuleReader{
-			reader:              "blockers.waitsOf: a link wait after the review",
-			changes:             []string{"BindsPastReview"},
-			rule:                keepingByPhaseAlone(),
-			keepsUnboundIn:      phase.Accepting,
-			requiresLinkRelease: true,
+			reader:  "blockers.waitsOf: a link wait after the review",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -776,9 +763,8 @@ func slotRuleReaders() []slotRuleReader {
 			// Work in progress first puts a started tree's child ahead of a tree not yet opened.
 			// Each choice alone gives an outcome of its own, which the reverted runs of
 			// TestTheChoicesOfARuleAreTheReadersRows tell apart.
-			reader:         "record.Waiting's order of the line: work in progress first, with the slot kept past the review",
-			changes:        []string{"BindsPastReview", "Order"},
-			keepsUnboundIn: phase.Accepting,
+			reader:  "record.Waiting's order of the line: work in progress first, with the slot kept past the review",
+			changes: []string{"BindsPastReview", "Order"},
 			rule: ruleWith("main with work in progress first and a slot past the review", func(rule *record.SlotRule) {
 				rule.Order = record.LineReworkFirst
 				rule.BindsPastReview = false
@@ -829,10 +815,9 @@ func slotRuleReaders() []slotRuleReader {
 				"under one queue in arrival order, each issue stands by the moment it arrived, whatever its part and its rank",
 		},
 		slotRuleReader{
-			reader:         "admit's capLets in lineCanMove",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Accepting,
+			reader:  "admit's capLets in lineCanMove",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -934,9 +919,8 @@ func slotRuleReaders() []slotRuleReader {
 			// The unbound merging issues need no slot under main. Turning BindsPastReview off
 			// keeps a slot there by phase alone, so that the merger's ready mark can decide
 			// when to give it back. TestTheChoicesOfARuleAreTheReadersRows checks both choices.
-			reader:         "the release at the merger's ready mark",
-			changes:        []string{"BindsPastReview", "ReleaseAtReady"},
-			keepsUnboundIn: phase.Merging,
+			reader:  "the release at the merger's ready mark",
+			changes: []string{"BindsPastReview", "ReleaseAtReady"},
 			rule: ruleWith("main with a slot in merging until the ready mark", func(rule *record.SlotRule) {
 				rule.BindsPastReview, rule.ReleaseAtReady = false, true
 			}),
@@ -958,10 +942,9 @@ func slotRuleReaders() []slotRuleReader {
 				"ends it, only the issue whose merger has not finished keeps its slot",
 		},
 		slotRuleReader{
-			reader:         "record.LineFacts.InSlotlessPhase in readSlotHolders",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Retro,
+			reader:  "record.LineFacts.InSlotlessPhase in readSlotHolders",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -985,10 +968,9 @@ func slotRuleReaders() []slotRuleReader {
 				"the repair leaves the issue to wait for a slot in the line",
 		},
 		slotRuleReader{
-			reader:         "record.LineFacts.InSlotlessPhase in projection's atWorkInSlotlessPhase",
-			changes:        []string{"BindsPastReview"},
-			rule:           keepingByPhaseAlone(),
-			keepsUnboundIn: phase.Retro,
+			reader:  "record.LineFacts.InSlotlessPhase in projection's atWorkInSlotlessPhase",
+			changes: []string{"BindsPastReview"},
+			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
