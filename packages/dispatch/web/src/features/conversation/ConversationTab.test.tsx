@@ -891,6 +891,46 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
   }
 });
 
+test("View original text keeps a comment id that holds an ampersand or a number sign whole", async () => {
+  const user = userEvent.setup();
+  const id = "a&b#c?d e";
+  const stub = stubLists({
+    comments: [
+      comment(id, {
+        anchor: {
+          artifact_id: "artifact-secondary",
+          block_id: null,
+          mark_id: "mark-1",
+          orphaned: true,
+          quote: "Anchored source",
+          version: 1,
+        },
+        body: "Please revise this.",
+      }),
+    ],
+  });
+  const view = render(
+    tab(
+      { "CORE-1": issueState() },
+      true,
+      newQueryClient(),
+      false,
+      new Map([["artifact-secondary", secondaryDocument]])
+    )
+  );
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    const { searchParams } = new URL(link.href);
+    expect(searchParams.get("v")).toBe("1");
+    expect(searchParams.get("comment")).toBe(id);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a comment on the primary document links to the Spec route, not its artifact route", async () => {
   // The link is built by `documentItemPath`, the one builder that knows a primary document is
   // the issue's Spec tab; the hand-assembled href it replaced always named the artifact route.

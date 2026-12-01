@@ -20,6 +20,8 @@ import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
 import type { InboxGroupBy, InboxSort } from "./routes";
 
+export type DocumentItem = { kind: "ask" | "comment"; id: string };
+
 export type IssueRoute =
   | { key: string; kind: "issue" }
   | ({ key: string; kind: "spec" } & BlockTarget)
@@ -35,7 +37,12 @@ export type IssueRoute =
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
   | { key: string; kind: "threads"; record?: string }
-  | ({ key: string; kind: "artifact"; slug: string; version?: number } & BlockTarget)
+  | ({
+      key: string;
+      kind: "artifact";
+      slug: string;
+      version?: number;
+    } & BlockTarget)
   | ({ key: string; kind: "ask"; id: string } & BlockTarget)
   | ({ key: string; kind: "comment"; id: string } & BlockTarget)
   | ({ key: string; kind: "message"; id: string } & BlockTarget);
@@ -53,7 +60,7 @@ export type ProjectRoute =
       project: string;
       slug: string;
       version?: number;
-      item?: { kind: "ask" | "comment"; id: string };
+      item?: DocumentItem;
     } & BlockTarget);
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
@@ -427,7 +434,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "artifact") {
     const artifact = `${issue}/artifacts/${encodeURIComponent(route.slug)}`;
-    return route.version === undefined ? artifact : `${artifact}?v=${route.version}`;
+    return route.version === undefined
+      ? artifact
+      : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
   }
   const segment =
     route.kind === "ask" ? "asks" : route.kind === "comment" ? "comments" : "messages";
@@ -499,8 +508,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     const chosen = route.filters?.[field];
     if (chosen !== undefined && chosen.length > 0) query.set(field, chosen.join(","));
   }
-  const search = query.toString();
-  return search === "" ? "/" : `/?${search}`;
+  return addressPath("/", query);
 }
 
 /**
