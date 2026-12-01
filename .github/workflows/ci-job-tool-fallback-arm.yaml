@@ -285,7 +285,7 @@ jobs:
 
       # The action installs nothing where it finds an elan, so the one the healthy half left goes.
       - name: Take elan away, so the faulted install must read the copy
-        run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
+        run: rm -rf "$RUNNER_TEMP/elan"
 
       # install-elan's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
       # Budgets note) -> 29 min.

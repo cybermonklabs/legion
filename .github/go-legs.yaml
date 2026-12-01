@@ -145,6 +145,7 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
@@ -467,6 +468,7 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
+      - internal/modelreplay
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
@@ -554,6 +556,7 @@ packages/envoy:
     internal/dispatch/specgraph: envoy-go-build
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
+    cmd/ci-report: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

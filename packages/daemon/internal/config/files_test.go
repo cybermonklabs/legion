@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -58,10 +59,7 @@ func TestReadPrivateSecretPointer(t *testing.T) {
 	write := func(name, contents string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(contents), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path
@@ -116,10 +114,7 @@ func TestReadGroupSecretPointer(t *testing.T) {
 	write := func(name string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(" seed\n"), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(" seed\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path

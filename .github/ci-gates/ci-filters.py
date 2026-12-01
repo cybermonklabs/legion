@@ -21,6 +21,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/ci_filter_sources.py", "ci_job_reads.py reads the gate files and the //ci: lines through it"),
     (".github/scripts/check-workflow-files.sh",
      at("ci-filters", "Check every workflow file GitHub can read and its size")),
+    (".github/scripts/check-workflow-secrets.py",
+     at("ci-filters", "Check no job a pull request can change names a stored secret")),
     (".github/scripts/postgres-service-settings.sh", "check-workflow-files.sh runs its --command for rule 7, "
                                                      "the command line every Postgres service must carry"),
     (".github/scripts/bun_test_steps.py", "check-workflow-files.sh imports its rule 10 from it"),
@@ -30,7 +32,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                 "from the project it runs in"),
     (".github/actions/**", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads the action.yml of every "
                            "local action a step's `uses:` names, for the inputs it checks. Rule 10 of "
-                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml"),
+                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
+                           "reads every action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),

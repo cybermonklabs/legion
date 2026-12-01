@@ -334,6 +334,10 @@ jobs:
     # why: .github/ci-notes/release-envoy-infra.md#the-publish-jobs-budget
     # 600 + 5400 = 6000 s -> 101 min.
     timeout-minutes: 101
+    # The deploy key lives in the release Environment, which admits runs from main alone.
+    environment:
+      name: release
+      deployment: false
     # contents: write creates the GitHub release (`release-push.sh release`, below); id-token and
     # attestations: write are for the archives' provenance attestation (id-token is the Sigstore
     # signing certificate's OIDC token). The tag push uses the deploy key, not either scope.

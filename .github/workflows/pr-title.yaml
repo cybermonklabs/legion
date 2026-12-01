@@ -122,11 +122,12 @@ jobs:
       # the run's own payload, GITHUB_EVENT_PATH as Actions writes it, since the event here carries
       # the pull request; find-pr-payload.sh, which `.github/workflows/ci.yaml#pr-title` job hands it instead, is
       # for the one event that does not, a merge group. It reads that file rather than the step's
-      # environment, which the runner prints in the job log. PRIVATE_NAME_TERMS, a secret the
-      # runner masks there, is the deployment's own list, which check-private-names.sh's fifth rule
-      # reads; a fork's pull request runs without it, and the script warns that it did.
-      # check-pr-text.sh runs by the checkout's own path, the form every job that holds the list
-      # runs the check by, and runs check-private-names.sh from its own directory.
+      # environment, which the runner prints in the job log. This file is the pull request's own, so
+      # the step holds no secret and the check runs public-only (PRIVATE_NAME_PUBLIC_ONLY):
+      # .github/workflows/private-names.yaml checks the same text with the deployment's own list, from
+      # main's copy of the script, under the check name `private-names`.
+      # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
+      # directory.
       - name: Check the title, body, branch name, commits, comments and reviews
         # Its own retry arithmetic: each `gh api` read of check-pr-text.sh is 5 x 30 + 150 = 300 s.
         # Its GraphQL read (main's #4956), which the rounds' `while :` calls once a round and the
@@ -140,7 +141,7 @@ jobs:
         timeout-minutes: 156
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           STEP_TIMEOUT_MINUTES: 156 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
