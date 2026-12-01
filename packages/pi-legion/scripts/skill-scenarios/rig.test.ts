@@ -2740,6 +2740,55 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
   });
 });
 
+describe("own_dispatch", () => {
+  test.each(["given server", "container"])("replaces the same run database on a %s", (server) => {
+    const run = "run_attester_commit_own_pass_head_1";
+    const R = path.join(freshDir("rerun"), "attester-commit-own-pass-Head-1");
+    mkdirSync(R);
+    const result = bash(
+      [
+        "set -euo pipefail",
+        defs("fail", "own_dispatch"),
+        "R=$1 root=$2 services_postgres=$R/postgres-url tag=t",
+        'if [ "$3" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
+        "run_database_url() { url=postgres://localhost/$4; }",
+        'safe_url() { echo "$1"; }',
+        // The stand-in rejects CREATE for a database that has not been dropped.
+        "sql() {",
+        '  echo "$1"',
+        '  case "$1" in',
+        '    "DROP DATABASE IF EXISTS "*) rm -f "$R/database" ;;',
+        '    "CREATE DATABASE "*) (set -C; : >"$R/database") ;;',
+        "    *) return 1 ;;",
+        "  esac",
+        "}",
+        'pg_sql() { sql "$2"; }',
+        "docker() {",
+        '  case "$1" in',
+        '    port) echo "127.0.0.1:5432" ;;',
+        "    inspect) echo pg-container ;;",
+        `    exec) sql "\${@: -1}" ;;`,
+        "    *) return 1 ;;",
+        "  esac",
+        "}",
+        "start_dispatch() { dispatch_port=1; }",
+        "bun() { :; }",
+        "here=$root/packages/pi-legion/scripts/skill-scenarios",
+        "own_dispatch project",
+        "own_dispatch project",
+      ].join("\n"),
+      [R, root, server]
+    );
+    expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(readFileSync(path.join(R, "fixture.log"), "utf8").trimEnd().split("\n")).toEqual([
+      `DROP DATABASE IF EXISTS ${run}`,
+      `CREATE DATABASE ${run}`,
+      `DROP DATABASE IF EXISTS ${run}`,
+      `CREATE DATABASE ${run}`,
+    ]);
+  });
+});
+
 describe("install_provider_route's added forms", () => {
   // Catches: a gateway route a build pod cannot use (its key is a command, and a GPT model speaks
   // the Responses API), or one that takes a key it cannot run.

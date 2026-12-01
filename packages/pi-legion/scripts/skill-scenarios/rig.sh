@@ -1448,9 +1448,9 @@ services_down() {
 }
 
 # own_dispatch SEED [CHECKOUT] gives the run a Dispatch of its own and seeds it with `seed.ts SEED`,
-# the world the scenario needs (project, or brainstorm): a database named after the run in the
-# batch's Postgres, and a Dispatch server on it from CHECKOUT's run-server.sh (start_dispatch),
-# which stop_run stops. It records the Postgres, the database and the server in $R/dispatch.json,
+# the world the scenario needs (project, or brainstorm): a fresh database in the batch's Postgres
+# replacing any database named for this run, and a Dispatch server on it from CHECKOUT's
+# run-server.sh (start_dispatch), which stop_run stops. It records these in $R/dispatch.json,
 # which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres, which
 # label_texts gives the label's entry. The batch's Postgres is the server $services_postgres names,
 # and the batch's own container when that file is absent. On a given server, services_up checks the
@@ -1469,6 +1469,8 @@ own_dispatch() {
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
     # A given server must let its login make a database. Nothing here checks that: the refusal a
     # server without the right gives is Postgres's own, in the run's fixture.log.
+    pg_sql "$postgres" "DROP DATABASE IF EXISTS $database" >>"$R/fixture.log" 2>&1 ||
+      fail "DROP DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     pg_sql "$postgres" "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     pg_url=$postgres
@@ -1477,6 +1479,8 @@ own_dispatch() {
     pg_port=$(docker port "$tag-pg" 5432/tcp | sed -n '1s/.*://p')
     postgres=$(docker inspect -f '{{.Id}}' "$tag-pg")
     [ -n "$pg_port" ] && [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
+    docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS $database" >>"$R/fixture.log" 2>&1 ||
+      fail "DROP DATABASE $database failed; see $R/fixture.log"
     docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
     pg_url="postgres://postgres:ci@127.0.0.1:$pg_port/postgres?sslmode=disable"
