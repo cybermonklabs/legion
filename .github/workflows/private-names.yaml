@@ -21,13 +21,18 @@ jobs:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # why: .github/ci-budgets.md#the-budgets-note
+    # 600 s, the 10 minutes this job carried, plus its slowest retried step alone, the text
+    # check's 9300 s (that step's comment), a whole number of minutes, so that step's own budget
+    # takes one more and this job takes it too. 600 + 9360 = 9960 s -> 167 min, the whole minute
+    # above a sum that is itself a whole number of minutes.
+    timeout-minutes: 167
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
     environment:
       name: private-names
       deployment: false
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 167 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # check-pr-text.sh reads the pull request's commits, reviews and issue comments; nothing is written.
     permissions:
       contents: read
@@ -57,8 +62,13 @@ jobs:
 
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
+        # why: .github/ci-budgets.md#the-budgets-note
+        # check-pr-text.sh's retry arithmetic, 9300 s, as pr-title.yaml's step of this name sums
+        # it, a whole number of minutes, so the budget is the next one strictly above it -> 156 min.
+        timeout-minutes: 156
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          STEP_TIMEOUT_MINUTES: 156 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

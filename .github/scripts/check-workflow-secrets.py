@@ -82,9 +82,12 @@ HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
 SCANNER_WORKFLOW_KEYS = {"name", "on", True, "concurrency", "permissions", "jobs"}
 SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
 READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
+STEP_LIMIT = "STEP_TIMEOUT_MINUTES"
 # The four steps, each as: what it is, the keys it may carry, the key that names its action or its
 # command, the pattern that value must match and how a reason names it, and the `with:` or `env:` it
-# must carry exactly.
+# must carry exactly. A step whose keys admit timeout-minutes, step 4 alone, carries it as a whole
+# number written as one, and its env: may hold STEP_LIMIT beside the fixed one, as that same whole
+# number alone, for gh-read.sh's wait: never an expression, a secret or another name.
 SCANNER_STEPS = (
     ("step 1, the checkout of main's commit at trusted/", {"name", "uses", "with"}, "uses", CHECKOUT,
      PINNED_CHECKOUT, "with", {"path": "trusted", "persist-credentials": False}),
@@ -93,7 +96,7 @@ SCANNER_STEPS = (
      {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}),
     ("step 3, the scan of candidate/", {"name", "env", "run"}, "run", re.compile(re.escape(TREE_RUN)),
      TREE_RUN, "env", {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}),
-    ("step 4, the check of the pull request's text", {"name", "if", "env", "run"}, "run",
+    ("step 4, the check of the pull request's text", {"name", "if", "timeout-minutes", "env", "run"}, "run",
      re.compile(re.escape(TEXT_RUN)), TEXT_RUN, "env", {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}),
 )
 
@@ -185,6 +188,12 @@ def environment_name(job):
     return None
 
 
+def whole(value):
+    """Whether a parsed YAML value is a whole number written as one: an int, not a bool (which
+    Python counts as an int), a string or an expression."""
+    return type(value) is int and value >= 0
+
+
 def scanner_gap(document, job):
     """The first requirement private-names.yaml's job does not meet, or None where it meets them all.
 
@@ -193,9 +202,12 @@ def scanner_gap(document, job):
     could probe the list through its verdict; reads the list from the private-names Environment;
     holds read scopes only; and runs four steps: main's commit checked out at trusted/, the head at
     candidate/ with no credential left behind, and trusted/'s private-name check over candidate/ and
-    trusted/'s pull-request text check, each by its fixed path. No other job, workflow or job
-    default, container, service, shell, working directory, environment variable or extra step may
-    change what those run, so the head's files are only ever read."""
+    trusted/'s pull-request text check, each by its fixed path. The text check alone may carry a
+    timeout-minutes of its own, a whole number, and set STEP_TIMEOUT_MINUTES in its env to that same
+    whole number, for gh-read.sh's wait; a STEP_TIMEOUT_MINUTES with no timeout-minutes, or one
+    written as anything else, is refused. No other job, workflow or job default, container, service,
+    shell, working directory, environment variable or extra step may change what those run, so the
+    head's files are only ever read."""
     if set(document["jobs"]) != {SCANNER_JOB}:
         return (f"its workflow holds jobs beside {SCANNER_JOB} ({shown(set(document['jobs']) - {SCANNER_JOB})}), "
                 f"which run outside these requirements")
@@ -226,10 +238,22 @@ def scanner_gap(document, job):
         value = str(step.get(does, "")).strip()
         if not pattern.fullmatch(value):
             return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
-        if step.get(given) != wanted:
+        if "timeout-minutes" in step and not whole(step["timeout-minutes"]):
+            return (f"{what} carries `{as_yaml('timeout-minutes', step['timeout-minutes'])}`, "
+                    f"not a whole number of minutes")
+        have = step.get(given)
+        if "timeout-minutes" in keys and isinstance(have, dict) and STEP_LIMIT in have:
+            if "timeout-minutes" not in step:
+                return f"{what} sets {STEP_LIMIT} in its {given}: but carries no timeout-minutes, the one value it may hold"
+            if not whole(have[STEP_LIMIT]) or have[STEP_LIMIT] != step["timeout-minutes"]:
+                return (f"{what} carries `{as_yaml(STEP_LIMIT, have[STEP_LIMIT])}` in its {given}:, not its "
+                        f"timeout-minutes, the whole number {step['timeout-minutes']}")
+            have = {key: held for key, held in have.items() if key != STEP_LIMIT}
+        if have != wanted:
             fixed_lines = ", ".join(f"`{as_yaml(key, wanted[key])}`" for key in sorted(wanted))
-            return (f"{what} carries another {given}: than its fixed one: {differences(step.get(given), wanted)}; "
-                    f"its fixed {given}: is {fixed_lines}")
+            beside = f", and {STEP_LIMIT} may stand beside it as its timeout-minutes" if "timeout-minutes" in keys else ""
+            return (f"{what} carries another {given}: than its fixed one: {differences(have, wanted)}; "
+                    f"its fixed {given}: is {fixed_lines}{beside}")
     return None
 
 

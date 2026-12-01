@@ -253,6 +253,28 @@ refuses "BASH_ENV in the tree scan's env" "step 3, the scan of candidate/ carrie
   "$tree_env" "$tree_env"$'          BASH_ENV: candidate/x\n'
 refuses "BASH_ENV in the text check's env" "step 4, the check of the pull request.s text carries another env: than its fixed one: BASH_ENV is not in it" \
   "$text_env" "$text_env"$'          BASH_ENV: candidate/x\n'
+# The text check alone carries a limit of its own and passes it to gh-read.sh as
+# STEP_TIMEOUT_MINUTES: each a whole number written as one, the two equal, and nothing else beside.
+# A third name in its env is the BASH_ENV case above.
+text_limit=$'        timeout-minutes: 156\n'
+text_step_limit='          STEP_TIMEOUT_MINUTES: 156 #'
+refuses "the text check's timeout-minutes as an expression" \
+  "step 4, the check of the pull request.s text carries .timeout-minutes: .*inputs.minutes.*., not a whole number of minutes" \
+  "$text_limit" $'        timeout-minutes: ${{ inputs.minutes }}\n'
+refuses "the text check's timeout-minutes as a string" \
+  "step 4, the check of the pull request.s text carries .timeout-minutes: '156'., not a whole number of minutes" \
+  "$text_limit" $'        timeout-minutes: \'156\'\n'
+refuses "the text check's STEP_TIMEOUT_MINUTES apart from its timeout-minutes" \
+  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: 150. in its env:, not its timeout-minutes, the whole number 156" \
+  "$text_step_limit" '          STEP_TIMEOUT_MINUTES: 150 #'
+refuses "the text check's STEP_TIMEOUT_MINUTES as a string" \
+  "step 4, the check of the pull request.s text carries .STEP_TIMEOUT_MINUTES: '156'. in its env:, not its timeout-minutes, the whole number 156" \
+  "$text_step_limit" "          STEP_TIMEOUT_MINUTES: '156' #"
+refuses "the text check's STEP_TIMEOUT_MINUTES with no timeout-minutes" \
+  "step 4, the check of the pull request.s text sets STEP_TIMEOUT_MINUTES in its env: but carries no timeout-minutes" \
+  "$text_limit" ''
+refuses "the tree scan's timeout-minutes" "step 3, the scan of candidate/ carries timeout-minutes, which can change what it runs" \
+  "$tree_env" "$tree_env"$'        timeout-minutes: 156\n'
 # A reason is printed on one `::error::` line, so a value of any length or shape stays on its line:
 # YAML folds a long one and writes a nested one over several lines, which cuts the reason in two.
 refuses "a long value in the tree scan's env" \
@@ -262,11 +284,11 @@ refuses "a nested value in the tree scan's env" \
   "step 3, the scan of candidate/ carries another env: than its fixed one: PRIVATE_NAME_SCAN_ROOT is ..candidate., .other.., not .*/candidate" \
   "$tree_env" $'          PRIVATE_NAME_SCAN_ROOT:\n            - candidate\n            - other\n'
 refuses "a job env beside the timeout" "the job.s env sets BASH_ENV, which reaches every step" \
-  $'      JOB_TIMEOUT_MINUTES: 10' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 10'
+  $'      JOB_TIMEOUT_MINUTES: 167' $'      BASH_ENV: candidate/x\n      JOB_TIMEOUT_MINUTES: 167'
 refuses "job defaults" "the job carries defaults, which can change what its steps run" \
-  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    defaults:\n      run:\n        working-directory: candidate\n'
+  $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    defaults:\n      run:\n        working-directory: candidate\n'
 refuses "a job container" "the job carries container, which can change what its steps run" \
-  $'    timeout-minutes: 10\n' $'    timeout-minutes: 10\n    container: node:24\n'
+  $'    timeout-minutes: 167\n' $'    timeout-minutes: 167\n    container: node:24\n'
 refuses "a runner of its own" "it runs on self-hosted, not a GitHub-hosted runner" \
   $'    runs-on: ubuntu-24.04\n' $'    runs-on: self-hosted\n'
 refuses "the workflow's permissions" "its workflow.s permissions are not {}" $'permissions: {}\n' $'permissions:\n  contents: read\n'
@@ -283,6 +305,9 @@ refuses "no if: that keeps a fork's pull request out" "its if: is not " \
 trusted trusted-deploy-key "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
 check "the job reads DEPLOY_KEY too: exits 1, as any pull request's job reading it does" \
   "$(is "$status:$(contains "$out" 'names stored secret DEPLOY_KEY, PRIVATE_NAME_TERMS, but pull_request_target can start it')" 1:true)"
+trusted trusted-step-limit-secret "$text_step_limit" $'          STEP_TIMEOUT_MINUTES: ${{ secrets.X }} #'
+check "the text check's STEP_TIMEOUT_MINUTES reads a secret: exits 1, as any pull request's job reading it does" \
+  "$(is "$status:$(contains "$out" 'names stored secret PRIVATE_NAME_TERMS, X, but pull_request_target can start it')" 1:true)"
 root=$(fixture trusted-elsewhere)
 status=missing
 if [ -f "$trusted_file" ]; then
