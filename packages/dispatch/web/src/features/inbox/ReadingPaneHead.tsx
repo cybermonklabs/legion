@@ -198,7 +198,7 @@ export function ReadingPaneHead({
       // The strip mark is drawn only on a phone.
       mark={
         artifact === undefined || approval === undefined ? undefined : showChip ? (
-          <ApprovalChip artifact={artifact} size="compact" />
+          <ApprovalChip artifact={artifact} fitStrip size="compact" />
         ) : (
           <RequestAwaits documents={requestDocuments} />
         )

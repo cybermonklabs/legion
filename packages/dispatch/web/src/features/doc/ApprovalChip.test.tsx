@@ -16,7 +16,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { ApprovalChip } from "./ApprovalChip";
+import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -42,13 +42,17 @@ function artifact(approval: ArtifactApproval | undefined): Artifact {
   };
 }
 
-function renderChip(target: Artifact, variant?: "header" | "list", onReviewed?: () => void) {
+function renderChip(
+  target: Artifact,
+  variant?: "header" | "list",
+  options?: Pick<ApprovalChipProps, "fitStrip" | "onReviewed" | "size">
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApprovalChip artifact={target} onReviewed={onReviewed} variant={variant} />
+      <ApprovalChip artifact={target} variant={variant} {...options} />
     </QueryClientProvider>
   );
 }
@@ -142,6 +146,34 @@ test("the longest awaiting label is the chip's whole text, with no title standin
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
     expect(chip.title).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the phone strip chip keeps its full label as its title and accessible name", () => {
+  for (const [approval, label] of [
+    [{ latest_version: 3, state: "awaiting" }, "Awaiting approval"],
+    [{ latest_version: 12, state: "approved", version: 12 }, "Approved v12"],
+  ] as const) {
+    const view = renderChip(artifact(approval), "list", { fitStrip: true, size: "compact" });
+    try {
+      const chip = screen.getByRole("button", { name: label });
+      expect(chip).toHaveAttribute("title", label);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("the phone strip chip of a stale approval still names the latest version in its title", () => {
+  const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
+    fitStrip: true,
+    size: "compact",
+  });
+  try {
+    const chip = screen.getByRole("button", { name: "Approved v3 · changed since" });
+    expect(chip).toHaveAttribute("title", "Approved at version 3; the latest version is 4");
   } finally {
     view.unmount();
   }
@@ -784,8 +816,10 @@ test("a review the server records tells the host, once, that the document was re
     version: 3,
   });
   let reviewed = 0;
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", () => {
-    reviewed += 1;
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header", {
+    onReviewed: () => {
+      reviewed += 1;
+    },
   });
   try {
     expect(reviewed).toBe(0);

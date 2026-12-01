@@ -747,6 +747,16 @@ test("on a phone the strip of an approval of one document keeps its chip, which 
       .soft(keyUnderChip, "at 390 px the strip's approval chip covers the item's key")
       .toBe(false);
     await expect(strip.locator("[data-request-awaits]")).toHaveCount(0);
+
+    await page.setViewportSize({ height: 664, width: 320 });
+    // The resize moves no media query React listens to (those part at 768 and 1280 px), so it
+    // changes only the strip's CSS layout, which the box read below lays out at once.
+    const moreRight = await strip
+      .locator("[data-inbox-more]")
+      .evaluate((button) => button.getBoundingClientRect().right);
+    expect
+      .soft(moreRight, "at 320 px the strip's More ends past the screen")
+      .toBeLessThanOrEqual(320 + 0.5);
     await chip.click();
     await expect(page.getByRole("dialog", { name: "Reviews" })).toBeVisible();
   } finally {
@@ -955,11 +965,12 @@ test("an approval whose Verification changed since its request is approved from 
 // waiting document and its version, on one line beside the item's key. Row 802 reads it with the
 // key PAIR-1 and a Verification document at version 2; this row reads it with a key of ten
 // characters, as long as INFRA-6757 or LEGION-123, and a Verification document at version 12, as
-// a long review reaches, at 390 px and at 360 px, a phone's width the suite reads elsewhere
-// (`agents.e2e.ts`, "at 360 px").
+// a long review reaches, at 390, 360 and 320 px. At 320 px the mark's name may end in an
+// ellipsis, but its version stays whole and all controls fit inside the screen
+// (dispatch://INFRA-6757/comment/d30eb92c-bc8b-4839-9173-00cb6c0b2766).
 const LONG_KEY_PROJECT = "INFRAXYZ";
 
-// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at two widths.
+// SLOW(>=2s): a request of two documents seeded through fourteen writes, then read at three widths.
 test("on a phone the strip's mark covers no part of a ten-character key and names a two-digit version whole @phone @phone-only", async ({
   browser,
 }) => {
@@ -993,17 +1004,18 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    for (const width of [390, 360]) {
+    for (const width of [390, 360, 320]) {
       await test.step(`${width} px`, async () => {
         await page.setViewportSize({ height: 664, width });
         await page.goto(INBOX);
         await selectRow(page, askId);
         const strip = readingView(page).locator("[data-inbox-reading-bar]");
-        await expect(strip.locator("[data-request-awaits]")).toHaveText(
-          "Verification v12 awaits you"
-        );
+        const awaits = strip.locator("[data-request-awaits]");
+        const awaitsText = "Verification v12 awaits you";
+        await expect(awaits).toHaveText(awaitsText);
+        await expect(awaits).toHaveAttribute("title", awaitsText);
         // The mark is drawn, waited for above, and the strip draws nothing more after it.
-        const fit = await strip.evaluate((bar) => {
+        const fit = await strip.evaluate((bar, screen) => {
           const title = bar.querySelector("[data-inbox-reading-title]");
           const mark = bar.querySelector("[data-request-awaits]");
           if (title === null || mark === null) throw new Error("the strip lost its title or mark");
@@ -1032,29 +1044,51 @@ test("on a phone the strip's mark covers no part of a ten-character key and name
           const keyUnderMark = [...range.getClientRects()].some(
             (rect) => rect.width > 0 && Math.min(rect.right, keyClip) > markLeft + 0.5
           );
-          // The version: its characters are drawn whole, inside every box that clips them, and
-          // the element that holds them cuts none of its own text behind an ellipsis.
-          let versionCut = true;
-          const markText = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
-          for (let node = markText.nextNode(); node !== null; node = markText.nextNode()) {
-            const at = node.textContent?.indexOf("v12") ?? -1;
-            const holder = node.parentElement;
-            if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
-            range.setStart(node, at);
-            range.setEnd(node, at + 3);
-            versionCut =
-              range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
-              holder.scrollWidth > holder.clientWidth + 0.5;
-          }
-          return { keyUnderMark, versionCut };
-        });
-        // Soft: each width reports both faults, and the row reads 360 px after a fault at 390.
+          // Whether `text` in the mark is drawn cut: a character past a box that clips it, or an
+          // ellipsis in the element that holds it.
+          const cut = (text: string): boolean => {
+            let isCut = true;
+            const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              const at = node.textContent?.indexOf(text) ?? -1;
+              const holder = node.parentElement;
+              if (at < 0 || holder === null || holder.closest(".sr-only") !== null) continue;
+              range.setStart(node, at);
+              range.setEnd(node, at + text.length);
+              isCut =
+                range.getBoundingClientRect().right > clipOf(node) + 0.5 ||
+                holder.scrollWidth > holder.clientWidth + 0.5;
+            }
+            return isCut;
+          };
+          // Each control against the viewport the row set: on a phone `innerWidth` widens with a
+          // page wider than the window (`unclipped.ts`), which would hide a control past the edge.
+          const controls = ["Back", "Previous", "Next", "More"].map((name) => {
+            const control = bar.querySelector(`[data-inbox-${name.toLowerCase()}]`);
+            if (control === null) throw new Error(`the strip lost its ${name} control`);
+            const { left, right } = control.getBoundingClientRect();
+            return { name, onScreen: left >= 0 && right <= screen + 0.5 };
+          });
+          return { controls, keyUnderMark, nameCut: cut("Verification"), versionCut: cut("v12") };
+        }, width);
+        // Soft assertions report each fault without skipping the narrower widths.
         expect
           .soft(fit.keyUnderMark, `at ${width} px the strip's mark covers the item's key`)
           .toBe(false);
         expect
           .soft(fit.versionCut, `at ${width} px the strip's mark cuts the document's version`)
           .toBe(false);
+        // Only at 320 px may the name end in an ellipsis (the row's head says why).
+        if (width !== 320) {
+          expect
+            .soft(fit.nameCut, `at ${width} px the strip's mark cuts the document's name`)
+            .toBe(false);
+        }
+        for (const { name, onScreen } of fit.controls) {
+          expect
+            .soft(onScreen, `at ${width} px the strip's ${name} ends past the screen`)
+            .toBe(true);
+        }
       });
     }
   } finally {
