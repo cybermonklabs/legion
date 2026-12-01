@@ -1064,8 +1064,8 @@ must have ended first: a write the old hub acknowledged after the snapshot is in
    Autopilot cluster it never holds: for each `--kube-context`, `check` reads every node's runtime
    list (`kubectl get --raw /api/v1/nodes/<node>/proxy/runningpods/`), which Autopilot refuses
    (`nodes/proxy`), and a node whose list does not answer blocks. So this step cannot be followed
-   for a hub whose writers run on an Autopilot cluster, and no command makes this move safe there
-   until INFRA-4219's writer hold ships.
+   for a hub whose writers run on an Autopilot cluster. This build does not include the writer
+   hold, `envoy-infra hold`, needed to make this move safe there.
 3. Restore.
 4. While every writer is still at zero, run `envoy-infra buckets create`: it creates any copied
    bucket the restore did not bring, and leaves the others. A restored bucket at other copies than

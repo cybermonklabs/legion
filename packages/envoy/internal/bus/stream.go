@@ -103,8 +103,8 @@ func ListenerBuckets() []string {
 // is lost when it is deleted and created again, and its writer was told it landed, so the operator
 // alone creates them, with `envoy-infra buckets create`, while writers run, since that creates
 // only a bucket the server reports missing (CreateMissingCopiedBucket), which loses nothing to a
-// create. Its recreate, which deletes one, refuses until INFRA-4219's writer hold ships it. Each
-// call returns a fresh slice.
+// create. `recreate`, which would delete a bucket, refuses until a `recreate` that runs inside
+// the writer hold, `envoy-infra hold`, replaces the refusal. Each call returns a fresh slice.
 func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }

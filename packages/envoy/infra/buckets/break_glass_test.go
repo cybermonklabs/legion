@@ -141,7 +141,7 @@ func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 		{"create at other copies, a missing bucket beside it", []string{"create", "--break-glass", "--operator", "op", "--replicas", "3", "--bucket", bus.RoleClaimBucket, "--bucket", bus.SessionBucket},
 			1, "differs: " + stream + ": replicas 1, want 3", []string{"INFO." + missing, "INFO." + stream}},
 		{"recreate", []string{"recreate", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-			1, "INFRA-4219's writer hold", nil},
+			1, "outside the writer hold, envoy-infra hold", nil},
 		{"--break-glass before recreate", []string{"--break-glass", "recreate", "--operator", "op", "--bucket", bus.SessionBucket},
 			2, "usage: envoy-infra buckets", nil},
 	} {

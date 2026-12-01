@@ -61,8 +61,8 @@ configuration is left as it is. **The proof `check` takes is best effort**: it c
 Kubernetes contexts, hosts and machine (`--this-machine`) it is given, by process name, and holds
 nothing once it has checked. Before a check, stop every listener of the deployment (and every
 envoy-dispatch, for `envoy_ci_state`) and confirm on each host that it has ended
-([`envoy-infra buckets`](#envoy-infra-buckets)). `envoy-infra buckets recreate` refuses until
-INFRA-4219's writer hold ships it (cybermonklabs/legion#4698).
+([`envoy-infra buckets`](#envoy-infra-buckets)). `envoy-infra buckets recreate` refuses and names
+the writer hold, `envoy-infra hold`. The refusal stands until the held `recreate` replaces it.
 
 - **A first deployment:** once the NATS server is up, run `envoy-infra buckets create` at the
   deployment's copies (`--replicas`, or `ENVOY_NATS_REPLICAS`). It needs no listener or
@@ -71,8 +71,8 @@ INFRA-4219's writer hold ships it (cybermonklabs/legion#4698).
 - **Deleting a bucket under running listeners does not empty it for them:** each serves its last
   copy for reads within its stale bound, answers every write that needs the bucket 503, and never
   brings the bucket back. No command empties or replaces a bucket yet: `envoy-infra buckets
-  recreate` refuses, reading and deleting nothing, until INFRA-4219's writer hold ships it as a
-  held command (cybermonklabs/legion#4698), since no reading of pods, processes or connections
+  recreate` refuses until the held `recreate` replaces the refusal. It reads and deletes nothing.
+  It names the writer hold, `envoy-infra hold`. No reading of pods, processes or connections
   proves that no writer runs. Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
   [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket: run
@@ -3405,14 +3405,14 @@ them runs: every envoy-listener of the deployment, and every envoy-dispatch when
 is among the buckets. `create` takes no such check: it makes only a bucket that is absent, which
 holds no write to lose.
 
-`recreate` refuses until INFRA-4219's writer hold ships it (cybermonklabs/legion#4698). Before it
-reads any argument, it exits 1 with a refusal naming that hold and that pull request: it connects to
-nothing, runs no kubectl, ssh or sh, and deletes nothing. No reading of pods, processes or
-connections proves that no writer runs: a writer can connect, write and leave between two reads;
-the hub's `auth.conf` shows neither the grants each server has loaded nor the auth service's
-per-connection decisions; and a server-side writer (a stream source, a republish, a push consumer)
-needs no connection. #4698 replaces the refusal with a `recreate` that runs only inside an
-established and verified writer hold, from before its first delete through its last create.
+`recreate` refuses before it reads any argument. It exits 1 with a refusal naming the writer hold,
+`envoy-infra hold`. It connects to nothing, runs no kubectl, ssh or sh, and deletes nothing.
+No reading of pods, processes or connections proves that no writer runs: a writer can connect,
+write and leave between two reads; the hub's `auth.conf` shows neither the grants each server
+has loaded nor the auth service's per-connection decisions; and a server-side writer (a stream
+source, a republish, a push consumer) needs no connection. The held `recreate` replaces the
+refusal. It runs only inside an established and verified `buckets-recreate` hold, from before
+its first delete through its last create.
 
 **The check is best effort.** Every `check` prints so first, on standard error. A writer gets past
 it three ways: a host or dev box you do not name, a binary renamed to a name the check does not

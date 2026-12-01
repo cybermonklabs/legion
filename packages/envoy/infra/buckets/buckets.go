@@ -4,8 +4,8 @@
 // A write such a bucket acknowledged is lost when the bucket is deleted and created again, and the
 // listener that made it told its caller it landed: the ack names the stream and its sequence, never
 // the bucket's incarnation. So no listener creates one, and recreate, which would delete one,
-// refuses outside INFRA-4219's writer hold (recreateRefusal). A listener that finds a bucket
-// missing serves its writes 503 and names the bucket on /healthz until this command creates it.
+// refuses outside the writer hold, `envoy-infra hold` (recreateRefusal). A listener that finds a
+// bucket missing serves its writes 503 and names it on /healthz until this command creates it.
 //
 // create takes no writer proof (createBuckets). A bucket that is absent holds no write to lose: the
 // writes its deleted stream acknowledged were lost with it, and every listener has answered the
@@ -24,9 +24,9 @@
 // stands in for the hold, because no observation excludes a writer: a writer can connect, write
 // and leave between two reads; the canonical auth.conf shows neither the grants each server has
 // loaded nor the auth service's per-connection decisions; and a server-side writer (a stream
-// source, a republish, a push consumer) needs no open connection. The held recreate, which runs
-// only inside an established and verified writer hold from before its first delete through its
-// last create, is INFRA-4219's: cybermonklabs/legion#4698 replaces the refusal with it.
+// source, a republish, a push consumer) needs no open connection. The held recreate replaces the
+// refusal. It runs only inside an established and verified `buckets-recreate` hold, from before
+// its first delete through its last create.
 //
 // check's proof is best effort, observation of the places the operator names, and each of its runs
 // says so (bestEffortWarning). It changes nothing and holds nothing once it returns, for a step
@@ -155,14 +155,15 @@ func Grant() (publish, subscribe []string) {
 	return publish, []string{InboxPrefix + ".>"}
 }
 
-// recreateRefusal is all recreate does until INFRA-4219's writer hold ships it as a held command
-// (cybermonklabs/legion#4698). command writes it before it reads any argument, so no run of
-// recreate connects, runs kubectl, ssh or sh, sends an HTTP request or deletes anything, whatever
-// its arguments. No observation stands in for the hold: the package comment says why.
-const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside INFRA-4219's writer hold,
-which cybermonklabs/legion#4698 adds. No reading of pods, processes or connections proves that no
-writer runs, and a bucket deleted under a writer loses every write it acknowledged. Nothing was
-read or changed. To make a bucket that is absent, run envoy-infra buckets create.
+// recreateRefusal stands until the held recreate replaces it. command writes it before it reads
+// any argument, so no run of recreate connects, runs kubectl, ssh or sh, sends an HTTP request or
+// deletes anything, whatever its arguments. No observation stands in for the hold: the package
+// comment says why.
+const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,
+and this build carries no recreate that runs inside that hold. No reading of pods, processes or
+connections proves that no writer runs, and a bucket deleted under a writer loses every write it
+acknowledged. Nothing was read or changed.
+To make a bucket that is absent, run envoy-infra buckets create.
 `
 
 // bestEffortWarning is printed on every check run, and with the usage, to standard error, before
@@ -188,8 +189,9 @@ const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [opti
              write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
              refuses the run, naming each difference, and nothing is created (exit 1)
-  recreate   refused until INFRA-4219's writer hold ships it (cybermonklabs/legion#4698): it
-             reads, connects to and deletes nothing, whatever its flags (exit 1)
+  recreate   refused: it deletes no bucket outside the writer hold, envoy-infra hold, which this
+             build does not carry. It reads, connects to and deletes nothing, whatever its flags
+             (exit 1)
   check      prove no writer runs, and change nothing
 
 The writers are every envoy-listener of the deployment, and every envoy-dispatch when the CI state

@@ -15,13 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// recreate deletes no bucket outside INFRA-4219's writer hold, and refuses before it reads or
-// calls anything, whatever its arguments: no arguments; a bucket and the server; that with each
-// flag of the old observation proof added; with --break-glass; and with a malformed flag. Every
-// shape exits 1 with a refusal naming the hold and the pull request that adds it
-// (cybermonklabs/legion#4698), calls no kubectl, ssh or sh, sends no HTTP request, opens no
-// connection to the server, and leaves the bucket there as it was. The fake world answers that no
-// writer runs anywhere, so a proof that ran would pass and go on to delete the bucket.
+// recreate deletes no bucket and refuses before it reads or calls anything, whatever its
+// arguments: no arguments; a bucket and the server; that with each flag of the old observation
+// proof added; with --break-glass; and with a malformed flag. Every shape exits 1 with a refusal
+// naming the writer hold, `envoy-infra hold`. It calls no kubectl, ssh or sh, sends no HTTP
+// request, opens no connection to the server, and leaves the bucket there as it was. The fake
+// world answers that no writer runs anywhere, so a proof that ran would pass and delete the bucket.
 //
 // The server's count of accepted connections is cumulative (/varz total_connections), so a
 // connection the run opened and closed again still moves it; a count of the clients open once the
@@ -101,7 +100,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 			if code != 1 {
 				t.Errorf("recreate exited %d, want 1", code)
 			}
-			for _, says := range []string{"INFRA-4219's writer hold", "cybermonklabs/legion#4698"} {
+			for _, says := range []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"} {
 				if !strings.Contains(stderr.String(), says) {
 					t.Errorf("recreate's standard error does not name %q", says)
 				}
