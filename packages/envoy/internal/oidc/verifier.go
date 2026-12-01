@@ -146,11 +146,18 @@ type audienceVerifier struct {
 // and that set refreshes on whatever context the verification runs on, so a
 // boot context cancelling later never disables key rotation.
 func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
+	return NewOn(ctx, issuer, audience, nil)
+}
+
+// NewOn is New judging a token's exp against c's present, as NewWithKeysOn does: nil is the real
+// clock, as New's, and a test's clocktest.Fake names the moment a token is judged at, so a row
+// whose issuer stamps its tokens on that fake (oidctest.NewOn) verifies them on it too.
+func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifier, error) {
 	keys, err := NewKeys(ctx, issuer)
 	if err != nil {
 		return nil, err
 	}
-	return NewWithKeys(issuer, audience, keys), nil
+	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
 // NewWithKeys returns a verifier for tokens issuer issued to audience, checking
@@ -227,12 +234,14 @@ func supportedSigningAlgs() []string {
 // newVerifier is the sign-in flow's verifier, built on a discovered provider
 // and so on go-oidc's own RemoteKeySet: a CodeFlow verifies the ID tokens of
 // the person signing in, which no other part of this package reads keys for,
-// so there is no second reader to share a *Keys with (codeflow.go).
+// so there is no second reader to share a *Keys with (codeflow.go). go-oidc's
+// exp check reads the present from the verifier's own now, so it judges on the
+// verifier's clock: none, the real clock, unless the code flow that discovered
+// it set one before handing it to any call (CodeFlow.VerifyTokensOn).
 func newVerifier(provider *gooidc.Provider, issuer, audience string) *Verifier {
-	return &Verifier{
-		byAudience: []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience})}},
-		issuer:     issuer,
-	}
+	v := &Verifier{issuer: issuer}
+	v.byAudience = []audienceVerifier{{audience: audience, verifier: provider.Verifier(&gooidc.Config{ClientID: audience, Now: v.now})}}
+	return v
 }
 
 // Verify checks raw against the issuer's published keys, a listed audience

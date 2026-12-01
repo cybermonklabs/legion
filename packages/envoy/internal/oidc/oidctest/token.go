@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // handleToken answers the three grants a confidential client makes, as
@@ -38,9 +40,9 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.tokenRequests = append(flow.tokenRequests, clientAuthentication(r))
-	delay := flow.tokenDelay
+	c, delay := flow.tokenClock, flow.tokenDelay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, c, delay) {
 		return
 	}
 	i.mu.Lock()
@@ -130,7 +132,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		case !waiting || grant.clientID != clientID:
 			tokenError(w, http.StatusBadRequest, "invalid_grant")
 			return
-		case !time.Now().Before(grant.expires):
+		case !i.clock.Now().Before(grant.expires):
 			delete(flow.deviceCodes, code)
 			tokenError(w, http.StatusBadRequest, "expired_token")
 			return
@@ -151,7 +153,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		tokenError(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	now := time.Now()
+	now := i.clock.Now()
 	claims["iss"] = i.issuerClaim
 	claims["aud"] = clientID
 	claims["iat"] = now.Add(-time.Minute).Unix()
@@ -241,7 +243,7 @@ func (i *Issuer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	flow.revocation.requests = append(flow.revocation.requests, token)
 	status, code, redirect, delay := flow.revocation.status, flow.revocation.code, flow.revocation.redirect, flow.revocation.delay
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, clock.Real(), delay) {
 		return
 	}
 	if redirect != "" {

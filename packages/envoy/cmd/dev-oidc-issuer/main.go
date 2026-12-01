@@ -107,6 +107,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -123,10 +124,12 @@ const actionsTokenLifetime = 10 * time.Minute
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+	os.Exit(run(ctx, clock.Real(), os.Args[1:], os.Stderr))
 }
 
-func run(ctx context.Context, args []string, stderr io.Writer) int {
+// run parses args and serves the issuer they ask for on c until ctx ends (serve); args it refuses
+// exit exitUsageError before any issuer runs.
+func run(ctx context.Context, c clock.Clock, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-oidc-issuer", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var tokens tokenFlags
@@ -171,7 +174,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 			}
 		}
 	}
-	return serve(ctx, tokens, actions, flow, tokenLifetime, stderr)
+	return serve(ctx, c, tokens, actions, flow, tokenLifetime, stderr)
 }
 
 // codeFlow is --code-flow, --device-flow, --sign-in-as and --sign-in-group: the clients each
@@ -339,9 +342,10 @@ func approveDeviceCodeHandler(issuer *oidctest.Issuer) http.Handler {
 // mintHandler is POST /_dev/mint: it mints one ServiceAccount token for the subject, audience and
 // pod uid its JSON body names, as a --token file's token is minted, and answers {"token": "…"}.
 // A caller that names no pod uid gets a random one, as the API server assigns a pod's. The token
-// lives lifetime, the same span a file's does. It answers loopback callers only, for the reason
-// the sign-in control does: whoever can reach it mints a token for any account the broker lists.
-func mintHandler(issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetime time.Duration) http.Handler {
+// is issued at c's present and lives lifetime, the same span a file's does. It answers loopback
+// callers only, for the reason the sign-in control does: whoever can reach it mints a token for
+// any account the broker lists.
+func mintHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetime time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackCaller(w, r, "the mint control") {
 			return
@@ -358,7 +362,7 @@ func mintHandler(issuer *oidctest.Issuer, key *oidctest.Key, p *process, lifetim
 		if want.PodUID == "" {
 			want.PodUID = uuid.NewString()
 		}
-		token := mintToken(issuer, key, p, want.Subject, want.Audience, want.PodUID, lifetime)
+		token := mintToken(c, issuer, key, p, want.Subject, want.Audience, want.PodUID, lifetime)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
 	})
@@ -441,10 +445,10 @@ type actionsRefusal struct {
 // actionsTokenHandler is GET /_actions/token/<n>, GitHub's token request for spec's run: a
 // request whose bearer is spec's request token is answered {"value": "…"}, a token the issuer's
 // key signs for the request's audience, else for https://github.com/<owner>, in the claims GitHub
-// writes of that run, with a new jti each time; any other is answered 401 in GitHub's refusal
-// shape. It answers loopback callers only, for the reason the sign-in control does: whoever can
-// reach it mints a token the broker takes for that workflow's run.
-func actionsTokenHandler(issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec actionsSpec) http.Handler {
+// writes of that run, issued at c's present, with a new jti each time; any other is answered 401
+// in GitHub's refusal shape. It answers loopback callers only, for the reason the sign-in control
+// does: whoever can reach it mints a token the broker takes for that workflow's run.
+func actionsTokenHandler(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec actionsSpec) http.Handler {
 	owner, _, _ := strings.Cut(spec.repository, "/")
 	run := spec.repository + "/" + spec.workflow + "@" + spec.ref
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +469,7 @@ func actionsTokenHandler(issuer *oidctest.Issuer, key *oidctest.Key, p *process,
 		if audience == "" {
 			audience = "https://github.com/" + owner
 		}
-		now := time.Now()
+		now := c.Now()
 		token := issuer.Mint(p, key, map[string]any{
 			"iss": issuer.URL(), "aud": audience, "sub": "repo:" + spec.repository + ":ref:" + spec.ref,
 			"iat": now.Unix(), "nbf": now.Unix(), "exp": now.Add(actionsTokenLifetime).Unix(),
@@ -479,12 +483,13 @@ func actionsTokenHandler(issuer *oidctest.Issuer, key *oidctest.Key, p *process,
 // serve runs the issuer until ctx ends, writing every spec's token before it reports its URL and
 // again each time four fifths of lifetime has passed, writing each run's request token and
 // answering that run's token request, and serving the code flow for every client flow names it
-// for and the device grant for every client it names for that. A token or a request token it
-// cannot write ends it, 1.
-func serve(ctx context.Context, specs []tokenSpec, actions []actionsSpec, flow codeFlow, lifetime time.Duration, stderr io.Writer) int {
+// for and the device grant for every client it names for that. Every moment it reads is c's: the
+// issuer's own (oidctest.NewOn), each token's iat and exp, and the rewrites' cadence. A token or a
+// request token it cannot write ends it, 1.
+func serve(ctx context.Context, c clock.Clock, specs []tokenSpec, actions []actionsSpec, flow codeFlow, lifetime time.Duration, stderr io.Writer) int {
 	p := &process{stderr: stderr}
 	defer p.stop()
-	issuer := oidctest.New(p)
+	issuer := oidctest.NewOn(p, c)
 	key := issuer.PublishKey(p, "dev-signing-key")
 	for _, client := range flow.codeClients.clients {
 		issuer.EnableCodeFlow(key, client.clientID, client.clientSecret, client.redirectURI)
@@ -501,7 +506,7 @@ func serve(ctx context.Context, specs []tokenSpec, actions []actionsSpec, flow c
 	if len(flow.deviceClients.clients) > 0 {
 		issuer.Handle("POST /_dev/approve-device-code", approveDeviceCodeHandler(issuer))
 	}
-	issuer.Handle("POST /_dev/mint", mintHandler(issuer, key, p, lifetime))
+	issuer.Handle("POST /_dev/mint", mintHandler(c, issuer, key, p, lifetime))
 	// Each account's pod, a random UUID as the API server assigns a pod's uid, shared by every
 	// token of that account: one pod carries one projected token per audience.
 	uids := map[string]string{}
@@ -513,7 +518,7 @@ func serve(ctx context.Context, specs []tokenSpec, actions []actionsSpec, flow c
 	}
 	writeAll := func() error {
 		for _, spec := range specs {
-			if err := writeToken(issuer, key, p, spec, lifetime); err != nil {
+			if err := writeToken(c, issuer, key, p, spec, lifetime); err != nil {
 				return err
 			}
 		}
@@ -534,7 +539,7 @@ func serve(ctx context.Context, specs []tokenSpec, actions []actionsSpec, flow c
 			return 1
 		}
 		route := fmt.Sprintf("/_actions/token/%d", i+1)
-		issuer.Handle("GET "+route, actionsTokenHandler(issuer, key, p, actions[i]))
+		issuer.Handle("GET "+route, actionsTokenHandler(c, issuer, key, p, actions[i]))
 		fmt.Fprintf(stderr, "dev-oidc-issuer: %s holds the request token of %s/%s@%s's Actions run (request URL %s%s?api-version=2.0)\n",
 			actions[i].file, actions[i].repository, actions[i].workflow, actions[i].ref, issuer.URL(), route)
 	}
@@ -549,27 +554,31 @@ func serve(ctx context.Context, specs []tokenSpec, actions []actionsSpec, flow c
 		fmt.Fprintf(stderr, "dev-oidc-issuer: device flow serves client %s; an approval at /_dev/approve-device-code with none queued at /_dev/sign-in-as signs in %s\n", strings.Join(flow.deviceClients.ids(), ", "), signsIn)
 	}
 	fmt.Fprintf(stderr, "dev-oidc-issuer: issuer listening url=%s\n", issuer.URL())
-	ticker := time.NewTicker(lifetime * 4 / 5)
-	defer ticker.Stop()
+	// The rewrites run on clock.Ticker, which arms each tick only once the rewrite before it is
+	// done: a test that sees the next tick armed on its fake knows the file holds the new token.
+	ticks := clock.NewTicker(c, lifetime*4/5, false)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return 0
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
 			if err := writeAll(); err != nil {
 				fmt.Fprintf(stderr, "dev-oidc-issuer: %v\n", err)
 				return 1
 			}
+			ticks.Next()
 		}
 	}
 }
 
 // mintToken mints one ServiceAccount token: the claims a projected service-account token carries
-// for account at audience, bound to the pod podUID, issued now and expiring lifetime from now.
-// Both the token a --token file holds and the one the mint control answers are minted here, so
-// the two can never drift.
-func mintToken(issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, audience, podUID string, lifetime time.Duration) string {
-	now := time.Now()
+// for account at audience, bound to the pod podUID, issued at c's present and expiring lifetime
+// from then. Both the token a --token file holds and the one the mint control answers are minted
+// here, so the two can never drift.
+func mintToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, audience, podUID string, lifetime time.Duration) string {
+	now := c.Now()
 	claims := issuer.Claims(account, audience)
 	claims["iat"] = now.Unix()
 	claims["exp"] = now.Add(lifetime).Unix()
@@ -577,10 +586,10 @@ func mintToken(issuer *oidctest.Issuer, key *oidctest.Key, p *process, account, 
 	return issuer.Mint(p, key, claims)
 }
 
-// writeToken mints spec's token, issued now and expiring lifetime from now, and replaces spec.file
-// with it.
-func writeToken(issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec tokenSpec, lifetime time.Duration) error {
-	return replaceFile(spec.file, mintToken(issuer, key, p, spec.account, spec.audience, spec.podUID, lifetime)+"\n")
+// writeToken mints spec's token, issued at c's present and expiring lifetime from then, and
+// replaces spec.file with it.
+func writeToken(c clock.Clock, issuer *oidctest.Issuer, key *oidctest.Key, p *process, spec tokenSpec, lifetime time.Duration) error {
+	return replaceFile(spec.file, mintToken(c, issuer, key, p, spec.account, spec.audience, spec.podUID, lifetime)+"\n")
 }
 
 // replaceFile replaces file with content in one rename, so a reader sees the old content or the

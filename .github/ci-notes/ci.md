@@ -781,8 +781,10 @@ this repository's own notes through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
 file under packages/envoy, and
-`go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
-module alone, as the two actions' builds of their commands do.
+the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
+packages, built before the listenerwire step so its clients test reads their export data from the
+build cache) and the darwin vet compile packages of that module alone, as the two actions' builds
+of their commands do.
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
@@ -3406,6 +3408,9 @@ texts and the legs' `-skip` are both built from:
   does, and each line's `-run` is derived from the race lane's packages and their files'
   `//go:build !race` and `raceEnabled`, as that step's are.
 
+It sets up no Bun and pulls no test image
+([below](#why-envoy-go-alone-sets-up-no-bun-and-pulls-no-test-image)).
+
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
 each; the race legs, with the listener whole in one, 1,057, 577, 671 and 362 s, before the
@@ -3465,6 +3470,19 @@ test image other than the Postgres service's image, which envoy-go-race-impossib
 its second Postgres.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
+
+## Why envoy-go-alone sets up no Bun and pulls no test image
+
+Like envoy-go-race-impossible and envoy-go-skips, envoy-go-alone runs no row that calls `bun` or
+starts a container, so it has no setup-bun step, no `bun install` and no "Pull test container
+images" step. Only internal/dispatch/pmdoc's tests run `bun` (`update_test.go` and
+`render_readback_test.go`), and cmd/dispatch's `twobuild_cli_test.go`, which builds only under the
+`twobuild` tag; neither runs here. The job's go test lines pass no `-tags`, so the NATS rig's
+container half, built only under `natslive`, is not compiled, and the starters of the two rigs an
+untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have no caller in
+the rows' packages. At main the three steps took 13 to 15 s of each run: setup-bun 1 to 2 s,
+`bun install` 5 s and the pull 7 to 8 s (jobs 140853846659 and 140850239615, of runs 46104362970
+and 46103162044). A row that comes to need Bun or a test image brings back the step it needs.
 
 ## The envoy-infra module, its own workspace and its live tests
 
