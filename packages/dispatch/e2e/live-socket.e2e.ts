@@ -9,7 +9,14 @@ import {
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
+import {
+  connect,
+  isLiveSocket,
+  isLiveSocketUrl,
+  type LiveSockets,
+  watchLiveSockets,
+} from "./live-socket-watch";
+import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
@@ -326,7 +333,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
     const reconnectReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       if (holdReconnect) {
         held = route;
         await reconnectReleased.promise;
@@ -370,6 +377,51 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   }
 });
 
+// A page of a build Dispatch has retired is closed with 4002 on its next socket and stops there:
+// no reconnect, no connection pill, and the notice offers Reload. The socket is the browser's own,
+// with no route in front of it, since what this row reads is the events each engine fires when
+// the server closes a socket right after its handshake: an `error` before the `close` would hand
+// the page no close code, and it would reconnect on its backoff, each socket closed with 4002 in
+// turn. The page here is visible, so it offers Reload rather than reloading. The page's first
+// socket opening and starting its feed is also what reads that no earlier row left the build
+// retired: the next reset puts back what this row's retire changed, wherever this row stopped
+// (`retireTheServedBuild`, e2e/seed.ts).
+// SLOW(>=2s): after the notice, three seconds of real time outlast the first reconnect's spread
+// (`RECONNECT_SPREAD_MS`, 2 s), in which a page that missed the close code would open another.
+test("a page whose build Dispatch retired stops its live socket and offers Reload @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Retired build" });
+
+  const alice = await asUser(browser, "alice");
+  let retired = false;
+  try {
+    const page = await alice.newPage();
+    const sockets = watchLiveSockets(page);
+    await page.goto(`/issues/${issue.key}/activity`);
+    await expect(page.getByText("Retired build", { exact: true })).toBeVisible();
+    await untilFeedStarts(sockets);
+    expect(
+      new URL(sockets.opened[0]?.url() ?? "http://none").searchParams.get("web_build")
+    ).toMatch(/^\/assets\/index-[^/]+\.js$/);
+
+    retired = true;
+    expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
+    // The rotation's reopen is the page's next socket, the one Dispatch now closes with 4002.
+    await rotateLiveSockets();
+    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
+    await page.waitForTimeout(3_000);
+    expect(sockets.opened).toHaveLength(2);
+    expect(sockets.open.size).toBe(0);
+    await expect(page.getByTestId("connection-pill")).toHaveCount(0);
+  } finally {
+    if (retired) await restoreRetiredBuilds();
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): a cold load in WebKit and in Firefox with the page's first live socket held open
 // through it, which each engine then has to replay the missed change on.
 // @pr: The live socket: a change committed while the page loads has to be replayed, with no reload.
@@ -386,7 +438,7 @@ test("a change committed while the page loads is shown without a reload @pr", as
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
     const loaded = trackDocumentLoads(page);
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);
@@ -423,7 +475,7 @@ test("a first live socket opening without a change makes no API request", async 
     const sockets = watchLiveSockets(page);
     let held: WebSocketRoute | undefined;
     const firstSocketReleased = Promise.withResolvers<void>();
-    await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+    await page.routeWebSocket(isLiveSocketUrl, async (route) => {
       held = route;
       await firstSocketReleased.promise;
       connect(route);

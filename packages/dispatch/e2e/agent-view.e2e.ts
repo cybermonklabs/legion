@@ -30,7 +30,7 @@ import {
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
-import { connect, watchLiveSockets } from "./live-socket-watch";
+import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
@@ -1288,7 +1288,7 @@ test("a silent session says so in the header and in a line above its messages, i
   let holdReconnect = false;
   let reconnectHeld = false;
   const reconnectReleased = Promise.withResolvers<void>();
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (holdReconnect) {
       reconnectHeld = true;
       await reconnectReleased.promise;

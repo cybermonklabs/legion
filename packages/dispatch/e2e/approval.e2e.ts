@@ -29,6 +29,7 @@ import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { askControls, inboxRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
@@ -355,10 +356,10 @@ test("an undo one character away from the approved spec leaves its approval stal
   }
 });
 
-// Today's rule for a version whose decision blocks changed is the answer carry: it carries an
-// approval only when every block it changed is the approver's own answer, given since. A version
-// holding the approved text around a block the agent reworded holds no answer of hers, so its
-// approval stays stale, as it did before restored text carried an approval.
+// A version carries an approval only where its text is the approved text exactly, or where every
+// change is one Dispatch carries an approval over: a reading, a server-owned attribute of an ask
+// block, or the decisions step's own write. A version holding the approved text around a block the
+// agent reworded is neither, so its approval stays stale.
 test("an undo that restores the approved text around a decision block the agent reworded leaves the approval stale", async ({
   browser,
 }) => {
@@ -660,7 +661,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     // the column shows the document under review, whose Approve is one press with no draft to
     // hold. The drawer keeps today's card at every width.
     const answering = await alice.newPage();
-    await answering.routeWebSocket(/\/ws\/live$/u, (route) =>
+    await answering.routeWebSocket(isLiveSocketUrl, (route) =>
       route.close({ code: 1011, reason: "test network drop" })
     );
     await answering.goto("/agents");
