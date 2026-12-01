@@ -4971,7 +4971,7 @@ go_cpu_reader() {
 # ci.yaml (<file>), of its app job, or of that job's step "Test the app".
 goflags_at() {
   case $2 in
-    workflow) replace "$1" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\"]'"$'\n'"  GOFLAGS: $3" ;;
+    workflow) replace "$1" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'"$'\n'"  GOFLAGS: $3" ;;
     job) replace "$1" $'    runs-on: ubuntu-24.04\n    steps:\n      - name: Test the app' \
       $'    runs-on: ubuntu-24.04\n    env:\n      GOFLAGS: '"$3"$'\n    steps:\n      - name: Test the app' ;;
     step) replace "$1" "        working-directory: mod" $'        working-directory: mod\n        env:\n          GOFLAGS: '"$3" ;;
