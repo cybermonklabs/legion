@@ -399,9 +399,11 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	})
 }
 
-// requireRestoreTools skips t unless pg_dump, pg_restore and psql are on PATH, pg_dump of the
-// server database runs on's PostgreSQL major or newer, which is the only pg_dump that dumps it.
-func requireRestoreTools(t *testing.T, database *store.Store) {
+// requireRestoreTools skips t unless pg_dump, pg_restore and psql are on PATH, pg_dump of the test
+// server's PostgreSQL major or newer, which is the only pg_dump that dumps it. It reads the server's
+// version over a connection of its own to the server's postgres database, so a test that skips here
+// has seeded nothing.
+func requireRestoreTools(t *testing.T) {
 	t.Helper()
 	for _, tool := range []string{"pg_dump", "pg_restore", "psql"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -417,8 +419,17 @@ func requireRestoreTools(t *testing.T, database *store.Store) {
 		t.Fatalf("read pg_dump's version from %q", version)
 	}
 	client, _ := strconv.Atoi(string(match[1]))
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, backlinkServerURL(t, "postgres").String())
+	if err != nil {
+		t.Fatalf("connect to read the server's version: %v", err)
+	}
+	defer conn.Close(ctx)
 	var server int
-	if err := database.Pool.QueryRow(context.Background(), `select current_setting('server_version_num')::int / 10000`).Scan(&server); err != nil {
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000`).Scan(&server); err != nil {
 		t.Fatalf("read the server's version: %v", err)
 	}
 	if client < server {
@@ -437,27 +448,12 @@ func backlinkServerURL(t *testing.T, database string) *url.URL {
 	return server
 }
 
-// postgresClient is a command of tool, a PostgreSQL client, over the database at, which it is given
-// as its first argument without the URL's password, and the password in PGPASSWORD, as
-// lib/pg-url.sh hands a URL to one; args follow.
-func postgresClient(at *url.URL, tool string, args ...string) *exec.Cmd {
-	withoutPassword := *at
-	var environment []string
-	if password, ok := at.User.Password(); ok {
-		withoutPassword.User = url.User(at.User.Username())
-		environment = append(environment, "PGPASSWORD="+password)
-	}
-	command := exec.Command(tool, append([]string{"--dbname=" + withoutPassword.String()}, args...)...)
-	command.Env = append(os.Environ(), environment...)
-	return command
-}
-
 // dumpBacklinkDatabase dumps the database at with pg_dump -Fc into a file of t's own, and answers
 // its path.
 func dumpBacklinkDatabase(t *testing.T, at *url.URL) string {
 	t.Helper()
 	dump := filepath.Join(t.TempDir(), "dispatch.dump")
-	if out, err := postgresClient(at, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(at, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
 	return dump
@@ -552,12 +548,13 @@ func restoreMarks(t *testing.T, q Queryer) []backlinkMark {
 //     stays off Q once the worker settles, so a script without the call fails marks-every-issue.
 //
 // It needs pg_dump, pg_restore and psql on PATH, pg_dump of the server's PostgreSQL major or
-// newer, and skips without them (database-skips.sh's EXPECTED_SKIPS says where).
+// newer, and skips without them before it seeds anything (database-skips.sh's EXPECTED_SKIPS says
+// where).
 func TestTheRestoreScriptEndsByMarkingEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	requireRestoreTools(t)
 	database, _, worker := backlinkSettledSeed(t, "definition")
-	requireRestoreTools(t, database)
 	if _, err := database.Pool.Exec(ctx, `
 		update issue_backlink_counts set count = count + 1 where issue_key = 'ACME-4' and definition_id = $1 and part = ''
 	`, worker.Definition); err != nil {

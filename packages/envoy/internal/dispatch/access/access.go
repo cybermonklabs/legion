@@ -24,6 +24,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -123,6 +124,33 @@ func ViewerFlag(viewerParam, flag string) string {
 // ViewerPerson is the person of the visibility argument viewerParam binds, as text: null for a
 // viewer that names no person, so an equality with it is null and passes no row.
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
+
+// ViewerArg is viewer as the clauses here read it, the visibility argument a statement binds as
+// jsonb: {"person", "session", "open", "all", "sees", "private"}, a person or a session the viewer
+// names none of null, and the projects of a viewer that sees none an empty list.
+func ViewerArg(viewer model.Viewer) ([]byte, error) {
+	arg := visibilityArg{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate}
+	if arg.Sees == nil {
+		arg.Sees = []string{}
+	}
+	if viewer.Person != "" {
+		arg.Person = &viewer.Person
+	}
+	if viewer.Session != "" {
+		arg.Session = &viewer.Session
+	}
+	return json.Marshal(arg)
+}
+
+// visibilityArg is the visibility argument as ViewerArg encodes it.
+type visibilityArg struct {
+	Person  *string  `json:"person"`
+	Session *string  `json:"session"`
+	Open    bool     `json:"open"`
+	All     bool     `json:"all"`
+	Sees    []string `json:"sees"`
+	Private bool     `json:"private"`
+}
 
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
 // bound at viewerParam lists that project (Viewer.Lists); a credential that lists none passes no

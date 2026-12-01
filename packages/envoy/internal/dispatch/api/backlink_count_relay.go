@@ -264,7 +264,7 @@ func (s *server) mayReadBacklinkCount(ctx context.Context, caller model.Actor, i
 	if err != nil {
 		return false, err
 	}
-	bound, err := json.Marshal(visibilityArgOf(viewer))
+	bound, err := access.ViewerArg(viewer)
 	if err != nil {
 		return false, fmt.Errorf("encode the subscriber's viewer: %w", err)
 	}
@@ -273,32 +273,6 @@ func (s *server) mayReadBacklinkCount(ctx context.Context, caller model.Actor, i
 		return false, fmt.Errorf("read whether the subscriber may read %s: %w", issue, err)
 	}
 	return may, nil
-}
-
-// visibilityArg is a viewer as access's clauses read it, the visibility argument a statement binds
-// as jsonb: {"person", "session", "open", "all", "sees", "private"}, a person or a session the
-// viewer names none of null.
-type visibilityArg struct {
-	Person  *string  `json:"person"`
-	Session *string  `json:"session"`
-	Open    bool     `json:"open"`
-	All     bool     `json:"all"`
-	Sees    []string `json:"sees"`
-	Private bool     `json:"private"`
-}
-
-func visibilityArgOf(viewer model.Viewer) visibilityArg {
-	arg := visibilityArg{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate}
-	if arg.Sees == nil {
-		arg.Sees = []string{}
-	}
-	if viewer.Person != "" {
-		arg.Person = &viewer.Person
-	}
-	if viewer.Session != "" {
-		arg.Session = &viewer.Session
-	}
-	return arg
 }
 
 // readBacklinkGenerations is each issue's generation under each definition that stores a count of

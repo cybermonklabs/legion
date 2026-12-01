@@ -137,12 +137,12 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 		t.Fatal("the URL of the copy does not parse")
 	}
 	dump := filepath.Join(t.TempDir(), "head.dump")
-	if out, err := postgresCommand(source, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(source, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
 	// --no-comments skips COMMENT ON EXTENSION statements (such as pgvector's), which fail for a
 	// non-superuser test login that does not own the pre-installed extension.
-	if out, err := postgresCommand(copied, "pg_restore", "--no-owner", "--no-privileges", "--no-comments", dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(copied, "pg_restore", "--no-owner", "--no-privileges", "--no-comments", dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_restore: %v\n%s", err, out)
 	}
 	clone, err := store.Open(ctx, target)
@@ -151,21 +151,6 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	}
 	t.Cleanup(clone.Pool.Close)
 	return clone
-}
-
-// postgresCommand is a command of tool, a PostgreSQL client, over the database at, which it is
-// given as --dbname without the URL's password, and the password in PGPASSWORD, so no argument
-// shows it; args follow.
-func postgresCommand(at *url.URL, tool string, args ...string) *exec.Cmd {
-	withoutPassword := *at
-	var environment []string
-	if password, ok := at.User.Password(); ok {
-		withoutPassword.User = url.User(at.User.Username())
-		environment = append(environment, "PGPASSWORD="+password)
-	}
-	command := exec.Command(tool, append([]string{"--dbname=" + withoutPassword.String()}, args...)...)
-	command.Env = append(os.Environ(), environment...)
-	return command
 }
 
 // baseAnswer is one answer compared: its status, the headers of a read at a cut and of its body,

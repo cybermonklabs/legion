@@ -21,7 +21,8 @@
 --     pair stays a pair, sorted and distinct). Only the triggers and the two functions below
 --     write it.
 --   - backlink_mark_takes, one row per raw mark a definition took: its worker has turned the mark
---     into issue marks of its own.
+--     into issue marks of its own. Its index on mark_id serves the delete of a raw mark, which
+--     cascades to the mark's takes, since the primary key leads with the definition.
 --   - backlink_issue_marks, one definition's debt for one issue, one row per (issue, raw mark),
 --     made when it takes the raw mark; at is the raw mark's.
 --   - backlink_count_claims, one row per issue, shared by every definition: the row a worker
@@ -130,13 +131,13 @@
 -- catalogOnlyStatements): a set of lock_timeout, which bounds the migration's own wait and keeps
 -- the exemption the rest earn; create table, with no INHERITS or PARTITION OF, the storage
 -- parameters of the raw marks included, since a new table holds no row, and with foreign keys
--- only to the tables it creates; create function in plpgsql or sql; and create trigger, which runs
--- only on later writes, never on the rows already there. So it applies whatever the size of
--- graph_tuples, graph_nodes and the other twelve tables, and the census answers 0. A later
--- bounded write of graph_tuples or graph_nodes, which the census admits above its size limit only
--- beside triggers a person has reviewed, is admitted beside these: pgmigrate's reviewedTriggers
--- holds each of their four, and the store's TestTheReviewedTriggersAreTheOnesTheStoreHolds holds
--- them to the text reviewed.
+-- only to the tables it creates; create index, on a table it creates, which has no row to read;
+-- create function in plpgsql or sql; and create trigger, which runs only on later writes, never
+-- on the rows already there. So it applies whatever the size of graph_tuples, graph_nodes and the
+-- other twelve tables, and the census answers 0. A later bounded write of graph_tuples or
+-- graph_nodes, which the census admits above its size limit only beside triggers a person has
+-- reviewed, is admitted beside these: pgmigrate's reviewedTriggers holds each of their four, and
+-- the store's TestTheReviewedTriggersAreTheOnesTheStoreHolds holds them to the text reviewed.
 --
 -- During a roll and after one. The release before this one neither reads nor writes the new
 -- tables, and the triggers are the database's, so its writes are marked as well, and the next
@@ -174,6 +175,8 @@ create table public.backlink_mark_takes (
   mark_id bigint not null references public.backlink_marks (id) on delete cascade,
   primary key (definition_id, mark_id)
 );
+
+create index backlink_mark_takes_mark_id on public.backlink_mark_takes (mark_id);
 
 create table public.backlink_issue_marks (
   definition_id text not null,

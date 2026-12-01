@@ -10,8 +10,8 @@ body: |-
   count statement sent) and `referenced_by_count=stored_or_live` (the stored count, or the live
   one); a read without it answers as before, and its access-log line names `count_source`. A fill
   counts every issue after a deploy, the issues with the most links first; a daily sweep, the
-  restore script, `dispatch mark-backlink-counts` and a rewriting migration repair what bypasses
-  the marks; each process logs and records once a minute the age of its oldest unacknowledged
+  restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
+  bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 123 in all.
 time: 2026-12-01T01:46:01Z

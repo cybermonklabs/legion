@@ -126,6 +126,27 @@ func backlinkAuthorKeys(t testing.TB, q Queryer) []string {
 	return keys
 }
 
+// WantBacklinkParts is every part issue's stored count must hold now, read through q from the
+// oracle: the first part Q(NULL), and for each author of a node reserved for its author,
+// Q(a) − Q(NULL) where that is not 0.
+func WantBacklinkParts(t testing.TB, q Queryer, issue string) map[string]int {
+	t.Helper()
+	return wantBacklinkParts(t, q, issue, backlinkAuthorKeys(t, q))
+}
+
+// wantBacklinkParts is WantBacklinkParts over authors, the keys backlinkAuthorKeys read.
+func wantBacklinkParts(t testing.TB, q Queryer, issue string, authors []string) map[string]int {
+	t.Helper()
+	public := BacklinkCount(t, q, issue, nil)
+	want := map[string]int{"": public}
+	for _, author := range authors {
+		if part := BacklinkCount(t, q, issue, author) - public; part != 0 {
+			want[author] = part
+		}
+	}
+	return want
+}
+
 // BacklinkReads is what of refs RequireBacklinkCountsAreQ reads a reader's counts through, which
 // the check hands in: Credential is the credential every visibility predicate binds for who
 // (refs.VisibilityArg), and Stored the stored read of issue's count under definition for who
@@ -167,16 +188,10 @@ func RequireBacklinkCountsAreQ(t testing.TB, q Queryer, reads BacklinkReads, def
 			}
 			continue
 		}
-		public := BacklinkCount(t, q, issue, nil)
-		want := map[string]int{"": public}
-		for _, author := range authors {
-			if part := BacklinkCount(t, q, issue, author) - public; part != 0 {
-				want[author] = part
-			}
-		}
+		want := wantBacklinkParts(t, q, issue, authors)
 		if !maps.Equal(stored, want) {
 			t.Errorf("definition %s stores %s's parts %v, want %v (Q(NULL) = %d and Q(a) − Q(NULL) for each author)",
-				definition, issue, stored, want, public)
+				definition, issue, stored, want, want[""])
 		}
 		for _, reader := range readers {
 			count, isStored, err := reads.Stored(ctx, issue, definition, reader)

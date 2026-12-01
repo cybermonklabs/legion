@@ -60,6 +60,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -90,9 +91,9 @@ const defaultProject = "SHAPE"
 // moment.
 var checkedProjects = []string{"SHAPEA", "SHAPEB"}
 
-// projectKeyPattern is a project key as Dispatch writes one: projects.key's own check in
-// migration 0001_init.
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+// projectKeyPattern is a project key as Dispatch writes one (contracts.ProjectKeyPattern):
+// projects.key's own check in migration 0001_init.
+var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // seededProjects is the projects a seed writes a copy of the shape into, one transaction and one
 // read-back each: those ISSUE_SHAPE_PROJECTS names, or fallback where it names none. A project

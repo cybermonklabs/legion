@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -27,28 +27,10 @@ import (
 // and logs the part, and the worker, settled again, stores Q.
 
 // wantBacklinkParts is every part issue's stored count must hold now, read through q from the
-// oracle as refstest.RequireBacklinkCountsAreQ reads it: the first part Q(NULL), and for each
-// author of a node reserved for its author, Q(a) − Q(NULL) where that is not 0.
+// oracle (refstest.WantBacklinkParts).
 func wantBacklinkParts(t *testing.T, q Queryer, issue string) map[string]int {
 	t.Helper()
-	author := graphstore.AuthorSQL("made_by")
-	rows, err := q.Query(context.Background(), `
-		select distinct (`+author+`)::text from graph_nodes where visibility = 'author' and (`+author+`) is not null order by 1`)
-	if err != nil {
-		t.Fatalf("read the authors of the nodes reserved for their author: %v", err)
-	}
-	authors, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the authors of the nodes reserved for their author: %v", err)
-	}
-	public := baseBacklinkCount(t, q, issue, nil)
-	parts := map[string]int{"": public}
-	for _, author := range authors {
-		if part := baseBacklinkCount(t, q, issue, author) - public; part != 0 {
-			parts[author] = part
-		}
-	}
-	return parts
+	return refstest.WantBacklinkParts(t, q, issue)
 }
 
 // loseBacklinkMarks commits write alone in its transaction and then deletes every raw mark it
