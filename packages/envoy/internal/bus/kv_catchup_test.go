@@ -154,11 +154,18 @@ func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cl
 		history      uint8
 		misses       int32
 		answer       error
+		// firstCreateUnanswered has the second start's first create draw no answer, as a member in
+		// one of the states sentAgain lists leaves one, so the start sends it again. The resend is
+		// a try, and no verdict reads how many tries a request took (condition 3 of
+		// dispatch://INFRA-3149/comment/49dd1110-1ce1-4d25-9b15-b8187fa7ea11).
+		firstCreateUnanswered bool
 	}{
 		// The lookup and the lookup after the create.
-		{"a second create equal to the first", catchupBucket + "_same", 1, 2, nil},
+		{"a second create equal to the first", catchupBucket + "_same", 1, 2, nil, false},
 		// The lookup, the create's read of the stream and the lookup after the create.
-		{"a second create of another configuration", catchupBucket + "_other", 2, 3, nats.ErrStreamNameAlreadyInUse},
+		{"a second create of another configuration", catchupBucket + "_other", 2, 3, nats.ErrStreamNameAlreadyInUse, false},
+		// As the first row, with the second start's first create unanswered and sent again.
+		{"a second create whose first send draws no answer", catchupBucket + "_resent", 1, 2, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -167,7 +174,11 @@ func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cl
 			if _, err := EnsureKeyValue(t.Context(), first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 				t.Fatalf("the first start could not create the bucket: %v", err)
 			}
-			behind := &behindMember{JetStreamContext: secondJS}
+			var startJS nats.JetStreamContext = secondJS
+			if row.firstCreateUnanswered {
+				startJS = &firstCreateUnanswered{JetStreamContext: secondJS}
+			}
+			behind := &behindMember{JetStreamContext: startJS}
 			behind.misses.Store(row.misses)
 			kv, err := EnsureKeyValue(t.Context(), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
 			if err != nil {
@@ -187,6 +198,21 @@ func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cl
 			}
 		})
 	}
+}
+
+// firstCreateUnanswered is js whose first stream create draws no answer: it is never sent, and the
+// start reads its nats.ErrTimeout as a send whose wait ended with no answer, as it reads a create
+// that a member in one of the states sentAgain lists leaves unanswered, and sends it again.
+type firstCreateUnanswered struct {
+	nats.JetStreamContext
+	dropped atomic.Bool
+}
+
+func (j *firstCreateUnanswered) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if j.dropped.CompareAndSwap(false, true) {
+		return nil, nats.ErrTimeout
+	}
+	return j.JetStreamContext.AddStream(cfg, opts...)
 }
 
 // A create the server refuses is an answer, not a member that has not caught up, so the start
