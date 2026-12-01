@@ -472,7 +472,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		}
 	}
 	issueRoles := issueRolesOf(opts.DeploymentApps)
-	if err := CheckPod(opts.Pod, append(slices.Clone(issueRoles), claim.RoleController), opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
+	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
 	}
@@ -545,22 +545,12 @@ func configureProber(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// issueRolesOf is the one rule of the order of an issue pod's roles: Legion's six in the workflow's
-// order (claim.Roles), then each role deployed defines, sorted by name, so every reader of the
-// list and every pod built from it sees the same order whatever order the map gives.
+// issueRolesOf are the roles of an issue pod under a deployment that defines the roles of
+// deployed: Legion's six, then each role of deployed, in the one order Legion lists an issue's
+// roles (claim.InRoleOrder), so every reader of the list and every pod built from it sees the same
+// order whatever order the map gives.
 func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
-	return append(slices.Clone(claim.Roles), slices.Sorted(maps.Keys(deployed))...)
-}
-
-// IssueRoles is issueRolesOf exported, the one rule of the order of an issue pod's roles, for the
-// daemon's own reads of the deployment that build no runtime (`legion config check` and the boot's
-// check of the operator's pod, checkOperatorConfig), so they refuse what configure refuses.
-func IssueRoles(deployed appauth.DeploymentApps) []claim.Role { return issueRolesOf(deployed) }
-
-// roleConfigRoles are the roles Options.RoleConfigFiles may name, in the order the image probe is
-// told them: every issue role (issueRoles), then the controller.
-func (r *Runtime) roleConfigRoles() []claim.Role {
-	return append(slices.Clone(r.issueRoles), claim.RoleController)
+	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
 }
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
@@ -1521,11 +1511,11 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	err := r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy, Preconditions: &fence})
 	switch {
 	case err == nil:
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
-		r.forgetLauncherCredentials(name)
+		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 	case apierrors.IsConflict(err):
 		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",

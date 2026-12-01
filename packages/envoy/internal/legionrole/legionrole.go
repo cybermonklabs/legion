@@ -1,6 +1,10 @@
-// Package legionrole is the one statement, on Envoy's side, of what a role of a Legion issue is and
-// of the token of its claim: the grammar the daemon's claim.IsRole and isStepRole in
-// packages/contracts take, which Dispatch's step write takes too (internal/dispatch/workflowstore).
+// Package legionrole is the one statement, on Envoy's side, of what a role of an issue is and of
+// the token of its claim: the role grammar, which Dispatch's step write takes too
+// (internal/dispatch/workflowstore), every name of it but the controller's. The daemon's
+// claim.IsRole also refuses sub-owner, the name it reserves for a task's sub-owner, so the daemon
+// builds no token of it. claim.IsRole and isStepRole in packages/contracts both refuse the names an
+// issue pod uses for itself (claim.PodNames), which the daemon's loader refuses as a role's name,
+// so no claim or step of such a role exists for this package to read.
 // Every reader of an issue's role asks it here: the Legion agent registry (legionagents), Dispatch's
 // holders of an issue's roles and its reading of a session's title, and the secrets broker's
 // reading of a pod's claim. It imports nothing of theirs, so a reader of a role gains no other

@@ -3,12 +3,12 @@ package sandbox
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -178,35 +178,37 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 }
 
 // deleteIssueSecrets deletes the Secrets that the issue Sandbox s owns, the provisioning Secret
-// (secretName) and the role Secret (roleSecretName) of each of the runtime's issue roles, Legion's
-// six and each role of the deployment (Runtime.issueRoles), and of each role the Sandbox's pod was
-// built with (templateRoles), a role the deployment no longer defines among them, whose Secret
-// still holds its launcher token and the gh files of its App; each one already gone counted as
-// deleted. It then forgets what is held of the role Secrets (forgetLauncherCredentials). Its
+// (secretName) and the role Secret (roleSecretName) of each of its roles (sandboxRoles): the
+// runtime's issue roles, Legion's six and each role of the deployment, and each other role its
+// stored template names, a role the deployment no longer defines, whose Secret still holds its
+// launcher token and the gh files of its App; each one already gone counted as deleted. A role
+// dropped before the pod's last replacement has no Secret left to delete: that replacement deleted
+// it (deleteRoleSecrets in relaunch). It forgets what is held of each role Secret it deletes. Its
 // caller holds the pod's launch turn, so no launch writes one of them in between. It is the delete
 // a writeSecret already sends, so it needs no new permission.
 func (r *Runtime) deleteIssueSecrets(ctx context.Context, s *sandbox) error {
+	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete Secret %s: %w", secretName(s.Name), err)
+	}
+	return r.deleteRoleSecrets(ctx, s, r.sandboxRoles(s))
+}
+
+// deleteRoleSecrets deletes the role Secret of each of roles in the Sandbox s, each one already
+// gone counted as deleted, and forgets what is held of it (launcherCredentials.forget). Its
+// callers hold the pod's launch turn: the release of a kept volume (deleteIssueSecrets), and a
+// launch that replaces the pod, for each role the old pod's template names that the new pod is
+// not built with (relaunch), so a role the deployment dropped leaves no Secret behind, whose App
+// token no refresh renews and whose launcher no hello accepts, in a Sandbox that outlives its pod.
+// The daemon reads and deletes Secrets by name and never lists them (its RBAC grants no list), so
+// the names are built from the roles.
+func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []claim.Role) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	remove := func(secret string) error {
-		if err := secrets.Delete(ctx, secret, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete Secret %s: %w", secret, err)
-		}
-		return nil
-	}
-	if err := remove(secretName(s.Name)); err != nil {
-		return err
-	}
-	roles := slices.Clone(r.issueRoles)
-	for _, role := range templateRoles(s) {
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
 	for _, role := range roles {
-		if err := remove(roleSecretName(s.Name, role)); err != nil {
-			return err
+		name := roleSecretName(s.Name, role)
+		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}
+		r.launcherAuth.forget(name)
 	}
-	r.forgetLauncherCredentials(s.Name)
 	return nil
 }

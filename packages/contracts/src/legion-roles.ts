@@ -67,11 +67,28 @@ export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
+/** The names of the step grammar an issue pod uses for itself, which no role a deployment defines
+ * may take: the launcher's own log prefix, the test database program's and the Go runtime's crash
+ * lines of the launcher (`launcher`, `legion-testpg`, `panic`, `runtime`), and the pod's own
+ * entries of its roles directory (`testpg`, `workload-identity`, `session-writer`). The Go daemon's
+ * `claim.PodNames` is its twin, which its loader refuses as a role's name. */
+const POD_NAMES: readonly string[] = [
+  "launcher",
+  "legion-testpg",
+  "panic",
+  "runtime",
+  "testpg",
+  "workload-identity",
+  "session-writer",
+];
+
 /** Whether a claim of an issue can be on `role`: each of Legion's six, and each role a deployment
- * defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The controller is none: its claim holds no issue.
- * The one definition of a role of the step grammar; the Go daemon's `claim.IsRole` is its twin. */
+ * defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of `POD_NAMES`. The controller is none:
+ * its claim holds no issue. The one definition of a role of the step grammar. It takes `sub-owner`,
+ * the name the Go daemon reserves for a task's sub-owner, whose `claim.IsRole` refuses that name
+ * besides the controller's and `POD_NAMES`, so the daemon builds no token of it. */
 export function isStepRole(role: string): boolean {
-  return role !== "controller" && STEP_ROLE.test(role);
+  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {

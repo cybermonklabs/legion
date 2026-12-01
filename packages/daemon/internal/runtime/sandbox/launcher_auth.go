@@ -126,10 +126,11 @@ var (
 	errTurnHeld        = fmt.Errorf("its pod's launch turn is held: %w", errDeclined)
 )
 
-// LauncherResolver rejects unknown pods from informer state before consulting credentials. An
-// issue pod's launcher must name a configured role or one in the pod's template. A role removed
-// from the deployment can still authenticate to let a pending stop reach its child. The project
-// controller pod accepts only the controller. The pod kind derives the claim (podKind.claimToken).
+// LauncherResolver rejects unknown pods from informer state before consulting credentials. A
+// launcher must name one of its Sandbox's roles (sandboxRoles): a role a pod of its kind is built
+// with now, or one its stored template names, so a role removed from the deployment can still
+// authenticate to let a pending stop reach its child; the project controller's pod is built with,
+// and names, the controller alone. The pod kind derives the claim (podKind.claimToken).
 // Tokens minted here are cached as hashes. After a restart, a known role's Secret is read once
 // however often its launcher says hello (launcherCredential), so unauthenticated hellos cannot
 // turn into an unbounded stream of Kubernetes requests. A hello waits for that read up to
@@ -156,8 +157,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
-		if _, issue := kind.(issuePod); !slices.Contains(kind.roles(r), role) &&
-			(!issue || !slices.Contains(templateRoles(view.sandbox), role)) {
+		if !slices.Contains(r.sandboxRoles(view.sandbox), role) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher role is not one of its pod's roles"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), apiTimeout)
@@ -477,11 +477,12 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 	r.launcherAuth.bind(secret.Name, s.UID, credentialFromSecret(secret))
 }
 
-// forgetLauncherCredentials drops what is held of every launcher role's Secret of the Sandbox named
-// name (launcherRoles: a role the deployment defines among them), once that Sandbox is deleted:
-// whichever roles its pod ran, no other Sandbox's Secret has a name of its.
-func (r *Runtime) forgetLauncherCredentials(name string) {
-	for _, role := range r.launcherRoles() {
-		r.launcherAuth.forget(roleSecretName(name, role))
+// forgetLauncherCredentials drops what is held of the role Secret of each role of the Sandbox read
+// as s (sandboxRoles: the roles a pod of its kind is built with now, then each other role its stored
+// template names, a role the deployment dropped since its pod was built among them), once that
+// Sandbox is deleted or its kept volume released: no other Sandbox's Secret has a name of its.
+func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
+	for _, role := range r.sandboxRoles(s) {
+		r.launcherAuth.forget(roleSecretName(s.Name, role))
 	}
 }

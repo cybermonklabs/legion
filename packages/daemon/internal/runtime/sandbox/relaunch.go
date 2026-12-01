@@ -347,23 +347,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round's reading that keeps the pod, and tells the issue it stays, would be followed at once
 	// by this launch's replacement of it (the Legion reviewer's point 10).
 	if !replace {
-		bound, err := r.launcherBound(bounded, s, pod, &l)
+		unbound, err := r.launcherBound(bounded, s, pod, &l)
 		if err != nil {
 			return fail("read its pod's launcher bindings", err)
 		}
-		replace = !bound
+		replace = unbound != ""
 		if covered && replace {
 			// One launcher bound wrongly says nothing of the others: a launcher of the pod that
 			// is connected and authenticated for it can still read the workspace (launchTaken,
 			// GPT-6.1 Sol's point 4 on #5285 at 0259f8af), and no read is made only where none
-			// can make it.
-			took = "the pod's launchers are not bound to it"
-			if len(templateRoles(s)) == 0 {
-				// A stored template that names no role's launcher is judged by no role
-				// (launcherBound), so the launch cannot tell what the pod carries, as where the
-				// template cannot be read (keptBy, below).
-				took = "the pod's stored template names no role's launcher, so the launch cannot tell what the pod carries"
-			}
+			// can make it. A stored template that names no role's launcher is judged by no role,
+			// so the launch cannot tell what the pod carries, as where the template cannot be read
+			// (keptBy, below); launcherBound says which.
+			took = unbound
 		}
 	}
 	// A live pod a round covers that this launch would keep may be the pod of an update round
@@ -494,6 +490,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		if err := l.kind.provision(bounded, r, &l, s); err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
+		}
+		// The role Secret of each role the old pod was built with that the new pod is not, a role
+		// the deployment dropped since, goes before the template that names it does: once the new
+		// template is written, no read of the Sandbox names that role again, and a kept volume's
+		// Sandbox outlives its pod (deleteRoleSecrets).
+		dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
+		if err := r.deleteRoleSecrets(bounded, s, dropped); err != nil {
+			return fail("delete the Secrets of the roles its new pod drops", err)
 		}
 		if err := r.writeLauncherSecrets(bounded, s, &l); err != nil {
 			return fail("write its launcher secrets", err)
@@ -818,10 +822,13 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 // creates carries no record. And only a try whose Sandbox ensureSandbox found standing sends it,
 // for the same reason, so that try never spends the 3 calls of the wait for a Sandbox being
 // deleted. It thus spends 15 calls at the most, the cache's ensure apart, under the 18.
-// Per launcher role of the pod (relaunchRoleCalls, times roles, the most roles any pod of the
-// runtime has: its issue roles, Legion's six and each role the deployment defines): launcherBound's
-// Secret Get (1); writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create
-// (4); bindLauncherSecrets' Get and Update, and both again on a conflict (4).
+// Per launcher role of the pod (relaunchRoleCalls, times roles, the runtime's configured issue
+// roles: Legion's six and each role the deployment defines): launcherBound's Secret Get (1);
+// writeLauncherSecrets' credential mint and its upsert's Get, Delete and Create (4);
+// bindLauncherSecrets' Get and Update, and both again on a conflict (4). The count is of the
+// configured roles alone. A pod built with a role the deployment has since dropped spends two
+// calls more for each such role, beyond this bound: launcherBound's Get of its Secret, and, where
+// the try replaces the pod, deleteRoleSecrets' Delete of it.
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (

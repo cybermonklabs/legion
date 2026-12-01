@@ -93,8 +93,8 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 		if !ownedBy(pod, stored.UID) {
 			return false
 		}
-		bound, err := g.r.launcherBound(g.ctx, stored, pod, &l)
-		return err == nil && bound
+		unbound, err := g.r.launcherBound(g.ctx, stored, pod, &l)
+		return err == nil && unbound == ""
 	})
 	cutShort()
 	<-ended

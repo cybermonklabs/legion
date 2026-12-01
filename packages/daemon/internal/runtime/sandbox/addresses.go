@@ -636,7 +636,7 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	apps, err := podAppRoles(r, podKindFor(role))
+	apps, err := podAppRoles(r.deploymentApps, podKindFor(role).roles(r.issueRoles))
 	if err != nil {
 		// No pod reaches this: a kind's roles are Legion's and the keys of the runtime's
 		// deploymentApps (issueRolesOf), each of which AppRoleFor answers. Were one to, the error
@@ -692,15 +692,16 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	return projected, true
 }
 
-// podAppRoles are the GitHub Apps a pod of kind holds a bundle of under r, each named once
-// (appauth.AppRoleFor over the runtime's deploymentApps, its kind's roles under r): both of them
-// for an issue pod, whose roles run as one or the other, and the review App alone for the project
-// controller's. It is what the record of the directories a mint found GitHub refuses is read for
-// (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's error.
-func podAppRoles(r *Runtime, kind podKind) ([]appauth.AppRole, error) {
+// podAppRoles are the GitHub Apps a pod whose roles are roles holds a bundle of under a deployment
+// that defines the roles of deployed, each named once (appauth.AppRoleFor over deployed): both of
+// them for an issue pod, whose roles run as one or the other, and the review App alone for the
+// project controller's. It is what the record of the directories a mint found GitHub refuses is
+// read for (movedGhDirs, appauth.LeftOut). A role of the pod that acts as no App is AppRoleFor's
+// error.
+func podAppRoles(deployed appauth.DeploymentApps, roles []claim.Role) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
-	for _, role := range kind.roles(r) {
-		app, err := appauth.AppRoleFor(role, r.deploymentApps)
+	for _, role := range roles {
+		app, err := appauth.AppRoleFor(role, deployed)
 		if err != nil {
 			return nil, err
 		}
@@ -720,7 +721,7 @@ func podAppRoles(r *Runtime, kind podKind) ([]appauth.AppRole, error) {
 // these Apps together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs).
 // A role of the pod that acts as no App is AppRoleFor's error.
 func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
-	return podAppRoles(&Runtime{issueRoles: issueRolesOf(deployed), deploymentApps: deployed}, podKindFor(role))
+	return podAppRoles(deployed, podKindFor(role).roles(issueRolesOf(deployed)))
 }
 
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
@@ -773,7 +774,7 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 	if !ok {
 		return movedAddress{}, false
 	}
-	for _, named := range r.roleConfigRoles() {
+	for _, named := range r.launcherRoles() {
 		if podContainer(named) != podContainer(role) {
 			continue
 		}

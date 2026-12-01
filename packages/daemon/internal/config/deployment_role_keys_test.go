@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -142,5 +143,26 @@ func TestADeploymentRolesOverlaysAreJudgedAsAnIssueRolesAre(t *testing.T) {
 	}
 	if _, err := Load(writeConfigFile(t, memoryFile(block, checkerRole+"worker_backends: {checker: omp}\n")), noEnv); err != nil {
 		t.Fatalf("Load with the role on Oh My Pi: %v", err)
+	}
+}
+
+// No role of the deployment takes a name an issue pod uses for itself (claim.PodNames): the
+// launcher's own log prefix, the test database program's, the Go runtime's crash lines of the
+// launcher, and the pod's own entries of its roles directory. The loader refuses each as it
+// refuses Legion's own names (legionNames), and claim.IsRole refuses each, so no token, trailer or
+// probe flag of it is taken. The control is the list emptied, which every row fails.
+func TestNoRoleOfTheDeploymentTakesANameAnIssuePodUsesForItself(t *testing.T) {
+	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
+		t.Run(name, func(t *testing.T) {
+			body := "roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n"
+			_, err := Load(rolesFile(t, body), noEnv)
+			want := "roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"
+			if err == nil || err.Error() != want {
+				t.Errorf("Load with a role named %s = %v, want %q", name, err, want)
+			}
+			if claim.IsRole(claim.Role(name)) {
+				t.Errorf("claim.IsRole(%s) = true, want false: a claim of a role of that name would be taken for the pod's own", name)
+			}
+		})
 	}
 }

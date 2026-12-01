@@ -354,12 +354,7 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 	if err != nil {
 		return nil, err
 	}
-	roles := slices.Clone(claim.Roles)
-	for _, role := range slices.Sorted(maps.Keys(s.deployed)) {
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
+	roles := claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(s.deployed)))
 	identities := make(map[claim.Role]runtime.GitIdentity, len(roles))
 	var others []claim.Role
 	otherApp := appauth.Implement
