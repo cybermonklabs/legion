@@ -140,11 +140,14 @@ type definitionAnswerRead struct {
 
 // defineSubject is where a Define's words are: the record's subject, the agent text its record
 // names ("ask:<id>", "version:<document id>:<number>"), its project, and the ask or the document.
+// An ask's original is the wording before its rewrite, as the ask's read carries it
+// (attachAskRewrites), nil where the ask carries no rewrite.
 type defineSubject struct {
 	subject    reviewer.Subject
 	answers    string
 	project    string
 	askID      *string
+	original   *model.TextWording
 	artifactID *string
 	version    *int
 }
@@ -353,10 +356,11 @@ func defineWords(selected []string) ([]string, error) {
 	return words, nil
 }
 
-// heldWords refuses 400 DEFINITION_INPUT a selection that the text where names does not hold
-// (definedText), each run of white space in the selection read as one space: a Define defines
-// words of Dispatch's record, and its side question carries them to the asking session as
-// Dispatch's own.
+// heldWords refuses 400 DEFINITION_INPUT a selection that none of the texts where names holds
+// (definedText): an ask's question and options, a rewrite's original question and options, the
+// ask's issue's title and a decision block's document, or a document's version. Each run of white
+// space in the selection reads as one space. A Define defines words of Dispatch's record, and its
+// side question carries them to the asking session as Dispatch's own.
 func heldWords(where defineSubject, record reviewer.Record, words []string) error {
 	text, place := definedText(where, record), "document"
 	if where.askID != nil {
@@ -370,20 +374,35 @@ func heldWords(where defineSubject, record reviewer.Record, words []string) erro
 	return nil
 }
 
-// definedText is the text a Define's selections are words of, each run of white space one space:
-// an ask's question and its options' labels and descriptions, each as the ask keeps it and as it is
-// shown (shownText), and its issue's title, which the record shows; a document's version as it is
-// shown, and never its markdown.
+// definedText is the text a Define's selections are words of, each run of white space one space.
+// An ask's is what its card shows: its question and its options' labels and descriptions, and
+// the original's question and options where a rewrite left one (defineSubject.original),
+// each as it is kept and as it is shown (shownText); its issue's title, which the record shows;
+// and for a decision block, its document's text as it is shown. A document's is its version as
+// it is shown, and never its markdown.
 func definedText(where defineSubject, record reviewer.Record) string {
 	text := where.subject.Text
 	if where.askID == nil {
 		return collapsedSpace(shownText(text.Body))
 	}
-	parts := []string{record.IssueTitle, text.Body, shownText(text.Body)}
-	for _, option := range text.Options {
-		parts = append(parts, option.Label, shownText(option.Label), option.Description, shownText(option.Description))
+	parts := keptAndShown([]string{record.IssueTitle}, text.Body, text.Options)
+	if original := where.original; original != nil {
+		parts = keptAndShown(parts, original.Body, original.Options)
+	}
+	if text.Kind == reviewer.KindDecisionBlock && record.Document != nil {
+		parts = append(parts, shownText(record.Document.Markdown))
 	}
 	return collapsedSpace(strings.Join(parts, "\n"))
+}
+
+// keptAndShown is parts with a question and its options' labels and descriptions after them,
+// each as it is kept and as it is shown (shownText).
+func keptAndShown(parts []string, question string, options []model.AskOption) []string {
+	parts = append(parts, question, shownText(question))
+	for _, option := range options {
+		parts = append(parts, option.Label, shownText(option.Label), option.Description, shownText(option.Description))
+	}
+	return parts
 }
 
 // shownText is the plain text markdown is shown as (pmdoc.ReadForDisplay): its text runs in their
@@ -419,9 +438,10 @@ func collapsedSpace(text string) string {
 }
 
 // defineSubject reads where input's words are: an ask, whose record a rewrite reads too
-// (reviewer.AskSubject), or a document of an issue or a project at its latest version, whose
-// record is the document and its issue or project. The person reads the definition, so their
-// recorded words are the record's reader's.
+// (reviewer.AskSubject), with the original its rewrite left as the ask's read carries it
+// (attachAskRewrites), or a document of an issue or a project at its latest version, whose record
+// is the document and its issue or project. The person reads the definition, so their recorded
+// words are the record's reader's.
 func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -450,8 +470,16 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		if project != nil {
 			projectKey = *project
 		}
+		read := model.Ask{ID: askID}
+		if err := attachAskRewrites(ctx, s.deps.Store.Pool, []*model.Ask{&read}); err != nil {
+			return defineSubject{}, err
+		}
+		var original *model.TextWording
+		if read.Rewrite != nil {
+			original = &read.Rewrite.Original
+		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: projectKey, askID: &askID,
+			subject: subject, answers: "ask:" + askID, project: projectKey, askID: &askID, original: original,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
