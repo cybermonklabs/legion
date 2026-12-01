@@ -1318,3 +1318,48 @@ for (const row of FOCUS_ROWS) {
     }
   });
 }
+
+// The palette's Close issue row opens the question too, and the palette goes as it runs the row,
+// so the question has no palette to give the focus back to: it gives it to Close issue, the
+// header's own control for the same move. Here the reader opens the palette, enters Close issue,
+// chooses Move them with it and presses Close while the change is held at the route. The focus
+// assertion fails where the focus drops onto the page's body, as it does after every way out of
+// a question the palette opened.
+// SLOW(>=2s): a seeded tree of four issues, the question's dry runs, and the held change's landing.
+test("parent-status-choice: Close while a change chosen from the palette's Close issue is out gives the focus back to Close issue", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Palette");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await page.goto(`/issues/${parent}`);
+    await expect(page.getByRole("heading", { level: 1, name: tree.parent.title })).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Search" }).fill("Close issue");
+    await expect(
+      page
+        .getByRole("dialog", { name: "Search" })
+        .getByRole("group", { name: "Actions" })
+        .getByRole("option", { name: "Close issue" })
+    ).toBeVisible();
+    await page.keyboard.press("Enter");
+    const closing = question(page, parent, "done");
+    await closing.getByRole("button", { name: choiceLabel.include_children, exact: true }).click();
+    await expect(closing.getByRole("button", { name: "Saving…", exact: true })).toBeVisible();
+    await closing.getByRole("button", { exact: true, name: WAY_OUT_LABELS.close }).click();
+    await expect(closing).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Close issue", exact: true }),
+      "the focus dropped onto the page's body"
+    ).toBeFocused();
+    change.land();
+    await expect.poll(async () => (await getIssue(parent)).status).toBe("done");
+  } finally {
+    await context.close();
+  }
+});
