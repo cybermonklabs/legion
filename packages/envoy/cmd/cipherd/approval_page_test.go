@@ -517,28 +517,19 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 	})
 
 	t.Run("A2: a session past its expiry decides nothing and signs in again", func(t *testing.T) {
-		// sessionHash is the key a session's row is stored under: the SHA-256 of the raw secret,
-		// which the cookie carries base64url-encoded without padding (approval/signin.go).
-		sessionHash := func(cookie *http.Cookie) [sha256.Size]byte {
-			t.Helper()
-			secret, err := base64.RawURLEncoding.DecodeString(cookie.Value)
-			if err != nil || len(secret) == 0 {
-				t.Fatal("the session cookie holds no valid base64url secret")
-			}
-			return sha256.Sum256(secret)
-		}
-
-		// BROKER_SIGNIN_SESSION_SECONDS reaches the session a sign-in makes: on a second process
-		// on the same database and public URL, started with sessions of one second, the
-		// callback sets the cookie with that Max-Age and stores the session to expire that long
-		// after its own clock. The callback reads that clock between the test's two readings
-		// around it, so the stored expiry lies between them plus the lifetime at any load, and
-		// nothing is read from the broker after the callback, so no check rests on the session
-		// still being live.
-		const lifetime = time.Second
-		short := f.start(t, databaseURL, public.URL, append(f.signInEnv(), "BROKER_SIGNIN_SESSION_SECONDS=1")...)
-		public.route(t, short)
+		// The whole row runs on one process on the same database and public URL, started with
+		// sessions of an hour: below the setting's default and maximum of a day (config.go), so a
+		// broker that ignores BROKER_SIGNIN_SESSION_SECONDS gives itself away in the cookie's
+		// Max-Age, and long enough that no stall outlives the session and no sweep of either
+		// broker, which deletes only rows past their expiry, takes its row while the row reads it.
+		const lifetime = 3600 * time.Second
+		sessionBroker := f.start(t, databaseURL, public.URL, append(f.signInEnv(),
+			"BROKER_SIGNIN_SESSION_SECONDS="+strconv.Itoa(int(lifetime/time.Second)))...)
+		public.route(t, sessionBroker)
 		defer public.route(t, broker)
+
+		// One sign-in on that broker. The callback stamps the session's expiry as its own clock
+		// plus the lifetime (approval/signin.go), between the test's two readings around it.
 		b := newBrowser(t)
 		path := "/approve/" + recordB
 		start := b.StartSignIn(t, path)
@@ -556,45 +547,64 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		if want := int(lifetime / time.Second); cookie.MaxAge != want {
 			t.Fatalf("callback session cookie Max-Age = %d, want %d", cookie.MaxAge, want)
 		}
+
+		// The row is stored under the SHA-256 of the raw secret, which the cookie carries
+		// base64url-encoded without padding (approval/signin.go), and a cookie that names no
+		// stored row fails at once.
+		secret, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+		if err != nil || len(secret) == 0 {
+			t.Fatal("the session cookie holds no valid base64url secret")
+		}
 		db := connectToBroker(t, databaseURL)
-		hash := sessionHash(cookie)
+		hash := sha256.Sum256(secret)
+		const sessionExpiry = `select expires_at from browser_sessions where secret_hash = $1`
 		var expires time.Time
-		if err := db.QueryRow(t.Context(), `select expires_at from browser_sessions where secret_hash = $1`, hash[:]).Scan(&expires); err != nil {
+		if err := db.QueryRow(t.Context(), sessionExpiry, hash[:]).Scan(&expires); err != nil {
 			t.Fatalf("the callback cookie names no readable stored session: %v", err)
 		}
-		// Postgres keeps the expiry to the microsecond, rounded, so the bounds are too.
+		// The stored expiry lies between the two readings plus the lifetime at any load. pgx
+		// sends the time truncated to the microsecond, so the lower bound is truncated too.
 		earliest := before.Truncate(time.Microsecond).Add(lifetime)
-		latest := after.Truncate(time.Microsecond).Add(time.Microsecond + lifetime)
+		latest := after.Add(lifetime)
 		if expires.Before(earliest) || expires.After(latest) {
 			t.Fatalf("stored session expires_at = %s, want within [%s, %s]", expires, earliest, latest)
 		}
-		public.route(t, broker)
 
-		// A session past its expiry decides nothing: ada signs in on the main broker, whose
-		// page offers her the decision form, and then her session ends in the database, its
-		// expiry set long past, as TestAnExpiredResultGrantEndsTheProxysUse ends its grant, rather
-		// than by waiting out a lifetime. The page reads a session's expiry against the broker's
-		// own clock (approval.Page.Authenticate, store.BrowserSession), so the replays below meet
-		// an ended session at any load.
-		b = newBrowser(t)
-		b.SignIn(t, recordB, ciphertest.Person(ada))
+		// The page read in this live session offers the decision form.
 		form := ciphertest.DecisionForm(t, b.Page(t, recordB).Body, recordB)
 		if form == nil {
 			t.Fatalf("ada's page for %s offers no decision", recordB)
 		}
-		old := &http.Cookie{Name: sessionCookieName, Value: b.Cookie(t, sessionCookieName)}
-		hash = sessionHash(old)
-		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = timestamptz '2000-01-01 00:00:00+00' where secret_hash = $1`, hash[:])
+
+		// A page read leaves the session's expiry where the sign-in put it, since a session's
+		// expiry is absolute and never extended (store.BrowserSignIn's Expires), so a broker whose
+		// expiry slides on use fails here.
+		var afterPage time.Time
+		if err := db.QueryRow(t.Context(), sessionExpiry, hash[:]).Scan(&afterPage); err != nil {
+			t.Fatalf("read the stored session after opening the page: %v", err)
+		}
+		if !afterPage.Equal(expires) {
+			t.Fatalf("stored session expiry moved after opening the page: was %s, now %s", expires, afterPage)
+		}
+
+		// The session ends in the database at the test's clock, which the broker shares and judges
+		// a session's expiry by (approval.Page.Authenticate, store.BrowserSession), so its next
+		// request meets an ended session at any load, and a broker that keeps a grace window after
+		// an end answers the replays below as signed in and fails the row.
+		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
 		}
+
+		// The ended session's cookie decides nothing: its POST answers "Not signed in" linking the
+		// record, its page read sends the browser to sign in again, and the request stays pending.
 		replay := newBrowser(t)
-		res = replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, old)
+		res = replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, cookie)
 		if res.Status != http.StatusOK || !strings.Contains(ciphertest.PageText(t, res.Body), "Not signed in") ||
 			!strings.Contains(res.Body, `href="/approve/`+recordB+`"`) {
 			t.Fatalf("Approve with the expired session's cookie = %d, want 200 not signed in linking the record:\n%s", res.Status, res.Body)
 		}
-		requireSignInRedirect(t, f.issuer, replay.Get(t, "/approve/"+recordB, old), "the page with the expired session's cookie")
+		requireSignInRedirect(t, f.issuer, replay.Get(t, path, cookie), "the page with the expired session's cookie")
 		requirePending(f.pods(t, base), podB, requestB, "the expired session's POST")
 	})
 

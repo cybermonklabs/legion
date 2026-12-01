@@ -424,11 +424,8 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if err != nil || grantUpdate.RowsAffected() != 1 {
 		t.Fatalf("expire the result grant = %v, %v; want one row updated", grantUpdate, err)
 	}
-	tokenUpdate, err := conn.Exec(ctx, `update oauth_access_tokens set expires_at = timestamptz '2000-01-01 00:00:00+00',
-		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb(timestamptz '2000-01-01 00:00:00+00'))
-		where request #>> '{session,extra,session}' = $1`, session)
-	if err != nil || tokenUpdate.RowsAffected() < 1 {
-		t.Fatalf("expire the session's access tokens = %v, %v; want at least one row updated", tokenUpdate, err)
+	if rows := endAccessTokens(t, conn, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
+		t.Fatalf("ending the session's access tokens updated %d rows, want at least one", rows)
 	}
 	connect := rawConnect(t, b, g.placeholder)
 	if connect.StatusCode != http.StatusProxyAuthRequired || connect.Header.Get("Cipher-Proxy-Forwarded") != "false" || connect.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" {

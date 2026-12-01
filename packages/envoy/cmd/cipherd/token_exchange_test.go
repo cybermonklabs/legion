@@ -152,37 +152,59 @@ func fakeSecret(path, owner, value string) string {
 }
 
 // requireStampedLifetime fails t unless the broker stamped token, which an exchange answered with
-// answer, with lifetime, in the two halves that hold however long the exchange took. The library
-// stamps the request's requestedAt as it starts on the request and the expiry at issue, as its
-// clock then plus the lifetime (authelia.com/provider/oauth2 handler/rfc8693/
-// access_token_type_handler.go:174), so the stored expiry is at least requestedAt plus the
-// lifetime. It answers expires_in after it stored the token, as the whole seconds from its clock
-// then to that expiry (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so
-// the answer is at most the lifetime. A broker that stamps a shorter lifetime fails the first half,
-// and one that stamps a longer lifetime fails the second.
-func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration) {
+// answer at answered on the test's clock, with lifetime, by three bounds that hold however long the
+// exchange took. The library stamps the request's requestedAt as it starts on the request, and the
+// expiry at issue as its clock then plus the lifetime (authelia.com/provider/oauth2
+// handler/rfc8693/access_token_type_handler.go:174), before it answers. So the stored expiry is at
+// least requestedAt plus the lifetime, which fails a shorter stamp, and at most answered plus the
+// lifetime, since the broker runs on the test's clock, which fails a longer stamp, a second longer
+// included. It answers expires_in after it stored the token, as the whole seconds from its clock then
+// to that expiry (access_token_type_handler.go:208 and :246-252, access_response.go:33-35), so the
+// answer is at most the lifetime. Each failure prints the lifetime the broker stamped.
+func requireStampedLifetime(t *testing.T, db *pgx.Conn, token string, answer map[string]any, lifetime time.Duration, answered time.Time) {
 	t.Helper()
 	_, signature, ok := strings.Cut(token, ".")
 	if !ok || signature == "" {
-		t.Fatal("the access token has no signature to look up")
+		t.Fatal("cannot read the access token's request ID or stamped lifetime: the token has no signature")
 	}
 	var requestID string
-	var holds bool
-	if err := db.QueryRow(t.Context(), `select request_id,
-		expires_at >= (request->>'requestedAt')::timestamptz + interval '1 second' * $2::double precision
-		from oauth_access_tokens where signature = $1`, signature, lifetime.Seconds()).Scan(&requestID, &holds); err != nil {
-		t.Fatalf("read the issued access token's stored lifetime: %v", err)
+	var expiresAt, requestedAt time.Time
+	if err := db.QueryRow(t.Context(), `select request_id, expires_at, (request->>'requestedAt')::timestamptz
+		from oauth_access_tokens where signature = $1`, signature).Scan(&requestID, &expiresAt, &requestedAt); err != nil {
+		t.Fatalf("cannot read the access token's request ID or stamped lifetime: %v", err)
 	}
-	if !holds {
-		t.Fatalf("access token for request %s expires less than %s after requestedAt", requestID, lifetime)
+	stamped := expiresAt.Sub(requestedAt)
+	if expiresAt.Before(requestedAt.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at least %s after requestedAt", requestID, stamped, lifetime)
+	}
+	if expiresAt.After(answered.Add(lifetime)) {
+		t.Fatalf("access token for request %s has stamped lifetime %s, want expiry at most %s after the exchange answered", requestID, stamped, lifetime)
 	}
 	expiresIn, ok := answer["expires_in"].(float64)
 	if !ok {
-		t.Fatalf("exchange for request %s did not answer expires_in as a JSON number", requestID)
+		t.Fatalf("exchange for request %s (stamped lifetime %s) did not answer expires_in as a JSON number", requestID, stamped)
 	}
 	if expiresIn > lifetime.Seconds() {
-		t.Fatalf("exchange for request %s answered expires_in = %g seconds, want at most %g", requestID, expiresIn, lifetime.Seconds())
+		t.Fatalf("exchange for request %s (stamped lifetime %s) answered expires_in = %g seconds, want at most %g", requestID, stamped, expiresIn, lifetime.Seconds())
 	}
+}
+
+// endAccessTokens ends the access tokens that condition, with arg as its $1, names, as a lapse
+// ends them: in each row and in its stored session's access-token expiry, which introspection
+// reads, as exchangeFixture.expire in internal/cipher/oauth does. It ends them at, the test's
+// clock, which the broker shares and judges the stored expiry by (authelia.com/provider/oauth2
+// handler/oauth2/strategy_hmac.go:136), so the broker's next request meets an ended token at any
+// load, and a broker that keeps a grace window after an end answers it live and fails the row. It
+// answers how many rows it updated, for each caller to check.
+func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at time.Time) int64 {
+	t.Helper()
+	tag, err := conn.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+		request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+		where `+condition, arg, at)
+	if err != nil {
+		t.Fatalf("end the stored access tokens: %v", err)
+	}
+	return tag.RowsAffected()
 }
 
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
@@ -302,8 +324,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
 		// Its own broker run, on a database of its own, whose tokens live renewalAccessSeconds: no
-		// token it mints lapses while the row runs, so the row ends the first one in the database
-		// and reads every answer once, waiting out no lifetime.
+		// token it mints lapses while the row runs, so the row ends the first one in the database.
 		renewalDB := storetest.URL(t)
 		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
@@ -312,6 +333,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		renewal.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "pod-uid-renewal"), renewalSession, registrarToken)
 
 		status, body := renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered := time.Now()
 		first, _ := body["access_token"].(string)
 		if status != http.StatusOK || first == "" {
 			t.Fatalf("the renewing role's first exchange = %d %v, want 200 with an access token", status, body)
@@ -329,19 +351,13 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			t.Fatalf("the broker stored %d access tokens after one exchange, want one", tokens)
 		}
 		lifetime := renewalAccessSeconds * time.Second
-		requireStampedLifetime(t, db, first, body, lifetime)
+		requireStampedLifetime(t, db, first, body, lifetime, answered)
 
-		// The first token lapses as exchangeFixture.expire in internal/cipher/oauth ends one:
-		// its row's expiry and its stored session's access-token expiry, both set long past.
-		// The broker reads the stored session's expiry against its own clock when it
-		// introspects (authelia.com/provider/oauth2 handler/oauth2/strategy_hmac.go:136), so
-		// its one introspection answers inactive at once, at any load.
+		// The first token ends in the database at the test's clock (endAccessTokens), so its one
+		// introspection answers inactive at once, at any load.
 		_, signature, _ := strings.Cut(first, ".")
-		tag, err := db.Exec(t.Context(), `update oauth_access_tokens set expires_at = timestamptz '2000-01-01 00:00:00+00',
-			request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb(timestamptz '2000-01-01 00:00:00+00'))
-			where signature = $1`, signature)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("expire the first access token = %v, %v; want its one row updated", tag, err)
+		if rows := endAccessTokens(t, db, "signature = $1", signature, time.Now()); rows != 1 {
+			t.Fatalf("ending the first access token updated %d rows, want one", rows)
 		}
 		status, body = renewal.introspect(t, first, apiToken)
 		if status != http.StatusOK || body["active"] != false {
@@ -352,6 +368,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		// name, which the same principal may claim again (oauthstore.BindSession), and the new
 		// token is stamped with the same lifetime and introspects live under that session.
 		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
+		answered = time.Now()
 		second, _ := body["access_token"].(string)
 		if status != http.StatusOK || second == "" {
 			t.Fatalf("the second exchange of the same standing pod token = %d %v, want 200: a pod's projected token is a standing credential its kubelet refreshes, so a role renewing under its own session name presents it again and is not refused as a replay", status, body)
@@ -359,7 +376,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		if second == first {
 			t.Fatal("the renewal answered the very token that lapsed, want a token of its own")
 		}
-		requireStampedLifetime(t, db, second, body, lifetime)
+		requireStampedLifetime(t, db, second, body, lifetime, answered)
 		status, body = renewal.introspect(t, second, apiToken)
 		if status != http.StatusOK || body["active"] != true || body["session"] != renewalSession {
 			t.Fatalf("introspection of the renewed token = %d %v, want 200, live, under the session %s", status, body, renewalSession)
