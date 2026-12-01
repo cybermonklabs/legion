@@ -336,6 +336,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     head: { type: "string" },
     check: { type: "string" },
     status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
     role: {
@@ -373,6 +374,13 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "replay_give_up",
     "rerun_child",
     "issue",
+  ],
+  sequence: [
+    "set_status",
+    "last_seq",
+    "legion",
+    "dispatch api --path /api/v1/issues/<KEY>",
+    "dispatch api --path '/api/v1/issues?project=<PROJECT>'",
   ],
   giveUp: ["replay_give_up", "discard_give_up", "consumer", "throughSeq"],
   consumer: ["replay_give_up", "discard_give_up", "read_state", "throughSeq"],
@@ -613,7 +621,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       ],
     });
     await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo" })
+      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
     ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
@@ -3130,14 +3138,18 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", undefined]]);
   expect(minted).toEqual([]);
 
-  await expect(run({ op: "set_status", issue: "LEGION-208", status: "backlog" })).resolves.toEqual({
+  // The status write names the last_seq of the reading it was decided on, which the request
+  // carries as expectedSequence: the daemon writes the status at that sequence.
+  await expect(
+    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+  ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog" },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -3165,12 +3177,20 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a role no claim
-  // is on — the controller's own among them — and every operation of a claim.
+  // Refused before any mint: a status the board does not have, a missing issue, a missing
+  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
+  // operation of a claim.
   const before = calls.length;
+  const noSequence =
+    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [{ op: "set_status", issue: "LEGION-208", status: "done" }, "todo, backlog, icebox"],
-    [{ op: "set_status", status: "todo" }, "set_status requires issue"],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
+      "todo, backlog, icebox",
+    ],
+    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
+    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
