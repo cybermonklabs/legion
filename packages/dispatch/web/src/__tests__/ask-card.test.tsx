@@ -1492,7 +1492,12 @@ for (const pressed of ["header", "card"] as const) {
       options: [{ label: "Approve" }, { label: "Request changes" }],
     });
     const document = reviewedDocument({
-      approval: { ask_id: "ask-1", latest_version: 12, state: "awaiting" } as ArtifactApproval,
+      approval: {
+        ask_id: "ask-1",
+        carries_version: null,
+        latest_version: 12,
+        state: "awaiting",
+      } as ArtifactApproval,
       id: "artifact-1",
       name: "spec.md",
     });
@@ -1573,6 +1578,7 @@ function twoDocumentRequest(verification: number): { input: OwnedAsk; document: 
     document: reviewedDocument({
       approval: {
         ask_id: "ask-1",
+        carries_version: null,
         documents,
         latest_version: verification,
         state: "awaiting",
@@ -1730,6 +1736,7 @@ test("a form refusal of the header's Approve with no request open does not reach
   const document = reviewedDocument({
     approval: {
       ask_id: "ask-1",
+      carries_version: null,
       latest_version: 12,
       state: "changes_requested",
       version: 12,

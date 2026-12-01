@@ -170,6 +170,7 @@ export function planReviewBody() {
     reason: null,
     ask_id: null,
     kind: "plan_review",
+    carries_version: null,
     created_at: AT,
   };
 }
@@ -188,6 +189,7 @@ export function reviewBody() {
     reason: null,
     ask_id: null,
     kind: "person",
+    carries_version: null,
     created_at: AT,
     content_sha256: null,
     content_sha256_source: null,
