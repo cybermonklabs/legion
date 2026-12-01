@@ -472,7 +472,7 @@ func consumerReachFaults(grant natsgrant.Permissions) []string {
 	return faults
 }
 
-// Check of R1 for the grant a hub renders for ACME's daemon, DaemonOfProject("ACME"):
+// The grant a hub renders for ACME's daemon, DaemonOfProject("ACME"):
 //
 //   - (a) its publish list is, in this order, the info of each consumer of ACME's table, the create
 //     of each on its one filter and then of each probe on its consumer's filter, the pull of each,

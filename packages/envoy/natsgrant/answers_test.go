@@ -158,7 +158,7 @@ func answerOfTheAuthService(call string) bool {
 // renderedSet reports whether call, a key of grantTable, is a set a hub renders, which names no
 // private subject: every row but the answers that add the private forms (each *Answer builder and
 // WithinProjects). The daemon has two: DaemonOfProject, which a hub of this release renders, and
-// Daemon(), which an older hub renders and INFRA's clustered hub's hand-written user copies.
+// Daemon(), which an older hub renders and a deployment's hand-written hub user copies.
 func renderedSet(call string) bool {
 	name, _, _ := strings.Cut(call, "(")
 	return !strings.HasSuffix(name, "Answer") && name != "WithinProjects"

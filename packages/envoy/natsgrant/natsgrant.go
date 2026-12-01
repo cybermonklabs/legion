@@ -744,8 +744,8 @@ func ServiceMachineID(id string) bool {
 }
 
 // Daemon is the grant of a Legion daemon's seed as an older hub renders it for the daemon's static
-// user, and as INFRA's clustered hub's hand-written user copies it; no hub of this release renders
-// it. It allows consumer info, creates, pulls and acknowledgements for every consumer of Envoy's
+// user, and as a deployment's hand-written hub user copies it; no hub of this release renders it.
+// It allows consumer info, creates, pulls and acknowledgements for every consumer of Envoy's
 // notification stream. It still grants STREAM.INFO and STREAM.MSG.GET for earlier releases. The
 // current daemon uses the consumers in DaemonConsumers and does not call the stream API. The seed
 // subscribes to public role-lane exceptions and _INBOX.>, which can receive other clients'

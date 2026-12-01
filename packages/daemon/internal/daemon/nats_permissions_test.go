@@ -44,13 +44,13 @@ func unsubscribeAll(subscriptions []*nats.Subscription) {
 
 // TestDaemonPermissionsOnRealServers runs the daemon against a real NATS server as the static user
 // a hub renders for one project's daemon, holding the hub's grant of that project
-// (natsgrant.DaemonOfProject of CAPTURE, the project daemonGrantConfig names), and proves R3 of
-// dispatch://INFRA-6846: under it the daemon opens its table's consumers, reads their lag,
-// acknowledges an event on each consumer one reaches and deletes its earlier consumer with no
-// permission refused, and the server refuses every request on any other consumer. Each subtest runs
-// on each kind of server daemonGrantServerKinds starts: a container of each image of
-// testnatsimages.Images, which needs Docker (CI's daemon-go job), and in-process, testnatscallout's
-// hub with the daemon as a static user beside its admin, which runs where Docker does not.
+// (natsgrant.DaemonOfProject of CAPTURE, the project daemonGrantConfig names): under it the daemon
+// opens its table's consumers, reads their lag, acknowledges an event on each consumer one reaches
+// and deletes its earlier consumer with no permission refused, and the server refuses every request
+// on any other consumer. Each subtest runs on each kind of server daemonGrantServerKinds starts: a
+// container of each image of testnatsimages.Images, which needs Docker (CI's daemon-go job), and
+// in-process, testnatscallout's hub with the daemon as a static user beside its admin, which runs
+// where Docker does not.
 //
 //   - The daemon restarts, deletes its earlier consumer, reads its consumers' lag, acknowledges an
 //     event on each consumer one reaches, and receives exceptions: the admin makes the project's

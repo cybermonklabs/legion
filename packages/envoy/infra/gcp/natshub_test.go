@@ -468,7 +468,7 @@ func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
 	require.Equal(t, "example-hub-group", instanceGroup, "instanceGroup is the group's name")
 }
 
-// TestADaemonUserNamesItsProject (R1, R2): a daemon: true user names its daemon's project in
+// TestADaemonUserNamesItsProject: a daemon: true user names its daemon's project in
 // daemonProject and is granted that one project's set, core.DaemonPermissions(daemonProject), by
 // gcp:NatsHub and gcp:ClusteredNatsHub alike, whose users one function maps (authorization). Two
 // users of one project are both granted it, since a key rotation lists two users of one daemon.

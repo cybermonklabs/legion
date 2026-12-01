@@ -240,11 +240,11 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 // so a holder can create one of its own consumers as a push consumer while the stream does not
 // hold it.
 //
-// It serves a daemon of a release that carries cybermonklabs/legion#6234, whose intake reads
-// DaemonConsumers' table, and no earlier one: an earlier release creates consumers on a subject
-// that names no filter and reads the stream's info and stored messages, and this grant allows none
-// of those. A project that is no project key is refused before any subject is built, as
-// DaemonConsumers refuses it.
+// It serves a daemon whose intake creates each consumer of DaemonConsumers' table on a subject that
+// names its filter and reads no stream info, and no earlier one: an earlier release creates
+// consumers on a subject that names no filter and reads the stream's info and stored messages, and
+// this grant allows none of those. A project that is no project key is refused before any subject
+// is built, as DaemonConsumers refuses it.
 func DaemonOfProject(project string) (Permissions, error) {
 	held, err := newHeldScope([]string{project}, "")
 	if err != nil {
