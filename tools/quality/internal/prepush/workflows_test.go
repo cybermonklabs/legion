@@ -432,3 +432,35 @@ func TestOverlayClassifiesAnUnmarkedTree(t *testing.T) {
 		t.Fatalf("the unclassified step's findings are %v", got)
 	}
 }
+
+// In a tree recorded before the markers, a tool setup no marked step matches is a preparation,
+// as every tool setup is, not an unclassified step.
+func TestOverlayMakesAnUnmatchedToolSetupAPreparation(t *testing.T) {
+	marked := routerWorkflow + "  lint:\n    needs: changes\n    runs-on: x\n    steps:\n      # prepush: check\n      - name: Lint\n        run: echo lint\n"
+	bare := strings.ReplaceAll(routerWorkflow, "      # prepush: prepare\n", "") + "  vet:\n    needs: changes\n    runs-on: x\n    steps:\n      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff\n      - name: Vet\n        run: go vet ./...\n"
+	_, markedPlan := fixture(t, map[string]string{".github/workflows/ci.yaml": marked})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yaml"), []byte(bare), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var unclassified []string
+	plan, err := overlayLoader(markedPlan, &unclassified)(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := findStep(plan.Steps, ".github/workflows/ci.yaml", "vet", "")
+	for _, st := range plan.Steps {
+		if st.Job == "vet" && st.Uses != "" {
+			s = st
+		}
+	}
+	if s == nil || s.Marker.Class != run.ClassPrepare {
+		t.Fatalf("the unmatched setup-go is %+v", s)
+	}
+	if slices.Contains(unclassified, s.Identity) {
+		t.Fatalf("the unmatched setup-go is counted unclassified: %v", unclassified)
+	}
+}

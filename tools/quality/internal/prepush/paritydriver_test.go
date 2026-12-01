@@ -340,6 +340,10 @@ func overlayLoader(marked run.CIPlan, unclassified *[]string) func(context.Conte
 			if m, ok := classes[overlayKey(s)]; ok {
 				return m
 			}
+			// A tool setup is a preparation, whatever tree it is in.
+			if name, ok := run.RemoteName(s.Uses); ok && remoteActions[name] == remoteSetup {
+				return run.Marker{Class: run.ClassPrepare}
+			}
 			*unclassified = append(*unclassified, s.Identity)
 			return run.Marker{Class: run.ClassOutOfScope, Reason: "no step of the marked definitions matches it"}
 		})
