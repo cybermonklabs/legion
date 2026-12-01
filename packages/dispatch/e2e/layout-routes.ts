@@ -539,13 +539,20 @@ const inboxViewOpen: LayoutState = {
 
 const referencePreview: LayoutState = {
   act: async (page) => {
-    await page
+    const link = page
       .getByRole("list", { name: "Conversation turns" })
       .locator('a:is([data-dispatch-ref^="dispatch://"], [data-dispatch-href^="dispatch://"])')
       .filter({ visible: true })
-      .first()
-      .hover(STATE_WAIT);
-    await page.locator(`[role="tooltip"][id="${REF_PREVIEW_CARD_ID}"]`).waitFor(STATE_WAIT);
+      .first();
+    const card = page.locator(`[role="tooltip"][id="${REF_PREVIEW_CARD_ID}"]`);
+    const attemptWait = { timeout: 1_000 };
+    // The header can reflow after load and move the link out from under a still pointer.
+    // A pointerout before the preview opens cancels its open timer.
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await link.hover(attemptWait);
+      await expect(card).toBeVisible(attemptWait);
+    }).toPass(STATE_WAIT);
   },
   name: "reference-preview",
 };
