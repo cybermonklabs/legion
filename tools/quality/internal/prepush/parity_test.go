@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -410,5 +411,118 @@ func TestBaseHeldNamesADeletedBase(t *testing.T) {
 	}
 	if err := baseHeld(ctx, filepath.Join(t.TempDir(), "none"), 7, "main"); err == nil || strings.HasPrefix(err.Error(), "UNKNOWN") {
 		t.Fatalf("a clone that cannot be read gives %v, want the error itself", err)
+	}
+}
+
+// The private-name rule's parity rows run where the term list is (the devbox's broker), alone:
+// KeepSecretJobs leaves each job holding a step that reads the named secret, a call job whose
+// workflow holds one, and the jobs they need, skips every other (one reading another secret
+// among them), and names the steps that read it.
+func TestKeepSecretJobsLeavesTheSecretStepsAndWhatTheyNeed(t *testing.T) {
+	workflow := routerWorkflow + `  lint:
+    needs: changes
+    uses: ./.github/workflows/lint.yaml
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+  other:
+    needs: changes
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Other check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: "true"
+`
+	lint := `on:
+  workflow_call:
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: false
+jobs:
+  lint:
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Lint
+        run: "true"
+  private-names:
+    runs-on: x
+    steps:
+      # prepush: check
+      - name: Private names
+        env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: test -n "$PRIVATE_NAME_TERMS"
+`
+	root, plan := fixture(t, map[string]string{".github/workflows/ci.yaml": workflow, ".github/workflows/lint.yaml": lint})
+	kept, err := KeepSecretJobs(&plan, "PRIVATE_NAME_TERMS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) != 1 || !kept[".github/workflows/lint.yaml#private-names/#0"] {
+		t.Fatalf("the steps that read a secret are %v", kept)
+	}
+	res := executeWith(t, root, plan, map[string]string{"fast": "true", "slow": "false"}, func(o *run.ExecOptions, c *run.Contexts) {
+		o.Secret = BrokerSecrets(fakeBroker(t, "a-term"), []string{"AGENT_SECRETS_URL=https://broker.example.invalid"})
+		c.Secrets = map[string]string{"PRIVATE_NAME_TERMS": ""}
+	})
+	if r := result(t, res, "Private names"); r.Status != run.StepPassed {
+		t.Fatalf("the private-name step is %+v", r)
+	}
+	for _, name := range []string{"Lint", "Other check"} {
+		if r := result(t, res, name); r.Status != run.StepNotApplicable {
+			t.Errorf("%s is %+v, want skipped", name, r)
+		}
+	}
+	// A tree with no step that reads a secret has nothing to run here.
+	_, bare := fixture(t, map[string]string{".github/workflows/ci.yaml": routerWorkflow})
+	if _, err := KeepSecretJobs(&bare, "PRIVATE_NAME_TERMS"); err == nil {
+		t.Error("a tree with no secret step is accepted")
+	}
+}
+
+// The private-name family's break hands the step the broker's list with one more term, one the
+// tree holds: addedTermBroker wraps the real client, and the command sees both.
+func TestAddedTermBrokerHandsTheListAndTheTerm(t *testing.T) {
+	bin, err := addedTermBroker(t.TempDir(), fakeBroker(t, "first"), "PRIVATE_NAME_TERMS", "legion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENT_SECRETS_URL", "https://broker.example.invalid")
+	out, err := exec.Command(bin, "PRIVATE_NAME_TERMS", "--", "sh", "-c", `printf '%s' "$PRIVATE_NAME_TERMS"`).CombinedOutput()
+	if err != nil || string(out) != "first\nlegion" {
+		t.Fatalf("the wrapped broker hands %q, %v", out, err)
+	}
+	// A request for another secret goes through unchanged.
+	out, err = exec.Command(bin, "OTHER", "--", "sh", "-c", `printf '%s' "$OTHER"`).CombinedOutput()
+	if err != nil || string(out) != "first" {
+		t.Fatalf("another secret is handed as %q, %v", out, err)
+	}
+}
+
+// The private-name family's other control has no list to hand: refusingBroker refuses every
+// request, as a broker without the secret does, so each step that reads it is incomplete.
+func TestRefusingBrokerRefuses(t *testing.T) {
+	bin, err := refusingBroker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "PRIVATE_NAME_TERMS", "--", "true").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "UNKNOWN_SECRET") {
+		t.Fatalf("the refusing broker gives %q, %v", out, err)
+	}
+}
+
+// In the secret mode only the steps that read the secret are compared: onlySteps keeps their
+// results and drops every other.
+func TestOnlyStepsKeepsTheNamedResults(t *testing.T) {
+	res := run.CIResult{Verdict: run.StepPassed, Steps: []run.StepResult{{Identity: "a"}, {Identity: "b"}, {Identity: "c"}}}
+	got := onlySteps(res, map[string]bool{"a": true, "c": true})
+	if len(got.Steps) != 2 || got.Steps[0].Identity != "a" || got.Steps[1].Identity != "c" || got.Verdict != run.StepPassed {
+		t.Fatalf("onlySteps = %+v", got)
+	}
+	if len(res.Steps) != 3 {
+		t.Fatal("onlySteps changed the result it was given")
 	}
 }

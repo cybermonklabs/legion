@@ -784,3 +784,112 @@ func baseHeld(ctx context.Context, dir string, id int64, base string) error {
 	}
 	return fmt.Errorf("%s: exit %d: %s", cmd.ID, r.ExitCode, strings.TrimSpace(r.Stderr))
 }
+
+// KeepSecretJobs leaves the jobs of plan holding a step whose environment reads the secret name,
+// the call jobs whose workflow holds one, and every job they need; it skips every other job (its
+// if: becomes false). It returns the identities of the steps that read it.
+func KeepSecretJobs(plan *run.CIPlan, name string) (map[string]bool, error) {
+	secretRead := regexp.MustCompile(`(?i)^\$\{\{\s*secrets\.` + regexp.QuoteMeta(name) + `\s*\}\}$`)
+	steps := map[string]bool{}
+	keep := map[*run.Job]bool{}
+	held := map[*run.Workflow]bool{}
+	var holds func(w *run.Workflow) bool
+	holds = func(w *run.Workflow) bool {
+		if h, ok := held[w]; ok {
+			return h
+		}
+		held[w] = false
+		for _, j := range w.Jobs {
+			if j.Called != nil && holds(j.Called) {
+				keep[j] = true
+			}
+			for _, s := range j.Steps {
+				for _, v := range s.Env {
+					if secretRead.MatchString(strings.TrimSpace(v)) {
+						steps[s.Identity], keep[j] = true, true
+					}
+				}
+			}
+			held[w] = held[w] || keep[j]
+		}
+		return held[w]
+	}
+	// A job a kept job needs runs whole: a needed call job with every job of its workflow.
+	var keepAll func(w *run.Workflow)
+	keepAll = func(w *run.Workflow) {
+		for _, j := range w.Jobs {
+			keep[j] = true
+			if j.Called != nil {
+				keepAll(j.Called)
+			}
+		}
+	}
+	for _, w := range plan.Roots {
+		holds(w)
+	}
+	for _, w := range plan.Workflows {
+		for changed := true; changed; {
+			changed = false
+			for _, j := range w.Jobs {
+				if !keep[j] {
+					continue
+				}
+				for _, need := range j.Needs {
+					for _, n := range w.Jobs {
+						if n.ID == need && !keep[n] {
+							keep[n], changed = true, true
+							if n.Called != nil {
+								keepAll(n.Called)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(steps) == 0 {
+		return nil, fmt.Errorf("no step of the definitions reads the secret %s", name)
+	}
+	for _, w := range plan.Workflows {
+		for _, j := range w.Jobs {
+			if !keep[j] {
+				j.If = "false"
+			}
+		}
+	}
+	return steps, nil
+}
+
+// addedTermBroker writes into dir a secrets broker client named agent-secrets that runs real and
+// hands secret with one more line, term: the break of the private-name family. It returns its path.
+func addedTermBroker(dir, real, secret, term string) (string, error) {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	add := secret + `=$(printf '%s\n%s' "$` + secret + `" ` + q(term) + `); export ` + secret + `; exec "$@"`
+	script := "#!/bin/sh\n" +
+		"add=\nfor a in \"$@\"; do [ \"$a\" = -- ] && break; [ \"$a\" = " + secret + " ] && add=1; done\n" +
+		"[ -n \"$add\" ] || exec " + q(real) + " \"$@\"\n" +
+		"names=\nwhile [ \"$1\" != -- ]; do names=\"$names $1\"; shift; done\nshift\n" +
+		"# shellcheck disable=SC2086\nexec " + q(real) + " $names -- sh -c " + q(add) + " sh \"$@\"\n"
+	bin := filepath.Join(dir, "agent-secrets")
+	return bin, os.WriteFile(bin, []byte(script), 0o755)
+}
+
+// refusingBroker writes into dir a secrets broker client named agent-secrets that refuses every
+// request, as the broker does a secret it does not hold. It returns its path.
+func refusingBroker(dir string) (string, error) {
+	bin := filepath.Join(dir, "agent-secrets")
+	script := "#!/bin/sh\necho \"agent-secrets: UNKNOWN_SECRET: the parity control's broker holds no secret\" >&2\nexit 1\n"
+	return bin, os.WriteFile(bin, []byte(script), 0o755)
+}
+
+// onlySteps is res with the results of the steps ids names alone.
+func onlySteps(res run.CIResult, ids map[string]bool) run.CIResult {
+	var kept []run.StepResult
+	for _, r := range res.Steps {
+		if ids[r.Identity] {
+			kept = append(kept, r)
+		}
+	}
+	res.Steps = kept
+	return res
+}

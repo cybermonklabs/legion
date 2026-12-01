@@ -155,6 +155,23 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	testgit.Git(t, dir, "fetch", "-q", "origin", head)
 	testgit.Git(t, dir, "checkout", "-q", "-B", meta.HeadBranch, head)
+	// A head older than the step that reads the secret has no row of its rule: CI ran none.
+	if name := os.Getenv("QUALITY_PARITY_SECRET"); name != "" {
+		loadPlan := Load
+		if load != nil {
+			loadPlan = load
+		}
+		p, err := loadPlan(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := KeepSecretJobs(&p, name); err != nil {
+			t.Logf("run %d (head %s): %v, so the rule that reads it has no row here", id, head, err)
+			return
+		}
+		// The run's own load names its unclassified steps again.
+		unclassified = nil
+	}
 
 	runAt := func(selectOnly bool, mutate func(*run.CIPlan) error) run.CIResult {
 		t.Helper()
@@ -231,8 +248,23 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 		missesFile = filepath.Join(t.TempDir(), "misses")
 		t.Setenv(recordsMissesEnv, missesFile)
 	}
+	// QUALITY_PARITY_SECRET=<name>: the private-name rule's rows, on a machine whose broker holds
+	// the term list. Only the jobs holding a step that reads the secret run, and the jobs they
+	// need (KeepSecretJobs), and only those steps are compared; the family's own controls follow.
+	secretName := os.Getenv("QUALITY_PARITY_SECRET")
+	var secretSteps map[string]bool
+	var keepSecret func(*run.CIPlan) error
+	if secretName != "" {
+		keepSecret = func(p *run.CIPlan) (err error) {
+			secretSteps, err = KeepSecretJobs(p, secretName)
+			return err
+		}
+	}
 	start := time.Now()
-	res := runAt(false, nil)
+	res := runAt(false, keepSecret)
+	if secretName != "" {
+		res = onlySteps(res, secretSteps)
+	}
 	misses := readMisses(t, missesFile)
 	if len(timing) > 0 {
 		timing["seconds"], timing["merge"], timing["verdict"] = time.Since(start).Seconds(), res.Selection.Merge, res.Verdict
@@ -279,6 +311,48 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	}
 	t.Logf("run %d (head %s into %s %s): %d checks compared, %d findings", id, head, base, target, countCompared(res), len(findings))
 
+	// The secret mode's controls, each run whole: the broker's list with one more term the tree
+	// holds (the repository's name) must fail a step CI passed, and a broker that refuses the
+	// secret must leave each step incomplete, never passed.
+	if secretName != "" {
+		real, err := exec.LookPath("agent-secrets")
+		if err != nil {
+			t.Fatalf("UNKNOWN: no agent-secrets is on PATH, so the %s steps had no list", secretName)
+		}
+		passedOnCI := false
+		for _, r := range res.Steps {
+			if ci, ok := ciStepAt(latest(jobs)[r.Job], r.Index); ok && ci.Conclusion == "success" {
+				passedOnCI = true
+			}
+		}
+		added := t.TempDir()
+		if _, err := addedTermBroker(added, real, secretName, strings.Split(repo, "/")[1]); err != nil {
+			t.Fatal(err)
+		}
+		refusing := t.TempDir()
+		if _, err := refusingBroker(refusing); err != nil {
+			t.Fatal(err)
+		}
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", added+string(os.PathListSeparator)+path)
+		broken := CompareParity(onlySteps(runAt(false, keepSecret), secretSteps), jobs, full)
+		switch fresh := newFindings(findings, broken); {
+		case !passedOnCI:
+			t.Logf("control: no %s step passed on CI, so the added term has no pass to break", secretName)
+		case len(fresh) == 0:
+			t.Errorf("control: with the term %s added to %s, the comparison found nothing new", strings.Split(repo, "/")[1], secretName)
+		default:
+			t.Logf("control: adding a term the tree holds to %s adds %d findings, the first %s", secretName, len(fresh), fresh[0])
+		}
+		t.Setenv("PATH", refusing+string(os.PathListSeparator)+path)
+		for _, r := range onlySteps(runAt(false, keepSecret), secretSteps).Steps {
+			if r.Status == run.StepPassed {
+				t.Errorf("control: with a broker that refuses %s, %s passed", secretName, r.Name)
+			}
+		}
+		t.Logf("control: a broker that refuses %s leaves its %d steps unpassed", secretName, len(secretSteps))
+		return
+	}
 	// A timing row is held to CI as above, and carries its findings; the post-selector controls
 	// are the parity runs'.
 	if len(timing) > 0 {
