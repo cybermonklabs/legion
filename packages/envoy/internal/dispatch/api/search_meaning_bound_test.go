@@ -264,8 +264,8 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 //
 // The bounded search runs while embeddings is held (holdMeaningStatements), so its meaning
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
-// statement would wait for that lock until the test binary's deadline guard fails the case by
-// name.
+// statement would wait for that lock until the shared wait (searchBeforeTheBinaryDeadline) fails
+// the case by name, before the test binary's deadline.
 func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -340,8 +340,8 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 //
 // The bounded search runs while messages is held (holdKeywordStatements), so its keyword
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
-// statement would wait for that lock until the test binary's deadline guard fails the case by
-// name.
+// statement would wait for that lock until the shared wait (searchBeforeTheBinaryDeadline) fails
+// the case by name, before the test binary's deadline.
 func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -449,15 +449,13 @@ func aliceSearch(ctx context.Context, path, query string) *http.Request {
 }
 
 // searchBeforeTheBinaryDeadline serves request and answers what the handler wrote, failing the
-// case by name when the handler has not answered before the test binary's deadline
-// (answeredBeforeTheBinaryDeadline).
+// case by name when the handler has not answered before the test binary's deadline less the
+// shared wait's margin (testwait.Returns).
 func searchBeforeTheBinaryDeadline(t *testing.T, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	return answeredBeforeTheBinaryDeadline(t, "the search", func() *httptest.ResponseRecorder {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		return recorder
-	})
+	recorder := httptest.NewRecorder()
+	testwait.Returns(t, "the search to answer", func() { handler.ServeHTTP(recorder, request) })
+	return recorder
 }
 
 // requireSearchTimedOut fails the test unless answer is the refusal of a search whose statement
@@ -485,14 +483,18 @@ func requireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, boun
 // which is what it says when something broke.
 //
 // The check answers when the statement is ended rather than at the end of its meaning allowance,
-// which is what tells the two apart: the statement was ended, not waited out. Here that
-// allowance is an hour (server.meaningBound, with the check's own allowance raised to match),
-// and the check runs while embeddings is held (holdMeaningStatements), so its meaning statement
-// cannot answer before the shortened bound ends it: a check that answered at all answered
-// because the server ended the statement, and one that waited the allowance out fails by name
-// before the binary's deadline. The text shares one word with the issue and means the same
-// thing, so the keyword stage has the item to fall back on and the meaning stage has a reason
-// to be running at all.
+// which is what tells the two apart: the statement was ended, not waited out. Here that allowance
+// and the check's own are pastTheRun (server.meaningBound, server.suggestionTimeout), longer than
+// any run of the test binary, so neither can end a check here: the meaning allowance is a real
+// deadline (runRelatedCheck's context.WithDeadline), on no clock a test sets. Both are set before
+// the first check, so the healthy check and the ended one run on one server under the same
+// allowances, and no field is written while a stage of the first check still runs. The second
+// check runs while embeddings is held (holdMeaningStatements), so its meaning statement cannot
+// answer before the shortened bound ends it: a check that answered at all answered because the
+// server ended the statement, and one that waited the allowance out fails by name at the shared
+// wait's end (testwait.Returns), before the binary's deadline. The text shares one word with the
+// issue and means the same thing, so the keyword stage has the item to fall back on and the
+// meaning stage has a reason to be running at all.
 func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing.T) {
 	// Not parallel: it writes the package variable searchStatementBound (endSearchStatementsAt).
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
@@ -505,24 +507,27 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	createSuggestionProject(t, handler, "MBOUND")
 	key := createSearchIssue(t, handler, "MBOUND", title, spec)
 	processAllPending(t, database, embedder)
+	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
-	// The check searched by meaning on this database, under the case's bound (meaningVerdictServer),
-	// before the bound on its statement was shortened.
-	healthy := meaningVerdictServer(t, srv.deps).relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
+	// The check searched by meaning on this server, before the bound on its statement was
+	// shortened.
+	var healthy *model.Suggestions
+	testwait.Returns(t, "the check before the bound was shortened", func() {
+		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
+	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
 	}
 
-	const meaningBound = time.Hour
-	srv.meaningBound, srv.suggestionTimeout = meaningBound, meaningBound
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
-	suggestions := answeredBeforeTheBinaryDeadline(t, "the check", func() *model.Suggestions {
-		return srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
+	var suggestions *model.Suggestions
+	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
+		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
-		suggestions.SearchNote != "meaning search did not answer within "+meaningBound.String() {
+		suggestions.SearchNote != "meaning search did not answer within "+pastTheRun.String() {
 		t.Fatalf("suggestions = %+v, want found by keywords only, the server having ended the meaning statement", suggestions)
 	}
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), key) {
