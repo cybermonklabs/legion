@@ -7,6 +7,7 @@ import {
   type SyntheticEvent,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -44,7 +45,13 @@ import {
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
 
-export const MORE_SELECTION_ACTIONS = "More selection actions";
+const MORE_SELECTION_ACTIONS = "More selection actions";
+
+export interface SelectionOverflow {
+  readonly contains: (element: Element) => boolean;
+  /** Focus an action if already open, or open the panel at its first action. */
+  readonly focus: (selector: string) => void;
+}
 
 interface PhoneOverflowAction {
   readonly id: string;
@@ -86,6 +93,7 @@ export interface SelectionBarProps {
     readonly leading?: ReactNode;
     readonly overflowAction?: { readonly label: string; readonly run: () => void };
     readonly overflowActions?: readonly PhoneOverflowAction[];
+    readonly overflowRef?: RefObject<SelectionOverflow | null>;
   };
   /** What takes the keyboard focus when the bar goes while it holds it, or when the control in it
    *  that holds the focus goes from a bar that stays, asked once the commit that took it away is
@@ -1283,7 +1291,19 @@ function DrawnBar({
   const sm = useMediaQuery(SM_VIEWPORT_QUERY);
   const atFoot = standsAtFoot(phone !== undefined, sm);
   useFootInset(ref, atFoot, "page", roomProperty);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
+  const overflowContent = useRef<HTMLDivElement>(null);
+  useImperativeHandle(
+    phone?.overflowRef,
+    () => ({
+      contains: (element) => overflowContent.current?.contains(element) === true,
+      focus: (selector) => {
+        if (more === "closed") setMore("actions");
+        else overflowContent.current?.querySelector<HTMLElement>(selector)?.focus();
+      },
+    }),
+    [more]
+  );
   const overflowAction = phone?.overflowAction;
   const overflowActions = phone?.overflowActions;
   // After a panel action runs, More holds its focus until the action would have left the line.
@@ -1292,7 +1312,7 @@ function DrawnBar({
   );
   const hasPhoneNotice = phone !== undefined && notice !== undefined;
   useEffect(() => {
-    if (hasPhoneNotice) setMoreOpen(true);
+    if (hasPhoneNotice) setMore((open) => (open === "closed" ? "notice" : open));
   }, [hasPhoneNotice]);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
@@ -1398,7 +1418,7 @@ function DrawnBar({
       className={
         phone === undefined
           ? `fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
-          : `sticky top-0 z-30 flex h-11 min-w-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          : `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.leading === undefined ? "gap-1" : ""} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
       }
       data-control={CONTROL.selectionBar}
       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}
@@ -1454,15 +1474,15 @@ function DrawnBar({
             <PanelTrigger
               align="right"
               appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
-              focusOnOpen={!hasPhoneNotice}
+              focusOnOpen={more === "actions"}
               label={MORE_SELECTION_ACTIONS}
-              onOpenChange={setMoreOpen}
-              open={moreOpen}
+              onOpenChange={(open) => setMore(open ? "actions" : "closed")}
+              open={more !== "closed"}
               size="toolbar"
               stacked
             >
               {(close) => (
-                <>
+                <div className="contents" ref={overflowContent}>
                   {hasPhoneNotice ? (
                     <p className={dangerText} role="alert">
                       {notice}
@@ -1483,7 +1503,7 @@ function DrawnBar({
                       {overflowAction.label}
                     </button>
                   )}
-                </>
+                </div>
               )}
             </PanelTrigger>
           )}

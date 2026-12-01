@@ -756,6 +756,45 @@ test("a reply the reader sends from the Dismissed view leaves the thread there",
 // A dismiss the server refuses.
 // ---------------------------------------------------------------------------
 
+// SLOW(>=2s): three seeded rows, with one marked while a Dismiss of another is refused.
+test("on a phone a refused Dismiss is visible below the selection bar @phone @phone-only", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await page
+      .locator(`[data-inbox-row="${agentRowId(seeded.agent)}"]`)
+      .getByRole("checkbox")
+      .check();
+    await selectRow(page, replyRowId(seeded.reply));
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await expect(bar).toContainText("1 selected");
+    const refuse = await refusePosts(page, DISMISS_ROUTE);
+    await paneScroller(page).focus();
+    const sent = nextDismiss(page);
+    await page.keyboard.press("e");
+    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
+    refuse();
+
+    const alert = page.getByRole("alert").filter({ hasText: "Could not dismiss 1 thread" });
+    await expect(alert).toHaveText(`Could not dismiss 1 thread: ${WRITE_REFUSED.error}.`);
+    await expect(alert).toBeVisible();
+    await expect(readingView(page)).toBeVisible();
+    const barBox = await bar.boundingBox();
+    const alertBox = await alert.boundingBox();
+    if (barBox === null || alertBox === null) throw new Error("Expected the bar and the alert");
+    expect(alertBox.y, "the refusal starts below the selection bar").toBeGreaterThanOrEqual(
+      barBox.y + barBox.height
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a refused dismiss puts the row back where it stood and says so", async ({ browser }) => {
   const seeded = await seedInbox();
   const alice = await asUser(browser, "alice");

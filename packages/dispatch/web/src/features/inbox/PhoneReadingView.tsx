@@ -189,7 +189,7 @@ export function PhoneReadingView({
     if (selectionShown) return;
     const element = body.current;
     if (element === null) return;
-    let last = 0;
+    let last = element.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.scrollTop ?? 0;
     const onScroll = (event: Event) => {
       const scroller = event.target;
       if (!(scroller instanceof HTMLElement) || !scroller.matches(PANE_SCROLLER_SELECTOR)) return;
@@ -281,13 +281,16 @@ export function PhoneReadingView({
         ? createPortal(itemControls, itemControlsHost)
         : null}
       <div
-        className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
+        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
       />
-      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-11" ref={body}>
+      <div
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        ref={body}
+      >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
     </div>

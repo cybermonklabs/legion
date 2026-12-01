@@ -24,7 +24,7 @@ import { type ControlSize, controlPadding } from "../../components/control-names
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
-import { focusLost } from "../../components/focus-place";
+import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -34,8 +34,8 @@ import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import {
   focusListStop,
-  MORE_SELECTION_ACTIONS,
   SelectionBar,
+  type SelectionOverflow,
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -306,6 +306,13 @@ function InboxRowChip({ ask }: { ask: InboxRow }): ReactNode {
 
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
 const BULK_PICKER_MARKS: ListMarks = { trigger: { [BULK_PICKER_ATTRIBUTE]: "" } };
+const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
+const PHONE_ITEM_CONTROLS = [
+  "[data-inbox-back]",
+  "[data-inbox-previous]",
+  "[data-inbox-next]",
+  "[data-inbox-more]",
+];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
@@ -1185,6 +1192,13 @@ function InboxBody({
   // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
   const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
+  const phoneOverflow = useRef<SelectionOverflow | null>(null);
+  const phoneBarFocus = useRef<{
+    element: HTMLElement;
+    selected: boolean;
+    row: string | undefined;
+    matchingControl: string | undefined;
+  } | null>(null);
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
@@ -1897,6 +1911,24 @@ function InboxBody({
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
+      phoneBarFocus.current = null;
+      if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
+        const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
+        const selected = bulkBarRef.current?.contains(focused) === true;
+        const strip = focused.closest(PHONE_READING_STRIP);
+        if (
+          strip !== null ||
+          focused.closest("[data-inbox-phone-bar]") !== null ||
+          (selected && matchingControl !== undefined)
+        ) {
+          phoneBarFocus.current = {
+            element: focused,
+            matchingControl,
+            row: paneRef.current?.dataset.inboxReadingRow,
+            selected,
+          };
+        }
+      }
       if (focused !== null && paneRef.current?.contains(focused) === true) {
         paneFocus.current = { element: focused, question: shownQuestion.current };
         return;
@@ -1906,7 +1938,7 @@ function InboxBody({
     };
     document.addEventListener("focusin", followFocus);
     return () => document.removeEventListener("focusin", followFocus);
-  }, []);
+  }, [bulkBarRef]);
   /** The drop a focus that lands nowhere makes, which is the half of fact (b) no `focusin`
    *  reports: React's `onBlur` bubbles from the column's descendants, so a reader whose control
    *  blurs itself, or who clicks the page outside its focusable `main`, has left the column with
@@ -2026,6 +2058,46 @@ function InboxBody({
     if (stop !== null && lost && paneSelection.id !== noted.question) {
       stop.focus({ preventScroll: true });
     }
+  });
+  // A bar replacement can remove or hide its focused control without a focus event. Remember
+  // the origin before the commit, then land only if no other control took focus in the meantime.
+  useLayoutEffect(() => {
+    const held = phoneBarFocus.current;
+    if (held === null) return;
+    const stillFocused = document.activeElement === held.element;
+    if (!phonePage || held.row !== paneRef.current?.dataset.inboxReadingRow) {
+      phoneBarFocus.current = null;
+      return;
+    }
+    if (held.selected === bulkBarShown) {
+      if (!stillFocused) phoneBarFocus.current = null;
+      return;
+    }
+    if (!stillFocused && !focusLost()) {
+      phoneBarFocus.current = null;
+      return;
+    }
+    const bar = bulkBarRef.current;
+    const destination = bulkBarShown ? bar : paneRef.current?.querySelector(PHONE_READING_STRIP);
+    const match =
+      held.matchingControl === undefined
+        ? null
+        : destination?.querySelector<HTMLElement>(held.matchingControl);
+    // The item buttons appear in the commit after the bar supplies their portal host.
+    if (
+      bulkBarShown &&
+      phoneReading &&
+      match == null &&
+      held.matchingControl !== undefined &&
+      phoneItemControlsHost === null
+    ) {
+      return;
+    }
+    phoneBarFocus.current = null;
+    const target =
+      match ??
+      (phoneReading ? paneScroller() : bar === null ? null : firstFocusableIn(bar, () => true));
+    target?.focus({ preventScroll: true });
   });
   /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
    *  whole column. The column of a question written as a decision block draws the whole live
@@ -2338,12 +2410,7 @@ function InboxBody({
       run: () => {
         if (selectedAsks.length > 0) {
           if (phoneReading) {
-            // Snooze is the first control in this panel, so opening it takes focus there.
-            bulkBarRef.current
-              ?.querySelector<HTMLButtonElement>(
-                `[aria-label="${MORE_SELECTION_ACTIONS}"][aria-expanded="false"]`
-              )
-              ?.click();
+            phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
           } else {
             bulkPicker()?.focus();
           }
@@ -2368,6 +2435,25 @@ function InboxBody({
         (selectedAsks.length > 0 && outsideAskCard()) ||
         (mode === "list" && focusedAskToSnooze()) ||
         (inHand(ROW_SNOOZE_SELECTOR) !== null && (!keysOnShownRow || outsideAskCard())),
+    },
+    {
+      // Plain keys otherwise belong to the open panel, not the Inbox behind it.
+      id: "snooze-in-selection-actions",
+      inEditable: true,
+      keys: "h",
+      label: "Snooze every selected ask",
+      palette: false,
+      run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
+      when: () => {
+        const focus = document.activeElement;
+        return (
+          phoneReading &&
+          selectedAsks.length > 0 &&
+          focus !== null &&
+          !takesText(focus) &&
+          phoneOverflow.current?.contains(focus) === true
+        );
+      },
     },
     {
       id: "back-from-bulk",
@@ -3204,6 +3290,7 @@ function InboxBody({
               overflowActions: phoneReading
                 ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
                 : undefined,
+              overflowRef: phoneReading ? phoneOverflow : undefined,
             }
           : undefined
       }
@@ -3279,69 +3366,72 @@ function InboxBody({
   // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
   // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
   // counts them even with the panel closed.
+  const listControls = (
+    <ControlRow
+      actions={actions}
+      chips={chips}
+      clear={phonePage ? undefined : clearFilters}
+      display={displayMenu}
+      main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
+      narrowDisplayInMore
+      phone={
+        phonePage
+          ? {
+              bar: ({ main, options, search }) => (
+                <PhoneInboxBar
+                  // No number while a read it adds up has not answered (`useInboxCount`), as
+                  // the navigation's badge draws none then.
+                  count={inboxCount ?? 0}
+                  main={main}
+                  narrowingCount={chips.length}
+                  onCloseSearch={() => {
+                    typeQuery("");
+                    setPhoneSearching(false);
+                  }}
+                  onOpenSearch={openPhoneSearch}
+                  options={options}
+                  searchBox={search}
+                  searching={phoneSearching}
+                />
+              ),
+              label: "Inbox options",
+              lead: (
+                <Link
+                  className={`inline-flex text-sm ${linkText} ${linkHoverText}`}
+                  to={ANSWERS_PATH}
+                >
+                  Answered by you
+                </Link>
+              ),
+            }
+          : undefined
+      }
+      search={
+        phonePage
+          ? {
+              className: "w-full",
+              label: "Search asks",
+              onChange: typeQuery,
+              placeholder: "Search",
+              ref: searchRef,
+              value: filter.q ?? "",
+            }
+          : undefined
+      }
+      switch={inboxSwitch}
+      trigger={{
+        children: renderFilterControls,
+        count: chips.length,
+        label: "Filter",
+        onOpenChange: setFilterOpen,
+        open: filterOpen,
+        stacked: true,
+      }}
+    />
+  );
   const aboveList = (
     <div className={phonePage ? undefined : "space-y-4"}>
-      <ControlRow
-        actions={actions}
-        chips={chips}
-        clear={phonePage ? undefined : clearFilters}
-        display={displayMenu}
-        main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
-        narrowDisplayInMore
-        phone={
-          phonePage
-            ? {
-                bar: ({ main, options, search }) => (
-                  <PhoneInboxBar
-                    // No number while a read it adds up has not answered (`useInboxCount`), as
-                    // the navigation's badge draws none then.
-                    count={inboxCount ?? 0}
-                    main={main}
-                    narrowingCount={chips.length}
-                    onCloseSearch={() => {
-                      typeQuery("");
-                      setPhoneSearching(false);
-                    }}
-                    onOpenSearch={openPhoneSearch}
-                    options={options}
-                    searchBox={search}
-                    searching={phoneSearching}
-                  />
-                ),
-                label: "Inbox options",
-                lead: (
-                  <Link
-                    className={`inline-flex text-sm ${linkText} ${linkHoverText}`}
-                    to={ANSWERS_PATH}
-                  >
-                    Answered by you
-                  </Link>
-                ),
-              }
-            : undefined
-        }
-        search={
-          phonePage
-            ? {
-                className: "w-full",
-                label: "Search asks",
-                onChange: typeQuery,
-                placeholder: "Search",
-                ref: searchRef,
-                value: filter.q ?? "",
-              }
-            : undefined
-        }
-        switch={inboxSwitch}
-        trigger={{
-          children: renderFilterControls,
-          count: chips.length,
-          label: "Filter",
-          onOpenChange: setFilterOpen,
-          open: filterOpen,
-          stacked: true,
-        }}
-      />
+      <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
       <CredentialRequestsSection credentials={credentials} />
     </div>
@@ -3412,21 +3502,17 @@ function InboxBody({
           <div
             className={
               mode === "columns" || readingView
-                ? `${phonePage ? "relative " : ""}flex min-h-0 flex-1 flex-col gap-4`
+                ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
                 : phonePage
                   ? undefined
                   : "space-y-4"
             }
             ref={regionRef}
           >
-            {/* Keep the bar mounted in one place for its focus hand-off. When reading on a
-                phone, it shares the existing strip's space over the pane, not a flex row. */}
-            <div
-              className={phonePage && readingView ? "absolute inset-x-0 top-0 z-30" : "contents"}
-            >
-              {selectionBar}
-            </div>
-            <div hidden={readingView || (phonePage && bulkBarShown)}>{aboveList}</div>
+            {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
+                it takes the usual 44 px slot, in flow above any notices. */}
+            {selectionBar}
+            <div hidden={readingView}>{aboveList}</div>
             {/* Leave the phone header mounted: its navigation button tells the shell
                 not to draw a second header. */}
             {notices}

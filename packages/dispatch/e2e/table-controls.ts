@@ -564,6 +564,10 @@ export async function expectPhoneInboxOneRow(
   await expect(selection).toContainText("1 selected");
   await expect(strip).toBeHidden();
   await expectPhoneHeight(selection, `${where}: replacement for the reading strip`);
+  await expectPhoneWords(
+    view.getByText(scene.question, { exact: true }),
+    `${where}: opened question, one row marked`
+  );
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
   // Next item comes first so the control without the portal fails on its locator.
@@ -582,6 +586,10 @@ export async function expectPhoneInboxOneRow(
   await answer.click();
   await expect(answer).toBeFocused();
   await expect(selection).toContainText("1 selected");
+  await expectPhoneWords(
+    view.getByText(scene.question, { exact: true }),
+    `${where}: one row marked, answer box focused`
+  );
   await expectPhoneFixedPart(page, `${where}: one row marked, answer box focused`);
 
   await selectionButton(nextId == null ? "Previous item" : "Next item").click();

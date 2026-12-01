@@ -597,6 +597,34 @@ test.each([false, true])(
   }
 );
 
+test("at 390 px h focuses Snooze selected asks with More selection actions already open", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    viewMark().focus();
+    await user.keyboard("x");
+    // From a closed panel, h opens it and focuses its first action.
+    await user.keyboard("h");
+    const panel = within(screen.getByRole("dialog", { name: "More selection actions" }));
+    const snooze = panel.getByLabelText("Snooze selected asks");
+    expect(snooze).toHaveFocus();
+    await user.tab();
+    expect(panel.getByRole("button", { name: "Select all" })).toHaveFocus();
+    // With the panel already open, h goes back to Snooze without toggling it shut.
+    await user.keyboard("h");
+    expect(snooze).toHaveFocus();
+  } finally {
+    unmount();
+    restoreViewport();
+    snoozes.restore();
+  }
+});
+
 // The bar's Dismiss of the open row goes with the bar, parks the focus on the scroller of the row's
 // reading view while the row is still drawn, and owes the landing. Here the press's own apply waits
 // on the reads it cancels (`useInboxDismiss`), so the row stays drawn in its view while the reader

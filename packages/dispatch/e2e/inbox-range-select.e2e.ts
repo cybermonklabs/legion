@@ -1667,7 +1667,11 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await page.keyboard.press("x");
     await expectCount(page, 1);
     expect(await markedIds(page), "row 2 alone is marked").toEqual([second]);
-    await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
+    await bar(page).getByRole("button", { name: "More selection actions" }).click();
+    await page
+      .getByRole("dialog", { name: "More selection actions" })
+      .getByRole("button", { name: "Dismiss selected threads" })
+      .click();
     await expect(row(page, second)).toHaveCount(0);
     await frameAndTask(page);
 
@@ -1709,7 +1713,11 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await page.keyboard.press("x");
     await expectCount(page, 1);
     expect(await markedIds(page), "bob's one row is marked").toEqual([only]);
-    await bar(page).getByRole("button", { name: "Dismiss selected threads" }).click();
+    await bar(page).getByRole("button", { name: "More selection actions" }).click();
+    await page
+      .getByRole("dialog", { name: "More selection actions" })
+      .getByRole("button", { name: "Dismiss selected threads" })
+      .click();
     await expect(row(page, only)).toHaveCount(0);
     await frameAndTask(page);
 

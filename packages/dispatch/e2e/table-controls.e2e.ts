@@ -182,6 +182,35 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
 }) => {
   test.setTimeout(120_000);
   await expectPhoneInboxOneRow(page, await seedPhoneBar(26), true);
+
+  // This real-stack read adds a credential request without changing the replayed fixture.
+  await setPendingCredentialRequests([
+    {
+      approver: "alice",
+      dispatch_scopes: null,
+      identifiers: ["ANTHROPIC_API_KEY"],
+      kind: "agent_secret",
+      reason: "",
+      record_id: "record-phone-table-controls",
+      requested_at: "2026-09-27T00:00:00Z",
+      session: { enrollment: null, request: null },
+    },
+  ]);
+  await page.goto("/?group=none&section=needs-you");
+  const credentials = page.getByRole("region", { name: "Credential requests" });
+  await expect(credentials.getByRole("listitem")).toHaveCount(1);
+  const first = inboxList(page).locator("[data-inbox-row]").first();
+  await expect(first).toBeVisible();
+  const before = await topOf(first);
+  await first.getByRole("checkbox").check();
+  await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
+  await expect
+    .soft(credentials, "marking must leave the credential requests visible")
+    .toBeVisible();
+  expect(
+    Math.abs((await topOf(first)) - before),
+    "marking must not move the first row"
+  ).toBeLessThanOrEqual(1);
 });
 
 // SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.

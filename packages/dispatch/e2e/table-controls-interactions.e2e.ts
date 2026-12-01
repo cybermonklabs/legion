@@ -71,6 +71,7 @@ import {
   REMOVE_CHIP,
   resetScroll,
   SURFACE_SESSION,
+  seedPhoneBar,
   seedSurfaces,
   setBoardLanes,
   topOf,
@@ -6070,6 +6071,85 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
       Math.abs(scrolled) <= cut + 1,
     text
   ).toBe(true);
+});
+
+// SLOW(>=2s): seeded asks and a thread, then the phone's two bar replacements.
+test("at 390 the Inbox selection bar replaces the reading strip and preserves item control focus @phone @phone-only", async ({
+  page,
+}) => {
+  const scene = await seedPhoneBar(4);
+  await page.goto("/?group=none");
+  await selectRow(page, scene.id);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  const item = (surface: Locator, name: string) =>
+    surface.getByRole("button", { exact: true, name });
+  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+    const control = item(strip, name);
+    if (await control.isDisabled()) continue;
+    await control.focus();
+    await page.keyboard.press("x");
+    await expect(item(bar, name), `${name} in the selection bar`).toBeFocused();
+    await page.keyboard.press("x");
+    await expect(control, `${name} back in the reading strip`).toBeFocused();
+  }
+
+  await strip.getByRole("link", { name: new RegExp(scene.issue) }).focus();
+  await page.keyboard.press("x");
+  await expect(paneScroller(page), "the selection bar has no matching title link").toBeFocused();
+});
+
+// SLOW(>=2s): seeded asks and a thread, then a mark that does not itself take focus.
+test("at 390 marking while Inbox options holds focus moves it into the list selection bar @phone @phone-only", async ({
+  page,
+}) => {
+  const scene = await seedPhoneBar(2);
+  await page.goto("/?group=none");
+  const options = page.getByRole("button", { name: "Inbox options" });
+  await options.focus();
+  // In the list, x only marks a row that holds focus. Dispatch a checkbox click without a
+  // pointer focus change to exercise the case where the old bar still holds the focus.
+  await page.keyboard.press("x");
+  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  await expect(bar).toHaveCount(0);
+  await expect(options).toBeFocused();
+  await inboxRow(page, scene.id)
+    .getByRole("checkbox")
+    .evaluate((mark: HTMLInputElement) => mark.click());
+  await expect(bar.getByRole("button", { name: "Snooze selected asks" })).toBeFocused();
+});
+
+// SLOW(>=2s): a long question opened, scrolled, marked and cleared.
+test("at 390 an upward scroll after Clear selection keeps the reading strip shown @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const owner = await createIssue({ project: "CORE", title: "Long report" });
+  const ask = await createAsk(
+    owner.key,
+    {
+      question: Array.from({ length: 25 }, (_, i) => `Paragraph ${i + 1}: which way?`).join("\n\n"),
+    },
+    SURFACE_SESSION
+  );
+  await page.goto("/?group=none");
+  await selectRow(page, ask.id);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  const scroller = paneScroller(page);
+  await scroller.evaluate((node) => node.scrollTo(0, 400));
+  await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+  await page.keyboard.press("x");
+  await page.getByRole("button", { name: "Clear selection" }).click();
+  await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+  const before = await scroller.evaluate((node) => node.scrollTop);
+  expect(before, "the pane is still scrolled below its strip").toBeGreaterThan(54);
+  await scroller.evaluate((node) => node.scrollBy(0, -10));
+  await nextFrames(page);
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before - 10);
+  await expect(strip, "the upward scroll must not slide the strip away").not.toHaveAttribute(
+    "data-inbox-strip-hidden",
+    ""
+  );
 });
 
 // Below 1280 px the Inbox's reading view replaces the list, which the page keeps mounted under
