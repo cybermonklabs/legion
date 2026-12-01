@@ -384,7 +384,8 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// earlier build's filter carried or a later registration turned into the fifth kind. Those
 	// messages were counted for the session at their publish, so the loss is named here, at every
 	// change that makes it (leftOutByNarrowing), a restart's once its delete landed and before its
-	// create: the dropped subjects (topics), the messages on each (pending_by_topic), and their sum
+	// create, and in the fresh naming mode once its fresh replacement is published: the dropped
+	// subjects (topics), the messages on each (pending_by_topic), and their sum
 	// (pending_passed_over). Each count is read on its subject just before the change, an
 	// observation that a message stored on the subject or delivered from it between the read and
 	// the change makes differ from the real loss by one. A restart whose delete went unanswered

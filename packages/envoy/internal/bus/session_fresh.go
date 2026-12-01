@@ -460,6 +460,14 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // after the replacement is published. A session whose record selects no current is
 // ErrSessionConsumerNotFound; a current the server no longer holds is created again at its safe
 // start.
+//
+// A replacement whose filter drops a subject with messages waiting on it from the sequence after
+// the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
+// the predecessor's info before the replace (passedOverBy), and reported to the narrowed hook once
+// the replacement is published, its record's current then filtering without them, whatever the
+// predecessor's delete did after. A replace that failed before its publish reports nothing, since
+// the predecessor is still the current, and a round the record's conflict sends back counts again
+// from the info that round reads, so one restart reports once.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -487,7 +495,9 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 				return start, err
 			}
 		}
-		replaced, err := s.fresh.names.Replace(ctx, sel, ackFloor(info)+1, create)
+		startSeq := ackFloor(info) + 1
+		passedOver := s.passedOverBy(ctx, name, info, filters, startSeq)
+		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
@@ -496,6 +506,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
+		s.reportNarrowed(sessionID, passedOver)
 		return s.published(ctx, replaced, result, filters)
 	}
 }

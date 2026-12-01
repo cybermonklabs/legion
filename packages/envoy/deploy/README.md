@@ -265,7 +265,7 @@ to its clients as `PGPASSWORD` alone. `compose/dispatch.env.example`'s URL is in
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, and with an id whose durable name is over NATS's 255-byte limit. |
+| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, and with an id whose durable name is over NATS's 255-byte limit. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is `listener-<machine id>~` and 22 characters, so the start refuses an id whose fresh name is over that limit, a plain id over 223 bytes, naming the mode. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach a NATS that is not this host's own. The listener owns the `ENVOY_NOTIFICATIONS` stream, so every start reconciles it; without this the start refuses a non-loopback `NATS_URLS`, naming the URL by its position (`NATS server URL 1 of 2 names another machine`). `compose/listener.compose.yml` sets it. |
 | `NATS_NKEY_SEED_FILE` | no | A file holding the NATS nkey user seed this process connects as (trimmed); wins over `NATS_NKEY_SEED`. A set but empty, missing, unreadable, blank or non-user-seed value refuses startup naming the variable; a file that could not be read is named by the variable and the system's reason, never its path, and one that was read by its path too. Neither set connects without a credential. A NATS server that refuses the seed's user at start, as a hub does until its servers reload a new nkey, or whose grant refuses the `ENVOY_NOTIFICATIONS` stream's reconcile, is waited out for up to 180 seconds from the start's first try (each wait doubling from 1 to 10 seconds), at the main connect and at the role lane's and the session consumers' connects that follow it, while `/healthz` answers `503` naming the refusal and `/livez` `204`, until that connect gets in. A try in progress at 180 seconds may still succeed, and none begins after it on a refusal; when the last try begun by then is refused, the listener exits `1`, its last line naming the user's public key and the last refusal. A dial that fails for another reason still gets ten tries a second apart, however near the 180 seconds it starts. A reconcile that fails for another reason, or a step after a connect that got in, ends the start at once, and its last line names the step, and the user only when a server refused it. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream: it waits out a refused user, and a grant that refuses that read, the same way, and a stream the server does not hold, a read that times out or any other failure of the read ends its start at once. |
@@ -310,6 +310,14 @@ which keeps a `no_auth_user` fallback): a server with no users sends no nonce, a
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
 
 ## Recreating a listener's durable
+
+This procedure holds in the fixed naming mode alone: `ENVOY_CONSUMER_NAMES` unset or `fixed`. In
+the fresh mode the durable is `listener-<machine id>~<random>`, and its record in the KV bucket
+`envoy_session_consumers` names it ([the listener's session consumers](../README.md#the-listeners-session-consumers)).
+No consumer named `listener-<machine id>` exists there, and a consumer added under that name is
+one the listener never reads. In the fresh mode the durable changes only through its record, by
+the operator's recovery inside a writer hold
+([`consumernames/README.md`](../consumernames/README.md#recovery)).
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
 `listener-<machine id>` (`bus.ListenerDurable`). A space in the machine id becomes `-`. Each other

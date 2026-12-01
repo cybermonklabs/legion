@@ -704,16 +704,18 @@ func FreshName(prefix string) string {
 // freshAlphabet is the characters of a fresh name's suffix, the ones freshOf takes: [0-9A-Za-z].
 const freshAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// freshSuffixLength is how many characters a fresh name's suffix holds: 22 of freshAlphabet, about
-// 131 bits, the length a NUID had, so no name grows.
-const freshSuffixLength = 22
+// FreshSuffixLength is how many characters a fresh name's suffix holds: 22 of freshAlphabet, about
+// 131 bits, the length a NUID had, so no name grows. A fresh name is so 1 + FreshSuffixLength
+// bytes longer than its prefix (FreshName), which a caller that holds a name to NATS's 255-byte
+// limit for a consumer name counts (bus.CheckFreshListenerMachineID).
+const FreshSuffixLength = 22
 
-// freshSuffix is freshSuffixLength characters of freshAlphabet, each drawn uniformly from
+// freshSuffix is FreshSuffixLength characters of freshAlphabet, each drawn uniformly from
 // crypto/rand: a byte of 248 or more (4 × 62) is drawn again, so every character is equally likely.
 // No suffix says anything of another, so a principal that sees one process's names or reply
 // inboxes cannot predict its next candidate and create that name first.
 func freshSuffix() string {
-	var suffix [freshSuffixLength]byte
+	var suffix [FreshSuffixLength]byte
 	var random [32]byte
 	for n := 0; n < len(suffix); {
 		// crypto/rand's Read never returns an error, and always fills the buffer.
