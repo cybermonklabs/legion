@@ -11,7 +11,7 @@ covers() {
   local check="$1" kind="$2" id="$3" in_project="$4"
   case "$kind" in organization | folder) return 0 ;; esac
   case "$check:$kind" in
-    gke:project | sql:project | dbsecret:project | state:project | signing:project) [ "${id#projects/}" = "$PROJECT" ] ;;
+    gke:project | dm:project | sql:project | dbsecret:project | state:project | signing:project) [ "${id#projects/}" = "$PROJECT" ] ;;
     gsa:project) [ "${id#projects/}" = "$GSA_PROJECT" ] ;;
     broker:project) [ "${id#projects/}" = "$BROKER_PROJECT" ] ;;
     fleet:project) [ "${id#projects/}" = "$POOL_PROJECT" ] ;;
@@ -48,26 +48,30 @@ if [ "${#IAM_PREVIEWS[@]}" -eq 0 ]; then
 else
   mark
   : >"$WORK/preview.rec"
+  # Each preview is named by its flag and place (--iam-preview entry 2), never its file, and jq
+  # reads it from its stdin, so an error it prints names no file either.
+  n=0
   for file in "${IAM_PREVIEWS[@]}"; do
-    if [ ! -r "$file" ]; then
-      unknown "$step" "the preview $file cannot be read"
+    n=$((n + 1))
+    if [ ! -r "$file" ] || [ -d "$file" ]; then
+      unknown "$step" "--iam-preview entry $n cannot be read"
       continue
     fi
-    if ! jq -r --arg file "$file" -L "$LIB" -f "$LIB/code-iam.jq" "$file" >>"$WORK/preview.rec" 2>"$WORK/preview.err"; then
-      unknown "$step" "the preview $file is not the JSON pulumi preview --json prints: $(first_line "$WORK/preview.err")"
+    if ! jq -r --arg file "--iam-preview entry $n" -L "$LIB" -f "$LIB/code-iam.jq" <"$file" >>"$WORK/preview.rec" 2>"$WORK/preview.err"; then
+      unknown "$step" "--iam-preview entry $n is not the JSON pulumi preview --json prints: $(first_line "$WORK/preview.err")"
     fi
   done
   # The previews' own custom roles, so a role the code declares is read as the code declares it.
   while IFS="$US" read -r -u 3 what name permissions _; do
     [ "$what" = role ] || continue
-    role_perms_file="$WORK/roles/$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')"
-    printf '%s\n' "${permissions//,/$'\n'}" | sed '/^$/d' | sort -u >"$role_perms_file"
+    role_file "$name"
+    printf '%s\n' "${permissions//,/$'\n'}" | sed '/^$/d' | sort -u >"$ROLE_FILE"
   done 3<"$WORK/preview.rec"
   judged=0
   while IFS="$US" read -r -u 3 what a b c d e f; do
     case "$what" in
-      empty) unknown "$step" "the preview $a lists no resource, so it shows nothing" ;;
-      nosames) unknown "$step" "the preview $a was made without --show-sames, so it leaves out every binding it does not change" ;;
+      empty) unknown "$step" "$a lists no resource, so it shows nothing" ;;
+      nosames) unknown "$step" "$a was made without --show-sames, so it leaves out every binding it does not change" ;;
       unknown) unknown "$step" "$a: the preview does not know its $b (it is computed when the program applies), so what it grants is unknown" ;;
       unread) unknown "$step" "$a: the check does not read $b, which can grant on the resources these checks are about" ;;
       binding)
@@ -79,7 +83,8 @@ else
             unknown "$step" "$f grants $d, whose permissions are unknown: $ROLE_ERROR"
             continue
           fi
-          granted="$(tr ' ' '\n' <<<"${CHECK_PERMS[$check]}" | grep -xF -f "$ROLE_FILE" | paste -sd, || true)"
+          role_granted "$check"
+          granted="$GRANTED"
           [ -n "$granted" ] || continue
           judged=$((judged + 1))
           attached="$a:$b"

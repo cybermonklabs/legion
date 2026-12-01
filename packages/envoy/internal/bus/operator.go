@@ -25,11 +25,12 @@ func NotificationStreamConfig(replicas int, maxBytes int64) nats.StreamConfig {
 // returns the subjects the stream carries afterwards. It reads whether conn's server caps a stream
 // with no consumer cap first, as a start does (connectedDefaultsAnUnsetCap). It is the operator's
 // make and raise of the stream (envoy-infra streams update), the one writer of it beside the auth
-// service; every other program there only reads it (readOperatorMadeStream).
+// service; every other program there only reads it (readOperatorMadeStream). Its lines go where the
+// client that owns conn writes, or where slog.Default() points when none does (loggerOwning).
 func EnsureNotificationStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, cfg nats.StreamConfig) ([]string, error) {
 	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	return ensureStreamWithConfig(ctx, readsRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
+	return ensureStreamWithConfig(ctx, loggerOwning(conn), readsRefusals(conn, js), &cfg, defaultsAnUnsetCap, atStart)
 }

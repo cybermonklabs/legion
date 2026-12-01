@@ -17,18 +17,25 @@
 #
 # It runs with the gcloud, kubectl and agent-secrets sign-ins of the shell it runs in: an identity
 # already held, never a person's administrator credential. It requests no credential, impersonates
-# no one, and writes nothing but its own work directory and --report.
+# no one, and writes nothing but its own work directory and --report. It lists a guarded namespace's
+# token Secrets asking the API server for the Table form first, whose rows carry no Secret's data,
+# only each Secret's name, type, number of data keys and age beside its metadata, and keeps the
+# names; a list kubectl prints without the Table's columns is UNKNOWN. The two cases that still bring
+# a token into kubectl's memory are in operator-token-minters/step-rbac.sh.
 #
-# The steps, in order; each prints PASS, a FINDING per principal and right, or UNKNOWN naming why:
+# The steps, in order; each prints PASS, a FINDING per principal and right, or UNKNOWN naming why;
+# the RBAC steps print a CREDIT per grant whose use on the broker's pods its pod fence refuses, or
+# NO CREDIT naming why not, and an ALLOWANCE per grant or chain that reaches the fence's residual
+# (below, "The broker's pod fence"):
 #
 #   permission names  Each permission name the IAM steps ask about is in the predefined role that
 #                     grants it (`gcloud iam roles describe`): every container.* name in
 #                     roles/container.admin's includedPermissions, the Google service account ones
 #                     in roles/iam.serviceAccountTokenCreator, ...KeyAdmin and ...User, the hold
 #                     writers' in roles/cloudsql.admin, roles/secretmanager.secretAccessor and
-#                     roles/storage.objectViewer, and the fleet's in roles/gkehub.admin. A name the
-#                     role does not hold would find no holder, which reads as clean, so it fails the
-#                     run instead.
+#                     roles/storage.objectViewer, the fleet's in roles/gkehub.admin, and Deployment
+#                     Manager's in roles/deploymentmanager.editor. A name the role does not hold would
+#                     find no holder, which reads as clean, so it reads UNKNOWN instead (exit 2).
 #   code: RBAC        What code declares, first: each --rbac-render file (the JSON render of the
 #                     program that declares the cluster's Roles and bindings, a List, an array or a
 #                     stream of objects) is read as the RBAC authorizer reads it, and each binding
@@ -70,6 +77,12 @@
 #                     there, by which a holder grants itself any of them. It runs before the RBAC
 #                     steps, which ask who may impersonate each user and Google service account it
 #                     lists, by name: GKE's IAM authorizer judges an impersonated user by its own IAM.
+#   live: Deploy-     Policy Analyzer's holders, on the project, of deploymentmanager.deployments.create
+#     ment Manager    and update, judged as the GKE IAM step judges its own: Deployment Manager creates
+#                     a deployment's resources with the credentials of the project's Google APIs
+#                     service agent (<number>@cloudservices.gserviceaccount.com), not the caller's,
+#                     and that agent holds roles/editor on the project, so either permission acts as
+#                     roles/editor there. Each finding names that route.
 #   live: minters     Policy Analyzer's holders, on --gsa or above it, of
 #                     iam.serviceAccounts.getAccessToken, getOpenIdToken, signJwt, signBlob, actAs,
 #                     implicitDelegation, iam.serviceAccountKeys.create and setIamPolicy. They must
@@ -107,25 +120,30 @@
 #                     add a container to the operator's next pod, and a validating one can block or
 #                     reshape what it applies. A discovery that cannot be read whole, or whose
 #                     admission list lacks a webhook configuration, which every API server serves,
-#                     is UNKNOWN. RBAC allows a request against a
-#                     rule with resourceNames only when the request names one, so the rights also
-#                     name each name: impersonate groups for system:masters and every Group subject
-#                     the bindings name, impersonate users for every User subject and each user and
-#                     Google service account the GKE IAM step lists, bind and escalate
-#                     on every binding's role and patch and update on every binding (RBAC lets one
-#                     who may bind a role by name write a binding to it), and update and patch on
-#                     each role bound to a reviewed principal (named-rights.jq); every other cluster
-#                     of the pool is asked them too. A rule limited by name on any other right asked
-#                     never answers a review that names nothing, so every cluster's Roles and
+#                     is UNKNOWN. The writes of a binding or a role are asked in each namespace
+#                     that holds a RoleBinding too (binding-rights.jq): bind and escalate roles,
+#                     bind clusterroles, and patch and update roles and rolebindings, since binding
+#                     a role or a ClusterRole there grants what it holds there, that namespace's
+#                     Secrets among them; every other cluster of the pool is asked them too. RBAC
+#                     allows a request against a rule with resourceNames only when the request
+#                     names one, so a rule limited by name never answers a review that names
+#                     nothing: every cluster's Roles and
 #                     ClusterRoles (`kubectl get roles,clusterroles -A`) are read against its bindings
 #                     as the code step reads a render: a rule whose resourceNames limit a right asked
 #                     is a finding naming the names for a subject that is not a person (an approval
 #                     of certificate signing requests by name, whose name the requester picks, joins
-#                     the certificate chain), and a refused list is UNKNOWN. A
+#                     the certificate chain). A refused list is UNKNOWN, and so is one that lacks
+#                     either of its two kinds' bootstrap objects, labelled
+#                     kubernetes.io/bootstrapping=rbac-defaults, which every cluster has: the
+#                     ClusterRole cluster-admin and the Role
+#                     kube-system/extension-apiserver-authentication-reader. A
 #                     review without the groups would miss every grant made to a group. Its witness
-#                     is a review for the group the built-in
-#                     cluster-admin binding names, system:masters, which must be allowed: an API
-#                     server whose answers cannot say yes proves nothing by saying no. Each
+#                     is a review for the group the built-in cluster-admin binding names,
+#                     system:masters, which must be in the answer and allowed: an API server whose
+#                     answers cannot say yes proves nothing by saying no. Every answer read with
+#                     `kubectl -o json` (the reviews, each list, a webhook's Service) is held to its
+#                     shape before it is read, so one sent empty, as `{}` or as an error page with
+#                     exit 0 is UNKNOWN, never a list of nothing. Each
 #                     --agent-namespace pattern that matches no namespace holding a ServiceAccount
 #                     is UNKNOWN, so a mistyped one cannot drop its agents in silence. Then who can
 #                     become a ServiceAccount with a finding is a finding naming the chain, followed
@@ -139,7 +157,10 @@
 #                     the chain; a read of them that fails is UNKNOWN. A system namespace's
 #                     ServiceAccount is reviewed too, never a finding itself, but when it is allowed
 #                     a right asked, outright or by name in a live role, who can become it is
-#                     followed the same way.
+#                     followed the same way. A grant whose use on the broker's pods its pod fence
+#                     refuses, here and in the code step, is a credit instead of a finding when the
+#                     fence is credited, and who can become its holder is followed for the residual
+#                     its use elsewhere reaches (below, "The broker's pod fence").
 #   live: Workload    The Workload Identity member names the workload pool (<pool>.svc.id.goog,
 #     Identity        --pool-project, by default --project), the namespace and the ServiceAccount,
 #                     never the cluster, so every cluster that uses the pool can act as the Google
@@ -152,9 +173,11 @@
 #                     or a ServiceAccount or a pod in a guarded pair's namespace (a patch that finds
 #                     no object creates it), nor hold an escalation
 #                     right by which it grants itself one: impersonate users, groups and
-#                     serviceaccounts, escalate and bind clusterroles, and create, patch and update
-#                     clusterrolebindings, cluster-wide; bind and escalate roles and create, patch
-#                     and update rolebindings in a guarded pair's namespace; nor write a webhook or
+#                     serviceaccounts, escalate and bind clusterroles, patch and update
+#                     clusterroles, and create, patch and update clusterrolebindings, cluster-wide;
+#                     bind and escalate roles, patch and update roles, and create, patch and update
+#                     rolebindings in a guarded pair's namespace, and the writes of a binding or a
+#                     role in each namespace that holds a RoleBinding; nor write a webhook or
 #                     admission policy (the RBAC step's admission rights, from each cluster's own
 #                     discovery). Each finding's right names the pairs it guards. On
 #                     every cluster but the operator's, a guarded pair's namespace must not exist
@@ -197,6 +220,14 @@
 #     finding's       step's permissions, judged as that step judges --gsa's: who can mint its token,
 #     account         sign as it or act as it holds what the finding gives it, so once the finding is
 #                     accepted, an agent that can become the account is still reported.
+#   live: minters of  For each Google service account whose credited grant reaches the broker's pod
+#     a credited      fence's residual and which no RBAC finding names, the same holders, each an
+#     grant's         ALLOWANCE naming the chain to the account and the residual where the step above
+#     account         would find it. Each Workload Identity member of the operator's pool either step
+#                     lists is followed on every cluster read, a chain to a found account's member a
+#                     finding and one to a residual account's an ALLOWANCE; a chain can name another
+#                     Google account, so both steps run until a pass names none, the found accounts
+#                     settling before any residual one is read.
 #   live: fleet       Policy Analyzer's holders on the pool project of gkehub.memberships.create and
 #     registration    update, of gkehub.namespaces, rbacrolebindings and membershipbindings create
 #                     and update, of the scopes' create, update and setIamPolicy, and of the
@@ -234,8 +265,11 @@
 # A ServiceAccount a binding names is reviewed whether it exists or not: whoever can make it and a
 # pod in its namespace takes the binding's rights. On every cluster a ServiceAccount list that holds
 # none outside the system namespaces is UNKNOWN, since every cluster has default/default. A refused
-# list of bindings is UNKNOWN, naming the permission, and so is a list without the bootstrap
-# cluster-admin ClusterRoleBinding, its witness: every cluster has it.
+# list of bindings is UNKNOWN, naming the permission, and so is a list without either of its two
+# kinds' witnesses, each labelled kubernetes.io/bootstrapping=rbac-defaults, which every cluster has:
+# the ClusterRoleBinding cluster-admin and the RoleBinding
+# kube-system/system::extension-apiserver-authentication-reader. Without its RoleBindings the list
+# would hide every right given in a namespace outside the guarded ones.
 #
 # Group and User subjects. Kubernetes' own groups take their members from Kubernetes, whatever
 # Google Groups for RBAC says: system:authenticated, system:serviceaccounts and
@@ -261,7 +295,11 @@
 # Admission power outside the admission objects (admission-backends.sh), asked on every cluster of
 # the pool as the other rights are: for each mutating or validating webhook whose namespaceSelector
 # can match a guarded namespace (read against kubernetes.io/metadata.name alone, which no one can
-# change), in the namespace of the Service it calls every way to run or enter a pod that a guarded
+# change), or whose rules can match a cluster-scoped object, which the API server applies no
+# namespaceSelector to (a rule's resource counts as cluster-scoped when it is `*`, when
+# `api-resources --namespaced=false` lists it as cluster-scoped in a group the rule names, or when
+# the namespaced discovery lists it in none of them), in
+# the namespace of the Service it calls every way to run or enter a pod that a guarded
 # namespace is asked (RIGHTS_TABLE's namespaced rows, jobs, cronjobs and replicationcontrollers,
 # exec, attach and ephemeral containers included, and create, update and patch of each custom
 # resource), since a pod there that carries the Service's labels joins it and can mount its TLS
@@ -281,7 +319,8 @@
 # which install them, are asked. Backup for GKE installed on a cluster (a CRD of gkebackup.gke.io) is
 # UNKNOWN: a restore, chosen in Google Cloud by a holder of its restore rights, recreates a backup's
 # workloads and RBAC there. A refused list of webhook configurations, CRDs, admission policies or
-# allowlists, and a parameter kind the discovery does not resolve, is UNKNOWN.
+# allowlists, a cluster-scoped discovery that could not be read whole, and a parameter kind the
+# discovery does not resolve, is UNKNOWN.
 #
 # Cluster settings outside RBAC. Legacy ABAC authorizes requests by its own policies beside RBAC, and
 # the identity service for GKE takes users and groups from an outside identity provider, so no
@@ -309,8 +348,8 @@
 #
 # The rights, in each guarded pair's namespace unless cluster-wide: create serviceaccounts/token of
 # the pair's ServiceAccount; impersonate that ServiceAccount, and users and groups cluster-wide;
-# escalate and bind roles and clusterroles, create, patch and update rolebindings and
-# clusterrolebindings;
+# escalate and bind roles and clusterroles, patch and update roles and clusterroles, create, patch
+# and update rolebindings and clusterrolebindings;
 # create, and get (which authorizes an exec, attach or port forward over WebSocket on API servers
 # before 1.35), pods/exec, pods/attach and pods/portforward; create, patch and update pods, and patch
 # and update pods/ephemeralcontainers; create, patch and update replicationcontrollers, deployments,
@@ -318,8 +357,9 @@
 # ServiceAccount; create and get nodes/proxy cluster-wide, whose kubelet API enters any pod on the
 # node; get, list, watch and create secrets (a Secret of type kubernetes.io/service-account-token
 # naming a ServiceAccount is filled with its token), and on the operator's cluster get, by name, of
-# each token Secret a guarded pair's ServiceAccount lists; and, cluster-wide on every cluster of the
-# pool, create, update
+# each token Secret of a guarded namespace, those a guarded pair's ServiceAccount lists and those the
+# namespace's list of that type names (read in the Table form, no data); and, cluster-wide on every
+# cluster of the pool, create, update
 # and patch of each admissionregistration.k8s.io resource its discovery lists, and the certificate
 # signing chain: a certificate signed for kubernetes.io/kube-apiserver-client authenticates as any
 # user and groups its request names but system:masters, and GKE cannot turn the certificates API
@@ -330,20 +370,65 @@
 # with `gcloud iam roles describe` on 2026-11-21), so IAM is asked the webhook configurations'
 # alone, and container.certificateSigningRequests.approve for the chain.
 #
-# Exit 0: no finding and no UNKNOWN. Exit 1: at least one finding, each line naming the principal
-# and the right (UNKNOWN lines may stand beside them). Exit 2: no finding, and at least one UNKNOWN,
-# each naming its step and why, such as the permission the running identity lacks; also a usage
-# error, a copy of the script missing a part or a jq file of operator-token-minters/ (checked before
-# any is sourced), and a run that stops before its end (a command failing under set -e), each of
-# which prints the UNKNOWN `run` and writes it to --report (a usage error writes none). --report is
-# deleted when the run starts, so a report is
-# this run's or none. --report <file> writes {"run_at": "<RFC 3339>", "findings": [{"principal",
-# "right", "role", "resource", "permissions", "granted_at"}], "unknown": [{"step", "reason"}],
-# "allowances": [{"flag", "value"}]} beside the text, run_at being when the run began. `allowances`
-# names each allowance the run was given (each --service-agent, each --rbac-only-member, and
-# --fleet none), each of which lets a principal or a reading pass, so a reader holds each one to
-# what was accepted; it is [] when there is none. `right` is the sentence the text prints; the rest
-# are its parts, for a reader that matches a finding against an accepted entry by principal and role:
+# The broker's pod fence (operator-token-minters/broker-fence.sh). RBAC allows a request that
+# admission can still refuse, and the program the renders come from refuses, on every pod of the
+# broker's in dispatch and to everyone, exec, attach and port forward (broker-pod-connect) and any
+# change but metadata (broker-pod-update), beside broker-pod-create and the two workload policies,
+# each bound Deny with failurePolicy Fail in dispatch alone. When dispatch/envoy-broker is a guarded
+# pair (--broker-workload or a --guarded), the check credits that fence as reviewed and nothing else
+# (operator-token-minters/broker-fence.json holds each policy's and binding's canonical spec, or, for
+# the two workload policies, its sha256): the code step reads it in the renders, and the RBAC step
+# reads the operator's cluster's ValidatingAdmissionPolicies and bindings (less what the API server
+# and GKE fill in), its pods in dispatch and its webhooks. Only when the renders and the cluster each
+# hold the five policies and bindings with the reviewed specs; no pod there named otherwise than
+# envoy-broker-* runs as envoy-broker or takes --db-secret, a token Secret of the namespace or a
+# Secret a broker pod takes; at least one envoy-broker-* pod runs as envoy-broker; and no webhook of
+# the cluster's configurations, whatever its selectors and rules, calls a Service in dispatch, does a
+# grant of create or get on pods/exec, pods/attach or pods/portforward in dispatch, outright or by
+# name, declared or live, or as a way to become envoy-broker, print a CREDIT line naming its use on
+# the broker's pods instead of a finding; in the guarded rights, only while dispatch/envoy-broker is
+# the one guarded pair in dispatch, since entry into another pod there reaches the other pair. Its
+# use on dispatch's other pods, Dispatch's own, whose database login can write the writer hold's
+# tables, the fence does not refuse: that is broker-fence.json's residual, tracked by INFRA-4604, and
+# each such grant (not a way to become envoy-broker) prints an ALLOWANCE line naming it, and so does
+# each chain to its holder: who can become a ServiceAccount, or mint, sign as or act as a Google
+# service account, whose credited grant carries the residual, and so on along the chain, Google and
+# Kubernetes alike, read to a fixed point, where it reaches nothing more; a chain that also reaches
+# an account with a finding is a finding. Every other right stays a finding: patch and update of
+# pods in dispatch (broker-pod-update admits a change of any pod's metadata, and a pod given the
+# broker's label app=envoy-broker takes the broker's Services' traffic) and of
+# pods/ephemeralcontainers (on a pod not the broker's an ephemeral container takes any Secret of the
+# namespace), create pods in dispatch (so does a new pod), every Google IAM right and every hold
+# writer; so does whoever can
+# write the fence: its create, update and patch are admission rights, and its delete and
+# deletecollection are asked while it is credited. A fence missing, held otherwise, or beside a pod
+# or a webhook backend as above credits nothing and prints NO CREDIT naming why; one whose policies,
+# pods or webhooks cannot be read, or are answered as no list, credits nothing and is UNKNOWN.
+#
+# Exit 0: no finding and no UNKNOWN (a CREDIT or ALLOWANCE line is neither). Exit 1: at least one
+# finding, each line naming the principal and the right (UNKNOWN lines may stand beside them). Exit
+# 2: no finding, and at least one UNKNOWN, each naming its step and why, such as the permission the
+# running identity lacks; also a usage error, a copy of the script missing a part or a jq file of
+# operator-token-minters/ (checked before any is sourced), and a run that stops before its end (a
+# command failing under set -e), each of which prints the UNKNOWN `run` and writes it to --report (a
+# usage error writes none). --report is deleted when the run starts, so a report is this run's or
+# none. --report <file> writes {"run_at": "<RFC 3339>", "findings": [{"principal", "right", "role",
+# "resource", "permissions", "granted_at"}], "credited": [{"principal", "right", "resource",
+# "granted_at", "policy", "declared", "live"}], "residuals": [{"principal", "right", "resource",
+# "granted_at", "residual", "tracked_by"}], "unknown": [{"step", "reason"}], "allowances": [{"flag",
+# "value"}]} beside the text, run_at being when the run began. `credited` holds each grant whose use
+# on the broker's pods its pod fence refuses: principal and right as its CREDIT line prints them,
+# resource and granted_at as a finding's (the grant, kept as evidence), the policy that refuses that
+# use (its binding has its name), declared the sha256 of the renders' fence and live the same of the
+# cluster's with the generation and resourceVersion of that policy and binding, so a reader sees what
+# was trusted. `residuals` holds each ALLOWANCE line, a credited grant's use on the namespace's other
+# pods or a chain to its holder, with the residual's text and the issue that tracks it: the fence's
+# residual alone, never the run's flags, which `allowances` names. Each is [] when nothing is
+# credited. `allowances` names each allowance the run was given (each --service-agent, each
+# --rbac-only-member, and --fleet none), each of which lets a principal or a reading pass, so a
+# reader holds each one to what was accepted; it is [] when there is none. `right` is the sentence
+# the text prints; the rest are its parts, for a reader that matches a finding against an accepted
+# entry by principal and role:
 #   role         the IAM role (roles/container.admin), for an impersonation chain the role of its
 #                outermost link; for an RBAC finding the right's label (create
 #                serviceaccounts/token envoy-operator in envoy-operator); for the namespace and the
@@ -357,12 +442,14 @@
 #                RBAC finding the API server's reason (`RBAC: allowed by ClusterRoleBinding "x" of
 #                ...`) or, from code, the binding; empty where there is none.
 #
-# The fixture testdata/operator-token-minters-report.json, beside this script, is this script's own
-# --report from a world of operator-token-minters.test.sh's, with run_at fixed: an IAM finding, RBAC
-# findings of a Google service account bound on a fleet member for each of three guarded pairs (the
-# operator's, the broker's and a --guarded one), and an
-# UNKNOWN. The writer hold's preflight, which reads --report, tests its reader against it, and the
-# test fails when the file differs from a fresh run (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it).
+# The fixture testdata/operator-token-minters-report.json, beside this script, is the --report of a
+# copy of this script whose broker-fence.json holds operator-token-minters.test.sh's example workload
+# policies by their digests, run in that test's broker pod fence's world, with run_at fixed: an IAM
+# finding, RBAC findings of a Google service account bound on a fleet member for each of three
+# guarded pairs (the operator's, the broker's and a --guarded one), the fence's credits and
+# residuals, and an UNKNOWN. The writer hold's preflight, which reads --report, tests its reader
+# against it, and the test fails when the file differs from a fresh run
+# (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it).
 #
 #   bash packages/envoy/infra/scripts/operator-token-minters.sh --project <id> --cluster <name> \
 #     --gsa <email> --agent-namespace <ns|glob>... --broker-account <email> \
@@ -407,9 +494,10 @@ usage: operator-token-minters.sh [flags]
                              always guarded, as the broker's (--broker-workload) is when it is named;
                              repeatable
   --gsa EMAIL                the Google service account the operator's ServiceAccount acts as
-  --agent-namespace NS|GLOB  a namespace whose ServiceAccounts agents run as; repeatable. Every
-                             ServiceAccount outside the system namespaces is reviewed; these name
-                             the groups reviewed alone, and one must hold a ServiceAccount
+  --agent-namespace NS|GLOB  a namespace whose ServiceAccounts agents run as, or a glob of such
+                             names with * and ?; repeatable. Every ServiceAccount outside the system
+                             namespaces is reviewed; these name the groups reviewed alone, and one
+                             must hold a ServiceAccount
   --broker-account EMAIL     the secrets broker's Google service account, which mints the
                              operator's token for the secret ENVOY_OPERATOR
   --broker-workload NS/NAME  the broker's Kubernetes ServiceAccount, bound to --broker-account
@@ -422,7 +510,8 @@ usage: operator-token-minters.sh [flags]
   --iam-preview FILE         `pulumi preview --json --show-sames` of an IAM program; repeatable
   --analysis-scope organizations/N|folders/N|projects/ID
                              Policy Analyzer's scope (default: the project's top ancestor)
-  --credentials-arg ARG      passed to each `gcloud container clusters get-credentials`; repeatable
+  --credentials-arg ARG      one gcloud flag, --name or --name=value, passed to each
+                             `gcloud container clusters get-credentials`; repeatable
   --report FILE              also write the result as JSON
 USAGE
 }
@@ -433,21 +522,29 @@ usage_error() {
 }
 
 # A run's report is this run's or none: an older one would be read as this run's if the run stopped
-# before writing its own, so it goes before anything, a usage error included, can stop the run.
+# before writing its own, so it goes before anything, a usage error included, can stop the run. A
+# --report this run cannot delete is a usage error naming the flag, never the file.
 for ((arg = 1; arg <= $#; arg++)); do
   case "${!arg}" in
     --report)
       next=$((arg + 1))
-      [ "$next" -gt "$#" ] || rm -f -- "${!next}"
+      [ "$next" -gt "$#" ] || rm -f -- "${!next}" 2>/dev/null || usage_error "--report names a file this run cannot delete"
       ;;
-    --report=*) report_arg="${!arg}" && rm -f -- "${report_arg#--report=}" ;;
+    --report=*)
+      report_arg="${!arg}"
+      rm -f -- "${report_arg#--report=}" 2>/dev/null || usage_error "--report names a file this run cannot delete"
+      ;;
   esac
 done
 PROJECT="" CLUSTER="" LOCATION="" POOL_PROJECT="" NAMESPACE=envoy-operator KSA=envoy-operator GSA="" BROKER="" BROKER_WORKLOAD=""
 SQL_INSTANCE="" DB_SECRET="" BROKER_STATE="" SIGNING_SECRET="" SECRET=ENVOY_OPERATOR ANALYSIS_SCOPE="" REPORT="" FLEET=""
 AGENT_NAMESPACES=() RBAC_RENDERS=() IAM_PREVIEWS=() CREDENTIALS_ARGS=() GUARDED_FLAGS=() RBAC_ONLY_MEMBERS=() SERVICE_AGENTS=()
 # A usage error names the flag, or an argument's place, and never the text given: a value pasted in
-# the wrong place may be a credential.
+# the wrong place may be a credential. Each flag that names a thing is held to that thing's form
+# below, before any step runs, and refuses a value shaped as a credential its issuer marks
+# (credential_prefix), so neither reaches a command line, output line or report. A value of the
+# flag's form that is not so shaped is used, and may be printed, as given: a short ghp_abc is. A
+# file flag's file is named by the flag and its place (--rbac-render entry 2).
 total_args=$#
 while [ "$#" -gt 0 ]; do
   place=$((total_args - $# + 1))
@@ -500,6 +597,52 @@ while [ "$#" -gt 0 ]; do
     --service-agent) SERVICE_AGENTS+=("$value") ;;
   esac
 done
+# credential_prefix: the shape of a credential whose issuer marks it, its prefix and the characters
+# after it, as the daemon's redaction reads one (packages/daemon/internal/capabilities/
+# capabilities.go, credentialRules, whose JWT rule this leaves out): a GitHub token (ghp_, gho_,
+# ghu_, ghs_, ghr_, github_pat_), a Google OAuth access token (ya29.), a Slack token (xoxb- and the
+# like), and an OpenAI, Dispatch, Datadog, GitLab or npm token (sk-, dsp_, ddsat_, ddpat_, ddapp_,
+# glpat-, npm_), each with 20 characters or more after its prefix; a Google API key, AIza and 35 or
+# more; and an AWS access key ID, AKIA or ASIA and exactly 16. A name flag's form admits some: a ghp_
+# token, an AIza key and a github_pat_ token are each of --signing-secret's form, and an AWS access
+# key ID of --secret's. A value with one of these prefixes and fewer characters is not refused.
+credential_prefix='^((gh[pousr]_|github_pat_)[A-Za-z0-9._-]{20,}|(sk-|dsp_|ddsat_|ddpat_|ddapp_|ya29\.|xox[a-z]-|glpat-|npm_)[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,}|(AKIA|ASIA)[A-Z0-9]{16}([^A-Za-z0-9_]|$))'
+# refuse_form FLAG PATTERN FORM VALUE...: a usage error naming FLAG and the FORM it takes, never the
+# value, unless each VALUE is empty (the flag not given), or of PATTERN's form and not shaped as a
+# credential its issuer marks (credential_prefix).
+refuse_form() {
+  local flag="$1" pattern="$2" form="$3" which="its value" value
+  shift 3
+  [ "$#" -le 1 ] || which="one of its values"
+  for value in "$@"; do
+    [ -z "$value" ] || [[ "$value" =~ $pattern ]] || usage_error "$flag is $form; $which is not"
+    [[ ! "$value" =~ $credential_prefix ]] || usage_error "$flag is $form; $which is shaped as a credential its issuer marks"
+  done
+}
+# A project ID, as Resource Manager allows it: 6 to 30 lowercase letters, digits and hyphens,
+# starting with a letter, after a domain and a colon for a domain-scoped project.
+project_id='([a-z][-.a-z0-9]*[a-z0-9]:)?[a-z][-a-z0-9]{4,28}[a-z0-9]'
+k8s_label='^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+account_email='^[a-z0-9][-a-z0-9]*@[a-z0-9][-.:a-z0-9]*\.gserviceaccount\.com$'
+refuse_form --project "^$project_id\$" "a Google Cloud project ID" "$PROJECT"
+refuse_form --pool-project "^$project_id\$" "a Google Cloud project ID" "$POOL_PROJECT"
+refuse_form --cluster '^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$' "a GKE cluster name" "$CLUSTER"
+refuse_form --location '^[a-z]+-[a-z]+[0-9]+(-[a-z])?$' "a Google Cloud region or zone" "$LOCATION"
+refuse_form --namespace "$k8s_label" "a Kubernetes namespace name" "$NAMESPACE"
+refuse_form --service-account '^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$' "a Kubernetes ServiceAccount name" "$KSA"
+refuse_form --gsa "$account_email" "a Google service account's email" "$GSA"
+refuse_form --broker-account "$account_email" "a Google service account's email" "$BROKER"
+refuse_form --agent-namespace '^[-*?a-z0-9]{1,63}$' "a Kubernetes namespace name, or a glob of one with * and ?" \
+  ${AGENT_NAMESPACES[@]+"${AGENT_NAMESPACES[@]}"}
+refuse_form --sql-instance '^[a-z]([-a-z0-9]{0,96}[a-z0-9])?$' "a Cloud SQL instance name" "$SQL_INSTANCE"
+refuse_form --signing-secret '^[-_A-Za-z0-9]{1,255}$' "a Secret Manager secret ID" "$SIGNING_SECRET"
+# The broker's secret-name rule (internal/cipher/policy/names.go).
+refuse_form --secret '^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$' "a broker secret name, uppercase letters, digits and single underscores starting with a letter" "$SECRET"
+refuse_form --rbac-only-member "$k8s_label" "a fleet membership ID" ${RBAC_ONLY_MEMBERS[@]+"${RBAC_ONLY_MEMBERS[@]}"}
+refuse_form --credentials-arg '^--[a-z][-a-z0-9]*(=[^[:space:]]+)?$' "one gcloud flag, --name or --name=value" \
+  ${CREDENTIALS_ARGS[@]+"${CREDENTIALS_ARGS[@]}"}
+refuse_form --analysis-scope "^(organizations/[0-9]+|folders/[0-9]+|projects/([0-9]+|$project_id))\$" \
+  "organizations/N, folders/N or projects/ID" "$ANALYSIS_SCOPE"
 [ -n "$POOL_PROJECT" ] || POOL_PROJECT="$PROJECT"
 case "$FLEET" in "" | none) ;; *) usage_error "--fleet takes none and nothing else" ;; esac
 # --service-agent allows a Google-managed service agent alone, of the gcp-sa-<product> form: any other
@@ -524,17 +667,14 @@ allowances_json() {
 # --guarded, each once.
 GUARDED=("$NAMESPACE/$KSA")
 pair_name='^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$'
-if [ -n "$BROKER_WORKLOAD" ]; then
-  [[ "$BROKER_WORKLOAD" =~ $pair_name ]] || usage_error "--broker-workload is <namespace>/<name>, each a Kubernetes name; its value is not"
-  [ "$BROKER_WORKLOAD" = "${GUARDED[0]}" ] || GUARDED+=("$BROKER_WORKLOAD")
-fi
+refuse_form --broker-workload "$pair_name" "<namespace>/<name>, each a Kubernetes name" "$BROKER_WORKLOAD"
+refuse_form --guarded "$pair_name" "<namespace>/<serviceaccount>, each a Kubernetes name" ${GUARDED_FLAGS[@]+"${GUARDED_FLAGS[@]}"}
+[ -z "$BROKER_WORKLOAD" ] || [ "$BROKER_WORKLOAD" = "${GUARDED[0]}" ] || GUARDED+=("$BROKER_WORKLOAD")
 for pair in ${GUARDED_FLAGS[@]+"${GUARDED_FLAGS[@]}"}; do
-  [[ "$pair" =~ $pair_name ]] || usage_error "--guarded is <namespace>/<serviceaccount>, each a Kubernetes name; one of its values is not"
   case " ${GUARDED[*]} " in *" $pair "*) ;; *) GUARDED+=("$pair") ;; esac
 done
-case "$DB_SECRET" in "" | */*) ;; *) usage_error "--db-secret is <namespace>/<name>; its value is not" ;; esac
-case "$BROKER_STATE" in "" | gs://?*) ;; *) usage_error "--broker-state is gs://<bucket>[/<path>]; its value is not" ;; esac
-case "$ANALYSIS_SCOPE" in "" | organizations/?* | folders/?* | projects/?*) ;; *) usage_error "--analysis-scope is organizations/N, folders/N or projects/ID" ;; esac
+refuse_form --db-secret "$pair_name" "<namespace>/<name>, each a Kubernetes name" "$DB_SECRET"
+refuse_form --broker-state '^gs://[a-z0-9][-_.a-z0-9]{1,220}[a-z0-9](/.*)?$' "gs://<bucket>[/<path>]" "$BROKER_STATE"
 command -v jq >/dev/null || usage_error "jq is not on PATH"
 
 RUN_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -564,17 +704,19 @@ LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/operator-token-minters"
 # before output.sh defines its report, or leave a step that needs it unread.
 missing=""
 for part in output.sh rights.sh principals.sh checks.sh step-permission-names.sh step-code-rbac.sh step-code-iam.sh \
-  step-clusters.sh reviews.sh admission-backends.sh step-rbac.sh iam-analysis.sh step-gke-iam.sh step-workload-identity.sh \
-  step-live-iam.sh step-admin-tag.sh analysis.jq become-rights.jq code-iam.jq code-rbac.jq custom.jq custom-rights.jq fleet.jq \
-  guard-rights.jq named-rights.jq rec.jq review-answer.jq review-request.jq webhook-backends.jq; do
+  step-clusters.sh reviews.sh admission-backends.sh broker-fence.sh step-rbac.sh iam-analysis.sh step-gke-iam.sh \
+  step-workload-identity.sh step-live-iam.sh step-admin-tag.sh analysis.jq become-rights.jq broker-fence.jq broker-fence.json \
+  code-iam.jq code-rbac.jq custom.jq custom-rights.jq fleet.jq guard-rights.jq binding-rights.jq rec.jq review-answer.jq \
+  review-request.jq webhook-backends.jq; do
   [ -r "$LIB/$part" ] || missing="${missing:+$missing, }$part"
 done
 if [ -n "$missing" ]; then
   reason="the parts $missing of $LIB cannot be read, so no step runs"
   echo "UNKNOWN run: $reason"
   [ -z "$REPORT" ] ||
-    jq -n --arg run_at "$RUN_AT" --arg reason "$reason" --argjson allowances "$(allowances_json)" \
-      '{run_at: $run_at, findings: [], unknown: [{step: "run", reason: $reason}], allowances: $allowances}' >"$REPORT"
+    { jq -n --arg run_at "$RUN_AT" --arg reason "$reason" --argjson allowances "$(allowances_json)" \
+      '{run_at: $run_at, findings: [], credited: [], residuals: [], unknown: [{step: "run", reason: $reason}], allowances: $allowances}' >"$REPORT"; } 2>/dev/null ||
+    echo "operator-token-minters: --report cannot be written" >&2
   echo "operator-token-minters: no step ran, 1 unknown: exit 2"
   FINISHED=true
   exit 2
@@ -591,6 +733,8 @@ fi
 . "$LIB/reviews.sh"
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/admission-backends.sh
 . "$LIB/admission-backends.sh"
+# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/broker-fence.sh
+. "$LIB/broker-fence.sh"
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-permission-names.sh
 . "$LIB/step-permission-names.sh"
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-code-rbac.sh

@@ -97,6 +97,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d Deps) i
 	if code >= 0 {
 		return code
 	}
+	if o.HubFlags.RefusedNATSURL(stderr, "envoy-infra hold "+o.action) {
+		return 1
+	}
 	err := dispatch(ctx, o, stdout, stderr, d)
 	return ExitCode(stderr, "envoy-infra hold "+o.action, err)
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,7 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 // stream subject captures, a team topic among them, so the record counts exactly the sessions a
 // stored publish reaches.
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
+	t.Parallel()
 	rig := setupKnownRig(t)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_registered", []string{team, "notifications.github.sjawhar.legion.pr.1"})
@@ -104,40 +106,57 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 	if record.Title != "a known session" || !slices.Equal(record.Capabilities, []string{"aside"}) {
 		t.Errorf("record = %#v, want the registration's title and capabilities", record)
 	}
-	if record.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("record.LastSeen = %d, want the write's clock %d", record.LastSeen, rig.clock.UnixMilli())
+	if record.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("record.LastSeen = %d, want the write's clock %d", record.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if got := knownMatchedIDs(rig.known, team); !slices.Equal(got, []string{"ses_registered"}) {
 		t.Errorf("MatchEach of the team topic = %v, want the session just registered", got)
 	}
 }
 
-// A registration whose 30-day record cannot be written for any cause but a missing bucket is
-// answered, with the WARN it logged before the bucket could be missing. Here the known-session
-// store's own connection is closed, so its write fails while the bucket is still there, as a write
-// that runs out of the request's budget on a slow hub does after the entry, the interests and the
-// consumer have landed. A missing bucket still refuses the registration
-// (TestAMissingKnownSessionBucketHoldsTheStartAndRefusesARegistration). At 999fd607c2 every failed
-// write refused it with the bus-unavailable 503.
-func TestARegistrationIsAnsweredWhenItsRecordWriteFailsWithTheBucketThere(t *testing.T) {
+// A registration whose 30-day record write the bucket refuses, with the bucket there, is never
+// read as the bucket missing: it is answered the store's own refusal, 413 for a record past the
+// bucket's message size, as a first registration's refused write is
+// (TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal), and not 200 with
+// the warning that the known-session bucket is not open, which a bucket deleted under the store
+// answers (TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver). The
+// bucket takes no write (its stream's largest message is one byte), so the registration's
+// admission reads the record at the bucket's leader (session.KnownSessions.AdmitRegistration) and
+// only its write fails, after the entry, the interests and the consumer have landed, which stand.
+// A store that read a refused write as a missing bucket (session's knownBucketGone) would answer
+// it 200 with that warning. At 999fd607c2 every failed write was the bus-unavailable 503; then a
+// failed write was answered 200 with a WARN; since #4194 a refused write that leaves no record is
+// the store's refusal, since a 200 would tell the session it is registered with no record of it.
+func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
+	const sessionID = "ses_record_refused"
 	rig := newKnownSessionRig(t)
-	storeConn := testnats.Connect(t, rig.url)
-	known := openKnownSessionsOn(t, storeConn, func() time.Time { return rig.clock })
-	rig.deps.known = known
-	storeConn.Close()
+	js := rig.harness.client.JS()
+	info, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("read the known-session bucket's stream: %v", err)
+	}
+	info.Config.MaxMsgSize = 1
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatalf("make the known-session stream take no write: %v", err)
+	}
+	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, ""); err != nil {
+		t.Fatalf("control: a registration's admission over the bucket that takes no write = %v; the case needs the read to stand and the write alone to fail", err)
+	}
 
-	answer := rig.subscribe(t, `{"session_id":"ses_record_failed","self_subscribed":true,"title":"a session","topics":[],"delivery":{"consumer":true,"epoch":"epoch-1"}}`)
-	if answer.raw == "" {
-		t.Fatal("the registration answered no body")
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+	if recorder.Code != http.StatusRequestEntityTooLarge || strings.Contains(recorder.Body.String(), knownBucketNotOpenWarning) {
+		t.Errorf("the registration whose record write the bucket refused answered %d %s; want the store's own refusal, 413, and not the warning that the bucket is not open",
+			recorder.Code, recorder.Body.String())
 	}
-	if _, ok := known.Get("ses_record_failed"); ok {
-		t.Fatal("control: the store wrote the record over a closed connection, so this test says nothing about a failed write")
+	if _, found, err := rig.known.Read(t.Context(), sessionID); err != nil || found {
+		t.Fatalf("control: the store's record of the registration after its write = found %t, %v; the case needs a write that stored nothing, with the bucket answering reads", found, err)
 	}
-	if _, err := rig.harness.client.JS().StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
-		t.Fatalf("control: the known-session bucket is not there, so the refusal would be right: %v", err)
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("control: the known-session bucket is not there, so this test says nothing about a write that failed with it there: %v", err)
 	}
-	if _, ok := rig.harness.registry.CachedInterest("ses_record_failed"); !ok {
-		t.Fatal("the answered registration stored no interest row")
+	if _, ok := rig.harness.registry.CachedInterest(sessionID); !ok {
+		t.Error("the refused registration's interest row did not stand: what it stored before its record write is not undone")
 	}
 }
 
@@ -149,6 +168,7 @@ func TestARegistrationIsAnsweredWhenItsRecordWriteFailsWithTheBucketThere(t *tes
 // would skip, and a `last_seen` minutes before the stop is what a send to the stopped session
 // would then answer.
 func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
+	t.Parallel()
 	rig := setupKnownRig(t)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_stopping", []string{team})
@@ -157,7 +177,7 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 		t.Fatal("the registration wrote no known-session record")
 	}
 
-	rig.clock = rig.clock.Add(time.Minute)
+	rig.clock.Advance(time.Minute)
 	rig.stop(t, "ses_stopping")
 
 	stopped, ok := rig.known.Get("ses_stopping")
@@ -167,8 +187,8 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 	if !slices.Equal(stopped.Topics, registered.Topics) {
 		t.Errorf("the stopped record's topics are %v, want the registered %v", stopped.Topics, registered.Topics)
 	}
-	if stopped.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the stopped record's last_seen = %d, want the stop's clock %d", stopped.LastSeen, rig.clock.UnixMilli())
+	if stopped.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the stopped record's last_seen = %d, want the stop's clock %d", stopped.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if stopped.LastSeen <= registered.LastSeen {
 		t.Errorf("the stop left last_seen at %d, want it past the registration's %d", stopped.LastSeen, registered.LastSeen)
@@ -183,6 +203,7 @@ func TestACleanStopKeepsTheKnownSessionRecordAndMovesLastSeen(t *testing.T) {
 // writes the key took, and the heartbeats run through the registration route itself on a clock
 // this test moves.
 func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
+	t.Parallel()
 	rig := setupKnownRig(t)
 	topics := []string{"notifications.team.deploy-squad"}
 	const heartbeats = 100
@@ -194,7 +215,7 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 	}
 	for i := range heartbeats {
 		if i > 0 {
-			rig.clock = rig.clock.Add(step)
+			rig.clock.Advance(step)
 		}
 		rig.subscribe(t, "ses_heartbeat", topics)
 	}
@@ -220,6 +241,7 @@ func TestAHundredUnchangedHeartbeatsWriteTheRecordAtMostTwice(t *testing.T) {
 // filter to what is left. Neither waits on the other, so the record is right whatever the consumer
 // call did.
 func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
+	t.Parallel()
 	rig := setupKnownRig(t)
 	kept, dropped := "notifications.team.deploy-squad", "notifications.team.other-squad"
 	rig.subscribe(t, "ses_refollow", []string{kept, dropped})
@@ -234,7 +256,7 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 		t.Fatalf("ses_refollow's entry is %#v, want one that records consumer delivery", entry)
 	}
 
-	rig.clock = rig.clock.Add(session.KnownSessionRefreshAge + time.Minute)
+	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
 	body, err := json.Marshal(map[string]any{"session_id": "ses_refollow", "topics": []string{dropped}})
 	if err != nil {
 		t.Fatal(err)
@@ -251,8 +273,8 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 	if !slices.Contains(after.Topics, kept) {
 		t.Errorf("the record's topics are %v, want the topic the session still follows", after.Topics)
 	}
-	if after.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the record's last_seen = %d, want the unsubscribe's clock %d", after.LastSeen, rig.clock.UnixMilli())
+	if after.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the record's last_seen = %d, want the unsubscribe's clock %d", after.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if filter := rig.filters(t, "ses_refollow"); slices.Contains(filter, dropped) {
 		t.Errorf("the consumer filter %v still holds the unsubscribed %q", filter, dropped)
@@ -263,6 +285,7 @@ func TestARefollowWritesTheKnownSessionRecord(t *testing.T) {
 // that route is the unsubscribe's other call site, and a record left naming the topics the
 // session no longer follows would keep telling a publish that it gets the message.
 func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testing.T) {
+	t.Parallel()
 	rig := setupKnownRig(t)
 	team := "notifications.team.deploy-squad"
 	rig.subscribe(t, "ses_admin_removed", []string{team})
@@ -274,7 +297,7 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 		t.Fatalf("the registered record's topics are %v, want the team topic the removal will take", registered.Topics)
 	}
 
-	rig.clock = rig.clock.Add(session.KnownSessionRefreshAge + time.Minute)
+	rig.clock.Advance(session.KnownSessionRefreshAge + time.Minute)
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_admin_removed", nil))
 	if recorder.Code != http.StatusNoContent {
@@ -288,8 +311,8 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	if len(after.Topics) != 0 {
 		t.Errorf("the record's topics are %v, want none: the route removed every interest the session had", after.Topics)
 	}
-	if after.LastSeen != rig.clock.UnixMilli() {
-		t.Errorf("the record's last_seen = %d, want the removal's clock %d", after.LastSeen, rig.clock.UnixMilli())
+	if after.LastSeen != rig.clock.Now().UnixMilli() {
+		t.Errorf("the record's last_seen = %d, want the removal's clock %d", after.LastSeen, rig.clock.Now().UnixMilli())
 	}
 	if got := knownMatchedIDs(rig.known, team); len(got) != 0 {
 		t.Errorf("the team topic still matches %v, so a publish on it would count a session that no longer follows it", got)
@@ -300,6 +323,7 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 // runs on a nil store - answers a registration and a clean stop 200: the routes that write a
 // record carry no check of their own for the store.
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
+	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	if rig.deps.known != nil {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
@@ -314,6 +338,8 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 // grant does not let it read. This is a listener whose hub's grant does not carry the bucket, and
 // the store it holds there is open for business in every way but the bucket.
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
+	// Not parallel: it sets an environment variable of the whole process (t.Setenv of
+	// NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -335,7 +361,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	harness := newListenerDeliveryHarnessOn(t, client)
 	deps := harness.publishDeps(t)
 	deps.known = known
-	recipients, connected := recipientCounts(deps, "notifications.team.deploy-squad", "ses_sender")
+	recipients, connected := recipientCounts(t.Context(), deps, "notifications.team.deploy-squad", "ses_sender")
 	if recipients != nil || connected != nil {
 		t.Errorf("the counts are %v and %v, want both left out while the bucket is not open", recipients, connected)
 	}

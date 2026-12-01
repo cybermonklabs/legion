@@ -65,16 +65,21 @@ analyze() {
     ANALYZE_ERROR="the analysis is not the JSON Policy Analyzer answers: $(first_line "$WORK/analysis.err")"
     return 1
   fi
-  if [ "$(cut -d"$US" -f1 "$WORK/analysis.rec" | head -n 1)" = error ]; then
-    ANALYZE_ERROR="$(cut -d"$US" -f2- "$WORK/analysis.rec" | head -n 1)"
+  # The first record, read by the shell: an error record is `error` and its reason.
+  local first reason
+  IFS="$US" read -r first reason <"$WORK/analysis.rec" || true
+  if [ "$first" = error ]; then
+    ANALYZE_ERROR="$reason"
     return 1
   fi
 }
 
-# live_iam CHECK [PASS_NOTE]: the check's analysis, each holder judged.
+# live_iam CHECK [PASS_NOTE]: the check's analysis, each holder judged (iam_verdict): a finding, or,
+# for a check of CHECK_RESIDUAL, an ALLOWANCE naming the holder's chain to the account and the
+# fence's residual (iam_holder).
 live_iam() {
   local check="$1" step="${CHECK_STEP[$1]}" resource="${CHECK_RESOURCE[$1]}" witness_member="${CHECK_WITNESS[$1]:-}"
-  local holders what identity role attached perms how designed hattached text chains=0
+  local holders what identity role attached perms how designed hattached text chains=0 allowances
   if [ -n "${CHECK_MISSING[$check]:-}" ]; then
     unknown "$step" "${CHECK_MISSING[$check]}"
     return
@@ -101,21 +106,19 @@ live_iam() {
     return
   fi
   mark
-  # The GKE IAM step's holders, and a fleet member project's: who may impersonate one of them, by
-  # name, takes its IAM permissions on the clusters that project authorizes (named_rights asks it).
-  case "$check" in
-    gke) cp "$WORK/analysis.rec" "$WORK/gke-analysis.rec" ;;
-    gke:*) cp "$WORK/analysis.rec" "$WORK/gke-analysis-${check#gke:}.rec" ;;
-  esac
   if [ "$check" = dbsecret ] && [ "$RBAC_OK" != true ]; then
     unknown "$step" "the RBAC step's principals' reviews for get on it could not be made (live: RBAC)"
   fi
-  # Never `cut | grep -q` under pipefail: grep stops at its first match, and a long answer's next
-  # write then fails the pipeline with SIGPIPE, reading a witness that is there as one that is not.
-  if [ -n "$witness_member" ] && ! grep -qxF -- "$witness_member" < <(awk -F"$US" '$1 == "row" { print $2 }' "$WORK/analysis.rec"); then
+  # The holders, each once, and whether the witness is among them, in one read of the records (an
+  # awk that reads them whole: never `cut | grep -q` under pipefail, where grep stops at its first
+  # match and a long answer's next write fails the pipeline with SIGPIPE, reading a witness that is
+  # there as one that is not).
+  local witness_listed
+  read -r holders witness_listed < <(WITNESS="$witness_member" awk -F"$US" '$1 == "row" { if (!seen[$2]++) n++; if ($2 == ENVIRON["WITNESS"]) listed = 1 }
+    END { print n + 0, listed + 0 }' "$WORK/analysis.rec")
+  if [ -n "$witness_member" ] && [ "$witness_listed" != 1 ]; then
     unknown "$step" "the analysis does not list $witness_member, which holds a permission on it by design, so it cannot be read as complete"
   fi
-  holders="$(awk -F"$US" '$1 == "row" { print $2 }' "$WORK/analysis.rec" | sort -u | wc -l | tr -d ' ')"
   # A chain record's holder role and holder are in its written-out chain, the sentence's part.
   while IFS="$US" read -r -u 3 what identity role attached perms how designed _ hattached _ text; do
     if [ "$what" = chain ]; then
@@ -125,17 +128,29 @@ live_iam() {
       [ "$designed" != designed ] || continue
       iam_verdict "$check" "$identity" "$role" "$attached" "$how"
       [ "$VERDICT" != finding ] ||
-        finding "$identity" "$(held_text "$check" "$perms") on $resource: $text, granted at $hattached$NOTE" \
+        iam_holder "$check" "$identity" "$(held_text "$check" "$perms") on $resource: $text, granted at $hattached$NOTE" \
           "$role" "$resource" "$(held_list "$check" "$perms")" "$attached"
       continue
     fi
     iam_verdict "$check" "$identity" "$role" "$attached" "$how"
     [ "$VERDICT" != finding ] ||
-      finding "$identity" "$(held_text "$check" "$perms") on $resource through $role, granted at $attached$NOTE" \
+      iam_holder "$check" "$identity" "$(held_text "$check" "$perms") on $resource through $role, granted at $attached$NOTE" \
         "$role" "$resource" "$(held_list "$check" "$perms")" "$attached"
   done 3<"$WORK/analysis.rec"
   if unchanged; then
-    pass "$step" "$holders holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and $chains impersonation chains, each from such a principal or by design${2:+; $2}"
+    allowances="$(allowed)"
+    pass "$step" "$holders holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and $chains impersonation chains, each from such a principal or by design${2:+; $2}$([ "$allowances" -eq 0 ] || echo ", beside $allowances that reach the broker's pod fence's residual through the account, each an ALLOWANCE")"
+  fi
+}
+# iam_holder CHECK IDENTITY RIGHT ROLE RESOURCE PERMISSIONS ATTACHED: a holder iam_verdict judged a
+# finding: for a check of CHECK_RESIDUAL, whose account's grant reaches the broker's pod fence's
+# residual and no more, an ALLOWANCE naming RIGHT, the chain to the account and the residual
+# (residual_allowance, broker-fence.sh); else a finding.
+iam_holder() {
+  if [ -n "${CHECK_RESIDUAL[$1]:-}" ]; then
+    residual_allowance "$2" "$3, so it can act as ${CHECK_RESIDUAL[$1]}" "$5" "$7"
+  else
+    finding "$2" "$3" "$4" "$5" "$6" "$7"
   fi
 }
 
@@ -144,8 +159,7 @@ live_iam() {
 # there of a guard right's container.* permission (a guarded namespace, ServiceAccount or pod, or an
 # escalation right by which it grants itself one) has it on that member as its RBAC would, and a
 # holder of the IAM writers there grants itself any of them (MEMBER_PERMISSIONS). The Workload
-# Identity step runs it before reading that project's clusters, whose named rights ask who may
-# impersonate each holder it lists.
+# Identity step runs it before reading that project's clusters.
 declare -A MEMBER_IAM_DONE=()
 member_project_iam() {
   local check="gke:$1"

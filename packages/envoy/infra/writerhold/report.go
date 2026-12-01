@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // connzLimit is the /connz page the report asks for: nats-server's own default and its largest
@@ -21,7 +23,8 @@ const connzTries = 3
 const reportRounds = 3
 
 // holdAware ends the name of the auth service's own connection in a build that refuses every client
-// but the operator during a hold (`envoy-auth <version> hold-aware`); an older replica's does not.
+// but the operator during a hold (`envoy-auth <version> hold-aware`), before the build bus appends
+// to every connection name of a stamped binary (namedHoldAware); an older replica's does not.
 const holdAware = " hold-aware"
 
 // Report is step 6, the report: only the operator remains. Over the declared servers it reads, at
@@ -32,7 +35,8 @@ const holdAware = " hold-aware"
 //     checks hold again;
 //  2. every connection of every server is the caller's own (its server id and client id, read
 //     from the caller's connection after its last reconnect), or the auth service's: authorized as
-//     AuthUser, named `… hold-aware`, in $G, which /connz shows as an empty account (nats-server
+//     AuthUser, named `… hold-aware` (a stamped build's name then carries its build, `… hold-aware
+//     legion@<commit>`, namedHoldAware), in $G, which /connz shows as an empty account (nats-server
 //     monitor.go:471-473), so an empty account is read as $G and never compared with "$G";
 //  3. the caller's own connection is in the /connz of its server, with its user: a reading that
 //     cannot see it is UNKNOWN, not clean.
@@ -151,7 +155,15 @@ func resolved(conn ConnInfo, serverID string, caller ConnRef, authUser string) b
 	if serverID == caller.ServerID && conn.CID == caller.CID {
 		return true
 	}
-	return conn.AuthorizedUser == authUser && strings.HasSuffix(conn.Name, holdAware) && conn.Account == ""
+	return conn.AuthorizedUser == authUser && namedHoldAware(conn.Name) && conn.Account == ""
+}
+
+// namedHoldAware reports whether name is a hold-aware auth service's: it ends with holdAware, or
+// with holdAware and then the one build word bus appends to every connection name of a stamped
+// binary (bus.CutConnectionBuild). Any other text after holdAware is not the mark.
+func namedHoldAware(name string) bool {
+	name, _ = bus.CutConnectionBuild(name)
+	return strings.HasSuffix(name, holdAware)
 }
 
 // names lists conns, each by its server, cid, name, user and account, in a stable order.

@@ -106,10 +106,13 @@ func startSessionsNATS(t *testing.T, logs string) string {
 
 // startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
 // loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
-// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
+// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it. The run's
+// natsd is given the buckets the listener copies first (testbuild.ProvisionFixtureBuckets): no
+// listener creates one, and a start that finds one missing waits, never healthy.
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{
@@ -188,8 +191,8 @@ func sessionsAwait(t *testing.T, what string, within time.Duration, ready func()
 }
 
 // seed records every member as the daemon holds it mid-run and starts each role the run seeds
-// through the daemon's own start path, in one transaction under a commit scope
-// (intake.WithCommitHooks), as a fact the daemon applies writes them, as part one's seed does. Each
+// through the daemon's own start path, in one transaction whose commit runs the hooks its writes
+// register (store.Transact), as a fact the daemon applies writes them, as part one's seed does. Each
 // member is recorded in its tree, in its phase, holding an admission slot, on an open pull request
 // unless it stands in admitted, and its tree's lifecycle is opened under the workflow. A root whose
 // deployment gates spec holds its gate open at version 1, which the person approved on Dispatch
@@ -208,7 +211,7 @@ func sessionsAwait(t *testing.T, what string, within time.Duration, ready func()
 func (r *sessionsRun) seed() {
 	t := r.t
 	t.Helper()
-	ctx, committed := intake.WithCommitHooks(context.Background())
+	ctx := context.Background()
 	gated := len(r.cfg.Gates.Design) > 0
 	if gated {
 		for _, member := range r.members {
@@ -228,7 +231,7 @@ func (r *sessionsRun) seed() {
 	var starts map[claim.Token]record.SuperviseRequest
 	var differences []string
 	var firstPhase map[string][]string
-	if err := r.st.Tx(ctx, func(tx pgx.Tx) error {
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
@@ -318,7 +321,6 @@ func (r *sessionsRun) seed() {
 	}); err != nil {
 		t.Fatalf("seed the trees through the daemon's start path: %v", err)
 	}
-	committed()
 	if len(differences) > 0 {
 		t.Fatalf("setup: %s", strings.Join(differences, "; "))
 	}
@@ -599,23 +601,21 @@ func (r *sessionsRun) boot() {
 	r.seed()
 	r.standAtTheirEntries()
 	r.daemon = newRecordingLog(r.log())
-	gated := &sessionsRuntime{localRuntime: r.rt, launchable: r.launchable}
-	r.d = startDaemonWithin(t, r.cfg, overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
-			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-			// The boot snapshotted the prompts before it builds the runtime (prompts.New, in the
-			// plan), and no pane starts before the runtime exists.
-			if r.arm == sessionsBase {
-				if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
-					return nil, err
-				}
+	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
+	wired := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		// The boot snapshotted the prompts before it builds the runtime (prompts.New, in the
+		// plan), and no pane starts before the runtime exists.
+		if r.arm == sessionsBase {
+			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
+				return nil, err
 			}
-			r.rt.conns, r.rt.stream = listener, address
-			return gated, nil
-		},
-		listen:         heldListen,
-		workflowTokens: &workflowTokenRecorder{},
-	}, slog.New(r.daemon), 2*time.Minute)
+		}
+		return wired(ctx, listener, address, apps, repository, st, cached)
+	}
+	o.workflowTokens = &workflowTokenRecorder{}
+	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
 	r.deadline = time.Now().Add(sessionsRunBound)
 	for _, member := range r.members {
 		for _, role := range member.roles {

@@ -12,9 +12,13 @@
 # bindings of clusterroles, impersonating users and groups and a node's proxy are cluster-scoped,
 # which only a ClusterRoleBinding grants. A node's proxy reaches the kubelet's API, whose exec and
 # attach enter any pod on the node, the guarded ones included. A binding is written by create,
-# patch or update, and RBAC lets one who may bind its role, by name, update it, so each is asked. A
-# Secret of type kubernetes.io/service-account-token naming a ServiceAccount is filled with its
-# token, so create secrets is asked beside get, list and watch.
+# patch or update, and RBAC lets one who may bind its role, by name, update it, so each is asked;
+# a Role or ClusterRole is written by patch or update, which adds a rule to a role someone already
+# holds, so those are asked too (binding_rights asks the writes of a binding or a role in each
+# other namespace that holds a RoleBinding, and live_named reads each rule that limits one of
+# them by name from the cluster's roles). A Secret of type
+# kubernetes.io/service-account-token naming a ServiceAccount is filled with its token, so create
+# secrets is asked beside get, list and watch.
 RIGHTS_TABLE='
 create - serviceaccounts token named
 impersonate - serviceaccounts - named
@@ -24,6 +28,10 @@ escalate rbac.authorization.k8s.io roles - ns
 bind rbac.authorization.k8s.io roles - ns
 escalate rbac.authorization.k8s.io clusterroles - cluster
 bind rbac.authorization.k8s.io clusterroles - ns
+patch rbac.authorization.k8s.io roles - ns
+update rbac.authorization.k8s.io roles - ns
+patch rbac.authorization.k8s.io clusterroles - cluster
+update rbac.authorization.k8s.io clusterroles - cluster
 create rbac.authorization.k8s.io rolebindings - ns
 patch rbac.authorization.k8s.io rolebindings - ns
 update rbac.authorization.k8s.io rolebindings - ns
@@ -159,6 +167,12 @@ MEMBER_PERMISSIONS=(container.namespaces.create container.namespaces.update cont
   container.certificateSigningRequests.approve container.clusters.update
   "${IAM_WRITE_PERMISSIONS[@]}")
 SQL_PERMISSIONS=(cloudsql.users.create cloudsql.users.update)
+# Who can make or change a Deployment Manager deployment on --project: Deployment Manager creates a
+# deployment's resources with the credentials of the project's Google APIs service agent
+# (<number>@cloudservices.gserviceaccount.com), not the caller's, and that agent holds
+# roles/editor on the project unless someone took it away, so either permission acts as roles/editor
+# there (names read from roles/deploymentmanager.editor's includedPermissions on 2026-11-23).
+DEPLOYMENT_MANAGER_PERMISSIONS=(deploymentmanager.deployments.create deploymentmanager.deployments.update)
 # Who can register a cluster to the pool project's fleet: a registered cluster shares the pool's
 # Workload Identity, so its ServiceAccount envoy-operator/envoy-operator is the operator's member.
 # Beside it, who can make a namespace or RBAC on the fleet's members: a fleet namespace and an RBAC
@@ -187,6 +201,7 @@ granting_role() {
     secretmanager.*) GRANTING_ROLE=roles/secretmanager.secretAccessor ;;
     storage.*) GRANTING_ROLE=roles/storage.objectViewer ;;
     gkehub.*) GRANTING_ROLE=roles/gkehub.admin ;;
+    deploymentmanager.*) GRANTING_ROLE=roles/deploymentmanager.editor ;;
   esac
 }
 
@@ -218,9 +233,12 @@ rights_json() {
 }
 # TABLE_JSON: the namespaced rows of RIGHTS_TABLE ({verb, group, resource, sub, named}), the ways in
 # a namespace to become a ServiceAccount of it that follow_becomes asks; `named` rows name the
-# ServiceAccount.
+# ServiceAccount. A patch or update of a Role is left out: RBAC lets one who writes a role add only
+# rules it already holds unless it may escalate (asked beside it), so a write of a role alone is no
+# way to become anyone, and a chain through one would be a false finding.
 TABLE_JSON="$(while read -r verb group resource sub scope; do
   [ -n "$verb" ] && [ "$scope" != cluster ] || continue
+  case "$verb $resource" in "patch roles" | "update roles") continue ;; esac
   [ "$group" != - ] || group=""
   [ "$sub" != - ] || sub=""
   printf '%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$scope"
@@ -232,10 +250,12 @@ done <<<"$RIGHTS_TABLE" | jq -R -s -c '[split("\n")[] | select(length > 0) | spl
 # any ServiceAccount of it, and the ServiceAccount is the pair the pool binds, so either lets its
 # maker act as the pair's Google service account. Beside them, the escalation rights by which a
 # holder grants itself any of those: impersonate users, groups and serviceaccounts, escalate and
-# bind clusterroles, and create, patch and update clusterrolebindings, cluster-wide, and create and
-# get nodes/proxy; bind and escalate roles and create, patch and update rolebindings in each guarded
-# namespace (guard-rights.jq); and the certificate signing chain's rights (CSR_RIGHTS). The
-# admission rights are each cluster's own (admission_rights).
+# bind clusterroles, patch and update clusterroles, and create, patch and update
+# clusterrolebindings, cluster-wide, and create and get nodes/proxy; bind and escalate roles,
+# patch and update roles, and create, patch and update rolebindings in each guarded namespace
+# (guard-rights.jq); and the certificate signing chain's rights (CSR_RIGHTS). The admission rights
+# are each cluster's own (admission_rights), and the writes of a binding or a role in each other
+# namespace that holds a RoleBinding are binding_rights'.
 GUARD_RIGHTS="$(printf '%s\n' "${GUARDED[@]}" | jq -R -s -c -f "$LIB/guard-rights.jq" | jq -c --argjson csr "$CSR_RIGHTS" '. + $csr')"
 GUARDED_TEXT="$(printf '%s, ' "${GUARDED[@]}")"
 GUARDED_TEXT="${GUARDED_TEXT%, }"

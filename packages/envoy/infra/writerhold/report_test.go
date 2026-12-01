@@ -599,21 +599,32 @@ func TestHoldReportASecondOperator(t *testing.T) {
 
 // TestHoldReportAnAuthReplicaNotHoldAware shows an auth replica whose connection name lacks
 // ` hold-aware`, connected as the auth service's own user, stops the hold. Control: with the name,
-// it holds. It fails when the report resolves the auth service by its user alone.
+// it holds, and so it does with the name and then the one build word bus appends to every
+// connection name of a stamped binary (`… hold-aware legion@<commit>`, bus.CutConnectionBuild), as
+// a deployed replica names its connection. Any other text after ` hold-aware` (a word after the
+// build, or a name that only starts with hold-aware) stops the hold as a name without it does. It
+// fails when the report resolves the auth service by its user alone, when it refuses a stamped
+// replica, or when it admits a name with more after hold-aware than the build.
 func TestHoldReportAnAuthReplicaNotHoldAware(t *testing.T) {
 	r := newCalloutRig(t, holdAwareName)
 	declared := r.step1ThenRestart(t)
 	ctx := rowContext(t)
-	aware := dialSeed(t, r.cluster.URL(), r.keys.ServiceSeed, natsgo.Name("envoy-auth test2 hold-aware"))
-	_, err := r.report(declared, (&waits{}).wait).Run(ctx, r.caller)
-	require.NoError(t, err, "control: a second replica named hold-aware holds")
-	aware.Close()
+	const build = "legion@0123456789abcdef0123456789abcdef01234567"
+	for _, name := range []string{"envoy-auth test2 hold-aware", "envoy-auth test3 hold-aware " + build} {
+		aware := dialSeed(t, r.cluster.URL(), r.keys.ServiceSeed, natsgo.Name(name))
+		_, err := r.report(declared, (&waits{}).wait).Run(ctx, r.caller)
+		require.NoError(t, err, "control: a second replica named %q holds", name)
+		aware.Close()
+	}
 
-	older := dialSeed(t, r.cluster.URL(), r.keys.ServiceSeed, natsgo.Name("envoy-auth old"))
-	cid, err := older.GetClientID()
-	require.NoError(t, err)
-	_, err = r.report(declared, (&waits{}).wait).Run(ctx, r.caller)
-	requireRefusal(t, err, StepReport, fmt.Sprintf("cid %d name \"envoy-auth old\" user %q", cid, r.keys.ServicePublic))
+	for _, name := range []string{"envoy-auth old", "envoy-auth test4 hold-aware " + build + " extra", "envoy-auth test5 hold-aware-ish"} {
+		older := dialSeed(t, r.cluster.URL(), r.keys.ServiceSeed, natsgo.Name(name))
+		cid, err := older.GetClientID()
+		require.NoError(t, err)
+		_, err = r.report(declared, (&waits{}).wait).Run(ctx, r.caller)
+		requireRefusal(t, err, StepReport, fmt.Sprintf("cid %d name %q user %q", cid, name, r.keys.ServicePublic))
+		older.Close()
+	}
 }
 
 // TestHoldReportPagesPastOneServersLimit shows a server with more than 1,024 connections: the

@@ -28,18 +28,14 @@ No listener creates the key-value buckets it keeps a copy of: `envoy_interests`,
 bucket deleted and created again while a listener runs loses every write the deleted bucket
 acknowledged, and the listener told its caller each of them landed. So the
 operator creates them with [`envoy-infra buckets`](#envoy-infra-buckets), the one command that
-does. A listener that finds one missing fails closed:
+does. A listener that finds one missing fails closed, but for `envoy_known_sessions`, which it
+serves without (the last bullet):
 
 - a start waits for each missing bucket with every route answering 503, and a read of any bucket
-  that fails, `envoy_known_sessions` included, holds that turn and is made again on the next, so a
-  read the hub did not answer in time never lets the start go with a bucket missing. The one
-  exception is a read the server refused: `envoy_known_sessions` when the listener's NATS user may
-  not read it, on a hub whose users were rendered before that bucket's grant (#2643) and not
-  applied since. Then the start reads that bucket no more and goes on, and the listener opens it
-  once the grant arrives;
-- a running listener answers 503 to every write that needs a missing bucket, a registration whose
-  30-day record cannot be written included (only that ungranted case stays best effort), and serves
-  reads from its last copy for at most the copy's stale bound, two minutes for these buckets
+  that fails holds that turn and is made again on the next, so a read the hub did not answer in
+  time never lets the start go with a bucket missing;
+- a running listener answers 503 to every write that needs a missing bucket, and serves reads from
+  its last copy for at most the copy's stale bound, two minutes for these buckets
   (`internal/kvwatch/serving.go`), after which they answer 503 too;
 - `/healthz` answers 503 `"waiting"` naming the buckets under `"missing_buckets"` while a start
   waits for them, so every probe that reads its status takes the listener out of service: a Docker
@@ -49,7 +45,14 @@ does. A listener that finds one missing fails closed:
   passes, and 503 when any other check fails. Every check, every 30 seconds, logs the ERROR
   `listener KV bucket is missing` with the bucket's name, until a read confirms the bucket is back.
   The AWS listener's `bucket-missing` alarm pages on that line, and the listener's
-  `envoy_kv_buckets_missing` gauge counts the buckets missing.
+  `envoy_kv_buckets_missing` gauge counts the buckets missing;
+- `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
+  delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
+  `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
+  above, and the known-session store answers no 30-day record and writes none, so a registration
+  is answered, a publish carries no recipient count, and a send to a session with no registry entry
+  answers 404. The store opens the bucket within a check of the operator creating it, with no
+  restart.
 
 A deployment's buckets therefore come from the operator, and on the clustered hub the operator
 changes one only inside the writer hold ([`envoy-infra buckets`](#envoy-infra-buckets),
@@ -72,12 +75,15 @@ names already there changes nothing and needs no hold.
   restore one with `nats stream restore`, which nothing holds.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
-  which `envoy-infra` 10.33.0 is the first release to render. So, while the hub still runs that
-  older listener, render and apply its users with `envoy-infra` 10.33.0 or later: the older
-  listener's known-session store retries its open (1 s doubling to 5 minutes, and at once after
-  each NATS reconnect) and creates the bucket. Then read it on the hub
-  (`nats stream info KV_envoy_known_sessions`), and roll out a listener that creates no bucket only
-  once that read answers.
+  which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
+  no such bucket. A listener of this release serves without it, so the order is: first every
+  listener of the hub runs this release, read from the running images, so no listener can create
+  the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
+  later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
+  hub), by `envoy-infra buckets create --bucket envoy_known_sessions` in its own hold (above), and
+  `nats stream info KV_envoy_known_sessions` reads every copy. Each listener's known-session store
+  then opens it with no restart, within about six minutes: its retry backs off to five minutes,
+  and the listener's check, every 30 seconds, wakes it once a read finds the bucket there.
 
 One machine with no auth service or hold (the single-node compose file) makes its missing buckets
 with `envoy-infra buckets create --break-glass` ([One machine](#one-machine-create---break-glass)),
@@ -256,13 +262,14 @@ refuses to reload them: a change of `sessionUser` (a changed `no_auth_user`); a 
 file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and a
 refused reload blocks every later one, a `users` change's included, until the server restarts);
 and, while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
-the `auth_callout` block and the ping lines), which a change of `authCallout` or of the keys in
-`users`, a user added or removed among them, makes (`auth_users` lists every user's key).
+the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag), which a
+change of `authCallout`, of `privateProjects` or of the keys in `users`, a user added or removed
+among them, makes (`auth_users` lists every user's key).
 [A reload, not a replacement](docs/nats-hub.md#a-reload-not-a-replacement) says why a change of
-the ping lines, which nats-server would reload, rolls the pods too. The StatefulSet carries
-`config.kubernetes.io/depends-on` naming the chart's ConfigMap `<n>-config`, so Pulumi applies it
-only once the ConfigMap holding the new `nats.conf` and `auth.conf` is applied, and every restarted
-pod starts on them.
+the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
+The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap
+`<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
+`auth.conf` is applied, and every restarted pod starts on them.
 
 ### Inputs
 
@@ -286,12 +293,12 @@ pod starts on them.
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
 | `users` | none | The NATS server's nkey users, as `gcp:NatsHub`'s are (see [The hub's users](docs/nats-hub.md#the-hubs-users)). At least one is required unless the hub runs a session listener, which is a user of its own. |
 | `sessionUser` | unset | `name` and `nkey`, the user a client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. |
-| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](docs/nats-hub.md#the-auth-service)). Refused beside a session listener, `listener` or `tailnet.listener`, and so beside `tailnet`, which always runs one: the listener connects as a user with a stored seed until its service identity, with which it would connect through the auth service, arrives in a later change. Set, `auth.conf` ends with the ping lines ([NATS authorization](#nats-authorization)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block and the ping lines, so a change to `authCallout`, to the keys of `users` while it is set, or to the ping lines rolls the hub pods ([why](docs/nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
-| `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. |
+| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](docs/nats-hub.md#the-auth-service)). Refused beside a session listener, `listener` or `tailnet.listener`, and so beside `tailnet`, which always runs one: the listener connects as a user with a stored seed until its service identity, with which it would connect through the auth service, arrives in a later change. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](#nats-authorization)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` while it is set, to `privateProjects`, or to the ping lines rolls the hub pods ([why](docs/nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
+| `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. Set, the chart waits on the hub pods' NetworkPolicy, so no pod takes the server tag, by reload or by restart, before the policy that closes the monitoring port, 8222, is applied. Nothing orders its removal, so turn it off only after every project is public again, and give `monitorNamespaces` back only in a later apply, after the removal has restarted every hub pod on the untagged lines (see [The auth service](docs/nats-hub.md#the-auth-service)). |
 | `routeAuthorization` | unset | The routes' credential: `secretName` and `secretKey`, an existing Kubernetes Secret in `namespace` and its key, holding the route password, which the component names by reference and never reads; and `stage`, `env`, `routes` or `authorization`, each one apply after the one before it has finished. `env` gives the nats container `NATS_ROUTE_PASSWORD` and `NATS_ROUTE_URLS` and rolls the pods, `routes` names `$NATS_ROUTE_URLS` as `nats.conf`'s cluster routes, and `authorization` names the user `route` and `$NATS_ROUTE_PASSWORD` as its authorization, each applied by the reloader. The password holds letters and digits only, a letter first, and at least 32 characters. Change `secretKey` only together with `stage: env`. Unset, routes carry no credential, as before. See [Route authorization](docs/nats-hub.md#route-authorization). |
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener, and beside `authCallout`, as `tailnet` is. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
-| `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default; `nkey`, the public key of the listener user's seed; `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads; `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends ([The listener's sender limit](#the-listeners-sender-limit)). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
+| `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default, which also names the listener's NATS user, so it must be a valid NATS user name too: 1 to 48 lower-case letters, digits and hyphens, with no hyphen first or last, and so no dot or space; `nkey`, the public key of the listener user's seed; `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads; `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends ([The listener's sender limit](#the-listeners-sender-limit)). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
 | `tailnetAuthKey` | required with `tailnet` | A secret: the Tailscale auth key the tailnet hosts join with, which [Before the first deployment](#before-the-first-deployment) says how to make. Refused without `tailnet`. May come from another resource or stack. |
 
 Only `kubeconfig` and `tailnetAuthKey` may come from another resource's output. Every other input
@@ -305,11 +312,14 @@ input:
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
   `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
-  `listenerMachineId` or `dispatchMachineId`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
+  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `machineId`,
-  `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `clientNamespaces`, `allowedHosts` and
-  `oidcAccounts` entries. The refusal names the
-  input by its path and never its value. A seed in
+  `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
+  `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
+  `serviceUser`. The refusal's message names the input by its path and never its value;
+  its `core.InputError` names an entry of a list by the list's own name (`clientNamespaces` for
+  `clientNamespaces[1]`), as `gcp:NatsHub` and `gcp:Dispatch` do. A seed in
   a user's name, a rule entry or an `nkey` is refused by the authorization, as for `gcp:NatsHub`;
 - no `kubeconfig`;
 - a `name` that is not a DNS-1035 label or is over 43 bytes, a `namespace` that is not a DNS
@@ -350,7 +360,11 @@ input:
   `clientNamespaces`, any of `oidcIssuer`, `oidcAudience` and `oidcAccounts`;
 - no `users` without a session listener, and a user refused as
   [The hub's users](docs/nats-hub.md#the-hubs-users) lists, a user whose machine id gives the
-  session listener's durable among them; the listener's user is named after its machine id.
+  session listener's durable among them; the listener's user is named after its machine id, so a
+  listener `machineId` that is no valid NATS user name, such as a dotted one, is refused naming
+  the input that declares the listener, `listener` or `tailnet.listener`, as `listener "envoy.hub":
+  name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`, though the shared machine-id rule takes
+  it.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a blank or
 whitespace-only `kubeconfig` or `tailnetAuthKey`, or one holding an nkey seed, naming the input and
@@ -713,7 +727,10 @@ Each hub pod's exporter runs with the chart's arguments (`-jsz=all -prefix=nats`
 serves one series per stream for each server holding a copy of it, labelled with the server's and
 the stream's names; it has no metric of whether a copy is current. An alert on a stream with fewer
 than three current copies therefore counts the servers whose copy's `nats_stream_last_seq` equals
-the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it.
+the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it. The
+PodMonitoring drops every series named `nats_consumer_*`, each of which names a JetStream consumer,
+so none reaches Managed Prometheus; `-jsz=streams` would serve none of them, but no
+`nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
 [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md` gives the metric
 names, their labels and the PromQL. A pod that is down, a hub pod (container `nats`), a tailnet
 host (container `tailscale`) or the session listener's pod (container `listener`), is read from
@@ -1074,11 +1091,11 @@ builds no subnetwork: unset regionalNetwork`. It refuses every other input by na
 configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly`.
 `existingCluster` and `existingDatabaseInstance` are among them, since this mode always makes its
 own cluster and uses no database. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
-cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken` and
-`serviceAccountSubject` are an explicit empty string, which is the same value in a preview and in
-an update. A stack already running Dispatch cannot turn it on: such a stack sets
-the inputs the mode refuses, so the update is refused before anything it would no longer build is
-deleted.
+cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
+`serviceAccountSubject` and `serviceAccountUid` are an explicit empty string, which is the same
+value in a preview and in an update. A stack already running Dispatch cannot turn it on: such a
+stack sets the inputs the mode refuses, so the update is refused before anything it would no
+longer build is deleted.
 
 With the tailnet group and `publicOrigin` unset the component is the sandbox: it builds its
 network and its app as it always does, on its own cluster and database or on the ones
@@ -1483,6 +1500,45 @@ component refuses, by name, a value outside 1-65535 and the two ports the app po
 its loopback, `envoy-dispatch`'s `8766` and the `cloud-sql-proxy` sidecar's `5432`. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
+`parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
+`DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
+Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it with the outside
+inputs: `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, then `DISPATCH_SIGNIN_PASSKEY` with
+`signInPasskey`. With it Dispatch refuses a write that leaves a parent's status out of line with
+its children's, and at boot it runs the one-time fix of the parents and children that break the
+rule. The fix runs once per database, so turning the input off and on again runs nothing: a
+parent and a child that came to break the rule while it was off still break it once it is on
+again, and each status move of that child is refused until a person takes the child off that
+parent or closes it (`packages/envoy/cmd/dispatch/README.md`, the fix's bullet). Set
+it only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
+the releases with the daemon's side of the rule, which send the parent-status options. Second,
+each project's instructions retry a failed root architect with a status write of `todo` alone,
+not `backlog` and then `todo`, and that project's daemon and controller have read them. The
+rule refuses that `backlog` while an issue under the root is in work. Set it with no process
+of the earlier setting serving beside the new one ([The pods](#the-pods)). Unset, nothing is
+rendered, so a deployment that leaves it unset renders the pod it always had. An `envoyImage`
+whose `envoy-dispatch` predates the setting ignores it, as it ignores every variable its
+settings table (`packages/envoy/cmd/dispatch/settings.go`) does not list. Setting or unsetting
+it replaces the app's pods as any change to its pod template does.
+
+`legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
+issue: `true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone,
+in every mode that runs Dispatch, right after `DISPATCH_PARENT_STATUS_RULE` (or where that
+variable would be). The three writes are a write of the issue's status, the removal of its
+`legion` label, and a move that leaves it under no labelled issue. With it Dispatch refuses
+them to a credential that holds neither the `person` scope nor `legion-status`, but for the
+status write of the architect of an issue above, of the issue's own project. A Legion issue
+carries the `legion` label, in any letter case, or is under an issue of its own project that
+carries it. The setting's row in
+`packages/envoy/cmd/dispatch/settings.go`, which `envoy-dispatch settings` prints, is the one
+place of the procedure: which releases to deploy first, and the four conditions on each project's
+Legion daemon and controller under which an operator sets the input. The refusal needs no
+one-time step and no crossing: a pod with the setting off beside one with it on takes those writes
+until the roll ends. Unset, nothing is rendered, so a deployment that leaves it unset renders the
+pod it always had. An `envoyImage` whose `envoy-dispatch` predates the setting ignores it, as it
+ignores every variable its settings table (`packages/envoy/cmd/dispatch/settings.go`) does not
+list. Setting or unsetting it replaces the app's pods as any change to its pod template does.
+
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
@@ -1594,6 +1650,10 @@ list, so the audience is the whole of the bound. Pick one no other workload of t
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 
+`projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
+full member, whom Dispatch makes, at boot, the owner of every project the migration left without
+one. Unset, nothing renders.
+
 `appClientId`, `appId` (the App's numeric ID, as a string of digits), `appPrivateKeySecretName`
 and `appPrivateKeySecretKey` (plain: the name and key of an existing Kubernetes Secret in the
 component's namespace holding the App's PEM private key, as GKE SecretSync copies it from Secret
@@ -1605,6 +1665,13 @@ The key is never parsed here; Dispatch checks it at boot (an RSA private key, PK
 Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
 bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
 exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
+
+`verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
+rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
+CI reconcile pass, which the App's key runs, leaves that App's check suites out of the CI record, as
+the listener does under `ENVOY_VERDICT_APP_ID` (`aws:WebhookListener`'s `verdictAppId`). Set the
+listener's and this one to the same App id, or neither: with the listener's set and this one unset,
+the pass writes the App's completed suite back into a settled record and the head is published twice.
 
 The Azure embedder's inputs are a third optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
@@ -1701,7 +1768,8 @@ inputs or with an entry Dispatch would refuse, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
 others (each missing input named), an `appId` that is not digits or is 0, an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
-Secret's key (as `seedSecretKey`'s rule above), and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
+Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
+GitHub App id (a whole number above 0 with no leading zero), and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
@@ -1752,9 +1820,22 @@ finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key
 secret when `azureEmbedKeySecret` is set, and on the chat token's secret when `chatTokenSecret`
 is), and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
-secret alone (`<hostname>-listener-nats-seed-accessor`); the app and the listener, which mount the
-seed, each wait for their own account's grant to be written, as the app waits for the Azure key's
-and the chat token's. IAM can take minutes to apply
+secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
+NATS seed a second time by its uid,
+`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
+(`<hostname>-nats-seed-uid-accessor` and `<hostname>-listener-nats-seed-uid-accessor`), a member
+that only the account its cluster's API server gave that uid holds, where the member by name is
+held by an account of that namespace and name in any cluster of the project's pool. Each takes its
+account's `metadata.uid`, so it registers after that account, and an account made again under a
+new uid replaces it. An update in which an account has no uid fails, naming the account. A preview
+that cannot dry-run an account's create (a namespace the same update creates, as when Dispatch is
+turned on after `clusterOnly`, on the move onto `existingCluster` without `existingNamespace` and
+on a change of `namespace`; a cluster the preview cannot reach; server-side apply's
+`AlreadyExists`) shows that grant's member as unknown. This release keeps the grants by name
+beside them, so a running pod mounts the seed through either while a consumer moves; a later
+release drops the grants by name. The app and the listener, which mount the seed, each wait for
+their own account's grants to be written, as the app waits for the Azure key's and the chat
+token's. IAM can take minutes to apply
 a new binding (Google cites typically two, sometimes seven or more), and a pod restarts until it
 can mount. Each pod runs as an account of its own: the app as `<hostname>`, the listener as
 `<hostname>-listener` and the front door as `<hostname>-tailnet`, so only the app's pods can
@@ -1779,6 +1860,16 @@ projected tokens and no other, and the identity needs a role on the Azure AI Fou
 lets it call each deployment it is given, the embedding deployment's and the chat deployment's.
 The component writes nothing in Azure: the consumer's Azure program
 declares the credential and the role from these two outputs.
+
+The `serviceAccountUid` output is the `metadata.uid` of the app's ServiceAccount `<hostname>`, as
+the cluster's API server gave it: in the uid form above it names the app's pods and no account of
+the same namespace and name in another cluster of the project's pool, which `principal` names
+too. Like every output of the component it resolves only once every child has registered, the
+app Deployment's readiness wait included. So a consumer grants by it only a role the app does not
+need to become ready; `roles/cloudsql.client`, which that wait needs, stays on the principal's
+known form, as above. In a preview that creates the account it is the uid the API server's dry
+run of the create answers, which the create replaces, or unknown where no dry run can be made.
+With `clusterOnly` it is `""`.
 
 ### The pods
 
@@ -1934,10 +2025,15 @@ a process reads the event log for its live readers only up to the safe horizon b
 event is final. A build from before that change (#2392) reads past an event still open below the
 newest one, so during a roll that first brings the change, at more than one replica, an old pod's
 live stream and delivery hub can skip an event a new pod commits out of id order; deploy that
-release at one replica, which recreates the pod, and raise the count afterwards. Each process
-closes a client connection after its next response once the connection is 60 seconds old, so
-after a roll the front door's and the in-cluster callers' keep-alive connections spread onto the
-pods that have just come up.
+release at one replica, which recreates the pod, and raise the count afterwards.
+`parentStatusRule` makes a crossing too: a process with the rule off still takes writes that
+break it after the one fix at boot has run, and the fix does not run again. So no process of the
+earlier setting may serve once a process of the new one does, whether the apply changes the input
+or first brings an image that reads it. At one replica the app's `Recreate` strategy stops the
+old pod before the new one starts; at more replicas, scale the app to zero before that apply.
+Each process closes a client connection after its next response once the connection is 60
+seconds old, so after a roll the front door's and the in-cluster callers' keep-alive connections
+spread onto the pods that have just come up.
 
 Every container reads its environment once, at start, and Dispatch reads the Azure key file and
 the NATS seed once, at boot, as the listener reads the seed, so a pod boots on a secret's new value
@@ -2543,7 +2639,7 @@ The listener's outputs are `containerName` and `port`.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `machineId` | required | The listener's name, `ENVOY_MACHINE_ID`. It names the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>`; an interior ordinary space becomes a hyphen in both names. |
+| `machineId` | required | The listener's name, `ENVOY_MACHINE_ID`. It names the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>`; an interior ordinary space becomes a hyphen in both names, and a `.`, `*`, `>`, `/` or `\` becomes `%` and two hex digits, so `host.example.internal` names `listener-host%2Eexample%2Einternal`. |
 | `natsUrls` | required | The NATS servers to connect to. May come from another resource or stack. |
 | `image` | required | The listener image, such as `ghcr.io/cybermonklabs/legion/envoy:<tag>`. |
 | `containerName` | `envoy-listener` | The container's name. |
@@ -2575,10 +2671,14 @@ The listener refuses these before it registers anything, with an error naming wh
   names the input and never the value, as `envoy-infra:host:Listener example-host-a: image holds an
   nkey seed (not echoed)`, since each would reach a resource's inputs, an alias or another refusal.
   `seed` is the one input that is a seed;
-- an empty `machineId`, one with leading or trailing whitespace, or one holding `.`, `*`, `>`, `/`,
-  `\`, a control character, or whitespace other than an interior ordinary space, or one over 246 bytes: none can be used
-  the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>` the
-  listener uses;
+- an empty `machineId`, one with leading or trailing whitespace, or one holding `%`, a control
+  character, or whitespace other than an interior ordinary space, or one whose durable
+  `listener-<machineId>` is over 255 bytes, each escape counted as three (a plain id of up to 246
+  bytes fits). The listener refuses the same `%` and the same over-long durable at start, since an
+  id holding `%` could give the names of another id. It escapes every other character NATS refuses
+  in its durable and queue group names, so the control characters and the other whitespace are
+  refused here because a hub's grant entries or the watchdog's heredoc and environment file cannot
+  carry them. The listener trims leading and trailing whitespace, which would change both names;
 - a `port` outside 1-65535, a `senderMessagesPerMinute` outside 1 to 60000, a
   `senderMessageBurst` below 1, or a `senderMessageBurst` without `senderMessagesPerMinute`;
 - `watchdog` with a `containerName` other than `envoy-listener`;
@@ -2924,6 +3024,7 @@ environment, in this order:
 | `ENVOY_NATS_REPLICAS` | `natsReplicas` |
 | `ENVOY_WEBHOOKS` | `webhooks`, joined with commas, when it lists one |
 | `ENVOY_GITHUB_MENTION_TRIGGER`, `ENVOY_REVIEWER_APP_ID` | `mentionTrigger`, `reviewerAppId`, with `github` |
+| `ENVOY_VERDICT_APP_ID` | `verdictAppId`, with `github`, only when given |
 
 ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `github`,
 `ENVOY_SLACK_SIGNING_SECRET` with `slack`, `ENVOY_API_TOKEN`, and `NATS_NKEY_SEED` with
@@ -2957,7 +3058,7 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `machineId` | required | `ENVOY_MACHINE_ID`, the listener's name. It names the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>`; an interior ordinary space becomes a hyphen in both names. |
+| `machineId` | required | `ENVOY_MACHINE_ID`, the listener's name. It names the durable consumer `listener-<machineId>` and queue group `envoy-listener-<machineId>`; an interior ordinary space becomes a hyphen in both names, and a `.`, `*`, `>`, `/` or `\` becomes `%` and two hex digits. |
 | `natsUrls` | required | The NATS servers. May come from another resource as an output of the whole list, such as `nats.internal_url.apply(lambda url: [url])`. |
 | `image` | required | The listener image, such as `ghcr.io/cybermonklabs/legion/envoy@sha256:<digest>`. |
 | `region` | required | The container's `awslogs-region`. |
@@ -2966,6 +3067,7 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. |
+| `verdictAppId` | optional, with `github` | The App whose own check suites the listener leaves out of the CI record. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the same App id (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), or the head is published twice: Dispatch's CI reconcile pass otherwise writes the App's completed suite back into a settled record. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
 | `executionRoleName` | required | The execution role's name, which the read policies attach to. |
@@ -3007,9 +3109,9 @@ the input:
   counts as missing) or given while it does not, each input checked before the list; then a
   `webhooks` other than `[]` or exactly `["github", "slack"]`, then a `senderMessagesPerMinute`
   outside 1 to 60000, a `senderMessageBurst` below 1 or one without `senderMessagesPerMinute`; an
-  empty `machineId`, one with
-  leading or trailing whitespace, or one holding `.`, `*`, `>`, `/`, `\`, a control character, or
-  whitespace other than an interior ordinary space, or one over 246 bytes; a `listenHost` holding
+  empty `machineId`, one with leading or trailing whitespace, or one holding `%`, a control
+  character, or whitespace other than an interior ordinary space, or one whose durable
+  `listener-<machineId>` is over 255 bytes, each escape counted as three; a `listenHost` holding
   a control character; a blank `listenHost`; a `natsReplicas` below 1 or above 5; an empty
   `subnetIds`; a `baseTags` holding `service`.
 - Either, without an `aws` provider (see [Providers and transformations](#providers-and-transformations)).
@@ -3320,7 +3422,7 @@ authorization {
 ### webhook-listener-env
 
 ```text
-envoy-infra render webhook-listener-env --machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--mention-trigger <t>] --listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]
+envoy-infra render webhook-listener-env --machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] --listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]
 ```
 
 Prints `aws:WebhookListener`'s container environment, one `KEY=value` line per variable in the
@@ -3345,6 +3447,9 @@ none for `webhooks: []`, and refuses `--reviewer-app-id` and `--mention-trigger`
 
 Without `--reviewer-app-id`, it prints
 `refused: --reviewer-app-id: reviewerAppId is required with webhook "github"` and exits 2.
+
+`--verdict-app-id` sets `verdictAppId` and prints `ENVOY_VERDICT_APP_ID` after the other GitHub
+lines; left out, it prints none.
 
 `--sender-messages-per-minute` and `--sender-message-burst` set `senderMessagesPerMinute` and
 `senderMessageBurst`. Each prints its variable, `ENVOY_SENDER_MESSAGES_PER_MINUTE` or
@@ -4174,7 +4279,8 @@ changes or removes a stream, and every stream is the operator's to make
 as it is given.
 
 With a callout, the text then ends with three top-level lines, after the authorization block and
-after `no_auth_user`. Without a callout, none of them is rendered.
+after `no_auth_user`, and beside `privateProjects` with two more after them (below). Without a
+callout, none of them is rendered.
 
 ```text
 # a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s
@@ -4208,8 +4314,9 @@ connection, so the auth service must do that when its handler stops answering.
 The two options apply to every client connection on the server. A client whose event loop blocks,
 or whose link stalls, keeps its connection through any stall shorter than 40 s, and is closed as
 stale after one longer than 40 to 80 s; under the defaults, 4 to 8 minutes (the same test file
-keeps a client through a 15 s stall). envoy-client's own 10 s `Bun.spawnSync` block
-(`packages/envoy-client/src/envoy-config.ts:332-372`) is survived. A client that sends nothing for
+keeps a client through a 15 s stall). envoy-client's settings read no longer blocks: a `!` token
+command runs while the client's event loop goes on serving (`runCommand` in
+`packages/envoy-client/src/envoy-config.ts`). A client that sends nothing for
 a whole 20 s interval while the server's queue to it takes more than about 40 to 60 s to drain is
 closed as stale 40 to 60 s in, where under the defaults the server kept it 4 to 6 minutes; no hub
 client is known to read that slowly. All in-cluster sessions reach
@@ -4241,11 +4348,34 @@ times the payload: about 8 to 17 KB/s. The first PING to a new client stays at 2
 (`client.go:7128-7142`, `server.go:60` `firstClientPingInterval`), so the answer budget above is
 unchanged.
 
-`core.Authorization.CalloutLines()` is every line the callout adds: the `auth_callout` block and
-the ping lines, or `""` without a callout. `gcp:ClusteredNatsHub` rolls its pods when that text
-changes, and beside a callout it keeps its routes' own ping at 30 s, since the top-level
-`ping_interval` also governs routes (see the hub's [reload](docs/nats-hub.md#a-reload-not-a-replacement)
-and [routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)).
+Beside `privateProjects`, the server tag's two lines follow the ping lines and end the text:
+
+```text
+# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service
+server_tags: ["envoy-private-projects"]
+```
+
+nats-server v2.15.1 copies its tags into every authorization request it sends the auth service
+(`server/auth_callout.go:377`). The request's server claim also carries the server's name, host,
+id, version, cluster and xkey, and none of those says how the hub was rendered, so the tag,
+`natsgrant.PrivateProjectsServerTag`, is how a request can show that its hub was rendered with
+`privateProjects`. The auth service does not read it yet: its private-hub admission, which is to
+admit Dispatch's hub-admission proof, and a listener only in required privacy mode, only on a
+request that carries the tag, is later work. The comment line says only what the tag is, so it
+stays true then. Without `privateProjects` no line holds `server_tags`.
+`core/nats_server_tags_test.go` reads the tag off a request an in-process server sends.
+
+`core.Authorization.CalloutLines()` is every line the callout adds: the `auth_callout` block, the
+ping lines and, beside `privateProjects`, the server tag's lines, or `""` without a callout.
+`gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a change
+at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
+reloads `server_tags`, so a change of the tag alone reaches a pod by its reloader before the roll
+restarts it, when the kubelet updates the mounted file, which nothing orders. Each reload decides
+every callout connection again: it closes each client the auth service named, which reconnects
+through the callout. Beside a callout the hub keeps its routes' own ping at 30 s, since the
+top-level `ping_interval` also governs routes (see the hub's
+[reload](docs/nats-hub.md#a-reload-not-a-replacement) and
+[routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)).
 
 For three keyed users, a pending `example-pending` and `noAuthUser` `example-fallback`, `core`'s
 tests pin this text:
@@ -4287,10 +4417,15 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 
 ### Permission sets
 
-`core` also builds the grants Envoy's own clients need from Envoy's own names
-(`packages/envoy/internal/bus` and `packages/envoy/internal/contracts`), so no consumer spells
-Envoy's subjects. Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes
-as its `Publish` and `Subscribe`. Below, `<m>` is the machine id with each space as `-`.
+`core` also hands out the grants Envoy's own clients need, so no consumer spells Envoy's subjects.
+Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
+and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
+(`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus` and
+`packages/envoy/internal/contracts`), and `core` wraps each. The NATS auth service answers each
+connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)),
+so a hub's static user and an admitted connection of the same kind hold the same lists, deny
+lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
+`-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
@@ -4298,7 +4433,8 @@ It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
-  publish straight onto NATS (one the stream does not capture);
+  publish straight onto NATS (one the stream does not capture), but the two lanes its publish
+  deny names (below);
 - the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
@@ -4315,24 +4451,41 @@ It publishes to:
   The update is the raise a
   start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
-  opens that bucket as it finds it); neither writes fewer copies than it found, and a grant without
-  it makes that raise time out after 10 seconds with
-  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: context deadline exceeded`. A listener whose grant
+  opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
+  it ends that raise at once with the server's refusal,
+  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
+  a start stops on it, and the keeper logs it once at WARN,
+  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`,
+  and asks about that bucket again once every ten minutes rather than every pass, as it does for
+  a grant without the bucket's info. A listener whose grant
   lacks `legion_agents`, one whose image is newer than the release that applied its grant, serves
   everything else and answers 503 on the registry routes (`/v1/legion/agents`) while it retries
   the open in the background (1 s doubling to 1 min, and at once after each NATS reconnect), so
   the routes serve once the grant reaches it, by a reload or a reconnect, without a restart.
   A listener whose grant lacks `envoy_known_sessions` logs one WARN naming that bucket and serves
   everything else: a publish answers no recipient count, and a send to a session with no registry
-  entry answers 404.
+  entry answers 404. It records no session's principal, so it admits each registration, heartbeats
+  included, with a warning that says so (one more WARN line a minute at most), refuses every
+  claim's handover of a replaced session's messages with a warning, and names no successor on
+  `GET /v1/sessions/{session_id}/successors`.
   That WARN is the store's own line, not the whole log a missing grant leaves: the server refuses
   each open attempt's publish to `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, which the
   connection reports as one `envoy nats async error` at ERROR per attempt (`options`' async error
-  callback, `internal/bus/connect.go`).
+  callback, `internal/bus/connect.go`), and the keeper's ask about the bucket, once every ten
+  minutes, adds one more, with the keeper's own WARN logged once.
   It retries the open in the background (1 s doubling to 5 min, and at once after each NATS
   reconnect), so it takes the grant without a restart;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
-  sends.
+  sends, and `$JS.API.STREAM.PURGE.KV_envoy_known_sessions`, which the known-session store's
+  purge of its replaced chunks' markers sends every five minutes (a user without it keeps those
+  markers for the bucket's 30-day MaxAge, and its listener logs one WARN and serves on).
+  NATS grants a purge by stream alone: the subject a purge filters to is in the request, not in
+  the subject the grant matches, so each entry lets its user purge any key of that bucket.
+  That removes nothing the user's `$KV.<bucket>.>` write could not: a delete or a rollup purge
+  of a key already removes its record and its history and leaves one marker, and the stream purge
+  removes that marker too.
+  Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
+  a running listener keeps serving that record until it reads the bucket again.
 
 Each bucket in that list is granted to every user built on this set: the listener's own, the host
 user a host's sessions share (`HostPermissions`) and Dispatch's.
@@ -4341,6 +4494,42 @@ session entry in `envoy_sessions` and its known-session record in `envoy_known_s
 them.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
+
+Its publish deny names the two lanes of `notifications.>` that one user alone publishes, so the
+server refuses both to every other set built on these entries:
+
+- `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
+  outbox publishes every issue, document and project event there. `DispatchPermissions` takes
+  this lane off its deny.
+- `notifications.github.>`, GitHub's lane. Only the user of the listener that receives GitHub's
+  webhook publishes it: that listener's webhook route and CI summary loop publish every GitHub
+  event there. `WebhookListenerHostPermissions` takes this lane off its deny, and so does the auth
+  service's `webhook-listener` kind (`natsgrant.WebhookListener`). Its `listener` kind keeps the
+  deny.
+
+The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
+deciding review from an event on GitHub's lane. The deny refuses a direct publish on either lane by
+a session on a host. A caller of a listener's `/v1/messages/publish` publishes with the listener's
+user, so the deny covers that caller too, except on the two listeners whose user publishes the
+lane: the listener beside `envoy-dispatch`, which shares Dispatch's user, and the webhook listener.
+No grant can refuse that caller there, so the route refuses a topic under `notifications.dispatch.`
+or `notifications.github.` on every listener: it answers `400` naming the lane and publishes
+nothing.
+
+The deny alone does not stop a session on a shared host user from posing as Dispatch or as
+GitHub. The base entries keep the stream's create and update,
+`$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
+every set built on them but the edge listener's holds both: `ListenerPermissions`,
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
+`HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
+`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
+of them but `HostPermissions`, which the host's listener and every session on the host share.
+Such a session can update the stream to add a subject transform, or a `Sources` entry with
+transforms, and then publish on a subject the deny allows. The stream stores that message under
+Dispatch's lane or GitHub's, and the daemon trusts it there. No other session can:
+`SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
+session the auth service admits, hold no stream call. The gap stays open for a host's sessions
+until they connect through the auth service in place of the shared host user.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -4372,8 +4561,9 @@ relay frames, and `agentstream.*.frames`, and subscribes to its own relay subjec
 and to nothing else — no other `notifications.` subject,
 so a session can read no topic the listener does not relay to it. While sessions share one user,
 each holds the same set, so the relay subject carries `*` and one session can read another's
-relay frames, until the auth service's
-per-session credentials.
+relay frames. A session the NATS auth service admits holds `natsgrant.Session` instead, which
+names its own id alone and publishes its replies under `_INBOX.*.<session id>.>` alone
+(`bus.SessionReplies`).
 It does not
 subscribe to `_INBOX.>`, so a client holding this set alone may answer a request but not make one:
 sessions that share one user holding it, as a `gcp:NatsHub`'s `sessionUser` does, would otherwise
@@ -4394,8 +4584,13 @@ session on the host share: in each direction the listener's base entries, the se
 left out, then each of the session's the base lacks, and `notifications.>` itself, which keeps a
 shared host user's sessions at today's reach until the auth service's per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
-registrations `no_grant`. A `gcp:NatsHub` user with `machineId` holds it, and a hub's own
-`listener` holds `ListenerPermissions` for the hub's hostname. Sharing one user makes the host one
+registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane
+and GitHub's lane, so no session on the host publishes directly on either. A session on the host
+can still have a message stored under either lane, by a stream update that adds a subject
+transform, until the host's sessions connect through the auth service (see the base entries'
+deny above). A
+`gcp:NatsHub` user with `machineId` holds it, and a hub's own `listener` holds
+`ListenerPermissions` for the hub's hostname. Sharing one user makes the host one
 trust domain: any process that reaches the server as it, a listener's own process or any session on
 the host, holds the whole grant above, host sessions included, since sessions run as the Unix user
 that already reads the host's seed. This repository's listener and a session, connected as one
@@ -4419,13 +4614,31 @@ sets therefore allow the same calls a listener makes; the
 subscribe stays rather than being dropped because a change to a set rewrites every hub's rendered
 authorization, which replaces a VM hub's instance and reaches a clustered hub only as a live
 reload. This repository's listener runs under this set against the real servers below: it answers
-a registration `consumer` and relays a send on the session's relay subject, with no refusal.
+a registration `consumer` and relays a send on the session's relay subject, with no refusal. It
+keeps the base entries' deny of Dispatch's lane and GitHub's lane.
+
+`WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
+receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
+with GitHub's lane, `notifications.github.>`, taken off its publish deny. It still denies
+Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
+The auth service answers such a listener, listed as a `webhook-listener` entry of
+`BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
+`natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
+kind has every GitHub event it publishes refused, its webhook deliveries and its CI settlements
+alike.
 
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
-no other. It refuses a machine id that is not one subject token and a project list that is empty
-or not project keys, sorted, each once. In place of `notifications.>` it publishes this list and
+no other, its publish deny included: it denies Dispatch's lane and GitHub's lane, as every set
+built on the listener grant does, since an edge listener publishes neither. Its publish list names
+neither lane, so the deny refuses nothing that list admits today; it keeps both lanes refused if
+the list grows. It refuses a machine id that holds a wildcard, white space, a control character or
+`%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
+machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
+its relay receipts spell the id as the durable spells it, each dot as `%2E`, so each is one subject
+token. An id with none of the characters that spelling escapes (a dot, `/` or `\` among those it
+takes) keeps its prefix byte for byte. In place of `notifications.>` it publishes this list and
 no other notification topic: `notifications.agent.>` (a send); `notifications.role.<KEY>.>` for
 each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
@@ -4469,7 +4682,8 @@ copies. Every listener on this build that is not an edge listener creates the DP
 this build starts before an edge listener does. It subscribes its own machine's inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
 other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
-machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, so no edge machine
+machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
+spelled as its durable spells it, so no edge machine
 subscribes another machine's receipts, and no stream it reads captures them, and no role lane: every
 connection of an edge listener names its inboxes under that prefix, and a shared listener forwards
 a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
@@ -4605,11 +4819,26 @@ this set; its seed belongs to the daemon, not to a host or session.
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
 `ListenerPermissions(machineID)`, the session consumers' left out, the info, filtered create,
-delete and acknowledgements of Dispatch's `delivery-events` and `delivery-jobs`
-durables; the key-value calls for `envoy_webhook_redelivery`; publication of every session's
-agent-stream control subject; and subscription to every session's agent-stream frames. A
-`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds none
-of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
+`legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
+on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
+publication of every session's agent-stream control subject; and subscription to every session's
+agent-stream frames. A `gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the
+user, so it holds none of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
+off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
+denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
+send a missed delivery to the webhook listener again. It also denies the listener's resume lane,
+`notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
+starts again at. Only a listener that holds the session consumers' calls writes a record
+(`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
+user that could would write a whole record, a floor and the stream's id, which
+`$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
+while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
+lane, `notifications.envoy.kept.>`, and the wake topic, `notifications.legion.wake`, since this
+user publishes both: the outbox keeps a role route's copy on the kept lane, and the listener beside
+`envoy-dispatch` keeps a role message with no holder there, moves the kept lane's drain cursors,
+and reports role and agent wakes and its `listener_ready` on the wake topic.
 Whatever holds its seed, `envoy-dispatch` or the listener beside it, can still read every session's
 frames and send control to any session; its filtered create on `delivery-events` lets it create
 that durable on any filter, so it can read any retained notification; and, since NATS checks no
@@ -4747,10 +4976,12 @@ served the row or a record since its newer gen, serves an older signed one put b
 the genuine one; production runs two replicas. Records carry no signed history of their own, but
 a journal is bound to the row's signed log: each of its entries names the hold row it was written
 under, so the restore reads a journal as unknown when an entry names a row this log does not hold
-as a verified entry, as another history's journal put back alone does once that history moved the
-row. It does not refuse a journal from a fork taken while the row was `held` when the writer also
-puts back that history's later log entries: every row its command entries name is the `held` row
-both histories share, so it binds (one of the cases that still store, below). The other records (a
+as a verified entry, as another history's journal put back alone does once that history wrote an
+entry under a row it moved to (its release's done entry, written under its `released` row). It
+does not refuse a journal from a fork taken while the row was `held` when the writer also puts
+back that history's later log entries: every row its entries name is then the `held` row both
+histories share or a row of that history's the writer put back, so it binds (one of the cases
+that still store, below). The other records (a
 cohort, a conversion's saved set, the selection inputs) carry no such binding: after a database
 restore, a replica that starts again reads them as the restore left them, an older signed version
 or one gone included. A floor both replicas share, kept outside the database, is the fix if that
@@ -4828,11 +5059,18 @@ each disk with the done prove's record, and may write a stop, before it moves th
 would refuse a genuine end cut after its intent. Second, the live hold's `held` entry deleted while
 `hold set` runs, which makes the log look like an abort from `prepare`. Third, another history's
 journal of the live hold put back together with the log entries it names, from a fork taken while
-the row was `held`: every row its command entries name is the `held` row both histories share, and
-its later entries name that history's own rows, its `released` entry among them, which the writer
-puts back too, so the journal binds, with no restart; nothing in the database tells that state
-from that history's own lost row. Any copy of the hold tables taken while a hold was live is that
-input, so a saved copy of them from mid-hold is as sensitive as a writer's access. A floor both
+the row was `held`: every entry that history wrote while the row sat at `held` names the `held`
+row both histories share, and each entry it wrote under a row it moved to, its release's done
+entry, names that history's own `released` row, which the writer puts back too, so the journal
+binds, with no restart; nothing in the database tells that state from that history's own lost
+row. A history cut after its row's move and before its release's done entry wrote no entry under
+a row it moved to: every entry of its journal names the shared `held` row, so the journal binds
+even put back alone, and the restore is then refused 400 `bad_transition`, since the journal
+shows `hold set` done and no end. Put back with that history's `released` entry, it stores, not
+because of the binding but because that entry ends the hold by the rule for a `released` entry
+above: its journal shows `hold release`'s intent as that command's latest entry, cut before its
+done entry. Any copy of the hold tables taken while a hold was live is the third case's input, so
+a saved copy of them from mid-hold is as sensitive as a writer's access. A floor both
 replicas share, kept outside the database, is the remedy for this case (the floors above).
 
 The residual: a database writer can leave the operator no restore on any route, and that lasts
@@ -4912,13 +5150,16 @@ takes any write a listed key signs. So a rotation goes in this order:
    Then read which records-only copies it signed, with `<copies>` the directory the copies are
    kept under: each copy is a directory whose `manifest.sig` opens with its key's id and a dot, or
    holds no dot when it was written before signatures named their key. The read first counts the
-   copies, and when the directory holds none it says so on stderr, naming the directory, and exits
-   1, so a wrong directory never reads as one with no copy the old key signed, to a person or to a
-   script that reads stdout or the exit status:
+   copies, and when the directory holds none it says so on stderr, naming the directory. Its exit
+   status is 0 when it lists a copy the old key signed, 1 when the directory holds copies and none
+   is the old key's (the clean answer), and 2 when the directory holds no copy at all, so a wrong
+   directory never reads as clean, to a person or to a script that reads stdout or the exit status.
+   It runs in a subshell, so pasted into an interactive shell its exit does not close that shell:
 
    ```sh
-   count=$(find <copies> -name manifest.sig | wc -l)
-   if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 1; else grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies>; fi
+   ( count=$(find <copies> -name manifest.sig | wc -l)
+   if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 2; fi
+   grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
    ```
 
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name
@@ -4960,13 +5201,23 @@ reads in step 3 with the leaked key's id and follow step 4 as written.
 
 **Who can come to hold the operator's token.** `scripts/operator-token-minters.sh` is the
 precondition for the `operator` entry, run again before go-live. It runs with the sign-ins of the
-shell it runs in, requests no credential, and lists each principal that is not a person and can
-mint the token of a guarded ServiceAccount (the operator's, the secrets broker's, and each
+shell it runs in and requests no credential. It lists a guarded namespace's token Secrets asking the
+API server for the Table form first, whose rows carry no Secret's data, only each Secret's name, type,
+number of data keys and age beside its metadata, and keeps the names. Two cases still bring a token
+into `kubectl`'s memory, though nothing prints or writes it: a token Secret made by `kubectl apply`
+from a manifest that held its token carries the token in its
+`kubectl.kubernetes.io/last-applied-configuration` annotation, which is metadata; and a server or
+proxy that cannot make the Table answers with the Secrets whole, data included, which the check
+reads as UNKNOWN, since `kubectl` then prints no `TYPE` and `DATA` columns. It lists each
+principal that is not a person and can mint the token of a guarded ServiceAccount (the operator's,
+the secrets broker's, and each
 `--guarded` pair), run or enter a pod as one, create or change a custom resource in a guarded
 namespace, write a binding or a webhook or admission policy, have the cluster sign it a client
 certificate for any user, mint the operator's Google service account's token, make a guarded
 namespace on another cluster of the project or of the workload pool's fleet, register a cluster to
-that fleet or write the namespaces and RBAC its scopes put on the members, set IAM policy over any
+that fleet or write the namespaces and RBAC its scopes put on the members, make or change a
+Deployment Manager deployment on the project (Deployment Manager creates a deployment's resources as
+the project's Google APIs service agent, which holds `roles/editor` there), set IAM policy over any
 of these, or write the writer hold's tables beside the broker's routes, whether a role grants the
 right outright or limits it to an object by name, and each principal that can become one of those:
 through IAM impersonation, reported as the chain, by minting the token of a Google service
@@ -4990,12 +5241,51 @@ which takes no other address. Admission power
 outside the admission objects counts too: the backend of a webhook that can match a guarded
 namespace, a policy engine's cluster-scoped resources, and an admission policy's parameter objects;
 a webhook that calls a URL outside the cluster, or a Service of type ExternalName or with no
-selector, reads UNKNOWN, and so does a cluster where Backup for GKE is installed. It reads code first
-(`--rbac-render`, `--iam-preview`), then the live grants, and exits 0 with nothing found, 1 naming
-each principal and right, or 2 naming each step it could not read, a run that stopped mid-way
-included. `--report <file>` writes the same as JSON, with each allowance the run was given
-(`--service-agent`, `--rbac-only-member`, `--fleet none`, `--credentials-arg`) under `allowances`,
-and is deleted when a run starts, so a report is that run's or none.
+selector, reads UNKNOWN, and so does a cluster where Backup for GKE is installed. One admission
+refusal is credited: the broker's pod fence, whose `broker-pod-connect` refuses exec, attach and
+port forward to every `envoy-broker-*` pod and whose `broker-pod-update` refuses any change but
+metadata to a broker pod, each bound `Deny` with `failurePolicy: Fail` in `dispatch` and with no
+exception. When `dispatch/envoy-broker` is a guarded pair (`--broker-workload` or a `--guarded`),
+and only when the renders and the operator's cluster each hold the five `broker-*` policies and
+their bindings with the reviewed specs `scripts/operator-token-minters/broker-fence.json` holds
+(each spec, or the sha256 of the two workload policies', less what the API server and GKE fill in);
+at least one `envoy-broker-*` pod runs as `envoy-broker`; no pod of `dispatch` named otherwise runs
+as `envoy-broker` or takes `--db-secret`, a token Secret there or a Secret a broker pod takes; and
+no webhook, whatever its selectors and rules, calls a Service in `dispatch`, a grant of exec,
+attach or port forward in `dispatch` prints a `CREDIT` line naming its use on the broker's pods
+instead of a finding, and goes into `--report`'s `credited` with the policy and the declared and
+live versions. Its use on the other pods of `dispatch` the fence does not refuse: Dispatch's own
+database login there can write the writer hold's tables, the residual `broker-fence.json` states
+and INFRA-4604 tracks, so each such grant also prints an `ALLOWANCE` line naming it and goes into
+`--report`'s `residuals`, and so does each chain to its holder: who can become such a
+ServiceAccount, or mint, sign as or act as such a Google service account (its minters' step), and
+so on along the chain, Google and Kubernetes alike, read until a pass names no new account. A
+chain that also reaches an account with a finding is a finding. Everything else stays a finding: a
+pod patch or update in `dispatch` (`broker-pod-update` admits a change of any pod's metadata, and a
+pod given the broker's label `app: envoy-broker` takes the broker's Services' traffic), an ephemeral container
+there, `create pods` there, every workload write, the token, impersonation, Secrets, every Google
+IAM right, the hold writers, and whoever can write or delete the fence. A fence missing or held
+otherwise prints `NO CREDIT` naming why and credits nothing; one whose policies, pods or webhooks
+cannot be read, or are answered as no list, is UNKNOWN. It reads code first (`--rbac-render`,
+`--iam-preview`), then the live grants, and exits 0 with nothing found, 1 naming each principal
+and right, or 2 naming each step it could not read, a run that stopped mid-way included. It asks
+a cluster's SubjectAccessReviews in up to `REVIEW_WORKERS` kubectl calls at once (10 unless set),
+never more than the seats that cluster's API server gives the priority level global-default, which
+it reads from the server's `/metrics`, and in one call when it cannot read them. `--report <file>`
+writes the same as JSON, with each credit under `credited`, each `ALLOWANCE` line under
+`residuals`, and each allowance flag the run was given (`--service-agent`, `--rbac-only-member`,
+`--fleet none`, `--credentials-arg`) under `allowances`,
+and is deleted when a run starts, so a report is that run's or none. Each flag that names a thing
+(a project, a cluster, a namespace, an account, a secret) is checked for that thing's form before
+any step runs, and a value of another form is a usage error naming the flag, never the value, as is
+a value shaped as a credential its issuer marks, which some forms admit: a GitHub token (`ghp_`,
+`gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`), a Google OAuth access token (`ya29.`), a Slack
+token (`xoxb-` and the like), or an OpenAI, Dispatch, Datadog, GitLab or npm token (`sk-`, `dsp_`,
+`ddsat_`, `ddpat_`, `ddapp_`, `glpat-`, `npm_`), each with 20 or more characters after its prefix; a
+Google API key, `AIza` and 35 or more; or an AWS access key ID, `AKIA` or `ASIA` and exactly 16. A
+value of the flag's form that is not so shaped is used, and may be printed, as given: a short
+`ghp_abc` is. A file flag's file is named by the flag and its place (`--rbac-render entry 2`), never
+its path.
 `scripts/operator-token-minters.test.sh` runs every plant and control against a fake `kubectl`,
 `gcloud`, `curl` and `agent-secrets`.
 

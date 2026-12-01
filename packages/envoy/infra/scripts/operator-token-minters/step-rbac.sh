@@ -16,6 +16,8 @@ elif ! kube_for "$CLUSTER" "$OPERATOR_LOCATION" "$PROJECT"; then
   unknown "$step" "$KUBE_ERROR"
 elif ! kubectl --kubeconfig "$KUBE" get serviceaccounts --all-namespaces -o json >"$WORK/serviceaccounts.json" 2>"$WORK/serviceaccounts.err"; then
   unknown "$step" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
+elif ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
+  unknown "$step" "the API server's list of ServiceAccounts could not be read: $(first_line "$WORK/serviceaccounts.err")"
 else
   mark
   # Every guarded pair's rights and the other clusters' guard rights, each right once: where both
@@ -34,17 +36,42 @@ else
   # a get limited to the name, and a Secret of type kubernetes.io/service-account-token holds its
   # ServiceAccount's token. Those a guarded pair's ServiceAccount lists (its `secrets`), and every
   # one the namespace's list of that type holds, whichever ServiceAccount it names; a refused list
-  # is UNKNOWN. The list asks for the Secrets' names alone (a jsonpath of .metadata.name), so no
-  # Secret's data is fetched, written to $WORK or printed: the check requests no credential.
+  # is UNKNOWN. The list asks for the Table form first, whose rows carry no Secret's data: kubectl
+  # asks the API server for the server-side Table form for its default output alone (Accept:
+  # application/json;as=Table;v=v1;g=meta.k8s.io, then the same for v1beta1, then plain
+  # application/json), whose rows carry each Secret's name,
+  # type, number of data keys and age, and beside them the Secret's metadata alone: kubectl sends no
+  # includeObject, and the API server then puts each object's PartialObjectMetadata in its row
+  # (k8s.io/apiserver's endpoints/handlers/response.go, asTable). With -o name, -o jsonpath or -o
+  # json, kubectl asks for plain JSON and gets the Secrets whole, data included, and picks the names
+  # out itself (kubectl's get.go, transformRequests), and get --raw sends no Accept header that
+  # could ask for a PartialObjectMetadataList; both read with kubectl 1.36.4 against a server that
+  # records each request's Accept header. So the list is that default output, and the names are its
+  # first column under its header. Two cases still bring a token into kubectl's memory, though
+  # kubectl prints and writes none of it:
+  #   - Each row's metadata is the Secret's whole metadata. A token Secret made by `kubectl apply`
+  #     from a manifest that held its token carries that token in its
+  #     kubectl.kubernetes.io/last-applied-configuration annotation.
+  #   - The Accept header ends with plain application/json, so a server or proxy that cannot make
+  #     the Table answers with the Secrets whole, data included; kube-apiserver makes the Table for
+  #     core Secrets. kubectl then prints its own columns, NAME and AGE alone (read with kubectl
+  #     1.36.4 against a server that answers plain JSON whatever the Accept header asks), so a list
+  #     whose header is not NAME TYPE DATA AGE is UNKNOWN, and the run never passes on it.
+  # An empty list passes the header check: kubectl prints "No resources found in <namespace>
+  # namespace." to stderr alone (kubectl's get.go), so the list's file is empty and holds no name.
   : >"$WORK/token-secrets.tsv"
-  jq -r '.items[]? | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
+  jq -r '.items[] | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
     | .metadata.namespace as $ns | (.secrets // [])[] | [$ns, .name] | @tsv' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >>"$WORK/token-secrets.tsv"
   for guarded_ns in $(printf '%s\n' "${GUARDED[@]%%/*}" | sort -u); do
     if ! kubectl --kubeconfig "$KUBE" get secrets -n "$guarded_ns" --field-selector type=kubernetes.io/service-account-token \
-      -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$WORK/token-secret-names.txt" 2>"$WORK/token-secrets.err"; then
+      --server-print=true >"$WORK/token-secret-rows.txt" 2>"$WORK/token-secrets.err"; then
       unknown "$step" "the API server refused the list of token Secrets in $guarded_ns (it needs list on secrets there, container.secrets.list on GKE), so a token Secret no ServiceAccount lists is not asked by name: $(first_line "$WORK/token-secrets.err")"
-    elif grep -qvE '^([a-z0-9]([-.a-z0-9]*[a-z0-9])?)?$' "$WORK/token-secret-names.txt"; then
-      unknown "$step" "the API server's list of token Secrets in $guarded_ns holds a line that is no Kubernetes name"
+    elif [ -s "$WORK/token-secret-rows.txt" ] &&
+      ! awk 'NR == 1 { exit !(NF == 4 && $1 == "NAME" && $2 == "TYPE" && $3 == "DATA" && $4 == "AGE") }' "$WORK/token-secret-rows.txt"; then
+      unknown "$step" "the API server's list of token Secrets in $guarded_ns came without the Table's columns NAME TYPE DATA AGE, so it was not the Table form: a server that cannot make the Table sends the Secrets whole, data included, which kubectl read though it printed none"
+    elif ! awk 'NR > 1 { print $1 }' "$WORK/token-secret-rows.txt" >"$WORK/token-secret-names.txt" ||
+      grep -qvE '^([a-z0-9]([-.a-z0-9]*[a-z0-9])?)?$' "$WORK/token-secret-names.txt"; then
+      unknown "$step" "the API server's list of token Secrets in $guarded_ns holds a row whose first column is no Kubernetes name"
     else
       while IFS= read -r secret_name; do
         [ -z "$secret_name" ] || printf '%s\t%s\n' "$guarded_ns" "$secret_name" >>"$WORK/token-secrets.tsv"
@@ -54,7 +81,13 @@ else
   rights="$(with_rights "$rights" "$(jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t") | {ns: .[0], n: .[1]}] | unique[]
       | {verb: "get", group: "", resource: "secrets", sub: "", ns: .ns, name: .n, label: "get secrets \(.n) in \(.ns)"}
       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}' "$WORK/token-secrets.tsv" | jq -s -c .)")"
-  jq -r "$JQ_REC"'.items[]? | [.metadata.namespace, .metadata.name, (.metadata.annotations["iam.gke.io/gcp-service-account"] // "")] | rec' \
+  # The broker's pod fence (broker-fence.sh), read once the admission discovery, the webhooks'
+  # backends and the guarded namespaces' token Secrets are: while it is credited (FENCE_CREDITED),
+  # this cluster's reviews judge what it refuses as credits, and who can delete it is asked beside
+  # who can write it.
+  fence_live "$KUBE" "$step"
+  [ -z "$FENCE_CREDITED" ] || rights="$(with_rights "$rights" "$FENCE_WRITE_RIGHTS")"
+  jq -r "$JQ_REC"'.items[] | [.metadata.namespace, .metadata.name, (.metadata.annotations["iam.gke.io/gcp-service-account"] // "")] | rec' \
     "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
   printf '%s\n%s\n' "$WITNESS_RECORD" "$ANONYMOUS_RECORD" >"$WORK/principals.rec"
   declare -A seen_accounts=() pattern_matched=()
@@ -104,27 +137,36 @@ else
   [ "${AUTOPILOT["$PROJECT/$OPERATOR_LOCATION/$CLUSTER"]:-}" = true ] ||
     unknown "$step" "the cluster is GKE Standard, not Autopilot, so a privileged or hostPath pod on the operator's node can read the kubelet's credentials and the operator's ServiceAccount token there, a node escape no RBAC review here sees"
   masters_bindings "$step" "" "cluster:$CLUSTER"
-  # Name-limited rights, which a review that names nothing never finds: impersonate each bound group
-  # and user by name, bind and escalate every binding's role and patch and update every binding by
-  # name, and update or patch each role bound to a reviewed principal.
-  named_rights
-  rights="$(with_rights "$rights" "$NAMED_RIGHTS")"
+  # A right a role limits to a resource by name never answers a review that names nothing, so
+  # those are read rather than reviewed: live_named below reads the cluster's own Roles and
+  # ClusterRoles for each rule whose resourceNames limit one of the rights reviewed, and names the
+  # subject the binding gives it. So each right is asked without a name, in each namespace where
+  # it matters: the guarded namespaces and cluster-wide (RIGHTS_TABLE and the rights joined above),
+  # and, for the writes of a binding or a role, each namespace that holds a RoleBinding
+  # (binding_rights), where binding a role grants what it holds there, that namespace's Secrets
+  # among them. The review finds a grant of any authorizer that names no resource, and GKE's IAM
+  # authorizer grants a verb on a resource, never on one resource's name.
+  binding_rights || unknown "$step" "$BINDING_ERROR"
+  rights="$(with_rights "$rights" "$BINDING_RIGHTS")"
   # Every cluster has default/default, so a list that holds no ServiceAccount outside the system
   # namespaces is not the cluster's whole list.
   [ "$accounts" -gt 0 ] ||
     unknown "$step" "the cluster lists no ServiceAccount outside its system namespaces, though every cluster has default/default, so its list cannot be read as whole"
   if [ "$((accounts + ${#seen_accounts[@]} + BOUND))" -eq 0 ]; then
     unknown "$step" "the cluster lists no ServiceAccount outside its system namespaces and no binding subject, so there is no principal to review"
-  elif ! review "$KUBE" "$(principals_json "$WORK/principals.rec")" "$rights"; then
+  elif ! review "$KUBE" "$(principals_json "$WORK/principals.rec")" "$rights" "$FENCE_CREDITED"; then
     unknown "$step" "$REVIEW_ERROR"
   elif judge_reviews "$step" "" "cluster:$CLUSTER"; then
     RBAC_OK=true
-    live_named "$KUBE" "$step" "" "cluster:$CLUSTER" "$rights"
+    live_named "$KUBE" "$step" "" "cluster:$CLUSTER" "$rights" "$FENCE_CREDITED"
     csr_chains "" "cluster:$CLUSTER"
-    follow_becomes "$KUBE" "$step" "" "cluster:$CLUSTER"
-    remember_cluster "$KUBE" "$step" "" "cluster:$CLUSTER"
+    follow_becomes "$KUBE" "$step" "" "cluster:$CLUSTER" "$FENCE_CREDITED"
+    remember_cluster "$KUBE" "$step" "" "cluster:$CLUSTER" "$FENCE_CREDITED"
     if unchanged; then
-      pass "$step" "$((accounts + ${#seen_accounts[@]} + GROUPS_ADDED + BOUND + 1)) principals ($accounts ServiceAccounts outside the system namespaces, $agents of them in the agent namespaces, ${#seen_accounts[@]} Google service accounts, $GROUPS_ADDED of Kubernetes' own groups, $BOUND binding subjects, and anyone unauthenticated), $(jq length <<<"$rights") rights each: none allowed"
+      credits="$(credited)"
+      pass "$step" "$((accounts + ${#seen_accounts[@]} + GROUPS_ADDED + BOUND + 1)) principals ($accounts ServiceAccounts outside the system namespaces, $agents of them in the agent namespaces, ${#seen_accounts[@]} Google service accounts, $GROUPS_ADDED of Kubernetes' own groups, $BOUND binding subjects, and anyone unauthenticated), $(jq length <<<"$rights") rights each reviewed, and every rule of the cluster's roles that limits one of them by name read: none allowed$([ "$credits" -eq 0 ] || echo " but $credits grants whose use on the broker's pods its pod fence refuses")"
     fi
   fi
 fi
+# The code step's grants the declared fence refuses, now that the cluster's fence was read or not.
+fence_settle

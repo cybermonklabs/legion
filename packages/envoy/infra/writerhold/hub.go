@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -22,10 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // HubFlags are the flags by which a command of the hold reaches the secrets broker's hold routes
-// and the clustered hub: `envoy-infra hold` and `envoy-infra buckets` take the same ones.
+// and the clustered hub: `envoy-infra hold`, `envoy-infra streams` and `envoy-infra buckets` take
+// the same ones.
 type HubFlags struct {
 	// BrokerURL is the secrets broker's base URL, TokenFile the operator's ServiceAccount token
 	// for the broker's NATS audience, read at each use, and VerifyKeys the broker's
@@ -92,6 +95,34 @@ func (h HubFlags) Problems(holdID string) []string {
 		need("probe-token-file", h.ProbeTokenFile)
 	}
 	return problems
+}
+
+// RefusedNATSURL reports whether h's --nats URLs hold one no command of the hold dials, once it has
+// written to stderr, under program's name, the fixed line that says why. Every command that takes
+// HubFlags (`envoy-infra hold`, `envoy-infra streams`, `envoy-infra buckets`) runs it once its flags
+// are read and before anything connects. The operator connects through nats.go itself, every
+// --nats URL joined with commas (ConnectOperator), and a break-glass create through bus with
+// bus.AllowRemoteEnvVar set, so nats.go is handed any URL. So it refuses a URL with white space at
+// either end: bus reads the URL trimmed, and nats.go as given, so the two would read different
+// URLs, and nats.go's parse would fail only after a connect's tries a second apart. And it refuses
+// a URL nats.go would not read as written, by bus's own reading of a server list before any dial
+// (natsurl.Check): one that does not parse, such as a port that is no number, and one whose user
+// info a parse does not read where it is written - a `/`, `?` or `#` in its user or password ends
+// the authority there, and nats.go would dial the credential's head as the host. Neither line
+// prints any part of the URL, not even the host: a line naming the server would name what the
+// parse read as the host, and nats.go's own parse error quotes the whole URL.
+func (h HubFlags) RefusedNATSURL(stderr io.Writer, program string) bool {
+	for _, url := range h.NATS {
+		if url != strings.TrimSpace(url) {
+			fmt.Fprintln(stderr, program+": connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none")
+			return true
+		}
+	}
+	if _, position, _ := natsurl.Check(h.NATS); position != 0 {
+		fmt.Fprintln(stderr, program+": connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)")
+		return true
+	}
+	return false
 }
 
 // Records opens the operator's client of the broker's hold routes, with the signing key from
@@ -181,7 +212,7 @@ func openKeys(ctx context.Context) (KeyStore, error) { return seed.OpenGCP(ctx, 
 // natsgrant.OperatorInbox, the one prefix the operator's grant subscribes. The auth service decides
 // it under the hold row's phase at that moment, and decides it again at each reconnect.
 func ConnectOperator(urls []string, tokenFile, name string) (*nats.Conn, error) {
-	credential, _ := natscred.Service(natscred.ServiceFile(tokenFile))
+	credential, _ := natscred.Service(natscred.ServiceFile(tokenFile, "--token-file"))
 	return nats.Connect(strings.Join(urls, ","), credential, nats.CustomInboxPrefix(natsgrant.OperatorInbox),
 		nats.Name(name), nats.Timeout(10*time.Second), nats.MaxReconnects(-1))
 }
@@ -211,6 +242,6 @@ func openOperator(ctx context.Context, h HubFlags) (*Operator, error) {
 		Connect: func(context.Context) (*nats.Conn, error) {
 			return ConnectOperator(h.NATS, h.TokenFile, "envoy-infra hold")
 		},
-		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile).Read,
+		ProbeToken: natscred.ServiceFile(h.ProbeTokenFile, "--probe-token-file").Read,
 	}, nil
 }

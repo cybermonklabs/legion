@@ -354,6 +354,9 @@ func StreamsCommandOn(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "%s: %s\n%s", program, strings.Join(problems, "; "), streamsUsage)
 		return 2
 	}
+	if o.HubFlags.RefusedNATSURL(stderr, program) {
+		return 1
+	}
 	code, err := heldStreams(ctx, o, settings, shapes, stdout, d)
 	if err != nil {
 		return ExitCode(stderr, program, err)

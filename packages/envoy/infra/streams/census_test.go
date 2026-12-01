@@ -170,6 +170,32 @@ func TestStreamsCensusOfNothingPlantedIsClean(t *testing.T) {
 	require.Empty(t, report.Changes)
 }
 
+// Dispatch's Legion state intake's durable, made as the intake makes it (its shape,
+// bus.DispatchLegionStateConsumer, with a reply inbox of its own), survives the census, as
+// Dispatch's delivery and job durables do. Control: a census whose declared consumers leave that
+// shape out removes the durable, naming it, as every census did before DeclaredConsumers listed it.
+// It fails when the declared set lacks the shape, or when the intake builds its durable on another.
+func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	state := bus.DispatchLegionStateConsumer()
+	state.DeliverSubject = natsgo.NewInbox()
+	_, err := c.js.AddConsumer(bus.Stream, &state)
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "the census removed the Legion state durable")
+
+	in := c.input()
+	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool { return shape.Name == bus.DispatchLegionStateDurable })
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	requireConsumerFailure(t, report, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
+	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
+}
+
 // A census that cannot list every stream is UNKNOWN, exit 2, and changes nothing: under a held
 // grant without STREAM.NAMES, as the held lists were before the census needed it, the names never
 // agree with the list. A census outside a hold, or before every family is converted, refuses by

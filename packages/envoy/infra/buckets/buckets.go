@@ -33,6 +33,11 @@
 // missing buckets with `create --break-glass`: as the environment's NATS user, creating only
 // buckets the server reports missing, deleting nothing, and only while the server's connection list
 // (--connz) holds no client but the command's own, so no listener runs at that create.
+//
+// On either path a --nats URL with white space at either end, or one nats.go would not read as
+// written, is refused before anything connects, with a fixed line that prints no part of the URL
+// (writerhold.HubFlags.RefusedNATSURL, which `envoy-infra hold` and `streams` run too). A connect
+// that fails after it names the server without the URL's user info (bus.NATSURLWithoutUserinfo).
 package buckets
 
 import (
@@ -151,6 +156,9 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 	o, code := parse(args, stderr)
 	if code >= 0 {
 		return code
+	}
+	if o.HubFlags.RefusedNATSURL(stderr, "envoy-infra buckets") {
+		return 1
 	}
 	if o.breakGlass {
 		return breakGlassCreate(ctx, stdout, stderr, o)

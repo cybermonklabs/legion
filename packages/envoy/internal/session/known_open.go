@@ -15,8 +15,8 @@ import (
 // that keeps its records in memory and the sweep that gives back the memory of the records that
 // aged out. It creates no bucket: the operator's `envoy-infra buckets` creates it, with a 30-day
 // TTL (KnownSessionRetention) on file storage (bus.CopiedBucketConfig), and so does a test fixture
-// on a server of its own (internal/bus/bustest). A bucket the server says it does not hold is
-// owed: the store's writes answer bus.ErrBucketMissing until an attempt opens it.
+// on a server of its own (internal/bus/bustest). A bucket the server says it does not hold leaves
+// the store answering no record and writing none until an attempt opens it (BucketMissing).
 //
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
@@ -52,12 +52,6 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	}
 	go s.sweepUntilStopped()
 	return s, nil
-}
-
-// knownJetStream is the JetStream context one attempt to open the bucket asks through: its
-// requests wait knownBucketOpenWait rather than the 10 seconds nats.go gives its own by default.
-func knownJetStream(conn *nats.Conn) (nats.JetStreamContext, error) {
-	return conn.JetStream(nats.MaxWait(knownBucketOpenWait))
 }
 
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
