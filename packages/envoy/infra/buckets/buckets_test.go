@@ -158,11 +158,7 @@ func runCommand(t *testing.T, w *world, client *http.Client, args ...string) (in
 
 func created(t *testing.T, js natsgo.JetStreamContext, bucket string) time.Time {
 	t.Helper()
-	info, err := js.StreamInfo("KV_" + bucket)
-	if err != nil {
-		t.Fatalf("read %s: %v", bucket, err)
-	}
-	return info.Created
+	return streamOf(t, js, bucket).Created
 }
 
 // Every writer proven ended, check says so and changes nothing. The kubelet's runtime list of every
@@ -695,7 +691,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 			t.Fatal("UNKNOWN: the watch saw no request of the steps, so nothing was compared")
 		}
 		for _, granted := range publish {
-			if !slices.ContainsFunc(sent, func(subject string) bool { return subjectMatches(granted, subject) }) {
+			if !slices.ContainsFunc(sent, func(subject string) bool { return bus.SubjectContains(granted, subject) }) {
 				t.Errorf("Grant() holds %s, which no step sends", granted)
 			}
 		}
@@ -719,21 +715,6 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 			}
 		})
 	}
-}
-
-// subjectMatches reports whether subject, a literal subject, is one pattern names, token by token:
-// each equal, or * for any one token, or > for one or more to the end.
-func subjectMatches(pattern, subject string) bool {
-	want, have := strings.Split(pattern, "."), strings.Split(subject, ".")
-	for i, token := range want {
-		if token == ">" {
-			return len(have) > i
-		}
-		if i >= len(have) || (token != "*" && token != have[i]) {
-			return false
-		}
-	}
-	return len(want) == len(have)
 }
 
 // The host query, run on this machine, sees a real process under every name this repository runs a
@@ -972,16 +953,7 @@ func listenerUsers(t *testing.T) (config, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
-	grant := core.ListenerHostPermissions("gke")
-	everything := core.Rules{Allow: []string{">"}}
-	config, err := core.Authorization{Users: []core.User{
-		{Name: "gke", NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: "watcher", NKey: watcher, Publish: &everything, Subscribe: &everything},
-	}, NoAuthUser: "watcher"}.Render(nil)
-	if err != nil {
-		t.Fatalf("render the hub's users: %v", err)
-	}
-	return config, seed
+	return gkeUsers(t, public, watcher), seed
 }
 
 // listenerUserServer starts a NATS server with listenerUsers' users, and returns its URL and the

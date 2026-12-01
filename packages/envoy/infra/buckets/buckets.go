@@ -131,6 +131,9 @@ func operatorEnvironment(name string) (string, bool) {
 // deliveries among them.
 const InboxPrefix = "_INBOX_envoy_buckets"
 
+// connectionName is the base NATS client name for check and create.
+const connectionName = "envoy-infra-buckets"
+
 // Grant is the NATS grant the command's user needs, and nothing more. It publishes to the
 // notification stream's info, which every connection reads and --first-deployment reads again, and
 // for each bucket a listener copies, its stream's info, which create and --first-deployment read,
@@ -370,7 +373,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 	f.run, f.http, f.pid = run, client, os.Getpid()
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName("envoy-infra-buckets"), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
@@ -378,16 +381,16 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 	js := nc.JS()
 
 	if blockers := f.prove(ctx, stdout, js); len(blockers) > 0 {
-		refuse(stderr, action, blockers)
+		refuse(stderr, blockers)
 		return 1
 	}
 	fmt.Fprintln(stdout, "proven: no writer of the buckets runs")
 	return 0
 }
 
-// refuse writes the refusal and each blocker.
-func refuse(stderr io.Writer, action string, blockers []string) {
-	fmt.Fprintf(stderr, "envoy-infra buckets %s: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged\n", action)
+// refuse writes the check refusal and each blocker.
+func refuse(stderr io.Writer, blockers []string) {
+	fmt.Fprint(stderr, "envoy-infra buckets check: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged\n")
 	for _, blocker := range blockers {
 		fmt.Fprintf(stderr, "  blocked: %s\n", blocker)
 	}
@@ -467,11 +470,10 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 // it again for up to refusalWait and says so once (untilGranted), where a line at ERROR for each
 // refused send would fill that wait.
 func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
-	name := "envoy-infra-buckets"
+	name := connectionName
 	if breakGlass {
-		name = "envoy-infra-buckets-break-glass"
+		name += "-break-glass"
 	}
-	hub := bus.NATSURLWithoutUserinfo(natsURL)
 	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
@@ -479,6 +481,7 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 	defer nc.Close()
 	announce := func(string) {}
 	if breakGlass {
+		hub := bus.NATSURLWithoutUserinfo(natsURL)
 		announce = func(bucket string) {
 			fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user and with no writer proof\n", operator, bucket, hub)
 		}

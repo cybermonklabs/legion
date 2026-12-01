@@ -244,17 +244,17 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 				unread.Store(true)
 			}
 		}
+		step := createBucket
+		if mode == createOnly {
+			step = func(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
+				_, sent, err := addBucketStream(ctx, conn, js, config)
+				return sent, err
+			}
+		}
 		send := func() (struct{}, error) {
-			sent, err := createBucket(ctx, conn, js, config)
+			sent, err := step(ctx, conn, js, config)
 			note(sent, err)
 			return struct{}{}, err
-		}
-		if mode == createOnly {
-			send = func() (struct{}, error) {
-				_, sent, err := addBucketStream(ctx, conn, js, config)
-				note(sent, err)
-				return struct{}{}, err
-			}
 		}
 		_, err = sentAgain(ctx, logger, create, send)
 		switch {

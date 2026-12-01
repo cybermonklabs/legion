@@ -1,7 +1,6 @@
 package buckets
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -95,13 +94,12 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: request,
 					Body: io.NopCloser(strings.NewReader(`{"total":0,"offset":0,"connections":[]}`))}, nil
 			})}
-			var stdout, stderr strings.Builder
-			code := command(context.Background(), c.args, &stdout, &stderr, w.run, client)
+			code, stdout, stderr := runCommand(t, w, client, c.args...)
 			if code != 1 {
 				t.Errorf("recreate exited %d, want 1", code)
 			}
 			for _, says := range []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"} {
-				if !strings.Contains(stderr.String(), says) {
+				if !strings.Contains(stderr, says) {
 					t.Errorf("recreate's standard error does not name %q", says)
 				}
 			}
@@ -122,7 +120,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 				}
 			}
 			if t.Failed() {
-				t.Logf("%q\nstdout:\n%s\nstderr:\n%s", c.args, stdout.String(), stderr.String())
+				t.Logf("%q\nstdout:\n%s\nstderr:\n%s", c.args, stdout, stderr)
 			}
 		})
 	}

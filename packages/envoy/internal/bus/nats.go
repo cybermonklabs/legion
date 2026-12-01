@@ -339,10 +339,9 @@ func WithStreamMessageReads() ConnectOption {
 // ERROR once for each refused message (options' async error callback, unloggedPublishRefusals).
 // The refusal is still recorded for the publish that drew it, which answers ErrPublishDenied
 // naming it (recordPublishDenial), so it is for a client that reports each refusal from that answer
-// itself: `envoy-infra buckets create` sends a refused request again every 5 seconds for up to 180
-// seconds and says so once, where a line for each refused send would fill that wait with ERROR
-// lines. A refusal of a subscription, and every other error a connection reports, is logged as
-// every client logs it.
+// itself: `envoy-infra buckets create` sends a refused request again for a bounded wait
+// (refusalWait in infra/buckets) and says so once. A refusal of a subscription, and every other
+// error a connection reports, is logged as every client logs it.
 func WithPublishRefusalsUnlogged() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
 }

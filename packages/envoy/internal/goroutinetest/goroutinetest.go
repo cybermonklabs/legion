@@ -25,12 +25,18 @@ func Traces() []string {
 
 // ID returns the calling goroutine's id, which the runtime gives no other goroutine.
 func ID() uint64 {
-	header := make([]byte, 64)
-	header = header[:runtime.Stack(header, false)]
+	buf := make([]byte, 64)
+	header := string(buf[:runtime.Stack(buf, false)])
 	// The trace opens with "goroutine <id> ".
-	id, err := strconv.ParseUint(strings.Fields(string(header))[1], 10, 64)
+	return parseID(strings.Fields(header)[1], header)
+}
+
+// parseID reads token, the id field of trace's header line, and panics naming trace when it is no
+// goroutine id.
+func parseID(token, trace string) uint64 {
+	id, err := strconv.ParseUint(token, 10, 64)
 	if err != nil {
-		panic(fmt.Sprintf("read the goroutine id from %q: %v", header, err))
+		panic(fmt.Sprintf("read the goroutine id from %q: %v", trace, err))
 	}
 	return id
 }
@@ -54,11 +60,7 @@ func Running(frame string) []uint64 {
 		if len(fields) < 2 {
 			continue
 		}
-		id, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			panic(fmt.Sprintf("read the goroutine id from %q: %v", trace, err))
-		}
-		ids = append(ids, id)
+		ids = append(ids, parseID(fields[1], trace))
 	}
 	return ids
 }

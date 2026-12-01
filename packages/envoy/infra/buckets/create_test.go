@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -258,22 +259,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 }
 
 // syncBuffer is a writer a run writes to on its own goroutine while the test reads it.
-type syncBuffer struct {
-	mu   sync.Mutex
-	text strings.Builder
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.text.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.text.String()
-}
+type syncBuffer = logtest.Buffer
 
 // awaitText waits until b holds text, failing t after 30 s.
 func awaitText(t *testing.T, b *syncBuffer, text string) {
@@ -766,6 +752,12 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 	}
 }
 
+// wantNoServerVersionRefusal is the line create writes when its connection reports no server
+// version (noServerVersion), with undone, what the run left undone.
+func wantNoServerVersionRefusal(undone string) string {
+	return "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; " + undone + ": run create again\n"
+}
+
 // A connection that reports no server version refuses the run before any read, with a line of its
 // own, and nothing is read or created. ConnectedServerVersion answers "" while a connection is not
 // connected, and the run reads it once, before its reads. Here the version is read off a
@@ -779,7 +771,7 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 // is left as it is, exit 0.
 func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	const refusal = "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; nothing is read or created: run create again\n"
+	refusal := wantNoServerVersionRefusal("nothing is read or created")
 	for _, c := range []struct {
 		name            string
 		present, closed bool
@@ -947,7 +939,7 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 // makes the bucket with a discard policy of new.
 func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	const refusal = "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; KV_" + bus.KnownSessionBucket + " is not created: run create again\n"
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " is not created")
 	for _, c := range []struct {
 		name           string
 		drops          bool
@@ -979,15 +971,16 @@ func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *tes
 
 // A create whose connection drops after its lookup of the bucket, before the create's first read
 // of the server version, is refused for that version with create's own line, as one that drops
-// after the account info is. That first read (bus's addBucketStream) answers nats.go's own error for
-// no version, "key-value requires at least server version 2.6.2", which the bus names with the
-// copies asked for, so at 6928405d47 the run printed "create envoy_known_sessions: ...:
-// ENVOY_NATS_REPLICAS=3: nats: key-value requires at least server version 2.6.2", which tells the
-// operator neither what happened nor to run create again. The run is at 3 copies, as that report
-// was. The control of the harness is TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate's.
+// after the account info is. That first read (bus's addBucketStream) now returns
+// bus.ErrNoServerVersion when the connection reports no version. At 6928405d47 it returned
+// nats.go's error, "key-value requires at least server version 2.6.2". The bus named the copies
+// asked for, so the run printed "create envoy_known_sessions: ...: ENVOY_NATS_REPLICAS=3: nats:
+// key-value requires at least server version 2.6.2". That line did not tell the operator what
+// happened or to run create again. The run asks for 3 copies, as that report did.
+// TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate has the harness control.
 func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersion(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	const refusal = "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; KV_" + bus.KnownSessionBucket + " is not created: run create again\n"
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " is not created")
 	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "lookup", true, 3)
 	if code != 1 || stdout != "" || stderr != refusal {
 		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
@@ -1010,7 +1003,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 // while the hub held the bucket.
 func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	const refusal = "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read: run create again\n"
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read")
 	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create", true, 1)
 	if code != 1 || stdout != "" || stderr != refusal {
 		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
