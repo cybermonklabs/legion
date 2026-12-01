@@ -24,6 +24,7 @@ It counts each holder in the first of five states that holds for it, `working`, 
 It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
+The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
 The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
 The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
 The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).

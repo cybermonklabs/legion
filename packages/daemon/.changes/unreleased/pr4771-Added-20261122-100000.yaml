@@ -15,6 +15,9 @@ body: |-
     reading as `admission.slots`, with the P0 count as `p0`, each slot carries its holder's `state`
     and `since`, and each issue carries its `rank` and `rootRank`. A caller of an older contract
     gets the state without them. The controller's tick notice carries the reading as `slots`.
+    Where a read of the reading fails at a tick, the tick still promotes, wakes the controller with
+    its lists and commits: its notice carries no `slots`, and the daemon logs
+    `admission: slots reading failed` with the error.
 
     The daemon writes one `admission: a pass moved slots` line for each admission pass that gives
     out or takes back a slot. The line gives the slots in use, the cap, each slot given out or taken
