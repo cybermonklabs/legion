@@ -642,7 +642,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		}
 		rig.assertBothListsRefilling(t)
 
-		monitorUntilRecovered(t, "the copies the reconnect left unread", 10*time.Second, 10*time.Millisecond,
+		monitorUntilRecovered(t, "the copies the reconnect left unread",
 			func() error { return checkSelfHealth(rig.caches, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
