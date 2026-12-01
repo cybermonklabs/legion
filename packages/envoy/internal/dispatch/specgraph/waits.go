@@ -87,7 +87,6 @@ func WaitCycle(units []Unit) ([]string, error) {
 	if len(loops) == 0 {
 		return nil, nil
 	}
-	// findLoops writes unit, relation, unit, …; a need has no statement.
 	cycle := make([]string, 0, len(loops[0]))
 	for _, step := range loops[0] {
 		if step != "" {

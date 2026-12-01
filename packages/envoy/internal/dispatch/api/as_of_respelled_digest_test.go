@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARespelledChecksDigestAtACutReadsAsItReadThen: a check whose text another renderer version
@@ -97,12 +96,9 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	// A tick re-indexes a stored version in place only where its document owes no settlement:
 	// while one is owed, a stored text other than the live one reads as live ahead, and the tick
 	// leaves the document owed (indexOwedDocument's liveAhead). The upload owes one until the
-	// server's settle timer runs it, so the test waits for that before it owes the index, then
-	// runs one tick and requires that it indexed the document.
-	testwait.Until(t, "the pending settlement of "+document+" to be gone (owed at the last read)", func() (bool, bool) {
-		owed := documentOwesSettlement(t, database, document)
-		return owed, !owed
-	})
+	// document settles, so the test triggers and waits for that settlement before it owes the
+	// index, then runs one tick and requires that it indexed the document.
+	settlePendingDocuments(t, database, served)
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}
