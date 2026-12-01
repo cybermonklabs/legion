@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -540,6 +541,68 @@ func TestAFreshTakeOverRunsItsOwnersBoundCallback(t *testing.T) {
 			waitFor(t, 20*time.Second, func() bool { return bound.Load() == 2 }, func() string {
 				return fmt.Sprintf("the take-over that bound %s after %s ran the callback %d times in all, want twice", next, current, bound.Load())
 			})
+		})
+	}
+}
+
+// A fresh take-over of a current a newer build made creates the next generation with that build's
+// settings. The current carries the configuration generation after this build's, with an ack wait
+// and a pending bound this build does not set, written by an update the server allows; once its
+// holder stops, another process's take-over creates a fresh generation from it (createConfig,
+// newestConfig), named the generation's own name while the predecessor still exists, and that
+// generation carries the newer build's settings and delivers every message published since the
+// stop. A create that named the predecessor would read it and be refused, and no generation would
+// replace it.
+func TestAFreshTakeOverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings(t *testing.T) {
+	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
+	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			first := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			_, js := hub.admin(t)
+			info, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s: %v", current, err)
+			}
+			newer := info.Config
+			newer.Metadata = bus.OwnMetadata(info.Config.Metadata, 1)
+			newer.Metadata[generationKey] = newerGeneration
+			newer.AckWait, newer.MaxAckPending = newerAckWait, newerMaxAckPending
+			updated, err := js.UpdateConsumer(bus.Stream, &newer)
+			if err != nil {
+				t.Fatalf("give the current %s the newer build's settings: %v", current, err)
+			}
+			if updated.Config.Metadata[generationKey] != newerGeneration || updated.Config.AckWait != newerAckWait || updated.Config.MaxAckPending != newerMaxAckPending {
+				t.Fatalf("the update left %s at generation %q, ack_wait %s, max_ack_pending %d, want the newer build's %q %s %d",
+					current, updated.Config.Metadata[generationKey], updated.Config.AckWait, updated.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+			sent := hub.publish(t, kind, 3)
+			awaitHandled(t, sent, first)
+
+			first.stop()
+			sent = hub.publish(t, kind, 3)
+			second := startDurableProcess(t, hub, pool, kind, freshNames)
+			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
+				return fmt.Sprintf("no generation replaced %s, a newer build's current: record %+v; logged %q",
+					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+			})
+			next := awaitDelivering(t, hub, pool, kind.logical)
+			if !strings.HasPrefix(next, kind.logical+"~") || next == current {
+				t.Fatalf("the record selects %q after %s, want the next fresh generation of %s", next, current, kind.logical)
+			}
+			created, err := js.ConsumerInfo(bus.Stream, next)
+			if err != nil {
+				t.Fatalf("read the next generation %s: %v", next, err)
+			}
+			if created.Config.Metadata[generationKey] != newerGeneration || created.Config.AckWait != newerAckWait || created.Config.MaxAckPending != newerMaxAckPending {
+				t.Errorf("the take-over created %s at generation %q, ack_wait %s, max_ack_pending %d, want the newer build's %q %s %d",
+					next, created.Config.Metadata[generationKey], created.Config.AckWait, created.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+			sent = append(sent, hub.publish(t, kind, 3)...)
+			awaitHandled(t, sent, second)
 		})
 	}
 }

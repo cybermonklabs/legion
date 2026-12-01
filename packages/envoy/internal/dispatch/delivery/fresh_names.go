@@ -518,15 +518,18 @@ func converted[To any](from any) (*To, error) {
 
 // createConfig is the config createFresh sends candidate name, its start aside: this build's, or
 // deployed's own where that consumer carries a higher configuration generation (newestConfig, the
-// rule the fixed take-over's takeOverConfig keeps a newer build's by), named name and marked with
-// the family table's metadata of the durable's logical name (freshNaming.naming), which Names.Owns
-// and OwnsFamily read.
+// rule the fixed take-over's takeOverConfig keeps a newer build's by), named name in both its Name
+// and its Durable, and marked with the family table's metadata of the durable's logical name
+// (freshNaming.naming), which Names.Owns and OwnsFamily read. deployed's config names deployed in
+// both fields, since nats-server sets Name on every create, and nats.go's AddConsumer looks a create
+// up by its Name before its Durable: a create that kept deployed's Name would find the predecessor,
+// which the replace deletes only after this create, and refuse with ErrConsumerNameAlreadyInUse.
 func (d *heldDurable) createConfig(name string, deployed *natsgo.ConsumerInfo) natsgo.ConsumerConfig {
 	config := d.config(d.tuning)
 	if deployed != nil {
 		config = newestConfig(deployed, config)
 	}
-	config.Durable = name
+	config.Name, config.Durable = name, name
 	config.Metadata = maps.Clone(config.Metadata)
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
