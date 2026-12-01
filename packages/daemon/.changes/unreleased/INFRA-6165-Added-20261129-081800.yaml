@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  The daemon has the answer loop's engine, as code that nothing calls yet.
+  The daemon uses the Oh My Pi answer engine.
   `internal/answer` answers one question by running the pinned Oh My Pi in RPC mode on the stopped agent's own session (`internal/omprpc` is its RPC client): with Oh My Pi's own tools, skills, rules, context files, extensions and language servers off, `OMP_SESSION_EXCLUSIVE=1`, and a configuration directory of the engine's own whose model routes are `answers.routes_file`'s providers that `answers.providers` names, each model's output limit the `output_tokens` bound, and which loads no project's `.mcp.json` (`mcp.enableProjectConfig: false`).
   Each provider's key reaches Oh My Pi as a command, `api_key_command` or a `cat` of `api_key_file`, run in an empty directory of the engine's own: Oh My Pi reads the key when it first needs it and again after a 401, and no key is in the process's environment or in a file of the engine's.
-  The model is offered the tool `reply` and the loop's `gh`, `dispatch` and `web_search`, and no other: the engine reads the tool list before the question and sends no question when Oh My Pi offers another.
+  The model is offered `reply` and the available tools from `gh`, `dispatch` and `web_search`.
+  The engine checks the tool list and sends no question when Oh My Pi offers another tool.
   It takes the first reply in the reply form as the answer and ends the process, and it keeps the answer's time and model-call bounds itself and returns the answer's tokens and cost.
   A session another process holds ends the answer with nothing posted; the daemon can end a running answer at once, and ends every answer when it stops.
   A question asked again reads the session first: a reply already there is the answer, with no model call, and a turn cut off is finished, with each tool call's recorded result, rather than the question asked twice.

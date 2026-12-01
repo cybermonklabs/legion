@@ -2329,6 +2329,8 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
 as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+With the answer loop on, `legion-go-<project>-answers` also receives messages for stopped agents (`intake.OpenHandoffs`).
+The daemon acknowledges a hand-off after the loop handles it, not after Oh My Pi answers the question.
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure
@@ -2346,12 +2348,14 @@ transaction:
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
 
+If the answer loop cannot handle a hand-off, the daemon logs `hand-off not recorded; it is delivered again`.
+
 Three more name a write of the record itself, which failed, so the message waits for its next
 delivery rather than being given up: `record the give-up of a message that does not decode`,
 `a message that does not decode has no metadata to record it under` and `give up a message whose
 delivery did not end`. A record write that fails after a failed handling writes the warning
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
-that handling's own line from the six above.
+the warning for the step that failed.
 
 From the first failure the daemon keeps the whole message in its database, with the error of the
 last failure.
@@ -2402,9 +2406,10 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
-   `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
-   `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
-   for the give-up line with `record=<id>`. The controller's tools show no record's error: a replay
+   `notifications.dispatch.issue.<KEY>.…` is an issue event, and
+   `notifications.github.<owner>.<repo>.…` is a repository event.
+   `notifications.legion.<project>.agents.<session>` is a hand-off for that agent session.
+   Search the daemon's log for the give-up line with `record=<id>`. The controller's tools show no record's error: a replay
    of one record by its id answers `failed` with the error, and leaves the record as it was.
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
@@ -2423,6 +2428,12 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    legion intake replay --config legion.yaml --operator-token-file operator-token --give-up 412
    legion intake replay --config legion.yaml --operator-token-file operator-token --consumer legion-go-WIDGETS-dispatch --through-seq 48213
    ```
+
+   A replay of a hand-off uses the same handler as a live hand-off (`replayHandoff`).
+   The answer loop recognizes a question it already recorded.
+   `applied` means the loop handled the hand-off. It does not mean a model answered.
+   `no fact` means the loop dropped the hand-off without recording it, for example because the session is unknown.
+   Replay fails while the answer loop is off.
 
    Read the outcome of each record. `applied` (its fact applied now), `already applied` (the
    daemon had applied the same fact before, so nothing changed) and `no fact` (the message holds

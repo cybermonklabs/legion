@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  The daemon has the first parts of the answer loop, which is to answer a question to one of its stopped agents from that agent's own conversation.
+  The daemon has configuration and storage for the answer loop.
+  The loop answers a question to a stopped Oh My Pi agent from that agent's own conversation.
   The config loader reads and checks an `answers` block: the model providers and their keys, the model prices, the conversation store, the bounds and `web_search`.
   `answers.routes_file` names the Oh My Pi model-routes file (`models.yml`) the agents read, and the loader reads that file too, `legion config check` included.
   Each key of `answers.providers` is the name that file gives a provider, whatever API the provider uses, and `answers.prices` prices a model as `<provider>/<model>` for a provider `answers.providers` names.
@@ -11,10 +12,11 @@ body: |-
   A rollback below 20261130084008 runs the way back in its header first, which deletes each queued `agent_message` row, writes the kind check again as 20261129041016 wrote it and deletes that version's row, so that the roll forward after a rollback past 20261129041016 or the run retros' 20261126164240 applies 20261130084008's kind list again after that migration's, which names no `agent_message`.
   Migration 20261130084006 adds `claims.cyber_policy_sessions`, the sessions of a claim whose content OpenAI refused under its cyber policy.
   On upgrade it fills the column from each claim's abandoned session where the release before left that session behind after such a refusal.
-  New code that nothing calls yet: the Dispatch reply methods (`internal/dispatch/replies.go`), the agent registry writer (`internal/registrywrite`), the record of each agent's conversations and its mirror to the Envoy listener's agent registry (`internal/agenthistory`), `notify.Send`, and the tmux runtime's resume of an Oh My Pi session from a Postgres session table.
+  The daemon records agent conversations and mirrors them to the Envoy listener's registry.
+  It posts answer replies through Dispatch or the listener, in the stopped agent's name.
   `notify.Send` removes credentials in the listener URL from its errors and counts a 408 or 429 answer as an outage.
-  The running daemon changes in one way: the claim machine adds a session to `cyber_policy_sessions` when it fails the claim under `cyber_policy`, and when it forgets the session of a claim still held for that refusal; no write removes a session from the column.
-  `internal/daemon` does not start the answer loop, the registry mirror or the reply client, and it does not give `runtime.tmux.session_store` to the tmux runtime, so panes keep their sessions as files.
+  The claim machine adds a session to `cyber_policy_sessions` when it fails the claim under `cyber_policy` or forgets the session of a claim still held for that refusal.
+  No write removes a session from the column.
 time: 2026-11-29T04:40:49Z
 custom:
     Issue: INFRA-6164

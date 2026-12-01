@@ -1,13 +1,12 @@
 kind: Added
 body: |-
-  The daemon has the answer loop's three tools and the intake's hand-off decoding, as code that nothing calls yet.
+  The answer loop uses three tools and the intake's hand-off decoder.
   `internal/ghtool` is the loop's `gh` tool: it routes each call through `internal/ghroute` to the stopped agent's role App, runs the shared leak guard before gh starts, and refuses a command its rules do not allow.
   `internal/dispatchtool` is the loop's `dispatch` tool: it runs an allow-list of reads and four writes as the agent's own session, and refuses a file option, `--image` and a second reply where the loop posts its own.
   `internal/websearch` is the loop's `web_search` tool: one Anthropic web search per call, at most three per answer.
   Each tool cuts what the model reads of a call at `answers.bounds.gh_output_chars`: its output, a failed web search, and a refusal its checks make.
   `internal/intake` decodes the Envoy listener's hand-off of a message for a stopped agent (`OpenHandoffs`), and a replay of a give-up of the loop's hand-off consumer goes to the loop's handler, or fails while the loop is off.
-  The running daemon changes in one way: a Dispatch reply on an ask whose body carries the loop's marker (`<!-- legion-answer:`) is no fact for the intake.
-  `internal/daemon` does not start the answer loop or its consumer.
+  A Dispatch reply on an ask whose body carries the loop's marker (`<!-- legion-answer:`) is no fact for the intake.
 time: 2026-11-29T06:38:00Z
 custom:
     Issue: INFRA-6165

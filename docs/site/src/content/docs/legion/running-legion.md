@@ -1079,6 +1079,26 @@ What each part is for:
   role its model route yourself, as you do Oh My Pi's: `ANTHROPIC_API_KEY` through `provider_keys`,
   and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`. The repository's
   `docs/deployment.md` ("Phase workers on Claude Code") and `docs/kubernetes.md` cover the rest.
+- **`answers`** (optional) lets the daemon answer a question for a stopped Oh My Pi agent.
+  It starts Oh My Pi in RPC mode on the agent's own session and posts the reply in that agent's name.
+  It does not answer for Claude Code or Codex phase workers.
+  Set `routes_file` to the agents' `models.yml`.
+  In `providers`, name each permitted route and give it a `base_url` and exactly one of `api_key_file` and `api_key_command`.
+  In `prices`, give each permitted `<provider>/<model>` its `input`, `output`, `cache_write` and `cache_read` prices in USD per million tokens.
+  A model without a price cannot answer.
+
+  Under Kubernetes, set `conversation_store.dsn_file` for `postgres`, or `conversation_store.user` for `cloudsql-iam`.
+  Under tmux, the daemon uses the pane's session store instead.
+  With `answers.runner_socket` set, the daemon starts each answer's Oh My Pi in the runner through that absolute Unix socket path.
+  Without it, the daemon starts Oh My Pi on its own host.
+  `bounds` controls time, tokens, calls, concurrency and daily spend.
+  `web_search` configures the optional search tool.
+
+  The loop stays off without providers, without a configured Kubernetes conversation store, or with `dispatch_token_broker: true`.
+  Check `legion config check` for the Oh My Pi release and available tools.
+  At Kubernetes boot, the daemon compares the answering process's release with the worker image's release.
+  See the repository's `docs/kubernetes.md`, “The answer loop”, for the runner, store and tool requirements.
+
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 
@@ -1314,8 +1334,9 @@ Exposure checks: kept-pod drops from the launch log; the date any arm left the f
 
 ## The model route
 
-Legion names no model and no provider: how an agent reaches a model is yours. The repository's
-`deploy/kubernetes/operator-route/` is a working example, rendered in the
+Legion does not choose a model or provider for running agents.
+For stopped agents, the daemon uses the routes allowed by [`answers`](#legionyaml).
+The repository's `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
 - `models.yml`, an Oh My Pi provider file whose API key is a command reading a mounted credential;
