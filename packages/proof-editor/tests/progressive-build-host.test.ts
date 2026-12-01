@@ -1150,9 +1150,10 @@ function createHeldClock() {
 
 // On focus, ProseMirror sets a 20 ms timer (`handlers.focus` in `prosemirror-view`). When a
 // batch runs right after the focus and lasts past 20 ms, End arrives during or right after it
-// and its `selectionchange` report is queued behind the overdue timer. In `prosemirror-view`
-// 1.42.3 that timer writes the editor's old selection over End; 1.42.9 records the selection at
-// focus and leaves a selection that has moved alone.
+// and its `selectionchange` report is queued behind the overdue timer. Published 1.42.3's timer
+// writes the editor's old selection over End. The repository patches 1.42.3 with 1.42.9's
+// handler (`patches/prosemirror-view@1.42.3.patch`), which records the selection at the focus
+// and leaves a selection that has moved alone.
 describe("a focus of the editable while the build runs", () => {
   test("keeps a caret move made right after a focus when a batch is due at once", async () => {
     const update = await theDocumentAsAnUpdate();

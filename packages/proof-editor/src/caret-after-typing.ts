@@ -47,9 +47,10 @@ interface TypedText {
  * unregistered on 1.42.9, the row "a word typed into a block the reader has just made is stored
  * as typed" of `packages/dispatch/e2e/build-typing.e2e.ts` was red three times of three in one
  * run, which installed 1.42.9 through a `prosemirror-view` override in the root manifest, and
- * green thirteen times of thirteen in a later run on the repository's own pin. Chromium leaves
- * the caret in front of the character only when no frame falls between the Enter and the
- * character, so that row is no control for this fault: `tests/caret-after-typing.test.ts` is.
+ * green thirteen times of thirteen in a later run, which installed 1.42.9 through the lockfile.
+ * Chromium leaves the caret in front of the character only when no frame falls between the
+ * Enter and the character, so that row is no control for this fault:
+ * `tests/caret-after-typing.test.ts` is.
  */
 export const caretAfterTypingPlugin = $prose(() => {
   let typed: TypedText | undefined;

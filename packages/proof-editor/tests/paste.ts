@@ -7,8 +7,8 @@ import * as proseView from "@milkdown/kit/prose/view";
 
 /** prosemirror-view's own clipboard parser. It is marked `@internal`, so the type re-export
  *  `@milkdown/kit/prose/view` builds omits it, while the runtime export is there
- *  (prosemirror-view 1.42.9, `dist/index.js:5487` and its export list at `:6069`). The cast names
- *  the signature `doPaste` calls it with at `dist/index.js:3796`. */
+ *  (prosemirror-view 1.42.3, `dist/index.js:5405` and its export list at `:5987`). The cast names
+ *  the signature `doPaste` calls it with at `dist/index.js:3755`. */
 const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
@@ -53,7 +53,7 @@ export function pastePlainText(view: EditorView, text: string): void {
 
 /**
  * A whole browser paste, with its slice: `doPaste` parses the clipboard into a slice before it
- * offers it to `handlePaste` (prosemirror-view 1.42.9, `doPaste`:
+ * offers it to `handlePaste` (prosemirror-view 1.42.3, `doPaste`:
  * `parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from)`, then
  * `handlePaste(view, event, slice || Slice.empty)`), and this builds the same slice through the
  * module's own exported `__parseFromClipboard`.
