@@ -3205,7 +3205,8 @@ type Store interface {
 	// ClearWaitWithdrawals takes out of issue's stored wait (StoredWait.Withdrawn) each withdrawal
 	// of shown, matched by its defect and its time: the withdrawals a version of the stored wait
 	// already said, so the next version does not say them again. A withdrawal the wait gained since
-	// that version stays.
+	// that version stays. The caller holds the lock the workflow writes the wait under
+	// (treelifecycle.Serialize), so no write of it falls between this read and this write.
 	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production

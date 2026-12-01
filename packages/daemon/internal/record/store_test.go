@@ -101,12 +101,14 @@ func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Is
 	return got
 }
 
-// written is got with the movement taken off, after holding it to what PutIssue promises of that
-// column and of the merge: moved_at is not null and no write of the record names it (PutIssue's
-// own carve-out, which keeps a stale copy from writing a movement away), so a row read back always
-// carries the moment it was written, which no fixture can name; and the merge snapshot is no write
-// of PutIssue's either, so a row PutIssue wrote reads none. Every comparison below is of the
-// fields PutIssue writes, so the two are checked here, once, and the movement is left out of them.
+// written is got with the movement and the stored wait taken off, after holding it to what
+// PutIssue promises of that column and of the merge: moved_at is not null and no write of the
+// record names it (PutIssue's own carve-out, which keeps a stale copy from writing a movement
+// away), so a row read back always carries the moment it was written, which no fixture can name;
+// and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
+// close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
+// written: it is compared on its own, decoded, where a test writes one. Every comparison below is
+// of the fields PutIssue writes, so the three are checked here, once, and left out of them.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
@@ -120,6 +122,7 @@ func written(t *testing.T, got *Issue) *Issue {
 	}
 	bare := *got
 	bare.MovedAt = time.Time{}
+	bare.CloseWait = nil
 	return &bare
 }
 
@@ -554,6 +557,25 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree = "LEGION-200"
 	updatedAt := time.Date(2026, 9, 22, 14, 12, 13, 456000000, time.UTC)
+	// The close's new columns: close_wait_since and closed_on_checks_at are two neighbouring
+	// timestamps, next_change_follows and next_changes two neighbouring integers, so each pair is
+	// given values apart from the other's, and the wait (close_wait) its own stored object. A swap
+	// of either pair in issueColumns or scanIssue reads this record back wrong.
+	waitSince := updatedAt.Add(-time.Hour)
+	closedOnChecks := updatedAt.Add(-30 * time.Minute)
+	standingTold := updatedAt.Add(-15 * time.Minute)
+	wait := StoredWait{Entered: updatedAt.Add(-2 * time.Hour),
+		Withdrawn: []WaitWithdrawal{{ID: 7, Text: "a withdrawn defect", Reason: "the architect withdrew it", At: updatedAt.Add(-45 * time.Minute)}}}
+	encodedWait, err := json.Marshal(wait)
+	must(t, err)
+	issue.CloseWaitSince = &waitSince
+	issue.CloseWait = encodedWait
+	issue.ClosedOnChecksAt = &closedOnChecks
+	issue.NextChange = 5
+	issue.NextChangeFollows = 11
+	issue.NextChanges = 13
+	issue.MergerCompletionOwed = true
+	issue.StandingToldAt = &standingTold
 	approved := 7
 	pushes := []ClassifiedPush{
 		{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true},
@@ -646,9 +668,20 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
+	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
+	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
+	issue.CloseWait = nil
+
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
 		must(t, err)
+		var gotWait StoredWait
+		must(t, json.Unmarshal(gotIssue.CloseWait, &gotWait))
+		if !gotWait.Entered.Equal(wait.Entered) || len(gotWait.Withdrawn) != len(wait.Withdrawn) ||
+			gotWait.Withdrawn[0].ID != wait.Withdrawn[0].ID || gotWait.Withdrawn[0].Text != wait.Withdrawn[0].Text ||
+			gotWait.Withdrawn[0].Reason != wait.Withdrawn[0].Reason || !gotWait.Withdrawn[0].At.Equal(wait.Withdrawn[0].At) {
+			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutIssue wrote", gotWait, wait)
+		}
 		if !reflect.DeepEqual(written(t, gotIssue), &issue) {
 			t.Fatalf("issue = %#v, want %#v", gotIssue, issue)
 		}
@@ -713,6 +746,28 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, err)
 		if len(slots) != 0 {
 			t.Fatalf("slots after release = %#v, want no rows", slots)
+		}
+	})
+
+	// PutIssue names none of the merge_* columns, so a merge snapshot written onto the row by hand
+	// survives a whole new record of the issue and reads back through scanIssue. Write the six
+	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
+	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
+	// would read it back wrong.
+	merged := updatedAt.Add(-3 * time.Hour)
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = $3, merge_sha = $4,
+			merge_base = $5, merge_repo = $6, merged_at = $7 where key = $1`,
+			issue.Key, 1243, "headcommit", "mergecommit", "basebranch", "acme/widgets", merged)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		want := Merge{Number: 1243, Head: "headcommit", SHA: "mergecommit", Base: "basebranch", Repo: "acme/widgets", MergedAt: merged}
+		if got.Merge.Number != want.Number || got.Merge.Head != want.Head || got.Merge.SHA != want.SHA ||
+			got.Merge.Base != want.Base || got.Merge.Repo != want.Repo || !got.Merge.MergedAt.Equal(want.MergedAt) {
+			t.Fatalf("the merge snapshot = %+v, want %+v: each merge_* column reads into its own field", got.Merge, want)
 		}
 	})
 }
@@ -1170,6 +1225,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
+		// relook_seq and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
+		// two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, Generation: 7,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1233,7 +1292,7 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
