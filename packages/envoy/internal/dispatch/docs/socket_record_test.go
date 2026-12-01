@@ -73,17 +73,17 @@ func sendBufferGrant(t *testing.T) int {
 	if err != nil {
 		t.Fatalf("listen to measure the send buffer the kernel grants: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	dialed, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatalf("connect to measure the send buffer the kernel grants: %v", err)
 	}
-	defer dialed.Close()
+	defer func() { _ = dialed.Close() }()
 	accepted, err := listener.Accept()
 	if err != nil {
 		t.Fatalf("accept to measure the send buffer the kernel grants: %v", err)
 	}
-	defer accepted.Close()
+	defer func() { _ = accepted.Close() }()
 	tcp, ok := accepted.(*net.TCPConn)
 	if !ok {
 		t.Fatalf("the loopback listener accepted a %T, want a TCP connection whose send buffer this can set", accepted)
@@ -119,12 +119,12 @@ func receiveBufferGrant(t *testing.T, request int) int {
 	if err != nil {
 		t.Fatalf("listen to measure the receive buffer the kernel grants: %v", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	dialed, err := (&net.Dialer{Control: receiveBufferControl(request)}).Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatalf("connect asking for a receive buffer of %d bytes: %v", request, err)
 	}
-	defer dialed.Close()
+	defer func() { _ = dialed.Close() }()
 	tcp, ok := dialed.(*net.TCPConn)
 	if !ok {
 		t.Fatalf("the loopback dial made a %T, want a TCP connection whose receive buffer this can read", dialed)

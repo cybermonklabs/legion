@@ -675,16 +675,16 @@ func (p *Peer) applySync(payload []byte, answers chan<- [][]byte) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case kind == ygsync.MsgSyncStep1:
+	switch kind {
+	case ygsync.MsgSyncStep1:
 		if reply != nil {
 			return p.Write(reply)
 		}
-	case kind == ygsync.MsgUpdate:
+	case ygsync.MsgUpdate:
 		if p.awaiting.Load() > 0 {
 			p.answer = append(p.answer, content)
 		}
-	case kind == ygsync.MsgSyncStep2:
+	case ygsync.MsgSyncStep2:
 		// The reader is the only goroutine that takes an ask back, so a load and an add under
 		// no lock cannot drop the count below zero.
 		if p.awaiting.Load() > 0 {
