@@ -187,6 +187,12 @@ const ReviewGitHubRemote = "github"
 // (claim.IsTaskSlug), so no task's clone is such a sibling.
 const reviewStagingSuffix = ".review_"
 
+// oldReviewStagingPrefix, then one or more decimal digits (os.MkdirTemp), ends the name of the
+// temporary sibling the release before made a review clone in; this release makes none, and each
+// provision removes every such sibling of its clone. A sibling with anything else after the prefix,
+// such as `<key>.review-x` for the task whose slug is review-x, is a task's review clone and stays.
+const oldReviewStagingPrefix = ".review-"
+
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one is a partial clone of the shared clone over its file:// URL, `git clone
 // --no-checkout --filter=blob:none`, with --upload-pack and the clone's own
@@ -314,16 +320,27 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("make the review clone's parent: %w", err)
 	}
-	abandoned, err := filepath.Glob(filepath.Join(parent, filepath.Base(request.Dir)+reviewStagingSuffix+"*"))
+	base := filepath.Base(request.Dir)
+	abandoned, err := filepath.Glob(filepath.Join(parent, base+reviewStagingSuffix+"*"))
 	if err != nil {
 		return err
+	}
+	old, err := filepath.Glob(filepath.Join(parent, base+oldReviewStagingPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, dir := range old {
+		digits := strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)
+		if digits != "" && strings.Trim(digits, "0123456789") == "" {
+			abandoned = append(abandoned, dir)
+		}
 	}
 	for _, dir := range abandoned {
 		if err := rolefile.RemoveTree(dir); err != nil {
 			return fmt.Errorf("remove an abandoned review clone %s: %w", dir, err)
 		}
 	}
-	temporary, err := os.MkdirTemp(parent, filepath.Base(request.Dir)+reviewStagingSuffix)
+	temporary, err := os.MkdirTemp(parent, base+reviewStagingSuffix)
 	if err != nil {
 		return fmt.Errorf("make the review clone's temporary directory: %w", err)
 	}
