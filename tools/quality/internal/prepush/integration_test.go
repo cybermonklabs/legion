@@ -294,7 +294,7 @@ func TestIntegrationExecutedCIParity(t *testing.T) {
 	} else {
 		t.Logf("control: dropping %s from %s adds %d findings, the first %s", input, call, len(added), added[0])
 	}
-	identity, ok := pickFlip(baseline)
+	identity, ok := pickFlip(baseline, jobs, before)
 	if !ok {
 		t.Fatal("UNKNOWN: no decided check of the run has a condition to flip")
 	}
@@ -357,11 +357,23 @@ func pickCallInput(plan run.CIPlan, res run.CIResult) (file, call, input string,
 	return "", "", "", false
 }
 
-// pickFlip is a decided check of a job of the run, by its definition's identity.
-func pickFlip(res run.CIResult) (string, bool) {
+// pickFlip is a check the run selected that the comparison holds to CI with no finding (CI ran
+// the same step), by its definition's identity: flipping its condition must add a finding.
+func pickFlip(res run.CIResult, jobs []CIJob, before []string) (string, bool) {
+	byJob := latest(jobs)
 	for _, r := range res.Steps {
-		if r.Index >= 0 && r.Class == string(run.ClassCheck) && (r.Status == run.StepSelected || r.Status == run.StepNotApplicable) {
-			return planIdentity(r), true
+		if r.Index < 0 || r.Class != string(run.ClassCheck) || r.Status != run.StepSelected || liveJobs[r.Job] {
+			continue
+		}
+		job := byJob[r.Job]
+		name := fmt.Sprintf("%s: %s (step %d)", r.Job, r.Name, ciNumber(job, r.Index))
+		if slices.ContainsFunc(before, func(f string) bool { return strings.HasPrefix(f, name) }) {
+			continue
+		}
+		for _, s := range job.Steps {
+			if s.Number == ciNumber(job, r.Index) && sameStep(r, s) && s.ran() {
+				return planIdentity(r), true
+			}
 		}
 	}
 	return "", false
