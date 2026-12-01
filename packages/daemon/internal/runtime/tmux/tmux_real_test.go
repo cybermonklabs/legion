@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -451,6 +452,10 @@ func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, time.D
 	return errors.New("the stream stub does not adopt working copies")
 }
 
+func (c *stubConn) StartAtBranch(context.Context, runtime.StartAt, time.Duration) (runtime.StartedAt, error) {
+	return runtime.StartedAt{}, errors.New("the stream stub starts no working copy")
+}
+
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
 }
@@ -579,7 +584,7 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		Conns:                r.stream,
 		Environ:              r.environ,
 		Executable:           func() (string, error) { return r.legion, nil },
-		GitHubCredential:     staticCredential,
+		GitHubBundles:        appauth.BundlesOf(staticCredential),
 		ControllerCredential: staticControllerCredential,
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
@@ -1356,7 +1361,7 @@ func TestRealTmuxSplitsIntoTheIssueWindow(t *testing.T) {
 		bundle.Dirs[bundle.Default] = ghconfig.Render(token, written.App, staticCredentialExpiry)
 		return bundle, err
 	}
-	withMinting := func(o *Options) { o.GitHubCredential = minting }
+	withMinting := func(o *Options) { o.GitHubBundles = appauth.BundlesOf(minting) }
 	r := newRig(t, withMinting)
 	ctx := testwait.Context(t)
 
