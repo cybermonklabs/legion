@@ -67,6 +67,8 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 // names production - so a bare envoy-dispatch would otherwise reconcile production's stream
 // before its own database check failed. Each deployment sets the variable instead.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -145,6 +147,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 // Reaching another machine's NATS is a run saying so, and is still no reason to write the stream
 // there.
 func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -167,6 +171,8 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 // settings table) reads the reach and the credential there and nowhere else, for Connect,
 // ConnectOwningStream and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
 	const remote = "nats://nats.example:4222"
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	t.Setenv("NATS_NKEY_SEED_FILE", filepath.Join(t.TempDir(), "the process's seed"))

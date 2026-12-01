@@ -179,6 +179,7 @@ func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 // alone kept a create-only open from updating the bucket at 6e52228ad6, whose create was the normal
 // path's: the open there answered no error, having updated the bucket and opened it.
 func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + SessionBucket
 	_, uri := testnats.Start(t)
 	conn, js := serverJetStream(t, uri)
@@ -274,6 +275,8 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // not parallel: while it runs, every test that calls t.Parallel is paused. The control is the same
 // hold released with the context live: the create goes on and makes the bucket.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
+	// Not parallel: it reads every goroutine of the process (goroutinetest.Running), and every other
+	// create of a bucket runs addBucketStream too.
 	stream := "KV_" + SessionBucket
 	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)
@@ -395,6 +398,7 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 // Every bucket a listener copies has the stream its create makes (CopiedBucketStreamConfig), at
 // any copies and on any server version, and a bucket no listener copies has none.
 func TestEveryCopiedBucketHasAStreamConfig(t *testing.T) {
+	t.Parallel()
 	for _, bucket := range CopiedBuckets() {
 		for _, version := range []string{"2.6.2", "2.15.1"} {
 			stream, ok := CopiedBucketStreamConfig(bucket, 3, version)

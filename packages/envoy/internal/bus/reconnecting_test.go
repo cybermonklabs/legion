@@ -151,7 +151,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 // The control: while the connection is up, the same call under a live ctx starts and is answered,
 // so a call that started under an ended ctx would be seen.
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
-	// Serial (busTestParallelism): its connected rows' reads have a wall-clock bound, ConnLockWait.
+	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
 	client, err := ConnectOwningStream([]string{uri})
 	if err != nil {
