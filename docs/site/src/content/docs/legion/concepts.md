@@ -55,17 +55,18 @@ with exactly one repository per issue — never two.
 A change that spans repositories uses child issues, each in one repository.
 Several children may share a repository, and each child's record follows the repository Dispatch resolves for it.
 An issue may name any `owner/name`, and the account that installs a role's GitHub App decides what that role reaches.
-Every worker holds a gh bundle of its role's GitHub App, with one token for each owner that App
-is installed on.
-Each token is minted on that owner's installation with the role's own permissions: the implement
-App's write set for the implementer and the merger, the review App's review set for every other
-role.
-The bundle holds one directory per owner the App is installed on, one more per owner a
-configured rename moved a repository away from while the project serves the name it moved to, and
-one for the issue's recorded owner.
+Each role's gh bundle of its GitHub App holds at most one token for each owner that App is installed on,
+and a worker in an issue pod sees only the owners both role Apps are installed on (below).
+Each token is minted on that owner's installation with the role's own permissions cut to what the
+installation is granted: the implement App's write set for the implementer and the merger, the
+review App's review set for every other role.
+The bundle holds one directory per owner the App is installed on, one more per owner a configured
+rename moved a repository away from while the project serves the name it moved to, and one for the
+issue's recorded owner, less each, save `GH_CONFIG_DIR`'s, whose lease GitHub definitively refuses.
 An issue pod shows its roles the directories that both Apps' bundles hold.
-No directory holds a read-only token, so a role writes in every repository its App reaches,
-whichever owner holds it.
+The role's whole bundle reaches every repository its App reaches, whichever owner holds it, but none
+of an owner whose directory is left out once any token it held has expired, and writes in each as
+far as that owner's installation grants: a token is read-only where it grants reads alone.
 The repository an issue names decides only which directory `GH_CONFIG_DIR` names: its owner's,
 or, for a repository a configured rename moved, the directory of the owner it moved to.
 The controller's bundle is the one bundle of read-only tokens.
@@ -88,9 +89,11 @@ repositories alone.
 The controller is the one Legion agent a person talks to directly. By default (`controller:
 operator`) the operator starts it with `legion controller start` in a terminal on their own machine,
 and it runs there as an interactive Oh My Pi session; closing that terminal leaves the project
-without a controller until someone runs the command again. Under `controller: daemon` (Kubernetes
-only) the daemon launches it as a pod in the cluster and relaunches it when it dies; a person
-reaches it through Dispatch. The daemon wakes it when something needs a judgment no tree owns:
+without a controller until someone runs the command again.
+Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
+cluster or a pane under tmux.
+A person reaches it through Dispatch.
+The daemon wakes it when something needs a judgment no tree owns:
 
 - a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
   person's label is queued by the daemon: the issue moves to `todo` without the controller);
@@ -180,7 +183,7 @@ files stops the child's phase in this way.
 The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
 steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
 below lists them in the order of the default steps. A role keeps
-its session between its assignments until its issue leaves the workflow, so its next task reaches
+its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
 minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
@@ -607,15 +610,21 @@ Legion uses GitHub's own review mechanisms rather than labels:
   When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
   completion of the phase the issue stands in that names the replaced head, or that names no head,
   is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded as before. A merge forward after the reviewer's
+  phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
   approval asks no new review: in `accepting` the architect reads the head the merge left and signs
   it off, and in `merging` the merger merges that head once the checks the repository requires
   pass. A reviewer step still to come reviews the new head when it runs.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
-  moves to is raised, so a completion the role sends for the phase it lost
-  still names the entry that phase gave it and is refused `HANDOFF_NOT_CURRENT_PHASE`;
+  moves to is raised, so a completion the role sends for the phase it lost still names the entry
+  that phase gave it. Where another role works the phase the issue stands at, the daemon records
+  the first such completion, which moves nothing, unless that entry was raised before the issue's
+  last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
+  on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
+  even the first. Two holds are the exception: a parent held for its children and a stopped task
+  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
+  refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered
@@ -810,11 +819,18 @@ as not run, which the agent writes on the pull request. `legion state` prints ho
 are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
-with it; a root's close releases any admission
+with it.
+Where the close is the child's merge and a production check opens, the pod and its disk go when
+each look of the check ends, the next look's wake makes them again, and the check's close takes
+them for good; a retro after the close holds the pod until it ends.
+A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
-database; then its Sandboxes are deleted, once no member's check or retro after a close is open.
+database.
+Its Sandboxes are deleted at the root's close, except a member's whose retro after a close is
+still open, which goes when that retro ends; a production check's next look makes its issue's
+Sandbox again for that look.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
