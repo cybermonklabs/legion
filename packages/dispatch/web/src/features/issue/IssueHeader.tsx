@@ -27,8 +27,8 @@ import { heldPress } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { inputMethodKey } from "../../lib/input-method-key";
 import {
   badgePrimary,
   bgTransparent,
@@ -636,7 +636,7 @@ export function IssueHeader({
                   // composed, the Escape that drops it - is no key of the reader's: it neither
                   // writes the title nor closes its editor. Safari sends it after its
                   // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-                  if (inputMethodKey(event.nativeEvent)) return;
+                  if (inputMethodKey(event)) return;
                   if (event.key === "Escape") {
                     drafts.discardTitle();
                     setEditingTitle(false);

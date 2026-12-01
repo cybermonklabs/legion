@@ -6,6 +6,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   badgeLow,
   badgePrimary,
@@ -687,8 +688,9 @@ function RepositoryBox({
               ? undefined
               : (event) => {
                   // A press that ends an IME composition gives up what the reader was composing,
-                  // not the box: the place leaves it alone, unmarked, as the key registry does.
-                  if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                  // not the box: the place leaves it alone, unmarked, as the key registry does
+                  // (`inputMethodKey`).
+                  if (event.key !== "Escape" || inputMethodKey(event)) return;
                   // Inside `NoTooltips` the press is the box's, from the box or from its clear
                   // control: it puts back what the issue holds, closes the box in a row of
                   // Details, and closes nothing around it. On a phone the box sits in Details, a
@@ -759,6 +761,7 @@ function RepositoryBox({
                   focusHeld.current = true;
                 }}
                 onKeyDown={(event) => {
+                  if (inputMethodKey(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     commit();

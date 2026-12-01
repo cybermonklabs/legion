@@ -2,6 +2,8 @@ import { type RefObject, useCallback, useEffect, useState } from "react";
 
 import type { HoldPanel } from "./panel-nesting";
 
+import { inputMethodKey } from "../hooks/inputMethodKey";
+
 export interface PanelDismissOptions {
   /** Closing the panel, which is the host's state: the hook never holds `open` of its own. */
   readonly onOpenChange: (open: boolean) => void;
@@ -49,7 +51,7 @@ export function usePanelDismiss({
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (inputMethodKey(event)) return;
       if (event.key !== "Escape") return;
       // The panel is what Escape acts on while it stands open, not the view behind it.
       event.stopPropagation();
