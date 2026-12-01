@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
@@ -209,18 +210,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
   return last.current;
 }
 
-/** The issue's asks as the tree reads them: every ask, open or closed (`listIssueAsks` with
- *  `all`), under the key the margin, a document's ask blocks and the feed's ask rules read and
- *  refresh (`["asks", key]`). One definition, so a view that observes the same read takes the
- *  key from here and cannot drift from it; such a view, like the tree, adds how it is kept fresh
- *  (`EVENT_FRESH`). */
-export const issueAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key],
-    queryFn: () => api.listIssueAsks(key, "all"),
-  });
-
-/** The same asks, each carrying its thread (`listIssueAskThreads`), which is what a card drawn
+/** The issue's asks (`issueAsksQuery`, in `api/queries.ts`), each carrying its thread (`listIssueAskThreads`), which is what a card drawn
  *  on a row needs to draw whole without a read of its own (`AskRowCard.tsx`). Its key sits
  *  beneath the asks read's, as today's Conversation tab reads it (`ConversationTab.tsx`), so
  *  every `invalidateQueries({ queryKey: ["asks", key] })` already written reaches it too and
