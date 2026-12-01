@@ -153,12 +153,14 @@ func TestAskAdviceCutsTheReviewsReasonAt500Characters(t *testing.T) {
 }
 
 // A review Dispatch carried forward to the version the document is at now counts, and the line
-// names the version the carry recorded (carries_version), which its reason names too, rather than
-// the version the row is pinned to. A carry can follow a carry, so this drives two in a row: alice
-// approves version 1, the agent changes the spec and undoes the change, which carries her approval
-// to version 3 from version 1, and does it again, which carries that carry to version 5 from
-// version 3. The newest carry names version 3, and that is what the advice must carry.
-func TestAskAdviceNamesACarriedReviewAndTheVersionItCarries(t *testing.T) {
+// names the version the carry recorded (carries_version), the version the person approved, rather
+// than the version the row is pinned to. A carry can follow a carry, so this drives two in a row:
+// alice approves version 1, the agent changes the spec and undoes the change, which carries her
+// approval to version 3 from version 1, and does it again, which carries that carry to version 5.
+// The newest carry records version 1, the version alice approved, which its reason names first,
+// before version 3, whose text version 5 holds (docs' restoreCarriedReason), and version 1 is what
+// the advice must carry.
+func TestAskAdviceNamesACarriedReviewAndTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
 	issue := createInteractionIssue(t, handler, "STANDCARRY", "Carried twice", restoreSpec)
@@ -169,14 +171,14 @@ func TestAskAdviceNamesACarriedReviewAndTheVersionItCarries(t *testing.T) {
 	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 3, 1, restoreSentence(1), nil)
 	agentEdit(t, handler, issue.PrimaryArtifactID, 4, replaceOp("behind a flag.", "behind a flag and a canary."))
 	agentEdit(t, handler, issue.PrimaryArtifactID, 5, replaceOp("behind a flag and a canary.", "behind a flag."))
-	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 5, 3, restoreSentence(3), nil)
+	requireReviewCarriedWith(t, handler, issue.PrimaryArtifactID, 5, 3, restoreCarriedSentence(1, 3), nil)
 
 	review := askStandingReview(t, handler, issue.Key)
 	if review == nil {
 		t.Fatal("the question's advice named no review; want the approval carried to version 5")
 	}
-	if review.CarriedFromVersion != 3 {
-		t.Fatalf("standing review = %#v, want a carry naming version 3, the version the newest carry records", review)
+	if review.CarriedFromVersion != 1 {
+		t.Fatalf("standing review = %#v, want a carry naming version 1, the version alice approved, which the newest carry records", review)
 	}
 	if review.By != "alice" || review.State != "approved" || review.Version != 5 {
 		t.Fatalf("standing review = %#v, want alice's approval pinned to version 5", review)

@@ -1,14 +1,13 @@
--- 20261130181700_artifact_reviews_carries_version.up.sql — the version of the review that a
--- review Dispatch carried follows, on the review's row.
+-- 20261130181700_artifact_reviews_carries_version.up.sql — the version of the approval that a
+-- review Dispatch carried stands for, on the review's row.
 --
--- dispatch://INFRA-6844: Dispatch carries a person's approval to a later version in the person's
--- name (docs.writeCarriedReview), and until now the carry's only mark was its reason, one of the
--- three sentences carryReason, restoreReason and reopenReason write (docs/approval_carry.go), so
--- no reader could tell Dispatch's carry from the person's own approval. carries_version is the
--- version of the review a carry follows, and null on every review that is no carry. Every row
--- written before this migration reads null, and
--- 20261130181734_artifact_reviews_carries_version_backfill fills the carries among them by the
--- rule below.
+-- Dispatch carries a person's approval to a later version in the person's name
+-- (docs.writeCarriedReview), and until now the carry's only mark was its reason, a sentence of
+-- docs/approval_carry.go, so no reader could tell Dispatch's carry from the person's own
+-- approval. carries_version is the version the person approved, however many carries stand
+-- between, and null on every review that is no carry. Every row written before this migration
+-- reads null, and 20261130181734_artifact_reviews_carries_version_backfill fills the carries
+-- among them by the rule below.
 --
 -- The column is nullable and added with no default and no check, so the ALTER writes only the
 -- catalog: it reads no row and rewrites none, and holds artifact_reviews' ACCESS EXCLUSIVE lock
@@ -25,26 +24,42 @@
 -- event_seq itself and no earlier release ever does, while here the release before's row and this
 -- release's deliberate null would both be null, and such a trigger would mark as a carry a
 -- person's own approval whose reason is a carry sentence word for word, though no reason's words
--- may set carries_version (R2). 0 is no version, so only an insert that names no carries_version
+-- may set carries_version. 0 is no version, so only an insert that names no carries_version
 -- gets it, which is the release before's; the trigger below runs on that value alone and
 -- replaces it with the rule's answer, a version or null. The check keeps 0, and every other value
 -- below 1, out of every stored row. It is added `not valid`, so it reads no stored row, and it
 -- still refuses every row written or updated after it; no release validates it, since every row
 -- below it is null.
 --
--- The rule (artifact_review_carried_version), the one function the trigger and the back-fill
--- call: a review carries version N when it is itself an approval, its reason is, whole, one of the
--- three sentences a carry writes, naming N in 1 to 9 digits with no leading zero, and the same
--- document holds another approval, at version N, whose actor has the same kind and the same id.
--- Every other review carries null.
+-- The rule, which the trigger and the back-fill read: a review is a carry when it is itself an
+-- approval, its reason is one of the sentences below, which the releases before this one write
+-- when they carry an approval, naming a version N, and the same document holds another approval,
+-- at version N, whose actor has the same kind and the same id (artifact_review_carried_approval).
+-- Such a review carries that approval's own carries_version where that approval records one,
+-- and N otherwise (artifact_review_carried_version), so that every stored carries_version is the
+-- version the person approved: the earlier releases name in a carry's reason the version of the
+-- review it carried, which can itself be a carry, and the later ones the version the person
+-- approved. Every other review carries null. The sentences, each opening "Carried forward from the
+-- approval of version N: " and ending with its full stop:
+--   - whole, the three the earlier releases write: "the answer to a decision block was the whole
+--     change since it", "this version's text is that version's, unchanged" and "this version's
+--     text is that version's, with the questions it showed resolved open again";
+--   - whole, the restore of a version an approval was carried to: "this version's text is version
+--     M's, unchanged, which that approval was carried to", N being the version of the approval,
+--     the one the rule matches, and M the version whose text the review's version holds;
+--   - by its parts, the carry of the carry cases: the changes of the cases that carried, joined,
+--     as any text that is not empty, and then ", were the whole change since it" at the very end.
+--     Its middle is not spelled out, since a release that adds a case changes it.
+-- More about the rule:
 --   - An approval alone: a carry writes state 'approved' (docs.writeCarriedReview), so a request
 --     for changes whose reason a person wrote as a carry sentence is no carry.
 --   - The whole reason: Dispatch writes nothing before or after the sentence, and a reason that
---     only opens with its words is a person's. The sentences are written here as the release
---     before writes them; a release that changes their words names carries_version on its own
+--     only opens with its words is a person's. The sentences are written here as the releases
+--     before write them; a release that changes their words names carries_version on its own
 --     inserts, which this trigger does not touch.
---   - 1 to 9 digits: every such number is below integer's largest, 2^31 - 1, so its cast never
---     fails the insert or the back-fill, and a reason naming a longer number carries nothing.
+--   - 1 to 9 digits with no leading zero, for N and for M: every such number is below integer's
+--     largest, 2^31 - 1, so its cast never fails the insert or the back-fill, and a reason naming
+--     a longer number carries nothing.
 --   - The kind and the id, compared exactly, read as every other statement here reads an actor
 --     (actor->>'kind', actor->>'id'): a carry copies the carried review's actor whole
 --     (writeCarriedReview passes review.Actor), so every real carry matches, and no looser match
@@ -52,8 +67,10 @@
 --   - Another approval: the review is not the approval it carries. The trigger runs before its
 --     row is stored and cannot meet it, and the back-fill leaves the row itself out by its id, so
 --     both answer alike for every row.
--- The function reads the reviews of the review's own document alone, by artifact_id, which the
--- indexes of 0014 and 0120 key first.
+--   - Where the same actor approved version N more than once, an approval that records no carry
+--     answers first, so a person's own approval of N gives N.
+-- The functions read the reviews of the review's own document alone, by artifact_id, which the
+-- indexes of 0014 and 0120 key first, and the approval they found, by its id.
 --
 -- Every statement here is one the census admits as catalog-only (cmd/dispatch/README.md,
 -- "Pre-deploy census": an alter table of add column with no default, set default and a not valid
@@ -70,20 +87,29 @@ alter table artifact_reviews add constraint artifact_reviews_carries_version_che
 
 -- The literal dot that ends each sentence is written `[.]`, not with a backslash, so the pattern
 -- reads the same whatever standard_conforming_strings a session that calls the function has.
-create function artifact_review_carried_version(
+create function artifact_review_carried_approval(
   review_id uuid, review_artifact_id uuid, review_state text, review_actor jsonb, review_reason text
-) returns integer language sql stable as $$
-  select carried.version
+) returns uuid language sql stable as $$
+  select carried.id
   from artifact_reviews carried
   where review_state = 'approved'
     and carried.artifact_id = review_artifact_id
     and carried.version = (regexp_match(review_reason,
-      '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again)[.]$'))[1]::integer
+      '^Carried forward from the approval of version ([1-9][0-9]{0,8}): (?:the answer to a decision block was the whole change since it|this version''s text is that version''s, unchanged|this version''s text is that version''s, with the questions it showed resolved open again|this version''s text is version [1-9][0-9]{0,8}''s, unchanged, which that approval was carried to|.+, were the whole change since it)[.]$'))[1]::integer
     and carried.state = 'approved'
     and carried.actor->>'kind' = review_actor->>'kind'
     and carried.actor->>'id' = review_actor->>'id'
     and carried.id <> review_id
+  order by carried.carries_version nulls first
   limit 1
+$$;
+
+create function artifact_review_carried_version(
+  review_id uuid, review_artifact_id uuid, review_state text, review_actor jsonb, review_reason text
+) returns integer language sql stable as $$
+  select coalesce(carried.carries_version, carried.version)
+  from artifact_reviews carried
+  where carried.id = artifact_review_carried_approval(review_id, review_artifact_id, review_state, review_actor, review_reason)
 $$;
 
 create function artifact_reviews_carries_version() returns trigger language plpgsql as $$

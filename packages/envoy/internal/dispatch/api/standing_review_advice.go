@@ -35,10 +35,9 @@ type standingReview struct {
 	Reason string `json:"reason,omitempty"`
 	// CarriedFromVersion is set exactly when the review is one Dispatch carried forward to this
 	// version rather than one the person gave on it, and is the version the carry recorded
-	// (model.ArtifactReview.CarriesVersion): the version the person reviewed, or, where a carry
-	// followed a carry, the version of the carry before it. It is omitted from every other
-	// review, whatever its reason says, which is what says the person reviewed this version
-	// himself.
+	// (model.ArtifactReview.CarriesVersion): the version the person reviewed, however many
+	// carries stand between. It is omitted from every other review, whatever its reason says,
+	// which is what says the person reviewed this version himself.
 	CarriedFromVersion int `json:"carried_from_version,omitempty"`
 }
 

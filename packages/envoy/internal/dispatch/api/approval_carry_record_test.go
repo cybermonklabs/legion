@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// Dispatch records its own carry of an approval as a carry (R2 of dispatch://INFRA-6844): the
-// review a carry writes in a person's name at a later version holds carries_version, the version of
-// the review it carries, and every other review holds the key at null, whatever its reason says.
-// Each read of a review serves the key, null included, so a reader tells a Dispatch that records
-// the carry from one released before it: the v1 and v2 reviews reads, the approval of the document
-// read, and the payload of the artifact.approved or artifact.changes_requested the review appended,
-// beside the review's kind. These tests read each answer as the JSON Dispatch wrote, member by
-// member, so a key that is missing fails where a decoded null would pass.
+// Dispatch records its own carry of an approval as a carry: the review a carry writes in a
+// person's name at a later version holds carries_version, the version the person approved,
+// however many carries stand between, and every other review holds the key at null, whatever its
+// reason says. Each read of a review serves the key, null included, so a reader tells a Dispatch
+// that records the carry from one released before it: the v1 and v2 reviews reads, the approval
+// of the document read, and the payload of the artifact.approved or artifact.changes_requested
+// the review appended, beside the review's kind. These tests read each answer as the JSON Dispatch
+// wrote, member by member, so a key that is missing fails where a decoded null would pass.
 
 // carriesVersionOf is the carries_version member of object as the JSON text Dispatch wrote it,
 // "null" for a review that is no carry; it fails t when object holds no such key.
@@ -127,43 +127,49 @@ func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifact
 }
 
 // A person's review and Dispatch's carry, version by version on one spec, then a plan review of
-// a plan: (1) alice's approval of version 1 is no carry; (2) her answer to the decision block of
-// version 1 writes version 2, and Dispatch carries her approval to it, carries_version 1; (3) her
-// own approval of version 3, whose reason opens with the carry's words, and (4) of version 4,
-// whose reason is a carry's sentence whole and names version 3, which she approved, are no carry:
-// no reason's words set the field; (5) her request for changes is no carry, on the
-// artifact.changes_requested payload too; (6) a plan review's approval is no carry; and (7) the
-// approval read at a cut taken after (2) names the carry.
+// a plan: (1) alice's approval of version 1 is no carry; (2) the agent changes the spec and undoes
+// the change, and Dispatch carries her approval to version 3, carries_version 1; (3) the agent does
+// it again, and Dispatch carries that carry to version 5, carries_version 1 still, the version
+// alice approved, though the review it carries is version 3's; (4) her own approval of version 6,
+// whose reason opens with the carry's words, and (5) of version 7, whose reason is a carry's
+// sentence whole and names version 6, which she approved, are no carry: no reason's words set the
+// field; (6) her request for changes is no carry, on the artifact.changes_requested payload too;
+// (7) a plan review's approval is no carry; and (8) the approval read at a cut taken after (2)
+// names the carry.
 func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
-	issue := createInteractionIssue(t, handler, "TEST", "A carry recorded as a carry", "Context\n\n"+regionAsk)
+	issue := createInteractionIssue(t, handler, "TEST", "A carry recorded as a carry", restoreSpec)
 	spec := issue.PrimaryArtifactID
-	asks := indexedDecisionBlocks(t, handler, issue.Key, spec, map[string]string{"region": "Which region goes first?"})
 
 	if review := reviewDocument(t, handler, spec, "alice", "approved", ""); review.Version != 1 {
 		t.Fatalf("review = %#v, want alice's approval of version 1", review)
 	}
 	requireRecordedCarry(t, handler, issue.Key, spec, 1, "artifact.approved", "person", "null")
 
-	answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-	waitForArtifactVersion(t, handler, spec, 2)
-	requireCarriedReview(t, handler, spec, 2, 1, nil)
-	requireRecordedCarry(t, handler, issue.Key, spec, 2, "artifact.approved", "person", "1")
+	agentEdit(t, handler, spec, 2, replaceOp("behind a flag.", "behind a flag and a canary."))
+	agentEdit(t, handler, spec, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
+	requireReviewCarriedWith(t, handler, spec, 3, 1, restoreSentence(1), nil)
+	requireRecordedCarry(t, handler, issue.Key, spec, 3, "artifact.approved", "person", "1")
 	cut := databaseCut(t, database)
 	time.Sleep(5 * time.Millisecond)
 
-	reviseDocument(t, handler, spec, "Context", "Context, revised once", 3)
-	reviewDocument(t, handler, spec, "alice", "approved", "Carried forward from the approval of version 2")
-	requireRecordedCarry(t, handler, issue.Key, spec, 3, "artifact.approved", "person", "null")
+	agentEdit(t, handler, spec, 4, replaceOp("behind a flag.", "behind a flag and a canary."))
+	agentEdit(t, handler, spec, 5, replaceOp("behind a flag and a canary.", "behind a flag."))
+	requireReviewCarriedWith(t, handler, spec, 5, 3, restoreCarriedSentence(1, 3), nil)
+	requireRecordedCarry(t, handler, issue.Key, spec, 5, "artifact.approved", "person", "1")
 
-	reviseDocument(t, handler, spec, "revised once", "revised twice", 4)
-	reviewDocument(t, handler, spec, "alice", "approved", restoreSentence(3))
-	requireRecordedCarry(t, handler, issue.Key, spec, 4, "artifact.approved", "person", "null")
+	reviseDocument(t, handler, spec, "behind a flag.", "behind a flag, revised once.", 6)
+	reviewDocument(t, handler, spec, "alice", "approved", "Carried forward from the approval of version 5")
+	requireRecordedCarry(t, handler, issue.Key, spec, 6, "artifact.approved", "person", "null")
 
-	reviseDocument(t, handler, spec, "revised twice", "revised three times", 5)
+	reviseDocument(t, handler, spec, "revised once", "revised twice", 7)
+	reviewDocument(t, handler, spec, "alice", "approved", restoreSentence(6))
+	requireRecordedCarry(t, handler, issue.Key, spec, 7, "artifact.approved", "person", "null")
+
+	reviseDocument(t, handler, spec, "revised twice", "revised three times", 8)
 	reviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
-	requireRecordedCarry(t, handler, issue.Key, spec, 5, "artifact.changes_requested", "person", "null")
+	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
 
 	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 	if recorded := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
@@ -173,57 +179,68 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	requireRecordedCarry(t, handler, issue.Key, plan.Artifact.ID, 1, "artifact.approved", "plan_review", "null")
 
 	atCut := approvalMembers(t, handler, withAsOf(t, "/api/v1/artifacts/"+spec, cut))
-	if string(atCut["version"]) != "2" {
-		t.Fatalf("the approval at the cut after the carry names the review of version %s, want 2", atCut["version"])
+	if string(atCut["version"]) != "3" {
+		t.Fatalf("the approval at the cut after the carry names the review of version %s, want 3", atCut["version"])
 	}
 	if got := carriesVersionOf(t, "the approval at the cut after the carry", atCut); got != "1" {
 		t.Fatalf("the approval at the cut after the carry holds carries_version %s, want 1", got)
 	}
 }
 
-// reopenSentence is the reason a review carried to a version holding the approved text with the
-// questions it showed resolved open again records (docs' reopenReason).
-func reopenSentence(from int) string {
-	return fmt.Sprintf("Carried forward from the approval of version %d: this version's text is that version's, with the questions it showed resolved open again.", from)
-}
-
 // carriedPath is what one carry path left: the document on its issue, the version the carry wrote
-// and the version of the approval it carried, and the reason the carry recorded.
+// and the version of the approval it carried, the reason the carry recorded, and the version the
+// carried review records, the one the person approved.
 type carriedPath struct {
 	handler              http.Handler
 	issueKey, artifactID string
 	version, from        int
 	reason               string
+	carries              int
 }
 
 // Every path that carries an approval records the carry: each writes, through writeCarriedReview,
-// a review whose carries_version is the version of the approval it follows, on the reviews reads
-// and in its artifact.approved payload. The inventory is writeCarriedReview's callers: the answer
-// carry and the restore of a version write (carryApproval), the restore of an upload
-// (CarryRestoredApproval), the reopen carry of a version write (reopenedApproval), and the follow
-// of a closed issue's versions at its reopen (FollowClosedIssueVersions).
+// a review whose carries_version is the version the person approved, on the reviews reads and in
+// its artifact.approved payload. The inventory is the callers of carryNewestApproval, which hands
+// writeCarriedReview the reason and the version it names: a version write (carryApproval), whose
+// text is the approved text, or that of a version an approval was carried to, or whose every
+// difference is one of the carry cases; an upload (CarryUploadedApproval); and the follow of a
+// closed issue's versions at its reopen (FollowClosedIssueVersions, followVersion).
 func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
 		name  string
 		carry func(t *testing.T) carriedPath
 	}{
-		{name: "the answer to a decision block (carryApproval, carryReason)", carry: func(t *testing.T) carriedPath {
-			handler := approvalCarryHandler(t)
-			issue := createInteractionIssue(t, handler, "TEST", "Carried by an answer", "Context\n\n"+regionAsk)
-			asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-			reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
-			answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-			waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
-			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, version: 2, from: 1, reason: carrySentence(1)}
-		}},
 		{name: "an edit whose text is the approved text (carryApproval, restoreReason)", carry: func(t *testing.T) carriedPath {
 			handler := approvalCarryHandler(t)
 			document := approveThenChange(t, handler, "Carried by an edit", "", nil)
 			agentEdit(t, handler, document.artifactID, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
-			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1)}
+			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1), carries: 1}
 		}},
-		{name: "an upload that restores the text (CarryRestoredApproval)", carry: func(t *testing.T) carriedPath {
+		{name: "an edit whose text is that of a version an approval was carried to (carryApproval, restoreCarriedReason)", carry: func(t *testing.T) carriedPath {
+			handler := approvalCarryHandler(t)
+			document := approveThenChange(t, handler, "Carried twice by edits", "", nil)
+			agentEdit(t, handler, document.artifactID, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
+			requireReviewCarriedWith(t, handler, document.artifactID, 3, 1, restoreSentence(1), nil)
+			agentEdit(t, handler, document.artifactID, 4, replaceOp("behind a flag.", "behind a flag and a canary."))
+			agentEdit(t, handler, document.artifactID, 5, replaceOp("behind a flag and a canary.", "behind a flag."))
+			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 5, from: 3, reason: restoreCarriedSentence(1, 3), carries: 1}
+		}},
+		{name: "an answer while two builds serve, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
+			handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
+			registerTwoBuilds(t, database)
+			issue := createInteractionIssue(t, handler, "TEST", "Carried by the attributes' case", "Context\n\n"+waveAsk)
+			asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
+			awaitVersionText(t, handler, issue.PrimaryArtifactID, "the block written in step with its open ask",
+				contains(`:::ask{#wave urgency="med" multiple="false" state="open"}`))
+			awaitSettled(t, database, issue.PrimaryArtifactID)
+			approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
+			approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
+			answerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "Two regions first.", nil)
+			waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, approved+1)
+			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, version: approved + 1, from: approved, reason: attributeRemovalSentence(approved), carries: approved}
+		}},
+		{name: "an upload that restores the text (CarryUploadedApproval)", carry: func(t *testing.T) carriedPath {
 			handler := approvalCarryHandler(t)
 			document := approveThenChange(t, handler, "Carried by an upload", "", nil)
 			uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
@@ -234,29 +251,7 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 				t.Fatalf("upload the approved text again: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 			}
 			waitForArtifactVersion(t, handler, document.artifactID, 3)
-			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1)}
-		}},
-		{name: "a reopen (reopenedApproval, reopenReason)", carry: func(t *testing.T) carriedPath {
-			// As in TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved: the close
-			// withdraws the decision, the closed issue's settlement writes it resolved, alice
-			// approves that version between the reopen and its settlement, and the settlement's
-			// version, the decision open again, carries her approval.
-			handler, database, documents := settlingCarryDocuments(t, time.Hour)
-			issue := createInteractionIssue(t, handler, "TEST", "Carried by a reopen", reopenDecisionSpec)
-			c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
-			c.settle(t, "the spec")
-			awaitIndexedAskBlock(t, handler, c.spec, "reopen-decision", "Ship it?")
-			closeArtifactIssue(t, handler, c.issue)
-			c.settle(t, "the closed issue's spec")
-			closed := latestVersion(t, database, c.spec).Number
-			if reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-				t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-			}
-			if review := reviewDocument(t, handler, c.spec, "alice", "approved", ""); review.Version != closed {
-				t.Fatalf("alice's approval reviews version %d, want %d, the latest while the reopen's settlement is owed", review.Version, closed)
-			}
-			c.settle(t, "the reopened issue's spec")
-			return carriedPath{handler: handler, issueKey: c.issue, artifactID: c.spec, version: closed + 1, from: closed, reason: reopenSentence(closed)}
+			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1), carries: 1}
 		}},
 		{name: "the follow of a closed issue's versions (followVersion)", carry: func(t *testing.T) carriedPath {
 			// As in TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack: a
@@ -281,14 +276,14 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 				t.Fatalf("approval after the closed issue's settlement = %s, want stale at version %d: such a settlement carries nothing", describeApproval(read), closed)
 			}
 			reopenAndSettle(t, f, issue.Key)
-			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: f.spec, version: closed, from: approved.Version, reason: restoreSentence(approved.Version)}
+			return carriedPath{handler: handler, issueKey: issue.Key, artifactID: f.spec, version: closed, from: approved.Version, reason: restoreSentence(approved.Version), carries: approved.Version}
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
 			carried := path.carry(t)
 			requireReviewCarriedWith(t, carried.handler, carried.artifactID, carried.version, carried.from, carried.reason, nil)
-			requireRecordedCarry(t, carried.handler, carried.issueKey, carried.artifactID, carried.version, "artifact.approved", "person", strconv.Itoa(carried.from))
+			requireRecordedCarry(t, carried.handler, carried.issueKey, carried.artifactID, carried.version, "artifact.approved", "person", strconv.Itoa(carried.carries))
 		})
 	}
 }

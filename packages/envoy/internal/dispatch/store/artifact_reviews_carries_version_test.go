@@ -26,9 +26,13 @@ const previousReleaseReviewInsert = `
 		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)`
 
-// The three reasons a review Dispatch carried records, naming the version it carries: carryReason,
-// restoreReason and reopenReason in docs/approval_carry.go, as the release before writes them.
-// Each takes the number as text, so that a row can name one past integer's range.
+// The reasons a review Dispatch carried records, naming the version of the approval it carries,
+// as the releases before the two migrations write them. The earlier releases write the first
+// three, naming the version of the review they carried, which can itself be a carry; the later
+// ones write the other three in docs/approval_carry.go (restoreReason, restoreCarriedReason, and
+// carriedReasonPrefix with the carry cases' changes and carriedReasonEnd), naming the version the
+// person approved. Each takes the number as text, so that a row can name one past integer's range
+// or one with a leading zero.
 func answeredCarry(version any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: the answer to a decision block was the whole change since it.", version)
 }
@@ -41,11 +45,29 @@ func reopenedCarry(version any) string {
 	return fmt.Sprintf("Carried forward from the approval of version %v: this version's text is that version's, with the questions it showed resolved open again.", version)
 }
 
-// TestTheCarryBackFillMarksOnlyDispatchsCarries holds the two migrations of carries_version
-// (c-carry-recorded of dispatch://INFRA-6844) to the rule: a review carries version N when it is
-// an approval, its reason is, whole, one of the three sentences Dispatch writes when it carries an
-// approval, naming N, and the same document holds an approval at version N by an actor of the
-// same kind and id. Every other review carries none.
+// restoredCarry is the restore of the text of version restored, which the approval of version
+// was carried to.
+func restoredCarry(version, restored any) string {
+	return fmt.Sprintf("Carried forward from the approval of version %v: this version's text is version %v's, unchanged, which that approval was carried to.", version, restored)
+}
+
+// casesCarry is the carry of the carry cases whose changes, joined, are changes.
+func casesCarry(version any, changes string) string {
+	return fmt.Sprintf("Carried forward from the approval of version %v: %s, were the whole change since it.", version, changes)
+}
+
+// attributesChange is the change of the one carry case the later releases write,
+// attributeRemovalCase's.
+const attributesChange = "the server-owned attributes of its ask blocks, which hold no answer"
+
+// TestTheCarryBackFillMarksOnlyDispatchsCarries holds the two migrations of carries_version to
+// the rule: a review is a carry when it is an approval, its reason is one of the sentences
+// Dispatch writes when it carries an approval, naming N - the three of the earlier releases and
+// the restore of a carried version's text whole, and the carry cases' form by its opening and its
+// end around any changes - and the same document holds an approval at version N by an actor of
+// the same kind and id. It carries that approval's own carries_version where that approval is a
+// carry, and N otherwise: the version the person approved, however many carries stand between.
+// Every other review carries none.
 //
 // The database is migrated through the migration before the column's, the store of the release
 // before, and holds one issue's documents, versions and reviews as that release writes them: each
@@ -54,13 +76,17 @@ func reopenedCarry(version any) string {
 // embedded migrations through the back-fill must hold exactly the two as pending, each with no
 // refusal and a census count of 0, the column's migration exempt from the table size limit as
 // catalog-only, and end `census: ok`, as TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents
-// holds the newest-event pair. Then the store's runner applies the two, a sentence whose number
-// is past integer's range failing neither, and every seeded review must hold the version its case
-// wants, null included.
+// holds the newest-event pair. Then the store's runner applies the two one at a time, a sentence
+// whose number is past integer's range failing neither, and every seeded review must hold the
+// version its case wants, null included.
 //
+// Between the two, the release before still serves: its carry of a carry, written while the
+// review it carries holds no carries_version yet, takes the trigger's answer, the version that
+// review is at, and the back-fill reads it again, so it holds the version the person approved.
 // Then, on the migrated store, a review written by the release before's insert, which names no
-// carries_version, is filled by the same rule, a plain approval with null and a carry with its
-// version; and an insert that names carries_version null keeps null whatever its reason says.
+// carries_version, is filled by the same rule, a plain approval with null and each carry of a
+// chain with the version the person approved; and an insert that names carries_version null keeps
+// null whatever its reason says.
 func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,22 +152,48 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 		versions int
 		reviews  []review
 	}{
-		{"the answer to a decision block (carryReason) naming a version the same person approved", 2, []review{
+		{"the answer to a decision block naming a version the same person approved", 2, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, new(answeredCarry(1)), new(1)},
 		}},
-		{"an unchanged text (restoreReason) naming a version the same person approved", 2, []review{
+		{"an unchanged text naming a version the same person approved", 2, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, new(unchangedCarry(1)), new(1)},
 		}},
-		{"questions open again (reopenReason) naming a version the same person approved", 2, []review{
+		{"questions open again naming a version the same person approved", 2, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, new(reopenedCarry(1)), new(1)},
 		}},
-		{"a carry of a carry: version 3 carries 2, which carries 1", 3, []review{
+		{"a carry of a carry: version 3 carries 2, which carries 1, the version the person approved", 3, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "approved", alice, new(answeredCarry(1)), new(1)},
-			{3, "approved", alice, new(unchangedCarry(2)), new(2)},
+			{3, "approved", alice, new(unchangedCarry(2)), new(1)},
+		}},
+		{"the carry of the server-owned ask attributes naming a version the same person approved", 2, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, attributesChange)), new(1)},
+		}},
+		{"the carry cases' form with other changes in its middle", 2, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, "the wording of its headings, and "+attributesChange)), new(1)},
+		}},
+		{"the carry cases' form cut before its fixed ending", 2, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new("Carried forward from the approval of version 1: " + attributesChange + "."), nil},
+		}},
+		{"the carry cases' form with nothing in its middle", 2, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, "")), nil},
+		}},
+		{"the restore of a carried version's text naming the version the same person approved", 3, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, attributesChange)), new(1)},
+			{3, "approved", alice, new(restoredCarry(1, 2)), new(1)},
+		}},
+		{"the restore of a carried version's text naming its version with a leading zero", 3, []review{
+			{1, "approved", alice, new("Approved."), nil},
+			{2, "approved", alice, new(casesCarry(1, attributesChange)), new(1)},
+			{3, "approved", alice, new(restoredCarry(1, "02")), nil},
 		}},
 		{"a reason that only opens with the carry words", 3, []review{
 			{1, "approved", alice, new("Approved."), nil},
@@ -157,7 +209,7 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 			{1, "changes_requested", alice, new("Name the rollback path."), nil},
 			{2, "approved", alice, new(unchangedCarry(1)), nil},
 		}},
-		{"a request for changes whose reason is a whole carry sentence (D2)", 2, []review{
+		{"a request for changes whose reason is a whole carry sentence", 2, []review{
 			{1, "approved", alice, new("Approved."), nil},
 			{2, "changes_requested", alice, new(reopenedCarry(1)), nil},
 		}},
@@ -175,6 +227,12 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 			write(previousReleaseReviewInsert, fmt.Sprintf("%s, version %d %s by %s", tc.name, r.version, r.state, r.actor), artifactID, r)
 		}
 	}
+	// between is a chain whose last carry the release before writes between the two migrations.
+	between := document("between", 3)
+	write(previousReleaseReviewInsert, "a chain across the migrations, the release before's approval of version 1", between,
+		review{1, "approved", alice, new("Approved."), nil})
+	write(previousReleaseReviewInsert, "a chain across the migrations, the release before's carry of version 1 to version 2", between,
+		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
 
 	migrations := migrationsThrough(t, artifactReviewsCarriesVersionBackfillVersion)
 	report, err := census(ctx, store.Pool.Config().ConnString(), migrations, pgmigrate.CensusOptions{})
@@ -213,18 +271,27 @@ func TestTheCarryBackFillMarksOnlyDispatchsCarries(t *testing.T) {
 	}
 	t.Logf("the deploy's census over %d reviews admits both migrations, each counting 0:\n%s", len(reviews), printed)
 
+	if err := store.migrate(ctx, migrationsThrough(t, artifactReviewsCarriesVersionVersion)); err != nil {
+		t.Fatalf("apply the column's migration: %v", err)
+	}
+	write(previousReleaseReviewInsert, "a chain across the migrations, the release before's carry of version 2 to version 3 between them", between,
+		review{3, "approved", alice, new(unchangedCarry(2)), new(1)})
 	if err := store.migrate(ctx, migrations); err != nil {
-		t.Fatalf("apply the two migrations: %v", err)
+		t.Fatalf("apply the back-fill: %v", err)
 	}
 
 	// After the migrations, the release before still serves while the release rolls: its insert
-	// names no carries_version, and the trigger fills the row by the same rule. This release's
-	// insert names the column, and a null it names stays null whatever the reason says.
-	after := document("after", 2)
+	// names no carries_version, and the trigger fills the row by the same rule, each carry of a
+	// chain with the version the person approved, since the review it carries is stored with its
+	// own. This release's insert names the column, and a null it names stays null whatever the
+	// reason says.
+	after := document("after", 3)
 	write(previousReleaseReviewInsert, "after the migrations, the release before's plain approval of version 1", after,
 		review{1, "approved", alice, new("Approved."), nil})
-	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 1", after,
+	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 1 to version 2", after,
 		review{2, "approved", alice, new(answeredCarry(1)), new(1)})
+	write(previousReleaseReviewInsert, "after the migrations, the release before's carry of version 2 to version 3", after,
+		review{3, "approved", alice, new(unchangedCarry(2)), new(1)})
 	write(`
 		insert into artifact_reviews (id, artifact_id, version, state, kind, actor, reason, ask_id, carries_version)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, null)`,
