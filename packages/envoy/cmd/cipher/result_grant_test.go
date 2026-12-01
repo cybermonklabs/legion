@@ -249,7 +249,7 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 		cipherclient.ActionsIDTokenRequestURLVar + "=https://runner.example.test/idtoken?api-version=2.0",
 		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken,
 	}
-	got, err := buildChildEnv(request, map[string]string{"GRANT_ME": "released"}, nil, airlockFiles{})
+	got, err := buildChildEnv(request, releasedOf(t, request, map[string]string{"GRANT_ME": "released"}, nil), nil, airlockFiles{})
 	if err != nil {
 		t.Fatalf("buildChildEnv: %v", err)
 	}

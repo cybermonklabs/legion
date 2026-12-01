@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -148,8 +149,14 @@ var captureMarker = regexp.MustCompile(`\$\{PLACEHOLDER_([0-9]+)\}`)
 // capturePlaceholder is the placeholder readCapture writes for a capture's marker n: the broker's
 // prefix and 32 letters and digits, a different one for each n.
 func capturePlaceholder(n int) string {
-	return placeholder.Prefix + fmt.Sprintf("CaPtUrEdPlAcEhOlDeR%013d", n)
+	return placeholder.Prefix + fmt.Sprintf(capturePlaceholderStem+"%013d", n)
 }
+
+// capturePlaceholderStem opens the 32 characters of each placeholder capturePlaceholder writes,
+// and filledPlaceholder finds such a placeholder, with its number, in what readCapture answered.
+const capturePlaceholderStem = "CaPtUrEdPlAcEhOlDeR"
+
+var filledPlaceholder = regexp.MustCompile(regexp.QuoteMeta(placeholder.Prefix+capturePlaceholderStem) + `([0-9]{13})`)
 
 // captureResultPlaceholder is the placeholder readCapture writes for the results placeholder of
 // result-grant-answer.json, which keeps the word the broker mints a results placeholder with.
@@ -191,49 +198,62 @@ func (s *cipherStandIn) answerSettings(t *testing.T, settings Settings) {
 	s.settingsStatus, s.settingsType, s.settingsBody = http.StatusOK, "application/json", body
 }
 
-// answerReleaseCapture makes every release answer the release capture file, with the stand-in's
-// own address as its proxy_url and each captured entry served under the name the row requests:
-// served maps each requested name to the captured name whose entry it gets, from the capture's
-// values or from its airlock names. A capture fixes the shape of an entry, not its name, and a
-// release that lacks a requested name exits 1 before the command starts (cmdExec's check for a
-// name that was not released). A release that serves no airlock entry carries no airlock member,
-// as the broker answers a grant it holds no name of back for.
+// answerReleaseCapture makes every release answer the release capture file with each captured
+// entry served unedited under the name the row requests (answerRelease): served maps each
+// requested name to the captured name whose entry it gets.
 func (s *cipherStandIn) answerReleaseCapture(t *testing.T, file string, served map[string]string) {
 	t.Helper()
-	var capture map[string]json.RawMessage
-	if err := json.Unmarshal(readCapture(t, file), &capture); err != nil {
-		t.Fatalf("decode the capture %s: %v", file, err)
-	}
-	var values map[string]json.RawMessage
-	if raw, ok := capture["values"]; ok {
-		if err := json.Unmarshal(raw, &values); err != nil {
-			t.Fatalf("decode the values of %s: %v", file, err)
-		}
-	}
-	var airlock, names map[string]json.RawMessage
-	if raw, ok := capture["airlock"]; ok {
-		if err := json.Unmarshal(raw, &airlock); err != nil {
-			t.Fatalf("decode the airlock of %s: %v", file, err)
-		}
-		if err := json.Unmarshal(airlock["names"], &names); err != nil {
-			t.Fatalf("decode the airlock names of %s: %v", file, err)
-		}
-	}
-	servedValues, servedNames := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	entries := make(map[string]releaseEntry, len(served))
 	for requested, captured := range served {
-		if value, ok := values[captured]; ok {
+		entries[requested] = releaseEntry{from: captured}
+	}
+	s.answerRelease(t, file, entries)
+}
+
+// releaseEntry is one entry a row's release serves under a name the row requests (answerRelease):
+// the value or the airlock entry a capture holds for the captured name from, in the file the
+// release is answered from, or in file where file is not "". A row edits an airlock entry three
+// ways: variables, where it is not nil, takes the place of the entry's variables member (an empty
+// list is []); noVariables leaves that member out; and shift adds to the number of each
+// placeholder the entry holds (capturePlaceholder), so two entries served from one captured entry
+// each hold placeholders of their own, as two names a broker holds back do.
+type releaseEntry struct {
+	file        string
+	from        string
+	variables   []string
+	noVariables bool
+	shift       int
+}
+
+// answerRelease makes every release answer the release capture file, with the stand-in's own
+// address as its proxy_url and each entry of served under the name the row requests, in values or
+// in airlock.names as its capture holds it. A capture fixes the shape of an entry, not its name,
+// and a release that lacks a requested name exits 1 before the command starts (cmdExec's check
+// for a name that was not released). A release that serves no airlock entry carries no airlock
+// member, as the broker answers a grant it holds no name of back for.
+func (s *cipherStandIn) answerRelease(t *testing.T, file string, served map[string]releaseEntry) {
+	t.Helper()
+	capture, _, _, airlock := captureRelease(t, file)
+	servedValues, servedNames := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	for requested, entry := range served {
+		from := cmp.Or(entry.file, file)
+		_, values, names, _ := captureRelease(t, from)
+		if value, ok := values[entry.from]; ok {
 			servedValues[requested] = value
-		} else if entry, ok := names[captured]; ok {
-			servedNames[requested] = entry
+		} else if held, ok := names[entry.from]; ok {
+			servedNames[requested] = entry.edit(t, held)
 		} else {
-			t.Fatalf("the capture %s holds no entry %s to serve as %s", file, captured, requested)
+			t.Fatalf("the capture %s holds no entry %s to serve as %s", from, entry.from, requested)
 		}
 	}
 	answer := maps.Clone(capture)
 	answer["values"] = mustJSON(t, servedValues)
-	if len(servedNames) == 0 {
+	switch {
+	case len(servedNames) == 0:
 		delete(answer, "airlock")
-	} else {
+	case airlock == nil:
+		t.Fatalf("the capture %s holds no airlock member to serve %d airlock entries in", file, len(servedNames))
+	default:
 		airlock["names"] = mustJSON(t, servedNames)
 		airlock["proxy_url"] = mustJSON(t, s.srv.URL)
 		answer["airlock"] = mustJSON(t, airlock)
@@ -242,6 +262,84 @@ func (s *cipherStandIn) answerReleaseCapture(t *testing.T, file string, served m
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.release = body
+}
+
+// captureRelease is the release capture file as answerRelease reads it: the whole answer, its
+// values and its airlock names, each entry as captured, and its airlock member, nil where it has
+// none.
+func captureRelease(t *testing.T, file string) (capture, values, names, airlock map[string]json.RawMessage) {
+	t.Helper()
+	if err := json.Unmarshal(readCapture(t, file), &capture); err != nil {
+		t.Fatalf("decode the capture %s: %v", file, err)
+	}
+	if raw, ok := capture["values"]; ok {
+		if err := json.Unmarshal(raw, &values); err != nil {
+			t.Fatalf("decode the values of %s: %v", file, err)
+		}
+	}
+	if raw, ok := capture["airlock"]; ok {
+		if err := json.Unmarshal(raw, &airlock); err != nil {
+			t.Fatalf("decode the airlock of %s: %v", file, err)
+		}
+		if err := json.Unmarshal(airlock["names"], &names); err != nil {
+			t.Fatalf("decode the airlock names of %s: %v", file, err)
+		}
+	}
+	return capture, values, names, airlock
+}
+
+// edit is held, a captured airlock entry, with e's edits.
+func (e releaseEntry) edit(t *testing.T, held json.RawMessage) json.RawMessage {
+	t.Helper()
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(held, &entry); err != nil {
+		t.Fatalf("decode the captured entry %s: %v", e.from, err)
+	}
+	switch {
+	case e.noVariables:
+		delete(entry, "variables")
+	case e.variables != nil:
+		entry["variables"] = mustJSON(t, e.variables)
+	}
+	edited := mustJSON(t, entry)
+	if e.shift == 0 {
+		return edited
+	}
+	return filledPlaceholder.ReplaceAllFunc(edited, func(found []byte) []byte {
+		n, err := strconv.Atoi(string(filledPlaceholder.FindSubmatch(found)[1]))
+		if err != nil {
+			t.Fatalf("the placeholder %s of %s numbers no marker", found, e.from)
+		}
+		return []byte(capturePlaceholder(n + e.shift))
+	})
+}
+
+// servedEntry is the airlock entry e serves in a release answered from the capture file
+// (answerRelease), edited, as the client decodes it: what a row's child is checked against.
+func (e releaseEntry) servedEntry(t *testing.T, file string) AirlockName {
+	t.Helper()
+	from := cmp.Or(e.file, file)
+	_, _, names, _ := captureRelease(t, from)
+	held, ok := names[e.from]
+	if !ok {
+		t.Fatalf("the capture %s holds no airlock entry %s", from, e.from)
+	}
+	var entry AirlockName
+	if err := json.Unmarshal(e.edit(t, held), &entry); err != nil {
+		t.Fatalf("decode the entry %s of %s: %v", e.from, from, err)
+	}
+	return entry
+}
+
+// captureValue is the value the release capture file hands over for the captured name.
+func captureValue(t *testing.T, file, name string) string {
+	t.Helper()
+	_, values, _, _ := captureRelease(t, file)
+	var value string
+	if err := json.Unmarshal(values[name], &value); err != nil {
+		t.Fatalf("the capture %s hands over no value %s: %v", file, name, err)
+	}
+	return value
 }
 
 // mustJSON is v encoded, failing t where it cannot be.
@@ -256,11 +354,23 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 
 // requests is how many POST /v1/requests the stand-in took.
 func (s *cipherStandIn) requests() int {
+	return s.took(func(call string) bool { return call == "POST /v1/requests" })
+}
+
+// releases is how many releases (POST /v1/grants/{id}/values) the stand-in took.
+func (s *cipherStandIn) releases() int {
+	return s.took(func(call string) bool {
+		return strings.HasPrefix(call, "POST /v1/grants/") && strings.HasSuffix(call, "/values")
+	})
+}
+
+// took is how many of the calls the stand-in took match.
+func (s *cipherStandIn) took(match func(call string) bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for _, call := range s.calls {
-		if call == "POST /v1/requests" {
+		if match(call) {
 			n++
 		}
 	}
@@ -315,6 +425,150 @@ func requireRan(t *testing.T, s *cipherStandIn, binary, keyDir string, signed []
 	if got := s.signedNames(); len(got) != 1 || !slices.Equal(got[0], signed) {
 		t.Errorf("%q: the stand-in verified the signed names %q, want one request that signs %q", words, got, signed)
 	}
+}
+
+// runChild runs agent-secrets words -- env against s, in the parent environment runAgentSecrets
+// gives it with parent after it, and answers what env printed: the command's environment, every
+// KEY=VALUE entry it holds (nil where no command ran), with the run's stderr and exit status.
+func (s *cipherStandIn) runChild(t *testing.T, binary, keyDir string, parent []string, words ...string) (child []string, stderr string, exit int) {
+	t.Helper()
+	stdout, stderr, exit := runAgentSecrets(t, binary, s.URL(), keyDir, parent, slices.Concat(words, []string{"--", "env"})...)
+	return envEntries(stdout), stderr, exit
+}
+
+// runChildFromTheSettingsFile is runChild for a parent that holds no AGENT_SECRETS_URL at all: the
+// run reads the stand-in's address from the settings file of its own HOME (clientConfigPath), as a
+// machine whose environment names no broker does, and env -u takes the variable out of the
+// environment runAgentSecrets gives it.
+func (s *cipherStandIn) runChildFromTheSettingsFile(t *testing.T, binary, keyDir string, words ...string) (child []string, stderr string, exit int) {
+	t.Helper()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "agent-secrets")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(brokerURLVar+"="+s.URL()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, exit := runAgentSecrets(t, "env", s.URL(), keyDir, []string{"HOME=" + home},
+		slices.Concat([]string{"-u", brokerURLVar, binary}, words, []string{"--", "env"})...)
+	return envEntries(stdout), stderr, exit
+}
+
+// envEntries is what env printed, one KEY=VALUE entry each, nil for nothing.
+func envEntries(stdout string) []string {
+	if stdout == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+}
+
+// requireChild is the command's environment of the run of words (runChild), failing t at once
+// unless the command ran and the run exited 0.
+func (s *cipherStandIn) requireChild(t *testing.T, binary, keyDir string, parent []string, words ...string) []string {
+	t.Helper()
+	child, stderr, exit := s.runChild(t, binary, keyDir, parent, words...)
+	if exit != 0 || child == nil {
+		t.Fatalf("%q: exit %d, stderr %q; want exit 0 and the command run", words, exit, stderr)
+	}
+	return child
+}
+
+// requireRefusedAfterTheRelease fails t unless the run of words against s, in the parent
+// environment runAgentSecrets gives it with parent after it, exited 2 with exactly line on stderr,
+// ran no command, took one POST /v1/requests and one release, and made nothing in the airlock root
+// of its runtime directory: a refusal of the variable rule writes no file, a trust bundle's
+// included.
+func requireRefusedAfterTheRelease(t *testing.T, s *cipherStandIn, binary, keyDir string, parent []string, line string, words ...string) {
+	t.Helper()
+	runtime := t.TempDir()
+	stdout, stderr, exit := runAgentSecrets(t, binary, s.URL(), keyDir, append(slices.Clone(parent), "XDG_RUNTIME_DIR="+runtime),
+		slices.Concat(words, []string{"--", "sh", "-c", "echo the-child-ran"})...)
+	if exit != exitUsageError || stdout != "" || stderr != line {
+		t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit %d, no command run, and stderr %q", words, exit, stdout, stderr, exitUsageError, line)
+	}
+	if requests, releases := s.requests(), s.releases(); requests != 1 || releases != 1 {
+		t.Errorf("%q: the stand-in took %d POST /v1/requests and %d releases (calls %q), want one of each", words, requests, releases, s.callLog())
+	}
+	requireNothingInTheAirlockRoot(t, runtime)
+}
+
+// requireNothingInTheAirlockRoot fails t unless the airlock root under the runtime directory
+// runtime (airlockRootParts) is not there or holds nothing: no grant directory, no directory a run
+// was building, and no key.
+func requireNothingInTheAirlockRoot(t *testing.T, runtime string) {
+	t.Helper()
+	root := filepath.Join(runtime, "agent-secrets", "airlock")
+	entries, err := os.ReadDir(root)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read the airlock root %s: %v", root, err)
+	}
+	for _, entry := range entries {
+		t.Errorf("the airlock root %s holds %s, want nothing written", root, entry.Name())
+	}
+}
+
+// childValues is every value child holds for key, in order: more than one is a key the command
+// holds twice, which a shell expansion would hide.
+func childValues(child []string, key string) []string {
+	var values []string
+	for _, entry := range child {
+		if value, ok := strings.CutPrefix(entry, key+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// keysHolding is each key of child whose value is value, sorted.
+func keysHolding(child []string, value string) []string {
+	var keys []string
+	for _, entry := range child {
+		if key, held, ok := strings.Cut(entry, "="); ok && held == value {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// requireChildValue fails t unless child holds key once, with the value want.
+func requireChildValue(t *testing.T, child []string, key, want string) {
+	t.Helper()
+	if got := childValues(child, key); len(got) != 1 || got[0] != want {
+		t.Errorf("the command's %s: %s; want it once, holding %q", key, shownValues(got), want)
+	}
+}
+
+// requireNoChildKey fails t if child holds key at all.
+func requireNoChildKey(t *testing.T, child []string, key string) {
+	t.Helper()
+	if got := childValues(child, key); len(got) != 0 {
+		t.Errorf("the command holds %s: %s; want no such variable", key, shownValues(got))
+	}
+}
+
+// shownValues is values as a failure message prints them (shownChildValue), "no entry" for none.
+func shownValues(values []string) string {
+	if len(values) == 0 {
+		return "no entry"
+	}
+	shownEach := make([]string, len(values))
+	for i, value := range values {
+		shownEach[i] = shownChildValue(value)
+	}
+	return strings.Join(shownEach, ", ")
+}
+
+// shownChildValue is a value the command holds as a failure message prints it: whole where it is
+// empty or a placeholder readCapture wrote, and else its length alone. A variable a row reads may
+// be one the release did not set, which the command took from the test process's own environment,
+// and that can hold a credential.
+func shownChildValue(value string) string {
+	if value == "" || filledPlaceholder.FindString(value) == value {
+		return strconv.Quote(value)
+	}
+	return fmt.Sprintf("a value of %d bytes (not printed)", len(value))
 }
 
 // requireKindsReadFirst fails t unless s took exactly one GET /v1/settings, the strict read of a
@@ -465,7 +719,8 @@ func TestAVariableIsRefusedForAKindOfSeveralVariables(t *testing.T) {
 // broker's exit 2, whatever their variables, the line naming both, and the stand-in takes no POST
 // /v1/requests (refusal 6). The pair's refusal comes first, so both names are in the line where
 // each =VARIABLE is refused on its own too: github declares two variables (refusal 5), and
-// AGENT_SECRETS_URL, which the parent holds, is the session's own (refusal 3).
+// AGENT_SECRETS_URL, which the parent holds, is the session's own (refusal 3). Two dotted names of
+// a label that is no kind of the broker's run, each value in its own =VARIABLE.
 func TestTwoSecretsOfOneKindAreRefusedWhateverTheirVariables(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -493,6 +748,22 @@ func TestTwoSecretsOfOneKindAreRefusedWhateverTheirVariables(t *testing.T) {
 			requireRefusedBeforeTheRequest(t, s, binary, keyDir, exitUsageError, row.line, row.words...)
 		})
 	}
+	t.Run("two secrets of a label that is no kind run, each in its own variable", func(t *testing.T) {
+		t.Parallel()
+		s := newCipherStandIn(t)
+		s.answerKinds(t, kinds...)
+		s.answerRelease(t, "release-value-only.json", map[string]releaseEntry{
+			"ssh.one": {from: "AIRLOCK_PLAIN_GITHUB"},
+			"ssh.two": {file: "release-mixed.json", from: "AIRLOCK_PLAIN_GITHUB"},
+		})
+		one, two := captureValue(t, "release-value-only.json", "AIRLOCK_PLAIN_GITHUB"), captureValue(t, "release-mixed.json", "AIRLOCK_PLAIN_GITHUB")
+		if one == two {
+			t.Fatalf("the two captures hand over one value, so the row cannot tell A from B")
+		}
+		child := s.requireChild(t, binary, keyDir, nil, "ssh.one=A", "ssh.two=B")
+		requireChildValue(t, child, "A", one)
+		requireChildValue(t, child, "B", two)
+	})
 }
 
 // TestTwoNamesThatClaimOneVariableAreRefused: two names that claim one variable exit 2, the line

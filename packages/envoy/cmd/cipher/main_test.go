@@ -1174,7 +1174,8 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := buildChildEnv(row.environ, map[string]string{"GRANT_ME": "released"}, row.release, testAirlockFiles)
+			values := map[string]string{"GRANT_ME": "released"}
+			got, err := buildChildEnv(row.environ, releasedOf(t, row.environ, values, row.release), row.release, testAirlockFiles)
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
@@ -1200,7 +1201,7 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 		"a lone carriage return": "sk-live-abc\r",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := buildChildEnv(nil, map[string]string{"GRANT_ME": value}, nil, airlockFiles{})
+			got, err := buildChildEnv(nil, releasedOf(t, nil, map[string]string{"GRANT_ME": value}, nil), nil, airlockFiles{})
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}

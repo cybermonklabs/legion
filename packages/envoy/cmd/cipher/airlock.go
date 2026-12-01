@@ -234,6 +234,12 @@ const airlockBuildLifetime = time.Hour
 // nothing is made or written, and the answer is no files. Such a run tidies nothing either; what
 // earlier runs left waits for the next run that writes, and holds nothing secret.
 //
+// refused, where it is not nil, is the answer of a command that needs the bundle, in place of any
+// file: the release fills a variable the bundle is named in (releasedEnv.bundleClash), and one
+// variable holds one value. It is answered after the decision, since a command that needs no
+// bundle keeps that variable as the release fills it, and before the root is made, so a refused
+// run makes and writes nothing.
+//
 // The directory is built under a name of its own and renamed into place once every file is in
 // it, and that rename is the guard between two runs that share a runtime directory — parallel
 // tool calls of one agent do: a tidy reads a directory with no expires file as one a run left
@@ -254,10 +260,13 @@ const airlockBuildLifetime = time.Hour
 // are another matter: WGETRC's can hold http_password, so no error names the file WGETRC or a
 // bundle variable names or quotes what it holds - readTrustFile and commandWgetrcLines skip a file
 // they cannot read, and print nothing of it.
-func prepareProxyFilesFor(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+func prepareProxyFilesFor(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time, refused error) (airlockFiles, error) {
 	// First, since a command that needs no bundle has no directory to make, tidy or name.
 	if proxyRootsTrusted(command, release.CACertificate, systemTrust) {
 		return airlockFiles{}, nil
+	}
+	if refused != nil {
+		return airlockFiles{}, refused
 	}
 	// The grant id becomes one path element, so it must be one: the broker's ids are opaque, and
 	// a "." or a ".." would make this run tidy or write somewhere else entirely. A grant id that
@@ -653,20 +662,19 @@ func proxyTrustDirGrant(name string) (string, bool) {
 }
 
 // prepareProxyTrustForCommand is prepareProxyFilesFor for the exec form's command. The trust it
-// decides and builds on is the command's: the inherited environment with the released values
-// after it (buildChildEnv), so a released trust setting, HOME or SSL_CERT_DIR counts as the
-// command's own.
+// decides and builds on is the command's (releasedEnv.command): the inherited environment less
+// what the release takes away, with what it fills after it, so a released trust setting, HOME or
+// SSL_CERT_DIR counts as the command's own, and so does a trust setting the release removes.
 // Where the airlock root goes is agent-secrets' own choice (airlockRootParts), made from the
 // inherited environment alone, so a released value named XDG_RUNTIME_DIR or TMPDIR, which the
 // broker answers and agent-secrets does not choose, does not move where it writes and tidies.
-// Where it writes a bundle, it names on stderr each trust setting given as a relative path
-// (relativeTrustSettings), one line each.
-func prepareProxyTrustForCommand(environ []string, released map[string]string, release *AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
-	command := slices.Clone(environ)
-	for _, name := range slices.Sorted(maps.Keys(released)) {
-		command = append(command, name+"="+released[name])
-	}
-	files, err := prepareProxyFilesFor(environ, command, release, grantID, expiresAt)
+// A command that needs the bundle under a release that fills a variable the bundle is named in
+// gets released.bundleClash, a *releaseRefusal, and nothing is made or written. Where it writes a
+// bundle, it names on stderr each trust setting given as a relative path (relativeTrustSettings),
+// one line each.
+func prepareProxyTrustForCommand(environ []string, released releasedEnv, release *AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
+	command := released.command(environ)
+	files, err := prepareProxyFilesFor(environ, command, release, grantID, expiresAt, released.bundleClash)
 	if err != nil || files.bundle == "" {
 		return files, err
 	}
@@ -781,35 +789,13 @@ var airlockBundleVars = []string{
 }
 
 // airlockVars are the environment variables an airlock release adds to the command's
-// environment: one per name held back, the AWS pair's own three when a name has them, and then
-// the grant's own — the proxy, the NO_PROXY the proxy needs, Node's switch for reading them, and,
-// where prepareProxyFilesFor wrote one, the bundle every client family reads.
-//
-// It refuses a grant that holds two names with AWS slots: one environment has one
-// AWS_ACCESS_KEY_ID, so one of the two pairs would silently win. Nobody has that configuration
-// today, and a refusal is the answer a person can act on where a silent choice is not.
+// environment for the grant itself: the proxy, the NO_PROXY the proxy needs, Node's switch for
+// reading them (airlockProxyVars), and, where prepareProxyFilesFor wrote one, the bundle every
+// client family reads. Where each name held back goes, its placeholder and an AWS pair's slots, is
+// the variable rule's (releasedVariables), which refuses a release that would put a name in one of
+// these.
 func airlockVars(environ []string, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
-	vars := make(map[string]string, len(release.Names)+len(airlockBundleVars)+6)
-	awsFrom := ""
-	for _, name := range slices.Sorted(maps.Keys(release.Names)) {
-		held := release.Names[name]
-		vars[name] = held.Value
-		id, hasID := held.Slots[slotAWSAccessKeyID]
-		secret, hasSecret := held.Slots[slotAWSSecretAccessKey]
-		if !hasID || !hasSecret {
-			continue
-		}
-		if awsFrom != "" {
-			return nil, fmt.Errorf("the grant releases an AWS key pair through the airlock for both %s and %s, and one environment holds one AWS_ACCESS_KEY_ID; ask for them in separate calls", awsFrom, name)
-		}
-		awsFrom = name
-		vars["AWS_ACCESS_KEY_ID"] = id
-		vars["AWS_SECRET_ACCESS_KEY"] = secret
-		if token, ok := held.Slots[slotAWSSessionToken]; ok {
-			vars["AWS_SESSION_TOKEN"] = token
-		}
-	}
-
+	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1)
 	proxy, err := airlockProxyURL(release)
 	if err != nil {
 		return nil, err
@@ -1184,4 +1170,311 @@ func distinctVariables(variables []string) []string {
 		}
 	}
 	return distinct
+}
+
+// releasedEnv is a release as the command's environment takes it (releasedVariables): set is each
+// variable the release fills and what it holds, and drop is each inherited variable the command
+// does not inherit, whether or not set fills it. bundleClash is the refusal of a release that
+// fills a variable the trust bundle is named in (WGETRC or one of airlockBundleVars), which holds
+// only where the command needs the bundle, so prepareProxyFilesFor answers it after its decision
+// and before it writes anything; nil for none.
+type releasedEnv struct {
+	set         map[string]string
+	drop        map[string]bool
+	bundleClash error
+}
+
+// command is the command's environment under r: environ less every variable r drops or sets, then
+// what r sets, in sorted order, so one release gives one environment whatever Go's map iteration
+// gave. The trust decision and the bundle are made from it (prepareProxyTrustForCommand).
+func (r releasedEnv) command(environ []string) []string {
+	command := make([]string, 0, len(environ)+len(r.set))
+	for _, e := range environ {
+		key, _, _ := strings.Cut(e, "=")
+		if _, set := r.set[key]; !set && !r.drop[key] {
+			command = append(command, e)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.set)) {
+		command = append(command, name+"="+r.set[name])
+	}
+	return command
+}
+
+// releaseRefusal is a refusal of the variable rule after the release (releasedVariables, and the
+// bundleClash prepareProxyFilesFor answers): a release this run cannot put in the command's
+// environment as the rule says. The run exits 2 and starts no command, where any other failure to
+// prepare the command exits 1.
+type releaseRefusal struct{ reason string }
+
+func (r *releaseRefusal) Error() string { return r.reason }
+
+// refuseRelease is the releaseRefusal whose reason format and args give.
+func refuseRelease(format string, args ...any) error {
+	return &releaseRefusal{fmt.Sprintf(format, args...)}
+}
+
+// airlockProxyVars are the variables airlockVars writes for the airlock's proxy on every release
+// with an airlock entry, which no released name may go in then.
+var airlockProxyVars = []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"}
+
+// awsSlotVariable is one of the variables an AWS key pair fills from its slots, with its slot.
+type awsSlotVariable struct{ variable, slot string }
+
+// awsSlotVariables are the variables an AWS key pair fills from its slots, in order: every AWS
+// client reads a pair from these three, whatever variables the pair's kind names.
+var awsSlotVariables = []awsSlotVariable{
+	{"AWS_ACCESS_KEY_ID", slotAWSAccessKeyID},
+	{"AWS_SECRET_ACCESS_KEY", slotAWSSecretAccessKey},
+	{"AWS_SESSION_TOKEN", slotAWSSessionToken},
+}
+
+// isAWSSlotVariable reports whether variable is one of awsSlotVariables.
+func isAWSSlotVariable(variable string) bool {
+	return slices.ContainsFunc(awsSlotVariables, func(v awsSlotVariable) bool { return v.variable == variable })
+}
+
+// filledVariable is one variable a released name puts something in, and what it holds.
+type filledVariable struct{ variable, holds string }
+
+// releasedName is one name of a release as the variable rule reads it: the run's word for it
+// (nameArg), its entry where the airlock holds it back (held, nil for a value handed over),
+// whether that entry is an AWS key pair, the variables it fills (fills) and the inherited ones the
+// command loses for it (drops), each in order and once.
+type releasedName struct {
+	nameArg
+	held    *AirlockName
+	awsPair bool
+	fills   []filledVariable
+	drops   []string
+}
+
+// releasedNames is each name the release answers for, in the order the run names them, then each
+// the run does not name, in sorted order, which only a broker that answers a name it was not
+// asked for gives.
+func releasedNames(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) []releasedName {
+	unnamed := make(map[string]bool, len(values))
+	for name := range values {
+		unnamed[name] = true
+	}
+	if release != nil {
+		for name := range release.Names {
+			unnamed[name] = true
+		}
+	}
+	words := make([]nameArg, 0, len(unnamed))
+	for _, arg := range args {
+		if unnamed[arg.Name] {
+			words = append(words, arg)
+			delete(unnamed, arg.Name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(unnamed)) {
+		words = append(words, nameArg{Name: name})
+	}
+	names := make([]releasedName, len(words))
+	for i, arg := range words {
+		var held *AirlockName
+		if release != nil {
+			if entry, ok := release.Names[arg.Name]; ok {
+				held = &entry
+			}
+		}
+		names[i] = newReleasedName(environ, arg, values[arg.Name], held)
+	}
+	return names
+}
+
+// newReleasedName is the name arg names as the variable rule reads it, with its entry held, nil for
+// a name handed over as value.
+//
+// A value goes in its VARIABLE, else in the variable of its own name, and a dotted name with no
+// VARIABLE goes nowhere, which releasedVariables refuses. An AWS key pair fills its three variables
+// from its slots, whatever its entry names, and, with no VARIABLE, its own variable (for a shell
+// name) and each other variable its entry names with its value: where its own variable is one of
+// the three, its slot wins, and where it has no slot for that variable, its value goes there. Any
+// other name behind the proxy goes in its VARIABLE alone, or else in each variable its entry names
+// and in its own variable where the name is a shell name; so an entry with no variables, absent or
+// empty, fills the name's own variable alone, and nothing for a dotted name.
+//
+// The command loses the variable of the name itself, whatever its form, but where a value given a
+// VARIABLE is named as a variable the command keeps (keptVariable), which holds the session's own
+// setting and not the value; each variable the name fills; and, behind the proxy, each variable its
+// entry names and an AWS key pair's three.
+func newReleasedName(environ []string, arg nameArg, value string, held *AirlockName) releasedName {
+	n := releasedName{nameArg: arg, held: held}
+	if held == nil {
+		_, dotted := kindLabel(arg.Name)
+		switch {
+		case arg.Variable != "":
+			n.fill(arg.Variable, value)
+		case !dotted:
+			n.fill(arg.Name, value)
+		}
+		if arg.Variable == "" || !keptVariable(environ, arg.Name) {
+			n.drop(arg.Name)
+		}
+	} else {
+		n.drop(arg.Name)
+		n.fillHeld()
+		for _, variable := range held.Variables {
+			n.drop(variable)
+		}
+	}
+	for _, f := range n.fills {
+		n.drop(f.variable)
+	}
+	return n
+}
+
+// fillHeld fills what n's entry behind the proxy puts in the command (newReleasedName), and drops an
+// AWS key pair's three.
+func (n *releasedName) fillHeld() {
+	_, hasID := n.held.Slots[slotAWSAccessKeyID]
+	_, hasSecret := n.held.Slots[slotAWSSecretAccessKey]
+	if n.awsPair = hasID && hasSecret; n.awsPair {
+		for _, v := range awsSlotVariables {
+			n.drop(v.variable)
+			if placeholder, ok := n.held.Slots[v.slot]; ok {
+				n.fill(v.variable, placeholder)
+			}
+		}
+	}
+	if n.Variable != "" {
+		if !n.awsPair {
+			n.fill(n.Variable, n.held.Value)
+		}
+		return
+	}
+	for _, variable := range n.held.Variables {
+		if !n.awsPair || !isAWSSlotVariable(variable) {
+			n.fill(variable, n.held.Value)
+		}
+	}
+	if proxyrules.ShellName(n.Name) {
+		n.fill(n.Name, n.held.Value)
+	}
+}
+
+// fill records that n puts holds in variable, unless n fills variable already.
+func (n *releasedName) fill(variable, holds string) {
+	if !slices.ContainsFunc(n.fills, func(f filledVariable) bool { return f.variable == variable }) {
+		n.fills = append(n.fills, filledVariable{variable, holds})
+	}
+}
+
+// drop records that the command loses the inherited variable for n, unless it does already.
+func (n *releasedName) drop(variable string) {
+	if !slices.Contains(n.drops, variable) {
+		n.drops = append(n.drops, variable)
+	}
+}
+
+// kindVariables is the set of variables n's entry names, distinct and sorted, and whether that set
+// names a kind: n is behind the proxy and the set is not empty, since an absent or empty list names
+// none.
+func (n releasedName) kindVariables() ([]string, bool) {
+	if n.held == nil {
+		return nil, false
+	}
+	set := slices.Sorted(slices.Values(distinctVariables(n.held.Variables)))
+	return set, len(set) > 0
+}
+
+// keptVariable reports whether variable is one the command keeps as the parent holds it on every
+// run, a variable of sessionIdentityVars the parent holds (buildChildEnv): a release that would fill
+// it or take it away collides with the session's own.
+func keptVariable(environ []string, variable string) bool {
+	return sessionIdentityVars[variable] && envHas(environ, variable)
+}
+
+// releasedVariables maps a release to the command's environment: what each released name fills,
+// the inherited variables the command does not inherit, and every refusal of the variable rule.
+// environ is the environment the command inherits, args the run's names (nil for a form whose
+// names have no VARIABLE, such as result-grant's), values the release's values and release its
+// airlock, nil for a release that holds no name back. A refusal is a *releaseRefusal.
+//
+// The refusals of two names come first: two names that fill one variable, a value and a
+// placeholder among them, and two AWS key pairs, which both fill AWS_ACCESS_KEY_ID; then two names
+// behind the proxy, one of them at least uppercase, whose entries name one set of variables that is
+// not empty, which are two secrets of one kind (two dotted names are judged by their kind labels
+// before the request, refuseNameArgs). The refusals of one name come after them: a VARIABLE for an
+// entry that names more than one variable, or for an AWS key pair; then a dotted name handed over
+// as a value with no VARIABLE, which nothing names a variable for; then, on a release with an
+// airlock entry, a name that would go in a variable the run sets for the proxy (airlockProxyVars),
+// or would fill or take away a variable the command keeps (keptVariable). A value-only release
+// writes neither, so its value may go there. So a pair the rule refuses whatever its VARIABLEs is
+// named whole. The last refusal, a name that would go in a variable the trust bundle is named in,
+// holds only where the command needs the bundle, and is answered with the trust decision
+// (releasedEnv.bundleClash).
+func releasedVariables(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) (releasedEnv, error) {
+	names := releasedNames(environ, args, values, release)
+	filledBy := map[string]string{}
+	for _, n := range names {
+		for _, f := range n.fills {
+			if first, filled := filledBy[f.variable]; filled {
+				return releasedEnv{}, refuseRelease("%s and %s both fill %s", first, n.Name, variableWords(f.variable))
+			}
+			filledBy[f.variable] = n.Name
+		}
+	}
+	for i, n := range names {
+		set, ok := n.kindVariables()
+		if !ok {
+			continue
+		}
+		_, dotted := kindLabel(n.Name)
+		for _, other := range names[i+1:] {
+			otherSet, ok := other.kindVariables()
+			if _, otherDotted := kindLabel(other.Name); ok && !(dotted && otherDotted) && slices.Equal(set, otherSet) {
+				return releasedEnv{}, refuseRelease("%s and %s are two secrets of one kind, since the release names one set of variables for both (%s), and a run takes one secret of a kind, whatever its variable",
+					n.Name, other.Name, strings.Join(distinctVariables(n.held.Variables), ", "))
+			}
+		}
+	}
+	for _, n := range names {
+		if n.held == nil || n.Variable == "" {
+			continue
+		}
+		if n.awsPair {
+			return releasedEnv{}, refuseRelease("%s=%s: %s is an AWS key pair, which goes in AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN from its own slots, so it takes no =VARIABLE",
+				n.Name, n.Variable, n.Name)
+		}
+		if variables := distinctVariables(n.held.Variables); len(variables) > 1 {
+			return releasedEnv{}, refuseRelease("%s=%s: the release names %d variables for %s (%s), and =VARIABLE takes the place of a kind's one variable",
+				n.Name, n.Variable, len(variables), n.Name, strings.Join(variables, ", "))
+		}
+	}
+	for _, n := range names {
+		if _, dotted := kindLabel(n.Name); n.held == nil && n.Variable == "" && dotted {
+			return releasedEnv{}, refuseRelease("the release hands %s over as a value, and a dotted name names no variable of its own: give it one as %s=VARIABLE", n.Name, n.Name)
+		}
+	}
+	if release != nil {
+		for _, n := range names {
+			for _, f := range n.fills {
+				if slices.Contains(airlockProxyVars, f.variable) {
+					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", n.Name, variableWords(f.variable))
+				}
+			}
+			for _, variable := range n.drops {
+				if keptVariable(environ, variable) {
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as this session's own", n.Name, variableWords(variable))
+				}
+			}
+		}
+	}
+	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy))}
+	for _, n := range names {
+		for _, f := range n.fills {
+			released.set[f.variable] = f.holds
+			if release != nil && released.bundleClash == nil && (f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable)) {
+				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", n.Name, variableWords(f.variable))
+			}
+		}
+		for _, variable := range n.drops {
+			released.drop[variable] = true
+		}
+	}
+	return released, nil
 }

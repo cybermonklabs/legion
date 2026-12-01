@@ -56,7 +56,7 @@ func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
 			release := testRelease("AIRLOCK_ME", []string{"api.example.com"}, nil)
 			release.CACertificate = root
 			var stderr strings.Builder
-			files, err := prepareProxyTrustForCommand(environ, row.released, release, "grant-one", nil, &stderr)
+			files, err := prepareProxyTrustForCommand(environ, releasedEnv{set: row.released}, release, "grant-one", nil, &stderr)
 			if err != nil {
 				t.Fatalf("prepareProxyTrustForCommand: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment(t *testin
 			releasedRuntime, releasedTemp := t.TempDir(), t.TempDir()
 			released := map[string]string{"XDG_RUNTIME_DIR": releasedRuntime, "TMPDIR": releasedTemp}
 			var stderr strings.Builder
-			files, err := prepareProxyTrustForCommand(environ, released, testRelease("AIRLOCK_ME", nil, nil), "grant-one", nil, &stderr)
+			files, err := prepareProxyTrustForCommand(environ, releasedEnv{set: released}, testRelease("AIRLOCK_ME", nil, nil), "grant-one", nil, &stderr)
 			if err != nil {
 				t.Fatalf("prepareProxyTrustForCommand: %v", err)
 			}
@@ -130,7 +130,7 @@ func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory
 		t.Helper()
 		environ := withSettings(append([]string{"XDG_RUNTIME_DIR=" + t.TempDir()}, proxyStoreSettings(t, system)...), more...)
 		var stderr strings.Builder
-		files, err := prepareProxyTrustForCommand(environ, nil, release, "grant-one", nil, &stderr)
+		files, err := prepareProxyTrustForCommand(environ, releasedEnv{}, release, "grant-one", nil, &stderr)
 		if err != nil {
 			t.Fatalf("prepareProxyTrustForCommand: %v", err)
 		}

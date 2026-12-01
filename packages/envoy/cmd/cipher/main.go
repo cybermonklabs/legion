@@ -1431,6 +1431,14 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: the grant from %s released no value for %s; nothing was run\n", src(), strings.Join(missing, ", "))
 		return 1
 	}
+	// The variable rule (releasedVariables): which variable each released name fills, which
+	// inherited ones the command loses, and each release the rule refuses, before anything is
+	// written.
+	released, err := releasedVariables(os.Environ(), nameArgs, values.Values, values.Airlock)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+		return exitUsageError
+	}
 	// What each GitHub profile's token leaves out is said before anything runs, and never a token.
 	reportLeftOut(stderr, values.GitHubLeftOut)
 
@@ -1438,15 +1446,20 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// the line that names the released secrets and before the command runs: without the trust
 	// bundle such a command cannot verify the proxy, and a command that cannot reach its secret is
 	// better refused here than failed halfway through its own work. They are decided and built on
-	// the environment the command will have, the released values in it.
+	// the environment the command will have, the release's variables in it, and a release that
+	// fills a variable the bundle is named in is refused where the command needs the bundle.
 	var files airlockFiles
 	if values.Airlock != nil {
-		if files, err = prepareProxyTrustForCommand(os.Environ(), values.Values, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
+		if files, err = prepareProxyTrustForCommand(os.Environ(), released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+			var refused *releaseRefusal
+			if errors.As(err, &refused) {
+				return exitUsageError
+			}
 			return 1
 		}
 	}
-	childEnv, err := buildChildEnv(os.Environ(), values.Values, values.Airlock, files)
+	childEnv, err := buildChildEnv(os.Environ(), released, values.Airlock, files)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 		return 1
@@ -1533,25 +1546,27 @@ var sessionIdentityVars = map[string]bool{
 }
 
 // buildChildEnv is the exec form's child environment: the inherited environment minus every
-// AGENT_SECRETS_* variable but sessionIdentityVars and, for every variable this CLI sets, minus
-// its inherited entry too, before the set ones are appended. Without that second strip, a
-// duplicate key from the inherited environment could shadow the broker-released value under an
-// execve implementation that keeps the first occurrence of a repeated key rather than the last —
-// and, with the airlock, an inherited HTTPS_PROXY or SSL_CERT_FILE could shadow the proxy and the
-// trust bundle the command must use.
+// AGENT_SECRETS_* variable but sessionIdentityVars, minus every variable the release takes away
+// (released.drop), and, for every variable this CLI sets, minus its inherited entry too, before
+// the set ones are appended. Without that last strip, a duplicate key from the inherited
+// environment could shadow the broker-released value under an execve implementation that keeps
+// the first occurrence of a repeated key rather than the last — and, with the airlock, an
+// inherited HTTPS_PROXY or SSL_CERT_FILE could shadow the proxy and the trust bundle the command
+// must use.
 //
-// What this CLI sets is every released value, and, for a grant the airlock holds a name of
-// (release, and files, what prepareProxyTrustForCommand wrote for it: nothing where the command
-// needs no bundle), that name's placeholder, the AWS variables its slots fill, the proxy, and the
-// trust bundle where it wrote one (airlockVars). release is nil for every grant the airlock
-// holds no name of, which is every grant of a broker with no rules file, and then nothing of the
-// airlock is in the child's environment at all.
+// What this CLI sets is what the release fills (released.set, releasedVariables: each value, and
+// each placeholder in the variables its name and its kind give it), and, for a grant the airlock
+// holds a name of (release, and files, what prepareProxyTrustForCommand wrote for it: nothing
+// where the command needs no bundle), the proxy and the trust bundle where it wrote one
+// (airlockVars). release is nil for every grant the airlock holds no name of, which is every grant
+// of a broker with no rules file, and then nothing of the airlock is in the child's environment at
+// all.
 //
 // The set entries are appended in sorted order, so one grant's child environment is one string
 // whatever Go's map iteration gave.
-func buildChildEnv(environ []string, values map[string]string, release *AirlockRelease, files airlockFiles) ([]string, error) {
-	set := make(map[string]string, len(values))
-	maps.Copy(set, values)
+func buildChildEnv(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) ([]string, error) {
+	set := make(map[string]string, len(released.set))
+	maps.Copy(set, released.set)
 	if release != nil {
 		vars, err := airlockVars(environ, release, files)
 		if err != nil {
@@ -1568,7 +1583,7 @@ func buildChildEnv(environ []string, values map[string]string, release *AirlockR
 		if strings.HasPrefix(key, "AGENT_SECRETS_") && !sessionIdentityVars[key] {
 			continue
 		}
-		if _, ours := set[key]; ours {
+		if _, ours := set[key]; ours || released.drop[key] {
 			continue
 		}
 		envp = append(envp, e)

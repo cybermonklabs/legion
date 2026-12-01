@@ -49,7 +49,7 @@ func TestProxyTrustDirNameLetsNoPrintedNameTestAPasswordGuess(t *testing.T) {
 	plain := unkeyedTrustDigest(environ, release.CACertificate)
 
 	var stderr strings.Builder
-	files, err := prepareProxyTrustForCommand(environ, nil, release, "grant-one", nil, &stderr)
+	files, err := prepareProxyTrustForCommand(environ, releasedEnv{}, release, "grant-one", nil, &stderr)
 	if err != nil {
 		t.Fatalf("prepareProxyTrustForCommand: %v", err)
 	}
