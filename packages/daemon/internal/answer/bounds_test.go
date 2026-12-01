@@ -162,20 +162,21 @@ func TestAnswerOnAnUnpricedBuiltInModelIsNoPrice(t *testing.T) {
 // while the engine's Oh My Pi holds a key of its own for anthropic (storeKey), so it serves the
 // session's model as one of its built-in models with no route of the engine's. checkModel reads the
 // provider first, so the answer ends NoProvider, saying answers.providers does not name the model's
-// provider, with nothing to post and no model call.
+// provider, with nothing to post and no model call by the answer's own count of them (Reply.Calls,
+// which run.handle counts from each assistant message_start Oh My Pi sends): the engine's routes
+// (Engine.routes) keep the elsewhere provider alone, at the stand-in's base URL, so a call on the
+// session's model goes to anthropic's own endpoint, and the stand-in's requests do not show it.
 func TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider(t *testing.T) {
 	api := anthropicMessages
 	r := newRig(t, api, withProviders([]string{"elsewhere"}, "elsewhere/other-model"))
 	r.storeKey(api.provider, "stored-key-7c1e")
-	before := len(r.stand.requests())
-	r.stand.then(step{body: api.calls(standInUsage, firstReply)})
 	reply := r.answer(r.request())
 	if reply.Fault != NoProvider || reply.Kind != NotAnswered || reply.Text != "" ||
 		!strings.Contains(reply.Detail, api.provider+"/"+api.model+" is on a provider answers.providers does not name") {
 		t.Errorf("reply = %+v; want the no_provider fault saying answers.providers does not name %s/%s's provider, and nothing to post", reply, api.provider, api.model)
 	}
-	if got := len(r.stand.requests()) - before; got != 0 {
-		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
+	if reply.Calls != 0 {
+		t.Errorf("the answer made %d model calls; want none", reply.Calls)
 	}
 }
 
