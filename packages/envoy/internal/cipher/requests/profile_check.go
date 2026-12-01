@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -83,15 +82,6 @@ func (m *Machine) narrowingCheckBudget() time.Duration {
 
 func (m *Machine) narrowingCheckMintBound() time.Duration {
 	return cmp.Or(m.NarrowingCheckMint, DefaultNarrowingCheckMint)
-}
-
-// clock is Clock, or the wall clock when that is nil: every bound Machine.Clock names runs on it,
-// and Create stamps a pending request's deadline from it.
-func (m *Machine) clock() clock.Clock {
-	if m.Clock == nil {
-		return clock.Real()
-	}
-	return m.Clock
 }
 
 // gitHubProfile reports whether served is a profile with a github block, which the check mint

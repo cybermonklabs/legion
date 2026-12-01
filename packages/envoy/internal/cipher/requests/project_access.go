@@ -571,18 +571,14 @@ func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
 	return judgeDispatchOn(clock.Real(), ctx)
 }
 
-// judgeDispatch is JudgeDispatch on the machine's clock (Machine.Clock): JudgePolicy, JudgeProject
-// and a judge's decision (decisionReads) read Dispatch under it, so a test that hands the machine a
-// clocktest.Fake moves the fake past the bound. With a nil Clock it is JudgeDispatch, on the wall
-// clock.
+// judgeDispatch is JudgeDispatch's bound on the machine's clock (Machine.Clock), so a test that
+// hands the machine a clocktest.Fake moves the fake past the bound.
 func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
 	return judgeDispatchOn(m.clock(), ctx)
 }
 
-// judgeDispatchOn is JudgeDispatch's bound on c: ctx as it is where it is already under the bound
-// (UnderJudgeDispatch), and otherwise ctx under a deadline of c's (c.WithDeadline) at
-// JudgeDispatchBound past c's present, or JudgeRowReserve before the run's end (judgeRunEnd) where
-// that comes first, marked with judgeDispatchKey.
+// judgeDispatchOn is JudgeDispatch's bound on any clock c, with the run's end read through
+// judgeRunEnd.
 func judgeDispatchOn(c clock.Clock, ctx context.Context) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
@@ -595,20 +591,11 @@ func judgeDispatchOn(c clock.Clock, ctx context.Context) (context.Context, conte
 	return context.WithValue(bounded, judgeDispatchKey{}, true), cancel
 }
 
-// judgeRunEndKey is the context key a judge run's end is stored under, a moment on the machine's
-// clock. No production code stores one: a run's context there is the wall clock's, whose Deadline
-// reports its end. A context a clocktest.Fake ends reports its parent's deadline, never its own
-// (clocktest's "Deadline contexts"), so a test whose run ends on a fake stores the run's end here
-// (withJudgeRunEnd, in this package's tests) for the bounds that read it.
-type judgeRunEndKey struct{}
-
-// judgeRunEnd is the end of the judge's run ctx belongs to: the end stored under judgeRunEndKey,
-// and otherwise ctx's deadline. The bounds that leave the run's row its time read it: the judge's
-// bound on Dispatch (judgeDispatchOn) and the wait for an approval still committing (landedWait).
+// judgeRunEnd is the end of the judge's run ctx belongs to: ctx's deadline, which the run's caller
+// sets (package judge, on the wall clock). It is read from the context and not from the machine's
+// clock because a clock holds no end: the clock only measures how much of the run is left. A
+// clocktest.Fake's deadline context, too, reports its parent's deadline, never its own.
 func judgeRunEnd(ctx context.Context) (time.Time, bool) {
-	if end, ok := ctx.Value(judgeRunEndKey{}).(time.Time); ok {
-		return end, true
-	}
 	return ctx.Deadline()
 }
 

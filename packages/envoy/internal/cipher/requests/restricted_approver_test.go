@@ -1253,11 +1253,11 @@ func onItsOwn[V any](call func() (V, error)) <-chan callAnswer[V] {
 // whichever comes first, and fails t if the call answered: each call cancels its bound as it
 // returns, so a call that answers before its bound takes the timer off the fake, and a wait for the
 // timer alone would give up, at the test binary's deadline, blaming a bound never armed. Once the
-// bound is armed it fails t again if the call has answered since, runs each of armed, the caller's
+// bound is armed it fails t again if the call has answered since, runs each of checks, the caller's
 // own checks of that moment, moves fake forward to at, which fires the bound, and answers what the
 // call then answered. A fake already past at fails t rather than moving back. Every check runs on
 // the test goroutine.
-func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V], armed ...func()) callAnswer[V] {
+func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.Time, answered <-chan callAnswer[V], checks ...func()) callAnswer[V] {
 	t.Helper()
 	answeredEarly := func(got callAnswer[V]) {
 		t.Helper()
@@ -1282,7 +1282,7 @@ func passBound[V any](t *testing.T, fake *clocktest.Fake, what string, at time.T
 		answeredEarly(got)
 	default:
 	}
-	for _, check := range armed {
+	for _, check := range checks {
 		check()
 	}
 	now := fake.Now()

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -47,16 +48,19 @@ func grantAndRelease(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.P
 }
 
 // trimLines are the lines capture holds of TrailingLineEndingRemovedMessage, in the order the
-// broker wrote them, each as its level and its attributes (linesOf).
-func trimLines(capture *logtest.Recorder) []map[string]string {
-	return linesOf(capture, TrailingLineEndingRemovedMessage)
+// broker wrote them, each as its level and its attributes by key (loggedLines, which fails t on a
+// line that carries one key twice).
+func trimLines(t *testing.T, capture *logtest.Recorder) []loggedLine {
+	t.Helper()
+	return loggedLines(t, capture, TrailingLineEndingRemovedMessage)
 }
 
 // trimLinesNaming counts those lines whose name attribute is secret.
-func trimLinesNaming(capture *logtest.Recorder, secret string) int {
+func trimLinesNaming(t *testing.T, capture *logtest.Recorder, secret string) int {
+	t.Helper()
 	count := 0
-	for _, line := range trimLines(capture) {
-		if line["name"] == secret {
+	for _, line := range trimLines(t, capture) {
+		if line.attrs["name"] == secret {
 			count++
 		}
 	}
@@ -67,14 +71,14 @@ func trimLinesNaming(capture *logtest.Recorder, secret string) int {
 // to none for each it left alone: the line is at INFO, carries TrailingLineEndingRemovedMessage
 // and the one attribute name holding the secret's name, and nothing else — no grant, no
 // enrollment and no part of any value — which the line's message (trimLines reads only that
-// message's lines), its level and its two keys, the level and name, pin.
+// message's lines), its level and its one attribute, name, pin.
 func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []string) {
 	t.Helper()
-	lines := trimLines(capture)
+	lines := trimLines(t, capture)
 	for _, secret := range changed {
 		got := 0
 		for _, line := range lines {
-			if len(line) == 2 && line["level"] == "INFO" && line["name"] == secret {
+			if len(line.attrs) == 1 && line.level == slog.LevelInfo && line.attrs["name"] == secret {
 				got++
 			}
 		}
@@ -84,7 +88,7 @@ func wantTrimLog(t *testing.T, capture *logtest.Recorder, changed, unchanged []s
 		}
 	}
 	for _, secret := range unchanged {
-		if got := trimLinesNaming(capture, secret); got != 0 {
+		if got := trimLinesNaming(t, capture, secret); got != 0 {
 			t.Errorf("the log holds %d lines of the shape rule naming %s, want none: the rule changed no value of it", got, secret)
 		}
 	}

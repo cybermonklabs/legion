@@ -875,10 +875,17 @@ stays serial when it, or a helper it calls, changes or reads back something the 
 shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
-could push past, or to a product latency carried by a context's deadline on the wall clock. A
-bound that runs on the machine's `Clock`, as the judge's `JudgeRowReserve` and the half of what
-is left that `LogJudged`'s read of a landed approval spends (`landedWait`) do, is held on a
-`clocktest.Fake` instead, and its test runs beside the others.
+could push past, or to a product latency carried by a context's deadline on the wall clock. The
+judge's bound on Dispatch runs on the machine's `Clock` and reads the run's end from its context's
+deadline (`judgeRunEnd`), which the `judge` package sets on the wall clock, not from the `Clock`:
+a clock holds no end and only measures how much of the run is left, and a `clocktest.Fake`'s
+deadline context reports its parent's deadline, never its own. So its test gives the run a real
+deadline an hour ahead on the wall clock (`judgeRun`), sets the fake the run's length before it,
+and runs beside the others. It makes the pending request (`pendingJudgeable`) before it sets
+`m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the
+fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
+machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
+so moving the fake ends nothing.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 

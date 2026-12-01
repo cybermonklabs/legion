@@ -136,8 +136,8 @@ var (
 	// is never kept, and each caller fails as it does when Dispatch cannot be asked.
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	// ErrUnchecked is ListAllowed's answer for an empty list whose person's member kind Dispatch
-	// could not be asked for: the list is allowed, as it is today, but unchecked, so the caller
-	// that goes on to mint or enroll logs that it did so. It wraps the failure it stands for.
+	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
+	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
 	// ErrNoHeldField is Person's answer for a person whose answer from Dispatch has no held
 	// field: a Dispatch older than the hold of refused people. It is a failure to ask and never

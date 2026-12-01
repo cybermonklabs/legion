@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,8 +42,8 @@ func answeredBeforeWaiting(t *testing.T, m *Machine, what string, holder uint32,
 // the held approval's, and an approval that commits then leaves its one row and LogJudged writes
 // nothing. The wait is bounded by lock_timeout at half of what is left of LogJudged's run
 // (landedWait): an approval that holds past it gets a row saying applied "unknown", never false.
-// That row's run is on a clocktest.Fake the test never moves, so the server's lock_timeout alone
-// ends the wait. testHoldCommit holds the approval with every row written.
+// The machine's clock there is a clocktest.Fake the test never moves (judgeRun), so the server's
+// lock_timeout alone ends the wait. testHoldCommit holds the approval with every row written.
 func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: rotate the deploy key"
@@ -104,15 +103,9 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 	t.Run("the approval holds past LogJudged's deadline", func(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
-		start := time.Now()
-		fake := clocktest.New(start)
-		m.Clock = fake
-		// The run ends on the fake, which never reaches its end, from a parent that reports no
-		// deadline (t.Context()), since a fake's context reports its parent's.
 		const run = 200 * time.Millisecond
-		runCtx, cancel := fake.WithTimeout(t.Context(), run)
-		defer cancel()
-		ctx := withJudgeRunEnd(runCtx, start.Add(run))
+		fake, ctx := judgeRun(t, run)
+		m.Clock = fake
 		if wait := m.landedWait(ctx); wait != run/2 {
 			t.Fatalf("landedWait with %s of the run left = %s; want half of it, %s, so the other half is left to write the row", run, wait, run/2)
 		}

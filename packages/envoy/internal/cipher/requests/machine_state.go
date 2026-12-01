@@ -333,10 +333,11 @@ type Machine struct {
 	// listFallbackBound, for the pending list's rows that name another person as responsible),
 	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets), the read
 	// of a Legion pod's issue's assignee (assigneeBound), the judge's bound on Dispatch
-	// (judgeDispatch) and LogJudged's wait for an approval still committing (landedWait); and it
-	// is what Create stamps a pending request's deadline from, PendingTTL past its present. nil
-	// is the wall clock (clock.Real), and a test hands it a clocktest.Fake it moves past a bound,
-	// or one it sets so as to read that deadline exactly.
+	// (judgeDispatch), and the length of LogJudged's wait for an approval still committing
+	// (landedWait), which the server's lock_timeout then ends; and it is what Create stamps a
+	// pending request's deadline from, PendingTTL past its present. nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
+	// as to read that deadline exactly.
 	Clock clock.Clock
 	// Log is the logger every line this machine writes goes to, the grant-log line
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
@@ -511,6 +512,15 @@ func (m *Machine) logger() *slog.Logger {
 		return slog.Default()
 	}
 	return m.Log
+}
+
+// clock is Clock, or the wall clock when that is nil: every bound Machine.Clock names runs on it,
+// and Create stamps a pending request's deadline from it.
+func (m *Machine) clock() clock.Clock {
+	if m.Clock == nil {
+		return clock.Real()
+	}
+	return m.Clock
 }
 
 // missRereadLimiter is the per-enrollment buckets MissRereads names, built on the first miss.
@@ -1252,9 +1262,9 @@ func decidedNames(decisions []SecretDecision) []string {
 	return names
 }
 
-// rereadMissing rereads each requested name the live set does not serve (the spec's miss path: a
-// secret created seconds ago is not in the listing yet), bounded per enrollment by MissRereads,
-// and answers the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
+// rereadMissing rereads each requested name the live set does not serve (a secret created
+// seconds ago is not in the listing yet), bounded per enrollment by MissRereads, and answers
+// the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
 // a free-text identifier, or one past Secrets Manager's name limit) stays unknown before it costs
 // a token or a line. A failed reread logs LoadFailedMessage and the name stays unknown — the
 // caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the caller went away, or its
@@ -2299,10 +2309,9 @@ func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string
 }
 
 // landedWait is how long approvalLanded waits for an approval's transaction to end: half of what
-// is left of the run (judgeRunEnd) on the machine's clock, end.Sub(m.clock().Now())/2, or
-// JudgeRowReserve where the run has no end, and never less than a millisecond, since a
-// lock_timeout of zero waits for ever. With a nil Clock that is half of what is left of ctx's
-// deadline on the wall clock, time.Until(end)/2.
+// is left of the run, to its context's deadline (judgeRunEnd), on the machine's clock, or
+// JudgeRowReserve where the run has no deadline, and never less than a millisecond, since a
+// lock_timeout of zero waits for ever.
 func (m *Machine) landedWait(ctx context.Context) time.Duration {
 	wait := JudgeRowReserve
 	if end, ok := judgeRunEnd(ctx); ok {
