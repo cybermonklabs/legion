@@ -654,12 +654,24 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 // the root go.work's own, so Go itself applies them, and the replacements of
 // the members' go.mod files, which a scratch tree copies (see Mirror), by its
 // own rules: the go.work's over the go.mod files', and which member's applies
-// or whether two conflict by the order of the use lines.
+// or whether two conflict by the order of the use lines. A directory inside
+// tree is written relative to it, so two scratch trees of one checkout write
+// the same text: Go puts a replacement's path as written into a test main's
+// build information, whose compile action ID hashes it, so an absolute path
+// would make each tree compile its own test main, and a cache filled in one
+// tree would not hold the other's.
 func (w GoWorkspace) Write(tree, base string) error {
+	name := func(directory string) string {
+		full := filepath.Join(base, directory)
+		if local, err := filepath.Rel(tree, full); err == nil && filepath.IsLocal(local) {
+			return localPath(local)
+		}
+		return filepath.ToSlash(full)
+	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "go %s\n\nuse (\n", w.Go)
 	for _, member := range w.members {
-		fmt.Fprintf(&text, "\t%s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, member))))
+		fmt.Fprintf(&text, "\t%s\n", strconv.Quote(name(member)))
 	}
 	text.WriteString(")\n")
 	for _, replace := range w.workReplaces {
@@ -671,23 +683,34 @@ func (w GoWorkspace) Write(tree, base string) error {
 			fmt.Fprintf(&text, " => %s %s\n", strconv.Quote(replace.module.Path), replace.module.Version)
 			continue
 		}
-		fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
+		fmt.Fprintf(&text, " => %s\n", strconv.Quote(name(replace.directory)))
 	}
 	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
+}
+
+// localPath writes a relative path as Go reads a local directory: "." and
+// ".." as they are, any other with "./" or "../" in front, slash-separated.
+func localPath(relative string) string {
+	relative = filepath.ToSlash(relative)
+	if relative == "." || relative == ".." || strings.HasPrefix(relative, "../") {
+		return relative
+	}
+	return "./" + relative
 }
 
 // Mirror points a scratch tree's copies of the members' go.mod files at the
 // tree. Go reads a relative replacement path from the member's directory,
 // which the tree holds where the checkout does, so the copy leads where the
 // checkout does. An absolute one names the checkout, so each such replacement
-// is rewritten in the copy to the same repository-relative path under tree;
-// the walk refused any that leaves the repository. go mod edit -replace of a
-// path without a version rewrites every line of that path, exact versions
-// too (addReplace in golang.org/x/mod/modfile), so for each path it rewrites
-// it drops every line of the path and writes each back by its exact key, the
-// line without a version first, since one written after an exact line would
-// overwrite it. GOFLAGS is cleared for the edit, since an entry such as -json
-// would print the go.mod instead of writing it.
+// is rewritten in the copy to the same repository-relative directory, written
+// relative to the member's directory, so that, as in Write, two trees write
+// the same text; the walk refused any that leaves the repository. go mod edit
+// -replace of a path without a version rewrites every line of that path,
+// exact versions too (addReplace in golang.org/x/mod/modfile), so for each
+// path it rewrites it drops every line of the path and writes each back by
+// its exact key, the line without a version first, since one written after an
+// exact line would overwrite it. GOFLAGS is cleared for the edit, since an
+// entry such as -json would print the go.mod instead of writing it.
 func (w GoWorkspace) Mirror(ctx context.Context, tree string) error {
 	for _, member := range slices.Sorted(maps.Keys(w.rewrites)) {
 		edits := slices.Clone(w.rewrites[member])
@@ -701,7 +724,11 @@ func (w GoWorkspace) Mirror(ctx context.Context, tree string) error {
 		for _, edit := range edits {
 			to := edit.to
 			if to == "" {
-				to = filepath.Join(tree, edit.directory)
+				relative, err := filepath.Rel(member, edit.directory)
+				if err != nil {
+					return err
+				}
+				to = localPath(relative)
 			}
 			args = append(args, "-replace="+edit.old()+"="+to)
 		}

@@ -154,19 +154,31 @@ func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 }
 
 // A build-go fill leaves run's go test nothing to compile: after it, the check's go test of the same
-// entry compiles no package, the test main included, and only links. The control is run's go test
-// on a cache that holds only the package's dependencies, which compiles the package and its test
-// main.
+// entry compiles no package, the test main included, and only links. The test imports a module the
+// root go.work replaces and one its module's go.mod replaces by an absolute path: Go puts each
+// replacement's path as written into the test main's build information, which the compile's action
+// ID hashes, so the fill's tree and the check's, two directories, must write the same text. The
+// control is run's go test on a cache that holds only the package's dependencies, which compiles
+// the package and its test main.
 func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 	compiled := func(t *testing.T, fill bool) []string {
 		t.Helper()
 		s, m, _ := fixture(t)
 		m.GoTests[0].Tags, m.GoTests[0].Run = nil, "^TestComp$"
 		s.Capture, s.Packages = nil, nil
+		root, err := filepath.EvalSymlinks(s.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// A package no earlier test built, so the cache holds none of its own entries.
 		unique := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + strconv.FormatInt(time.Now().UnixNano(), 10)
-		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n")
-		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport \"testing\"\n\nconst unique = \""+unique+"\"\n\nfunc TestComp(t *testing.T) { _ = unique }\n")
+		file(t, s.Root, "go.work", "go 1.21\n\nuse ./mod\n\nreplace example.com/"+unique+"/lib => ./lib\n")
+		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n\nrequire (\n\texample.com/"+unique+"/lib v0.0.0\n\texample.com/"+unique+"/dep v0.0.0\n)\n\nreplace example.com/"+unique+"/dep => "+filepath.Join(root, "dep")+"\n")
+		for _, name := range []string{"lib", "dep"} {
+			file(t, s.Root, name+"/go.mod", "module example.com/"+unique+"/"+name+"\n\ngo 1.21\n")
+			file(t, s.Root, name+"/"+name+".go", "package "+name+"\n\nconst V = \""+unique+"\"\n")
+		}
+		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"testing\"\n\n\t\"example.com/"+unique+"/dep\"\n\t\"example.com/"+unique+"/lib\"\n)\n\nfunc TestComp(t *testing.T) { _, _ = lib.V, dep.V }\n")
 		if fill {
 			if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
 				t.Fatal(err)
