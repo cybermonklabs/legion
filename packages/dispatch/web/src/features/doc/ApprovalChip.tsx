@@ -416,8 +416,9 @@ export interface ApprovalChipProps {
    *  alone. Every other host draws both, the default. */
   approve?: boolean;
   artifact: Artifact;
-  /** The phone Inbox strip can shorten the label to one line with an ellipsis. The button keeps
-   *  the full label as its accessible name and title. */
+  /** The phone Inbox strip's form: the version stays whole, and the other words end in an
+   *  ellipsis after at least their first letter or move to a clipped line. The button keeps
+   *  the full label as its accessible name. */
   fitStrip?: boolean;
   /** `header`: shown on the document header, with an approval-state chip.
    * `list` (default): shown in a compact list row. */
@@ -619,8 +620,8 @@ export function ApprovalChip({
         aria-haspopup="dialog"
         // At 320 px, the 40 px shell inset, 176 px of controls and 20 px of gaps leave
         // 84 px for the key and chip. Use the content minimum instead of the 44 px touch
-        // floor. "PRE…" takes about 42 px, leaving room for a padded version or "A…",
-        // but not both. The first words wrap out of sight when a version takes that room.
+        // floor. A key's minimum ("PRE…") takes about 42 px, leaving room for a padded version
+        // or "A…", but not both. The first words wrap out of sight when a version takes that room.
         className={`${approvalPillClassName(approval.state, size, page !== null)}${fitStrip ? " min-w-min!" : ""}`}
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.

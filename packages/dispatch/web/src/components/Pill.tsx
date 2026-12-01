@@ -200,7 +200,8 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * are settled by the generated CSS's order, not the attribute's. The one exception is the phone
  * reading view's 44 px strip (`ApprovalChip`'s `fitStrip`, `RequestAwaits`), one line that must
  * hold four controls at 320 px. The version stays whole. Other text ends in an ellipsis
- * or moves to a clipped line. The full label remains the title and accessible text.
+ * or moves to a clipped line. The full label remains the accessible name, and the title too,
+ * except on a stale chip, whose title names both versions.
  *
  * `compact` is the new issue page header's: the prototype's `.pill`, 12 px type on an 18 px
  * line inside its rule, and 24 px tall at every width, the height of every other control on

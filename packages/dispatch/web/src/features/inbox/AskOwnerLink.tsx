@@ -15,9 +15,14 @@ import { StripMeasure, StripText, stripTextLine } from "./strip-text";
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
+/** A strip label's minimum: its first three characters and "…" ("INF…"). */
+function stripPrefix(label: string): string {
+  return `${label.slice(0, 3)}…`;
+}
+
 /** The strip's owner shares a grid cell with a ghost that sets its minimum width. The link
- *  takes no width of its own (`stripTitleWidth`). The ghost follows the link so the real
- *  label is the first text in the grid. */
+ *  takes no width of its own (`stripTitleWidth`). The ghost's text is generated content
+ *  (`StripMeasure`), so it adds nothing to the label's text or its accessible name. */
 function StripTitle({
   children,
   minimum,
@@ -97,8 +102,10 @@ export function AskOwnerLink({
         )}
       </Link>
     );
-    // A three-character project and a single-digit number fit without losing the number.
-    const minimum = key.length <= 5 ? key : `${key.slice(0, 3)}…`;
+    // A key of five characters or fewer ("TSK-4") is its own minimum: "TSK…" would free about
+    // 3 px and drop the number that names the item
+    // (dispatch://INFRA-6757/comment/71f8c958-3a73-4c7a-9251-fc0d8c8c7c3f).
+    const minimum = key.length <= 5 ? key : stripPrefix(key);
     return fitStrip ? <StripTitle minimum={minimum}>{link}</StripTitle> : link;
   }
   const document = owner.document;
@@ -122,7 +129,7 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle minimum={`${label.slice(0, 3)}…`}>{link}</StripTitle> : link;
+  return fitStrip ? <StripTitle minimum={stripPrefix(label)}>{link}</StripTitle> : link;
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -147,7 +154,7 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle minimum="Doc…" weight="font-normal">
+      <StripTitle minimum={stripPrefix(label)} weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>
