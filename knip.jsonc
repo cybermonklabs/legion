@@ -79,9 +79,10 @@
         // media/README.md gives its command; it loads walkthroughs/<name>.ts by name.
         "media/walkthrough.ts",
         "media/walkthroughs/*.ts",
-        // media/broker/screenshots.sh and media/broker/walkthrough.sh run Playwright with it, and
-        // walkthrough.sh runs walkthrough.record.ts.
+        // media/broker/screenshots.sh and media/broker/walkthrough.sh run Playwright with it,
+        // screenshots.sh runs screenshots.record.ts, and walkthrough.sh runs walkthrough.record.ts.
         "media/broker/playwright.config.ts",
+        "media/broker/screenshots.record.ts",
         "media/broker/walkthrough.record.ts",
         // media/broker/rig.sh.
         "media/broker/seed.ts",
