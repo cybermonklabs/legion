@@ -1671,7 +1671,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor 
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, queuedFor, generation), nil
+	return record.PhaseHolds(issue, queuedFor, generation, fix), nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one

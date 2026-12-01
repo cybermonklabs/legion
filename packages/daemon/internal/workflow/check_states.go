@@ -7,8 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cicase"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -18,11 +16,10 @@ import (
 // The words of a check state the testing move reads, as Dispatch publishes them in
 // check.state_changed (intake.DispatchCheckState).
 const (
-	stateYes = "yes"
+	// stateYes is a check that passes at the head, as record spells it.
+	stateYes = record.StateYes
 	// reasonNoResult is a check with no result at the head.
 	reasonNoResult = "no_result"
-	// reasonReadFailed is a state Dispatch published because a read it needed failed.
-	reasonReadFailed = "read_failed"
 )
 
 // testingJudgement is what the states the daemon holds at the tested head say of each check of the
@@ -30,9 +27,8 @@ const (
 // each check that does not pass with why, as the implementer's task and the architect's notice name
 // it. A judgement with neither passes.
 type testingJudgement struct {
-	// Waiting is each check whose state is not conclusive: one with no state, or, reading every
-	// check, one a CI job runs whose job has not ended at the head, or whose end Dispatch could not
-	// read (cicase.NotEnded), while its state names no result (no_result, read_failed).
+	// Waiting is each check whose state is not conclusive: one with no state, which may yet name
+	// the case of a CI job, so the judgement leaves it out only once its state does.
 	Waiting []string
 	// Failing is each check with a conclusive state that is not yes, with that state and its
 	// reason: k2 no for fail, k3 unknown for pass_and_fail, k4 unknown for read_failed.
@@ -47,22 +43,17 @@ type testingJudgement struct {
 // known yet whether a CI job runs it, since Dispatch tells that only in a state, by naming the
 // job's case (ci_case) there.
 //
-// leaveCI leaves out each check a CI job runs, the one whose held state names its job's case,
-// whatever that state is: the testing move passes Config.TestingLeavesCI, which the daemon wires
-// false. Reading every check, one a CI job runs whose job has not ended at the head, or whose end
-// Dispatch could not read (cicase.NotEnded: its run has not concluded, no run of its name is on
-// the head, Dispatch holds no head to read at, GitHub did not answer, a result of the job named no
-// repository Dispatch could resolve, or the read had not started when its batch's bound ended),
-// waits as well while its state names no result: no_result, or read_failed where Dispatch could
-// not read the job. That is no state the check ends at, so the move sends such a check back only
-// once its job ended there without a pass. A fail or a pass and a fail is a fail whatever its CI
-// run says.
+// Each check a CI job runs, the one whose held state names its job's case, is left out, whatever
+// that state is: its failure is the fix's or the owner's (fixRule), or reaches the implementer by
+// its own message where no fix takes it (tellCIFailure), and the end of the task holds it until it
+// passes at the task's head (retroHold), so the testing step judges only the checks that no CI job
+// runs.
 //
 // Every other state of a check judged is conclusive, and one that is not yes fails: a fail, a pass
 // and a fail, and a state Dispatch published because a read it needed failed (read_failed) of a
 // check no CI job runs, which is a state of the check all the same. false is no set held at the
 // head, which judges nothing.
-func judgeStates(head record.HeadStates, leaveCI bool) (testingJudgement, bool) {
+func judgeStates(head record.HeadStates) (testingJudgement, bool) {
 	if head.Checks == nil {
 		return testingJudgement{}, false
 	}
@@ -72,12 +63,10 @@ func judgeStates(head record.HeadStates, leaveCI bool) (testingJudgement, bool) 
 		switch {
 		case !held:
 			judgement.Waiting = append(judgement.Waiting, check)
-		case leaveCI && state.CICase != "":
+		case state.CICase != "":
 			continue
 		case state.State == stateYes:
 			continue
-		case cicase.NotEnded(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
-			judgement.Waiting = append(judgement.Waiting, check)
 		default:
 			judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason})
 		}
@@ -111,8 +100,8 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // holds through the record's (record.Store.StatesFenceReached), since each event the tester's
 // results caused has a serial at or below it: below that fence the states held may be the ones from
 // before those results. At the fence it decides only once every check it reads holds a conclusive
-// state there (judgeStates with Config.TestingLeavesCI: every check, those a CI job runs among
-// them, as the daemon wires it; only the checks that no CI job runs where it is on): a head with no
+// state there (judgeStates: the checks that no CI job runs, since the end of the task holds each
+// one a CI job runs): a head with no
 // set held, or a check the judgement waits for, a check with no state among them, moves nothing,
 // whatever the other checks read, since a later state of the waiting check changes what the task
 // must name. Then every check it reads passing moves the issue on to the task's next step, and the
@@ -142,10 +131,10 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI)
+	judgement, judged := judgeStates(held)
 	switch {
 	case !judged:
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet})
+		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet, PullRequestHead: offHead(head, pr)})
 	case len(judgement.Waiting) > 0:
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting})
 	case len(judgement.Failing) > 0:
@@ -192,15 +181,28 @@ const (
 // testingMove is one wait or one move back of the testing move at the tested head Head
 // (decideTesting): a wait names what it waits for (WaitsFor), the fence's serial (Serial) and the
 // checks whose states it waits for (Waiting); a move back has no WaitsFor, and names each check
-// that does not pass (Failing). Its sentence is the words of the task of the step the work goes
-// back to and of the architect's notice, and its notice carries the sentence and these values, so
-// the words and the fields are one value.
+// that does not pass (Failing). A wait for the set of a head that no open pull request heads names
+// the head the pull request stands at instead (PullRequestHead), since no state will come there.
+// Its sentence is the words of the task of the step the work goes back to and of the architect's
+// notice, and its notice carries the sentence and these values, so the words and the fields are
+// one value.
 type testingMove struct {
-	Head     string
-	WaitsFor string
-	Serial   int64
-	Waiting  []string
-	Failing  []record.FailingCheck
+	Head            string
+	WaitsFor        string
+	Serial          int64
+	Waiting         []string
+	Failing         []record.FailingCheck
+	PullRequestHead string
+}
+
+// offHead is the head the open pull request pr stands at where the tested head is another commit,
+// "" where pr is no open pull request or heads the tested head: a set of check states at a commit
+// that heads no pull request never comes, which the testing move's wait then says (offHeadWaitReason).
+func offHead(tested string, pr *record.PullRequest) string {
+	if _, head := taskHead(pr); head != tested {
+		return head
+	}
+	return ""
 }
 
 // sentence is the move in words, written from its fields alone.
@@ -212,6 +214,9 @@ func (m testingMove) sentence() string {
 	case waitsForFence:
 		return fmt.Sprintf("the move waits for Dispatch's check states through serial %d at %s", m.Serial, m.Head)
 	case waitsForSet:
+		if m.PullRequestHead != "" {
+			return offHeadWaitReason(m.Head, m.PullRequestHead)
+		}
 		return "the move waits for Dispatch's states at " + m.Head
 	case waitsForChecks:
 		return "the move waits for the states of " + strings.Join(m.Waiting, ", ") + " at " + m.Head
@@ -273,12 +278,11 @@ func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the agent's objects are written from, where they are written: transition calls it beside
 // noticeFor for the tester's moves back and on (TriggerTesterFailed, TriggerTesterPassed), with
 // the phase moved to, its head and why.Testing, and testingWaits, at the completion, with waits,
-// the wait's head and the move it gives notice. Its attributes are issue, head, leave_ci (the
-// engine's TestingLeavesCI), move, and, only where m is set, waits_for, waiting and failing (the
-// ids of m's failing checks), so a move with no testingMove logs no check and reads no field of a
-// nil m. decideTesting logs nothing itself.
+// the wait's head and the move it gives notice. Its attributes are issue, head, move, and, only
+// where m is set, waits_for, waiting and failing (the ids of m's failing checks), so a move with
+// no testingMove logs no check and reads no field of a nil m. decideTesting logs nothing itself.
 func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m *testingMove) {
-	args := []any{"issue", issue, "head", head, "leave_ci", e.cfg.TestingLeavesCI, "move", move}
+	args := []any{"issue", issue, "head", head, "move", move}
 	if m != nil {
 		failing := make([]string, 0, len(m.Failing))
 		for _, check := range m.Failing {
@@ -298,6 +302,12 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // only an event that changed a state or a set. An event of an issue the workflow does not record
 // is no state of its work and is held nowhere.
 //
+// What the daemon holds at the head is read before the writes, and each write's answer is kept, so
+// an accepted change (acceptedChange of the check's state, acceptedSetChange of the head's set)
+// gives each current reader of a task that takes a fix one prompt to read Dispatch again
+// (promptReaders). A higher sequence with the same content changes nothing, and a lower one the
+// store refused tells nothing.
+//
 // While the issue is in testing and its tester has completed, the event decides the testing move
 // again (decideTesting), whatever head it names: an event at another head can still be the one the
 // fence waits for. In any other phase, and before the tester's completion, it is held and moves
@@ -307,23 +317,41 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	held, err := e.store.HeadStates(ctx, tx, fact.Key, fact.Repo, fact.Head)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	setWritten, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	stateWritten := false
+	var changed []record.CIStateSnapshot
 	if fact.Check != "" {
+		before, wasHeld := held.States[fact.Check]
 		state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
 			State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
-		stateChanged, err := e.store.PutCheckState(ctx, tx, state)
+		newer, err := e.store.PutCheckState(ctx, tx, state)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		changed = changed || stateChanged
+		stateWritten = newer
+		if acceptedChange(newer, wasHeld, before, state) {
+			changed = append(changed, snapshotOf(state))
+		}
+	}
+	var set *[]string
+	if acceptedSetChange(setWritten, held.Checks, fact.Checks) {
+		checks := append([]string{}, fact.Checks...)
+		set = &checks
+	}
+	if err := e.promptReaders(ctx, tx, *issue, fact, changed, set); err != nil {
+		return intake.Result{}, err
 	}
 	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
 		return intake.Result{}, err
 	}
-	if changed {
+	if setWritten || stateWritten {
 		e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
 			"state", fact.State, "reason", fact.Reason)
 	}

@@ -164,11 +164,13 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 // Each step of the type testing among the steps the issue runs passes when each check it reads
 // reads yes at its head, and its run ends passed, moving the task on to its next step; a check that
 // reads no ends it failed, returning the work to the step a failed step returns to, the step of the
-// type implementation before it. A check that a CI job runs, k3 here, counts too while the engine
-// reads every check (TestingLeavesCI false); leaving those checks out, a fail of k3 fails no
-// testing step. Each case runs under both values, on the default steps and on the owner's plan
-// `implementer tester acceptance:owner`. The plan's pass moves to the owner's acceptance, and
-// the task stands where its plan rows say it moved.
+// type implementation before it. A check that a CI job runs, k3 here, is left out of the testing
+// step, since the end of its task holds it, so a fail of k3 fails no testing step. Each case runs
+// on each testing step of two walks: the steps of the task default on today's line (todaysWalk),
+// for an issue with no plan rows, and the steps the issue's owner picked in a plan,
+// `implementer tester acceptance:owner`, for an issue whose plan rows pick them. There a pass
+// moves the task to the owner's acceptance, which no review comes before, and the task stands
+// where its plan rows say it moved.
 func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
 	owners := []string{"implementer", "tester", "acceptance:owner"}
@@ -196,24 +198,19 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 			p, place := w.Line[i], i+1
 			tested++
 			for _, tc := range []struct {
-				name    string
-				leaveCI bool
-				states  []intake.DispatchCheckState
-				want    phase.Phase
-				result  string
-				back    *int
+				name   string
+				states []intake.DispatchCheckState
+				want   phase.Phase
+				result string
+				back   *int
 			}{
-				{"each check reads yes", false, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
-				{"each check reads yes", true, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
-				{"a check that a CI job runs reads no", false, k3Failed, phase.Implementing, string(ResultFailed), &implementing.Position},
-				{"a check that a CI job runs reads no", true, k3Failed, walk.passTo, string(ResultPassed), nil},
-				{"a check reads no", false, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
-				{"a check reads no", true, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
+				{"each check reads yes", []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
+				{"a check that a CI job runs reads no", k3Failed, walk.passTo, string(ResultPassed), nil},
+				{"a check reads no", []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
 			} {
-				t.Run(fmt.Sprintf("%s, step %d (%s): %s (TestingLeavesCI %t)", walk.name, place, p, tc.name, tc.leaveCI), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s, step %d (%s): %s", walk.name, place, p, tc.name), func(t *testing.T) {
 					pool := migratedPool(t)
 					engine := stepEngine(nil)
-					engine.cfg.TestingLeavesCI = tc.leaveCI
 					if walk.plan == nil {
 						stepRoot(t, pool, phase.Implementing)
 					} else {
