@@ -493,9 +493,9 @@ func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 }
 
 // TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured covers the other half of "a Dispatch
-// without model-service credentials": Deps.Embedder is nil, exactly the production boot state
-// when the default Bedrock client's AWS config load fails (cmd/dispatch's newEmbedder), and
-// search still answers, keyword-only, saying so.
+// without model-service credentials": Deps.VectorSets gives search no embedder (it is nil here,
+// and in production a boot whose default Bedrock client's AWS config load fails registers no
+// vector set, cmd/dispatch's newEmbedder), and search still answers, keyword-only, saying so.
 func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

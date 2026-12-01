@@ -29,7 +29,8 @@ const (
 
 const (
 	// azureMaxBatchTexts is Cohere Embed v4's own batch limit, the same 96 texts Bedrock
-	// accepts; INFRA-399's probe confirms or corrects it for the Azure deployment.
+	// accepts; INFRA-399's probe confirms or corrects it for the Azure deployment. The client
+	// holds every deployment to it, whichever model the deployment serves.
 	azureMaxBatchTexts = 96
 	// azureMaxBatchBytes is Limits().MaxBatchBytes: the most bytes of text (BoundedBytes) one
 	// background call carries, so it finishes well inside azureRequestTimeout. A Cohere token is
@@ -86,8 +87,13 @@ type AzureConfig struct {
 	HTTPClient *http.Client
 }
 
-// AzureClient calls Cohere Embed v4 deployed on Azure AI Foundry, over plain net/http: one POST
-// per batch does not need the Azure SDK.
+// AzureClient calls the embedding model that a deployment of Azure AI Foundry serves, over plain
+// net/http: one POST per batch does not need the Azure SDK. The deployment that Dispatch's
+// settings name by default, embed-v-4-0, is a Cohere Embed v4 deployment. The client sends one
+// form of request to whichever model its deployment serves: Cohere's input type for a passage or
+// a query, and the size of the vector set the client fills (AzureConfig.Dimensions). It embeds
+// each passage through its deployment and each query through its query deployment, where one is
+// configured (AzureConfig.QueryDeployment).
 type AzureClient struct {
 	// endpoint is the configured endpoint, and url the route the client posts to; a transport
 	// failure is printed through redact.CauseAt over both.

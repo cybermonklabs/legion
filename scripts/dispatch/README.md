@@ -377,10 +377,16 @@ above (`sessionDispatchSettings` over the envoy.json `command` reads, `DISPATCH_
   passes when any pair passes, is unavailable when none passes and any is unavailable, and fails
   otherwise.
 - **A3** (`--coverage`): `GET /api/v1/search/coverage`. A report that departs from its shape is
-  malformed: `identity` a string or null, `place` `bedrock`, `azure`, `vertex` (a Vertex AI
-  publisher model), `vertex-endpoint` (a Vertex AI Model Garden endpoint) or null, at least one
-  kind, each kind named `^[a-z][a-z0-9_]{0,31}$`, and `items = current + lacking + failed` for
-  `total` and each kind. The check takes whatever kinds the report lists. It passes when `identity` is
+  malformed: `identity` a string or null, `place` `bedrock`, `azure`, `vertex`, `vertex-endpoint`
+  or null, at least one kind, each kind named `^[a-z][a-z0-9_]{0,31}$`, and
+  `items = current + lacking + failed` for `total` and each kind. Dispatch reads the place from
+  the current embedder's identity, and its clients embed on Bedrock and on Azure. `vertex` (a
+  Vertex AI publisher model) and `vertex-endpoint` (a Vertex AI Model Garden endpoint) are the
+  places of a Vertex AI embedder's identity, which the check accepts and which only a Dispatch
+  build with a Vertex AI client answers. The report's `next` and `last_move`, which it carries
+  with a next embedder configured and after search has moved to a next vector set, are not read:
+  the check judges the current embedder's counts alone.
+  The check takes whatever kinds the report lists. It passes when `identity` is
   exactly `--expect-model`, `total.items` is above 0, and `total.failed` and `total.lacking` are 0
   in one snapshot. A fresh write is embedded a few seconds later, so while lacking items are all
   that is wrong it reads again every 5 seconds within `--coverage-wait`. When the wait runs out it

@@ -312,8 +312,9 @@ call PATCH "/api/v1/issues/$ring_key" "{\"status\":\"in_progress\",\"actor\":{\"
 # Two issues sharing one word: the first holds both words of the two-word query, which the
 # keyword leg's AND needs, and the second holds that word and nothing else, which only the
 # meaning leg reaches. A short text is what puts it there: the dev embedder's vector is the
-# text's own words, so one word against a two-word query scores about 0.707, well above
-# searchMeaningFloor, where a long text scores far lower.
+# text's own words, so one word against a two-word query scores about 0.707, well above the
+# floor search ranks a meaning row at (vectorsets.DefaultFloor, 0.25), where a long text scores
+# far lower.
 both_words_key=$(new_issue SRCH "Quasar drift survey" "The quasar drift survey." alpha) ||
   fail "this build refused the quasar drift survey"
 one_word_key=$(new_issue SRCH "Quasar" "Quasar." alpha) ||

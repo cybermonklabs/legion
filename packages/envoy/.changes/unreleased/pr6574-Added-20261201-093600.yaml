@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The tools that measure an embedding model on a copy of the corpus, each run as a named script
+  of a copy run. `scripts/embed-harness.sh` compares candidate models, texts and floors on a
+  sample of the copy. `scripts/embed-timing.sh` times each candidate's query embedding beside
+  Cohere Embed v4's. `scripts/embed-capture.sh` captures a candidate service's answers as
+  fixtures. `scripts/vector-set-night.sh` writes a night of the evaluation export from a seeded
+  database, with the three vector set tables. `scripts/corpus-copy.sh` loads `embedding_sets`,
+  `embedding_set_rows` and `embedding_set_moves` where a night holds them: `--rewrite-identity`
+  also writes the build's identity on the copy's current set, and `--force-embedding` deletes
+  that set so that the build embeds the whole copy.
+
+  `dispatch-seed --next-set-size <n>` adds a next vector set of `n` dimensions to a seeded
+  database, `--next-set-filled <share>` sets the share of the vectors that it holds, and
+  `--next-set-moved` records a move of search to it. `loadgen stub-embed` serves each deployment
+  that `-deployment` names, answers vectors of 1,024 or 1,536 floats as the request asks, and
+  counts the batches of each deployment and input type at `GET /calls`.
+time: 2026-12-01T09:36:00Z
+custom:
+    Issue: pr6574

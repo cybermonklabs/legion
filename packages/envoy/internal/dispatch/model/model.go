@@ -1284,11 +1284,12 @@ type SearchResponse struct {
 	Filters SearchFilters      `json:"filters"`
 }
 
-// SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
-// Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
-// "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
-// it; all three are null when no embedder is configured, and then nothing is current.
+// SearchCoverage is how much of what meaning search covers has a current vector in the vector set
+// of the configured current embedder (INFRA-393, GET /api/v1/search/coverage and GET
+// /api/v2/search-coverage). Identity is that embedder's identity (embed.Embedder.Identity), Place
+// ("bedrock", "azure", or "dev" for the local harness's own embedder, which no deployment runs)
+// and Model are read from it; all three are null when no embedder is configured, and then nothing
+// is current.
 //
 // Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
 // can tell a kind that is covered and complete from one nothing indexes at all. They count the
@@ -1351,9 +1352,10 @@ type SearchCoverageMoveSet struct {
 }
 
 // SearchCoverageKinds is SearchCoverage's counts for each kind meaning search ranks: the issue,
-// whose vector is its title and the head of its spec, and one kind for each kind of window of
-// blocks - a document's, a comment's, a message's and an ask's parts - whose items are the
-// windows themselves, not the documents or the comments they belong to.
+// whose vector is of its title and its spec at text version 1 and of its key, its title and the
+// start of its spec at text version 2, and one kind for each kind of window of blocks - a
+// document's, a comment's, a message's and an ask's parts - whose items are the windows
+// themselves, not the documents or the comments they belong to.
 type SearchCoverageKinds struct {
 	Issue         SearchCoverageCounts `json:"issue"`
 	DocumentBlock SearchCoverageCounts `json:"document_block"`
@@ -1375,8 +1377,8 @@ type SearchCoverageNotIndexed struct {
 }
 
 // SearchCoverageCounts splits Items, the searchable items of a kind (or of all of them), into
-// Current (embedded at the item's current text by the configured identity), Failed (dead and not
-// current) and Lacking (the rest). An item whose text is empty or only white space is not
+// Current (embedded at the item's current text in the vector set the counts are of), Failed (dead
+// and not current) and Lacking (the rest). An item whose text is empty or only white space is not
 // searchable by meaning and is in none of them: it needs no vector. OldestLackingSeconds is how
 // long the longest-waiting lacking item has waited for its vector, counted from when its row last
 // became pending or from when the item was written, whichever is later; null when nothing lacks.

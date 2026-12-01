@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `SearchCoverage`, the answer of `GET /api/v1/search/coverage` in
+  `schemas/dispatch-openapi.json` and of `GET /api/v2/search-coverage` in
+  `schemas/dispatch-openapi-v2.json`, gains two optional members. `next` (`SearchCoverageNext`)
+  is present while a next embedder is configured beside the current one: the next vector set's
+  `identity`, `place`, `model`, `text_version`, `size`, `filled`, `total` and `kinds`. `last_move`
+  (`SearchCoverageMove`) is present once search has moved from one vector set to the next:
+  `moved_at`, `from` and `to` (each a `SearchCoverageMoveSet`, `identity` and `text_version`),
+  `to_lacking`, `to_failed` and `from_failed`. The other members keep their names and types and
+  count the current embedder's vector set. Both route descriptions say so, and say that the
+  routes answer `503 SEARCH_COVERAGE_NOT_FILLED` while the current embedder's vector set is a new
+  set that is not filled yet.
+time: 2026-12-01T09:35:00Z
+custom:
+    Issue: pr6574

@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  Dispatch can move meaning search to another embedding model, vector size or embedded text
+  without a search that answers from a part-built set. Set a next embedder beside the current one
+  (`DISPATCH_NEXT_EMBEDDER=azure` and the other `DISPATCH_NEXT_*` settings). Dispatch then embeds
+  every write for both embedders and fills a next vector set in the background while search reads
+  the current set. Search moves to the next set by itself once that set has its indexes, lacks no
+  item and has no more failed items than the current set. After the move, set the current embedder
+  to the next embedder's values and remove the next embedder: search answers from the moved set at
+  once, nothing is embedded again, and Dispatch drops the old set. Set a next embedder only after
+  every process of the earlier release is gone.
+
+  Each embedder has a size (`DISPATCH_EMBED_SIZE`, `DISPATCH_NEXT_EMBED_SIZE`, 1 to 2000), a text
+  version (`DISPATCH_EMBED_TEXT_VERSION`, `DISPATCH_NEXT_EMBED_TEXT_VERSION`, 1 or 2) and a
+  similarity floor (`DISPATCH_EMBED_FLOOR`, `DISPATCH_NEXT_EMBED_FLOOR`, 0 to 1). An Azure embedder
+  can embed its search queries through a second deployment
+  (`DISPATCH_AZURE_EMBED_QUERY_DEPLOYMENT`, `DISPATCH_NEXT_AZURE_EMBED_QUERY_DEPLOYMENT`). At text
+  version 2 each passage is embedded under its owner's key and title, or its document's name, and
+  an issue's vector holds its key, its title and the start of its spec. With no next embedder and
+  the new settings unset, search reads the same vectors with the same text and the same floor as
+  before.
+
+  Migration `20261130135509_embedding_sets` adds the catalog of vector sets and their store, and
+  it writes the catalog alone. `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` add
+  `next`, the counts of the next set, and `last_move`, the record of the newest move, and their
+  other fields count the current embedder's set as before. The `envoy-infra` component
+  `gcp:Dispatch` takes an input for each new setting: `azureEmbedQueryDeployment`, `embedSize`,
+  `embedTextVersion`, `embedFloor`, `nextAzureEmbedEndpoint`, `nextAzureEmbedDeployment`,
+  `nextAzureEmbedQueryDeployment`, `nextEmbedTokensPerMinute`, `nextEmbedSize`,
+  `nextEmbedTextVersion` and `nextEmbedFloor`.
+time: 2026-12-01T09:35:00Z
+custom:
+    Issue: pr6574

@@ -13,11 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/vectorsets"
 )
 
-// activeIdentity returns the embedder identity the embedding queue of every server process works
-// for, the one row of embedder_active (migration 20261101030538), deciding it first when it must.
-// Two processes, of one build or of two builds a release runs side by side, may be configured
-// with different embedders; each one's coverage pass drops every vector another identity made, so
-// without one identity they would drop each other's vectors in turn for as long as both serve.
+// activeIdentity returns the embedder identity that the queue of the embeddings store's vector
+// set works for in every server process, the one row of embedder_active (migration
+// 20261101030538), deciding it first when it must. Two processes, of one build or of two builds a
+// release runs side by side, may be configured with different embedders; each one's coverage pass
+// of that set drops every vector another identity made in embeddings, so without one identity
+// they would drop each other's vectors in turn for as long as both serve.
+//
+// Only a queue of the embeddings store's set asks (Deps.embedderActive). A set of the new store
+// (embedding_set_rows) fixes its identity in the catalog, so no identity step empties it or embeds
+// it again, whichever identity is active here: Dispatch keeps every set that a configured embedder
+// names, the next set while it fills and the moved set once the closing setup makes it the current
+// one (RC4 of dispatch://INFRA-5538).
 //
 // The rule, read over the live server_processes rows (processes.Live, embedder_identity):
 //   - the active identity stays active while any live process carries it, so a process that
@@ -80,9 +87,10 @@ func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, 
 // identity is not active leaves every row to the process whose identity is.
 //
 // embedder_active is the embeddings store's, the one store whose rows several identities' vectors
-// can share. A queue of a set of the new store (Deps.Set) reads and writes none of it: the set
-// fixes its identity, so its embedder is that set's active one, and any process configured with it
-// embeds it.
+// can share. A queue of a set of the new store (Deps.Set) decides nothing from it and writes none
+// of it: the set fixes its identity, so its embedder is that set's active one, and any process
+// configured with it embeds it. Such a queue reads embedder_active for one thing, the token
+// bucket its identity draws from (reserveTokens).
 func (d Deps) embedderActive(ctx context.Context) (bool, string, error) {
 	own := d.Embedder.Identity()
 	if d.Set.Store != vectorsets.EmbeddingsStore {

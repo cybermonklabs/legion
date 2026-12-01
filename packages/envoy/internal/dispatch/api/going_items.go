@@ -22,11 +22,14 @@ import (
 //
 // The one arm written differently is the issue's, and deliberately: search's txt lateral reuses
 // r.issue_title, the title alone, because a snippet is drawn around the query's own words in it,
-// while an answer must be given what meaning search embedded for the issue, which is its title
-// and its primary document - issue_embedding_text(i.title, issue_embedding_spec(i.key)), the
-// expression embedqueue's issueRows and migration 0140's triggers build an issue's vector from.
-// An issue ranked by meaning was ranked on its spec, so showing a model the title alone would
-// show it none of what the hit matched.
+// while an answer must be given the issue's title and its whole primary document -
+// issue_embedding_text(i.title, issue_embedding_spec(i.key)), the expression embedqueue's
+// issueRows and migration 0140's triggers build an issue's vector from at text version 1. A
+// vector set at text version 2 embeds the issue's key, its title and only the start of its spec
+// (embedding_issue_text, migration 20261130135509), and the answer is still given this text, the
+// whole spec, whichever set search reads (RC2 of dispatch://INFRA-5538 and its Design's "The
+// issue's vector"). An issue ranked by meaning was ranked on its spec, so showing a model the
+// title alone would show it none of what the hit matched.
 //
 // The ids of four of the kinds are uuids and the issue's is its key, so each wanted id is cast
 // once, guarded (store.CastableUUID): an id in no uuid spelling resolves to no row rather than

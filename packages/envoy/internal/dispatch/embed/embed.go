@@ -1,9 +1,12 @@
-// Package embed calls Cohere Embed v4 for Dispatch's meaning search, on AWS Bedrock
-// (BedrockClient) or on Azure AI Foundry (AzureClient), one place per deployment: one vector
-// per window of an item's neighbouring blocks (Windows), embedded after commit through
-// embedqueue's durable retry queue, and one query vector per search request that asks for it.
-// A local harness embeds at neither place: DevClient hashes words into a vector and calls
-// nothing.
+// Package embed holds the embedder clients of Dispatch's meaning search. BedrockClient calls
+// Cohere Embed v4 on AWS Bedrock. AzureClient calls the model that a deployment of Azure AI
+// Foundry serves, which is Cohere Embed v4 under the deployment the settings name by default. The
+// settings of a Dispatch deployment choose a current embedder and, beside it, an optional next
+// embedder (cmd/dispatch's resolveEmbedder), and each is a client of this package that asks for
+// vectors of the size of the vector set it fills (vectorsets). A client embeds one vector per
+// window of an item's neighbouring blocks (itemblocks.Windows), after commit through embedqueue's
+// durable retry queue, and one query vector per search request that asks for it. A local harness
+// embeds at neither place: DevClient hashes words into a vector and calls nothing.
 package embed
 
 import (
@@ -131,9 +134,11 @@ type Embedder interface {
 	Limits() Limits
 }
 
-// The places meaning search embeds at, as an embedder identity names them (IdentityPlace) and
-// as DISPATCH_EMBEDDER selects them: Cohere Embed v4 on AWS Bedrock or on Azure AI Foundry, and
-// the local harness's own embedder (DevClient), which DISPATCH_DEV_EMBEDDER builds and no
+// The places meaning search embeds at, as an embedder identity names them (IdentityPlace) and as
+// the settings select them. DISPATCH_EMBEDDER selects the current embedder's place: AWS Bedrock,
+// which serves Cohere Embed v4, or Azure AI Foundry, which serves the model of the deployment it
+// is given. DISPATCH_NEXT_EMBEDDER selects Azure AI Foundry for a next embedder. The third place
+// is the local harness's own embedder (DevClient), which DISPATCH_DEV_EMBEDDER builds and no
 // deployment runs.
 const (
 	PlaceBedrock = "bedrock"
