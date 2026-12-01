@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,8 +27,9 @@ import (
 
 // The task relay's interval and lookup wait in these rows: short, so a row that waits for the
 // relay's next look at the bucket spends a tenth of a second rather than thirty. The watcher's
-// scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the row about
-// that read itself, so no other row meets a read it did not make.
+// scheduled whole read keeps the listener's minute (taskRelayReadInterval) but in the rows that
+// need that read itself, the row about the read and the row about the listener's grant, so no
+// other row meets a read it did not make.
 const (
 	taskTestInterval = 100 * time.Millisecond
 	taskTestOpenWait = time.Second
@@ -724,15 +726,8 @@ func TestTaskRelayOnlyTheOwningListenerPublishes(t *testing.T) {
 // is published, so the lines tell which listener published each frame a session received.
 func relayedRevisions(rig *taskRig, claim string) []uint64 {
 	var revisions []uint64
-	for line := range strings.SplitSeq(rig.harness.logs.String(), "\n") {
-		var record struct {
-			Msg      string `json:"msg"`
-			Claim    string `json:"claim"`
-			Revision uint64 `json:"revision"`
-		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.Msg == taskRelayRelayedLine && record.Claim == claim {
-			revisions = append(revisions, record.Revision)
-		}
+	for _, record := range linesIn(rig.harness.logs.String(), taskRelayRelayedLine, map[string]any{"claim": claim}) {
+		revisions = append(revisions, uint64(record["revision"].(float64)))
 	}
 	return revisions
 }
@@ -880,15 +875,33 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 // NATS user (natsgrant.Listener), and relays a claim's value to the session holding its role, on a
 // server where every client connects as a user of its own. The listener's main and
 // session-consumer connections and the test's view of the session consumers connect as a user
-// holding Listener's allow lists; the daemon, which creates the bucket and writes the value, as a
+// holding Listener's allow lists; the daemon, which creates the bucket and writes the values, as a
 // user holding natsgrant.Daemon's; and the session, which takes its frames on its relay subject,
 // as a user holding its own grant (natsgrant.Session). The other rows that relay a value run on a
 // server with no users, so a subject that the relay's open (bus.OpenKeyValue) or its watch
-// (kvwatch) needs to relay a value and Listener lacks fails here alone: the server refuses it, the
-// relay logs the refusal, and the session is relayed nothing.
+// (kvwatch) sends and Listener lacks fails here alone.
+//
+// The row makes the watch send each of those subjects. Before the relay's first read the daemon
+// writes a burst of keys, claims no session holds, whose values come to 2.5 MiB, so every read of
+// the bucket delivers them: the watch is an ordered consumer, which runs flow control, and the
+// server asks it for a flow-control reply ($JS.FC.KV_legion_tasks.>) once more than 1 MiB of its
+// deliveries is pending, half of its first window of 2 MiB, past which it delivers nothing until
+// the reply comes (nats-server's consumer.go). The watcher reads the bucket whole again a fifth of
+// a second after each read that completed, and the row waits for a second read to complete: a
+// read after the first is made on a new consumer, and its watch deletes the consumer of the read
+// before it ($JS.API.CONSUMER.DELETE.KV_legion_tasks.>) before it hands the relay anything the new
+// one delivered (kvwatch's watch). The server refuses a subject the grant lacks and reports the
+// refusal to the connection that sent it, a permissions violation the bus logs at ERROR ("envoy
+// nats async error"). For the flow-control reply and the consumer delete that line is all there
+// is: nats.go sends the reply as a publish nothing answers, and kvwatch drops the error of the
+// delete. So every connection of the listener's user writes its bus lines to a log of the row's
+// own (bus.WithLogger), and any permissions violation in it fails the row, as does a refusal or
+// other failure the relay logs.
 func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "test-machine", "ses_task_granted"
+	// The burst: 40 keys of 64 KiB each.
+	const burstKeys, burstValueBytes = 40, 64 << 10
 	claim := "legion-infra-infra-2811-1-implementer"
 	listenerSeed, listenerKey := testnats.User(t)
 	daemonSeed, daemonKey := testnats.User(t)
@@ -914,25 +927,62 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 		return conn
 	}
 
-	// The listener connects with its seed, as main does with NATS_NKEY_SEED, read from a lookup of
-	// the test's own rather than the process environment, so the row runs beside the others.
-	rig := newTaskRigAs(t, url, machineID, taskRelayReadInterval, nil, bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
-	rig.relays.setOwned(true)
+	// The daemon creates the bucket and writes the burst before the listener starts, so the relay's
+	// first read, and each read after it, delivers the whole burst. Each value of the burst is its
+	// task's encoding padded with JSON whitespace, which legiontasks.Decode reads as that task.
 	js, err := jetstream.New(connect("daemon", daemonSeed))
 	if err != nil {
 		t.Fatalf("open JetStream as the daemon: %v", err)
 	}
 	kv := createTaskBucketOn(t, js)
+	for i := range burstKeys {
+		value := encodedTask(t, uint64(i+1))
+		value = append(value, bytes.Repeat([]byte(" "), burstValueBytes-len(value))...)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := kv.Put(ctx, fmt.Sprintf("legion-infra-infra-%d-1-tester", 3000+i), value)
+		cancel()
+		if err != nil {
+			t.Fatalf("write key %d of the burst as the daemon: %v", i, err)
+		}
+	}
+
+	// The listener connects with its seed, as main does with NATS_NKEY_SEED, read from a lookup of
+	// the test's own rather than the process environment, so the row runs beside the others. Each
+	// connection the rig opens as the listener's user writes its bus lines to busLogs.
+	busLogs := &cmdtest.LockedBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the bus log of the listener's connections:\n%s", busLogs.String())
+		}
+	})
+	rig := newTaskRigAs(t, url, machineID, 200*time.Millisecond, nil,
+		bus.WithEnvironment(testnats.SeedOnly(listenerSeed)), bus.WithLogger(slog.New(slog.NewJSONHandler(busLogs, nil))))
+	rig.relays.setOwned(true)
 	session := startTaskStandInOn(t, connect("session", sessionSeed), sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	claimTaskRole(t, rig.sessionConsumerRig, sessionID, claim)
-
 	revision := putTask(t, kv, claim, 4)
+
+	// refusedNothing fails the row on a permissions violation the server reported to a connection
+	// of the listener's user.
+	refusedNothing := func() {
+		t.Helper()
+		for _, record := range linesIn(busLogs.String(), "envoy nats async error", nil) {
+			if text, _ := record["error"].(string); strings.HasPrefix(text, natsgo.ErrPermissionViolation.Error()) {
+				t.Fatalf("the listener's connection %v reported a permissions violation: %s", record["name"], text)
+			}
+		}
+	}
+	waitFor(t, "the task relay's second complete read of the bucket", func() bool {
+		refusedNothing()
+		return len(linesIn(rig.harness.logs.String(), taskRelayName+" cache warm-up", map[string]any{"outcome": "completed"})) >= 2
+	})
 	session.next(t, 10*time.Second).require(t, claim, legiontasks.OpPut, taskEpoch(t, js), revision, encodedTask(t, 4))
 	logs := rig.harness.logs.String()
 	if refused, failed := logRecords(logs, taskRelayRefusedLine, anyRecord), logRecords(logs, taskRelayFailedLine, anyRecord); refused != 0 || failed != 0 {
 		t.Fatalf("the task relay logged %d refusals and %d other failures of its open or watch, want none:\n%s", refused, failed, logs)
 	}
+	refusedNothing()
 }
 
 // A bucket the Legion daemons have not created yet is waited for quietly: one INFO line, no
