@@ -50,13 +50,21 @@ type supervisor struct {
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
 
-	mu       sync.RWMutex
-	machines map[claim.Token]*member
-	stopped  bool
-	feeding  sync.WaitGroup
-	// all is every machine, in the order they were added. Machines are never removed: add, under
-	// mu, replaces the slice with a longer copy, and the stop's log lines read it without mu, which
-	// Create holds through a store write.
+	mu      sync.RWMutex
+	stopped bool
+	feeding sync.WaitGroup
+	// members is each claim's member by its token (claim.Token to *member). add stores each member
+	// once, under mu, and nothing deletes one, so a reader that holds mu sees no add while it reads;
+	// supervisedMachine reads it without mu. A key written once and read many times is the use
+	// sync.Map is made for.
+	members sync.Map
+	// all is every machine, in the order they were added, and nothing removes one. add, its one
+	// writer, under mu, appends the new machine with append's own growth and stores the longer
+	// list, so a boot that restores n claims copies O(n) pointers. An append into the list's spare
+	// capacity writes past the length of every list a reader holds, and a reader reads no further
+	// than its own list's length, so that write races with no read. Every reader but add reads the
+	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
+	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
 	all atomic.Pointer[[]*supervise.Machine]
 }
 
@@ -71,19 +79,30 @@ func newSupervisor(ctx context.Context, st *store.Store, project, stateDir strin
 	return &supervisor{
 		ctx: ctx, store: st, project: project, stateDir: stateDir, log: log,
 		restored: make(chan struct{}),
-		machines: map[claim.Token]*member{},
 	}
+}
+
+// supervisedMember is token's member, if the daemon supervises its claim.
+func (s *supervisor) supervisedMember(token claim.Token) (*member, bool) {
+	held, ok := s.members.Load(token)
+	if !ok {
+		return nil, false
+	}
+	return held.(*member), true
+}
+
+// everyMember yields each member with its claim's token, in no order, until yield answers false.
+func (s *supervisor) everyMember(yield func(claim.Token, *member) bool) {
+	s.members.Range(func(token, held any) bool {
+		return yield(token.(claim.Token), held.(*member))
+	})
 }
 
 // Machine is the claim's machine, if the daemon supervises the claim.
 func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	m, ok := s.machines[token]
-	if !ok {
-		return nil, false
-	}
-	return m.machine, true
+	return s.supervisedMachine(token)
 }
 
 // claimInTurn names a claim of issue other than except whose agent is in a turn now, or is about
@@ -196,11 +215,11 @@ func (s *supervisor) wakeIssue(token claim.Token) {
 	if s.stopped {
 		return
 	}
-	ended, ok := s.machines[token]
+	ended, ok := s.supervisedMember(token)
 	if !ok || ended.issue == "" {
 		return
 	}
-	for other, m := range s.machines {
+	for other, m := range s.everyMember {
 		if other != token && m.issue == ended.issue {
 			m.inbox.put(supervise.IssueTurnEnded{Claim: other})
 		}
@@ -212,7 +231,7 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.durableState = callback
-	for _, member := range s.machines {
+	for _, member := range s.everyMember {
 		member.machine.OnDurableState(callback)
 	}
 }
@@ -224,7 +243,7 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing, ok := s.machines[c.Token]; ok {
+	if existing, ok := s.supervisedMember(c.Token); ok {
 		return existing.machine, false, nil
 	}
 	if s.stopped {
@@ -320,8 +339,12 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
 	queue := newInbox()
-	s.machines[token] = &member{machine: m, inbox: queue, issue: m.Claim().Issue}
-	all := append(slices.Clip(s.supervised()), m)
+	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
+	var all []*supervise.Machine
+	if held := s.all.Load(); held != nil {
+		all = *held
+	}
+	all = append(all, m)
 	s.all.Store(&all)
 	s.feeding.Add(1)
 	// One claim's events are handled one at a time on this goroutine, beside every other
@@ -398,7 +421,7 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 	if s.stopped {
 		return false
 	}
-	m, ok := s.machines[token]
+	m, ok := s.supervisedMember(token)
 	if !ok {
 		s.log.Warn("supervise: an event for a claim this daemon does not supervise", "claim", token,
 			"event", fmt.Sprintf("%T", ev))
@@ -415,7 +438,7 @@ func (s *supervisor) post(token claim.Token, ev supervise.Event) bool {
 func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	m, ok := s.machines[token]
+	m, ok := s.supervisedMember(token)
 	if s.stopped || !ok {
 		close(done)
 		return
@@ -510,27 +533,29 @@ func (s *supervisor) count() int {
 	return len(s.supervised())
 }
 
-// supervised is every machine the daemon supervises, read without mu (all).
+// supervised is every machine the daemon supervises, read without mu (all), clipped to its length
+// so that a caller's append copies rather than writing into the capacity add appends to.
 func (s *supervisor) supervised() []*supervise.Machine {
 	if held := s.all.Load(); held != nil {
-		return *held
+		return slices.Clip(*held)
 	}
 	return nil
 }
 
-// supervisedMachine is the claim's machine read without mu, from the lock-free list of machines
-// (supervised), for a reader inside a fact's transaction: Create holds mu across the store's
-// AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding that lock
-// and waiting on mu would wait on a Create that waits on it, which nothing in PostgreSQL can see
-// or break. A machine's published claim names it without its lock either (Machine.Published),
-// and is shared rather than copied, since this reads its token alone.
+// supervisedMachine is the claim's machine, read without mu from members (supervisedMember),
+// for the readers that must not wait on a Create: every read of a claim through the outbox's
+// supervisedClaim, and the engine's reads of a step's agent and of its agents' totals (stepAgent,
+// readTotals). Create holds mu across the store's AdmitClaim, which waits on the fact lock
+// (intake.SerializeFacts), so a reader holding that lock and waiting on mu would wait on a Create
+// that waits on it, which nothing in PostgreSQL can see or break. A reader outside a fact's
+// transaction would wait out the Create's store write. A claim whose Create has not added its
+// machine yet is not found, as it was not found before that Create began.
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
-	for _, machine := range s.supervised() {
-		if machine.Published().Token == token {
-			return machine, true
-		}
+	m, ok := s.supervisedMember(token)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	return m.machine, true
 }
 
 // halt feeds no machine another event, and waits for nothing.
@@ -538,7 +563,7 @@ func (s *supervisor) halt() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopped = true
-	for _, m := range s.machines {
+	for _, m := range s.everyMember {
 		m.inbox.close()
 	}
 }
@@ -551,13 +576,7 @@ func (s *supervisor) stop() {
 
 // wait blocks until every send any machine started has had its outcome handled.
 func (s *supervisor) wait() {
-	s.mu.RLock()
-	machines := make([]*supervise.Machine, 0, len(s.machines))
-	for _, m := range s.machines {
-		machines = append(machines, m.machine)
-	}
-	s.mu.RUnlock()
-	for _, m := range machines {
+	for _, m := range s.supervised() {
 		m.Wait()
 	}
 }

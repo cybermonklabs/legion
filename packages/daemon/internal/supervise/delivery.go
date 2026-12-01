@@ -127,7 +127,7 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (api/handoff.go). Zero for a task of no entry: an operator's own, every start of no entry
+	// (intake.EntryFence). Zero for a task of no entry: an operator's own, every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them), and every task queued before the daemon
 	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
 	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
@@ -989,6 +989,24 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
 				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		}
+		return nil
+	}
+	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
+	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
+	// handed its task in the pod that replaces it, once its process runs there and is ready.
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
+		return nil
+	}
+	// Nor is a reviewer handed anything by a process launched at another head than the one its
+	// record holds now: its clone stands where that launch made it, and a reviewer would read the
+	// old head's files and fetch the new head's history lazily (reviewHeadHolds). The task waits,
+	// unsent and charged nothing, while the process is replaced at the record's head, and goes to
+	// the process that replacement starts once it is ready. A record that does not answer holds the
+	// task too, and the next decision asks again.
+	if holds, err := m.reviewHeadHolds(ctx); err != nil {
+		m.log.Warn("supervise: the record did not answer which head the reviewer's task is for; the task waits", "delivery", p.ID, "error", err)
+		return nil
+	} else if !holds {
 		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
