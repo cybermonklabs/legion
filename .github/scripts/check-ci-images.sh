@@ -434,6 +434,7 @@ EXCEPTIONS = {
     "packages/envoy/scripts/legacy-subjects-gate.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/legacy-subjects-gate.test.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/legacy-subjects-purge.sh": FETCHES_NOTHING,
+    "packages/envoy/infra/writerhold/binding_test.go": FETCHES_NOTHING,
 }
 
 # ---------------------------------------------------------------- reference grammar
