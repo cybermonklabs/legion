@@ -9,6 +9,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -772,11 +773,11 @@ func TestAnIntendedEndThatNeverCameExpiresSoTheNextDeathIsCharged(t *testing.T) 
 }
 
 // One line per pod end, not one per role: it names the pod, which of the two readings was made,
-// the reason the cluster gave, and, as ended, every role of that pod the runtime watches, each of
-// which the end ended. The field names what ended and nothing of what any role got for it, which
-// each claim's own supervise line says: named roles, it read as the roles continued. Both roles of
-// this issue pod run in the one container, so both are named by the one line their shared pod's
-// end gets.
+// the words the reading was made from, the reason the cluster gave, and, as ended, every role of
+// that pod the runtime watches, each of which the end ended. The field names what ended and
+// nothing of what any role got for it, which each claim's own supervise line says: named roles, it
+// read as the roles continued. Both roles of this issue pod run in the one container, so both are
+// named by the one line their shared pod's end gets.
 func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -791,7 +792,10 @@ func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) 
 		p.Status = endedPodStatus(evictedReason, disruptionTarget(corev1.PodReasonTerminationByKubelet))
 	})
 
-	g.awaitEndReading(tester.Sandbox.PodUID)
+	end := g.awaitEndReading(tester.Sandbox.PodUID)
+	if end.words == "" {
+		t.Fatalf("read %+v of the pod's end, want the words the reading was made from", end)
+	}
 
 	lines := linesHolding(logs.String(), endReadingLine)
 	if len(lines) != 1 {
@@ -799,7 +803,7 @@ func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) 
 	}
 	for _, want := range []string{
 		"pod=" + tester.Sandbox.Name, "uid=" + tester.Sandbox.PodUID, "reading=" + string(runtime.PodEndNotOurs),
-		"reason=TerminationByKubelet",
+		"cause=" + strconv.Quote(end.words), "reason=TerminationByKubelet",
 	} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("the pod's end line is %q, want %q in it", lines[0], want)
