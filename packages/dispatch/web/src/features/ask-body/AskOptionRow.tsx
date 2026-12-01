@@ -4,15 +4,16 @@ import type { AskOptionWithTrees } from "../../api/types";
 import {
   borderDefault,
   cardHoverBorder,
-  linkText,
   pageHairBorder,
   pageInkBorder,
   pageInkText,
   pageMarkBg,
   pageMutedText,
   pageRowHoverBg,
+  pageStateText,
   selectedCardBg,
   selectedCardBorder,
+  successText,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
@@ -20,18 +21,24 @@ import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
-/** The shape of an option's row, whichever palette draws it. */
+/** The shape of an option's row the reader may choose, whichever palette draws it. */
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-2 text-sm";
+
+/** The shape of a recorded option (`AskRecordRow`): no box and no fill, the ✓ alone marking
+ *  what was chosen, so a settled ask reads as one body (CR-3 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). */
+const RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
 
 /**
  * The colours of an option's row by the palette its host hands (`AskPalette`), as
  * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
  * today's pages draws, and the new issue page's take the role `main`'s colour has - a row's rule
- * is the hairline, a row under the pointer is on the mark grey (`pageRowHoverBg`), a chosen or a
- * recorded choice is the ink's rule on the mark grey where `main` draws its selected card, the
- * label and the recorded choice's tick are the ink and the description the muted grey. Each pair
- * is one `theme/classes.ts` registers for the page (the ink and the muted grey on the paper and
- * on the mark grey).
+ * is the hairline, a row under the pointer is on the mark grey (`pageRowHoverBg`), a chosen
+ * choice is the ink's rule on the mark grey where `main` draws its selected card, the label is
+ * the ink and the description the muted grey. A recorded choice takes no rule and no fill: its
+ * ✓ is the one mark on it, in the passed green, which is the only colour a settled ask's
+ * options carry (CR-3). Each pair is one `theme/classes.ts` registers for the page (the ink and
+ * the muted grey on the paper and on the mark grey).
  */
 const TONES = {
   main: {
@@ -39,18 +46,14 @@ const TONES = {
     chosen: `${borderDefault} cursor-pointer ${selectedCardBorder} ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
-    record: borderDefault,
-    recorded: `${borderDefault} ${selectedCardBorder} ${selectedCardBg}`,
-    tick: linkText,
+    tick: successText,
   },
   page: {
     choice: `${pageHairBorder} cursor-pointer ${pageRowHoverBg}`,
     chosen: `${pageInkBorder} cursor-pointer ${pageMarkBg}`,
     description: pageMutedText,
     label: pageInkText,
-    record: pageHairBorder,
-    recorded: `${pageInkBorder} ${pageMarkBg}`,
-    tick: pageInkText,
+    tick: pageStateText.passed,
   },
 } as const;
 
@@ -157,16 +160,15 @@ export function AskChoiceRow({
   );
 }
 
-/** A recorded option: ticked and tinted when it was chosen. */
+/** A recorded option: its words, with the ✓ of the one that was chosen and no box or fill
+ *  around either (`RECORD_SHAPE`, CR-3). */
 export function AskRecordRow({
-  className = "",
   option,
   palette = "main",
   renderText,
   selected,
   source,
 }: {
-  className?: string;
   option: AskOptionWithTrees;
   /** The palette the row draws in (`TONES`), as `AskChoiceRow`'s. */
   palette?: AskPalette;
@@ -177,10 +179,7 @@ export function AskRecordRow({
 }): ReactNode {
   const tones = TONES[palette];
   return (
-    <li
-      className={`${ROW_SHAPE} ${selected ? tones.recorded : `${tones.record} ${className}`}`}
-      data-selected={selected}
-    >
+    <li className={RECORD_SHAPE} data-selected={selected}>
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}

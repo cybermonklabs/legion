@@ -137,7 +137,10 @@ export const PAGE_STATEMENT = swatch("page-statement", 0.5109, 0.0861, 186.391);
 export const PAGE_STATEMENT_TINT = swatch("page-statement-tint", 0.9836, 0.0142, 180.72);
 export const PAGE_CHECK = swatch("page-check", 0.4568, 0.2146, 277.023);
 export const PAGE_CHECK_TINT = swatch("page-check-tint", 0.9619, 0.0179, 272.314);
-export const PAGE_STEP = swatch("page-step", 0.5553, 0.1455, 48.998);
+/** Work in progress on the new page. Yellow-700 (#a16207, 4.92:1 on the paper) in place of the
+ *  amber-700 the design's table had: beside the waiting orange (#c2410c) that amber read as a
+ *  second orange (dispatch://INFRA-6758/comment/dbb95c90-1a59-4de7-a06f-f74afac1afce, O8). */
+export const PAGE_STEP = swatch("page-step", 0.5538, 0.1207, 66.4416);
 export const PAGE_STEP_TINT = swatch("page-step-tint", 0.9869, 0.0214, 95.277);
 export const PAGE_CHILD = swatch("page-child", 0.5916, 0.218, 0.584);
 export const PAGE_CHILD_TINT = swatch("page-child-tint", 0.9714, 0.0141, 343.198);

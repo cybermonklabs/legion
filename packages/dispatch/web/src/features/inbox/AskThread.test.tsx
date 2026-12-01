@@ -207,12 +207,15 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const rows = [...view.container.querySelectorAll("[data-reply]")];
     expect(rows).toHaveLength(2);
     const [corrected, kept] = rows as [Element, Element];
-    // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8), its
-    // "·" held to the words beside it by no-break spaces.
+    // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8),
+    // its "·" held to the words beside it by no-break spaces. It opens with the author's
+    // avatar, whose initials a screen reader skips (CR-4 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be), so the name is read
+    // from the end of the line.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
-    expect(corrected.firstElementChild?.textContent).toMatch(/^alice\s·\s.+ · edited$/);
+    expect(corrected.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
-    expect(kept.firstElementChild?.textContent).toMatch(/^alice\s·\s/);
+    expect(kept.firstElementChild?.textContent).toMatch(/alice\s·\s/);
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();
@@ -269,7 +272,8 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     failing = true;
 
     await feed.deliver(correction("comment", id, true, ask), [["ask-thread"]]);
-    expect(row()?.firstElementChild?.textContent).toMatch(/^alice\s·\s.+ · edited$/);
+    // The byline opens with the author's avatar (CR-4), so the name is read from its end.
+    expect(row()?.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     expect(quoted()).toEqual({ ...block, edited_at: EDITED_AT });
 
     await feed.deliver(correction("comment", id, false, ask), [["ask-thread"]]);

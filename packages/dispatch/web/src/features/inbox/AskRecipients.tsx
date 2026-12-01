@@ -345,10 +345,10 @@ export function AskRecipients({
   };
 
   return (
-    // 16 px under the controls above it (Decline to answer, Referenced by): with 28 px controls
-    // their centres then stand 44 px apart, so each control's 44 px target is its own under a
-    // finger (`ds-control`).
-    <section aria-label="Recipients" className="mt-4">
+    // The box's own line spaces it: it stands at that line's left, beside the way out of the
+    // question and what sends the box (`AskBody`'s `answerControls`; CR-8). A host that stands
+    // it anywhere else gives it its own room.
+    <section aria-label="Recipients" className="min-w-0">
       {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3). */}
       <button
         aria-expanded={open}

@@ -56,7 +56,7 @@ import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
 import { AskHandOn } from "./AskHandOn";
 import { AskChoiceRow } from "./AskOptionRow";
-import { AskAgent } from "./ask-agent";
+import { AskAgent, AskAvatar } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -213,13 +213,19 @@ export interface AskBodyProps {
    *  2026-11-30 15:58Z). Without it the box and its controls stand in the body's own flow, as
    *  every surface that draws no thread draws them. */
   threadWithBox?: (box: ReactNode, controls: ReactNode) => ReactNode;
-  /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind and the urgency,
-   *  so the first line is the card's source line - who asked, then "asked ‹age›" - the question's
-   *  options stand under the question and above the thread, the bullet hangs in the card's own
-   *  padding so the words start at its content edge, and whose turn it is stands over the
-   *  thread, naming the person it is asked of once, as the control that hands it on (the
-   *  design's Part 2, 9.2 rows 4 and 9; c-fixes rows 12 and 14). A session with no title is
-   *  named "An agent" there, its whole id the name's tooltip. */
+  /** What the answer reaches, which stands at the left of the box's one line of controls
+   *  (`answerControls`; CR-8): the card's "Reaches N" (`inbox/AskRecipients.tsx`), which only
+   *  the card knows, since the sessions it names are the thread read's. Without it the line
+   *  holds the way out and what sends the box alone, as every surface that lists no recipients
+   *  draws it. */
+  recipients?: ReactNode;
+  /** The ask card draws the body (`inbox/AskCard.tsx`): its head names the kind, the urgency
+   *  and a settled ask's state, so the first line is the card's byline - the asker's avatar,
+   *  their name, then "asked ‹age›" - the question's options stand under the question and
+   *  above the thread, the words start at the card's content edge with no bullet beside them,
+   *  and whose turn it is stands over the thread, naming the person it is asked of once, as the
+   *  control that hands it on (the design's Part 2, 9.2 rows 4 and 9; c-fixes rows 12 and 14;
+   *  CR-4). A session with no title is named "An agent" there, its whole id the name's tooltip. */
   framed?: boolean;
 }
 
@@ -264,6 +270,7 @@ export function AskBody({
   owner,
   palette = "main",
   questionTestId,
+  recipients,
   renderText,
   threadWithBox,
   urgencyWord,
@@ -546,8 +553,22 @@ export function AskBody({
         {submitHint}
       </p>
     );
+  // What sends what the box holds, at the right end of the box's one line of controls: Ask
+  // back, then Answer, the one filled control, at the far right (CR-8; critic v7's fault 2).
   const answerActions = choiceShown ? (
-    <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
+    <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
+      <button
+        aria-disabled={refusedWhileOut}
+        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+        disabled={disabledWhileOut}
+        onClick={() => {
+          if (!refusing) sendAnswer(answerText);
+        }}
+        type="button"
+        {...marks?.pageChrome}
+      >
+        {ASK_FORM_WORDS.answer_anyway}
+      </button>
       <button
         aria-disabled={refusedWhileOut}
         className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
@@ -561,55 +582,40 @@ export function AskBody({
       >
         {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
       </button>
-      <button
-        aria-disabled={refusedWhileOut}
-        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-        disabled={disabledWhileOut}
-        onClick={() => {
-          if (!refusing) sendAnswer(answerText);
-        }}
-        type="button"
-        {...marks?.pageChrome}
-      >
-        {ASK_FORM_WORDS.answer_anyway}
-      </button>
     </fieldset>
   ) : (
-    <div className="space-y-2">
-      <div className="flex gap-2">
-        {submitButton}
-        {changing ? (
-          <button
-            aria-disabled={refusedWhileOut}
-            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-            disabled={disabledWhileOut}
-            onClick={() => {
-              if (!refusing) cancelChanging();
-            }}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {ASK_FORM_WORDS.cancel}
-          </button>
-        ) : (
-          <button
-            // While it has no text to send it is `disabled` alone, on both sides of `NoTooltips`;
-            // while the body refuses, that is read from the form as the refusal found it (`held`),
-            // so the text the landing clears leaves it refused and not `disabled`.
-            aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
-            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-            disabled={nothingToAskBack || disabledWhileOut || uploading}
-            onClick={() => {
-              if (!refusing) sendClarification();
-            }}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back}
-          </button>
-        )}
-      </div>
-      {submitHintNode}
+    <div className="flex items-center gap-2">
+      {changing ? (
+        <button
+          aria-disabled={refusedWhileOut}
+          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+          disabled={disabledWhileOut}
+          onClick={() => {
+            if (!refusing) cancelChanging();
+          }}
+          type="button"
+          {...marks?.pageChrome}
+        >
+          {ASK_FORM_WORDS.cancel}
+        </button>
+      ) : (
+        <button
+          // While it has no text to send it is `disabled` alone, on both sides of `NoTooltips`;
+          // while the body refuses, that is read from the form as the refusal found it (`held`),
+          // so the text the landing clears leaves it refused and not `disabled`.
+          aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
+          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+          disabled={nothingToAskBack || disabledWhileOut || uploading}
+          onClick={() => {
+            if (!refusing) sendClarification();
+          }}
+          type="button"
+          {...marks?.pageChrome}
+        >
+          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back}
+        </button>
+      )}
+      {submitButton}
     </div>
   );
 
@@ -631,38 +637,35 @@ export function AskBody({
   // request for changes and Cancel in their place. Each is the ask's own option, so a request
   // whose options Dispatch words differently draws those words.
   const approvalActions = reasonRequired ? (
-    <div className="space-y-2">
-      <div className="flex gap-2">
-        {/* The form's own submit, as Answer is on a question: the refusal of a press gives the
-            focus back to it (`useAnswerFormFocus`), Ctrl/⌘+Enter in the reason sends it, and
-            while it is dead it says why, in its tooltip and in the line under it
-            (`submitHint`). */}
-        <button
-          aria-disabled={cannotAnswer ? undefined : refusedWhileOut}
-          aria-describedby={submitHint === undefined ? undefined : submitHintId}
-          className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
-          disabled={cannotAnswer || disabledWhileOut}
-          form={answerFormId}
-          title={tooltips ? submitHint : undefined}
-          type="submit"
-          {...marks?.pageChrome}
-        >
-          {mutation.isPending ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
-        </button>
-        <button
-          aria-disabled={refusedWhileOut}
-          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-          disabled={disabledWhileOut}
-          onClick={() => {
-            if (!refusing) clearSelection();
-          }}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {ASK_FORM_WORDS.cancel}
-        </button>
-      </div>
-      {submitHintNode}
+    <div className="flex items-center gap-2">
+      <button
+        aria-disabled={refusedWhileOut}
+        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+        disabled={disabledWhileOut}
+        onClick={() => {
+          if (!refusing) clearSelection();
+        }}
+        type="button"
+        {...marks?.pageChrome}
+      >
+        {ASK_FORM_WORDS.cancel}
+      </button>
+      {/* The form's own submit, as Answer is on a question: the refusal of a press gives the
+          focus back to it (`useAnswerFormFocus`), Ctrl/⌘+Enter in the reason sends it, and
+          while it is dead it says why, in its tooltip and in the line under it
+          (`submitHint`). */}
+      <button
+        aria-disabled={cannotAnswer ? undefined : refusedWhileOut}
+        aria-describedby={submitHint === undefined ? undefined : submitHintId}
+        className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+        disabled={cannotAnswer || disabledWhileOut}
+        form={answerFormId}
+        title={tooltips ? submitHint : undefined}
+        type="submit"
+        {...marks?.pageChrome}
+      >
+        {mutation.isPending ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
+      </button>
     </div>
   ) : (
     <div className="flex flex-wrap gap-2">
@@ -712,30 +715,44 @@ export function AskBody({
     </div>
   );
 
-  // The ask card's source line (the design's Part 2, 9.2 row 4): who asked, then "asked ‹age›",
-  // on one line at the card's full width above the question, the open question's and a settled
-  // record's alike. The name is never cut: a long one wraps at its own spaces, and the "·" after
-  // it stands in one unbreakable run with the words on both sides of it, so no line of it starts
-  // or ends with one (Part 5, 22.3). An ask with no author says "asked" alone.
+  // The ask card's source line, a byline (the design's Part 2, 9.2 row 4; CR-4): the asker's
+  // avatar at the card's content edge, their name with its live state, then "· asked ‹age›", on
+  // one line of the one control height above the question, the open question's and a settled
+  // record's alike. No other dot stands on it: the card's kind bullet is the head's work now
+  // (`framed` below). The name is never cut: a long one wraps at its own spaces, and the "·"
+  // after it stands in one unbreakable run with the words on both sides of it, so no line of it
+  // starts or ends with one (Part 5, 22.3). An ask with no author says "asked" alone, with no
+  // avatar beside it.
   const sourceLine = (
-    <p className={`min-w-0 text-xs leading-6 ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}>
+    <div
+      className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      data-ask-byline=""
+    >
       {displayedAsk.author.id === "" ? null : (
-        <span className="font-medium">
-          <AskAgent
-            actor={displayedAsk.author}
-            agentNames={agentNames}
-            inline
-            marks={marks}
-            unnamedAs={unnamedAs}
-          />
-        </span>
+        <AskAvatar actor={displayedAsk.author} tone={tooltips ? "main" : "page"} />
       )}
-      <span className="whitespace-nowrap">
-        {displayedAsk.author.id === "" ? null : " · "}
-        {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
+      {/* The words of the byline stand in one inline run inside it, so the line a reader - and
+          a row that measures it - takes as the first line is the byline itself, which starts
+          at the card's content edge where the avatar does. */}
+      <span className="min-w-0">
+        {displayedAsk.author.id === "" ? null : (
+          <span className="font-medium">
+            <AskAgent
+              actor={displayedAsk.author}
+              agentNames={agentNames}
+              inline
+              marks={marks}
+              unnamedAs={unnamedAs}
+            />
+          </span>
+        )}
+        <span className="whitespace-nowrap">
+          {displayedAsk.author.id === "" ? null : " · "}
+          {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
+        </span>
+        <Timestamp at={displayedAsk.created_at} />
       </span>
-      <Timestamp at={displayedAsk.created_at} />
-    </p>
+    </div>
   );
 
   if (completed !== null) {
@@ -934,14 +951,35 @@ export function AskBody({
         )}
       </fieldset>
     );
-  // The controls that send what the box holds: in the card an approval's own two
-  // (`approvalActions`), and for a question Answer, Ask back and Decline. In the card they stand
-  // under the whole thread, so nothing of the body's stands between the box and the newest reply
-  // the box is drawn next to in either thread order (c-fixes row 12); every other surface draws
-  // them under the box, in the form, as they always stood.
+  // The box's one line of controls (CR-8): at its left what the answer reaches ("Reaches N",
+  // which the card hands in) and the way out of the question, Decline to answer; at its right
+  // what sends it, Ask back and Answer, or an approval's own two (`approvalActions`). The
+  // right-hand pair keeps the right end wherever the line wraps - on a phone Decline is its
+  // mark alone, so the four hold one line (critic v7's fault 2) - and what the box says of
+  // itself stands under the whole line. In the card the line stands under the whole thread, so
+  // nothing of the body's stands between the box and the newest reply the box is drawn next to
+  // in either thread order (c-fixes row 12); every other surface draws it under the box, in the
+  // form, as it always stood.
   const answerControls = (
     <>
-      {framed && isApproval ? approvalActions : answerActions}
+      <div className="flex flex-wrap items-center gap-2" data-ask-box-controls="">
+        {recipients}
+        {/* The person's way out of a question they will not answer. An approval request draws
+            none: it is answered with Approve or Request changes. */}
+        {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
+          <DeclineControl
+            ask={displayedAsk}
+            decline={decline}
+            marks={marks}
+            onDeclined={onAnswered}
+            palette={palette}
+          />
+        ) : null}
+        <div className="ml-auto flex items-center gap-2">
+          {framed && isApproval ? approvalActions : answerActions}
+        </div>
+        {submitHintNode === null ? null : <div className="basis-full">{submitHintNode}</div>}
+      </div>
       {answerFailure === null ? null : (
         <QueryError
           message={answerFailure.message}
@@ -962,17 +1000,6 @@ export function AskBody({
           }
           onRetry={() => submitGuard.retryLast(clarification)}
           retrying={clarification.isPending}
-        />
-      ) : null}
-      {/* The person's way out of a question they will not answer, under the form that answers
-          it. An approval request draws none: it is answered with Approve or Request changes. */}
-      {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
-        <DeclineControl
-          ask={displayedAsk}
-          decline={decline}
-          marks={marks}
-          onDeclined={onAnswered}
-          palette={palette}
         />
       ) : null}
     </>
@@ -1010,8 +1037,11 @@ export function AskBody({
       ) : (
         <>
           {firstLine}
+          {/* The question: 14/20 px in the ink, the one size, weight and colour it is drawn in
+              in every state, settled as well as open (`AskCompletionCard`'s
+              `RECORD_QUESTION`; CR-2). */}
           <div
-            className={`min-w-0 text-sm leading-[22px] font-medium ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`min-w-0 text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-testid={questionTestId}
           >
             {renderText({
@@ -1133,19 +1163,12 @@ export function AskBody({
       {inBlock ? (
         rest
       ) : framed ? (
-        // In the card the words start at the card's own content edge, and the bullet hangs in
-        // the card's padding beside them: its dot stands half the padding in from the card's
-        // edge, 8 px on a desktop and 6 px on a phone, so no gutter takes room from the words
-        // (c-fixes row 14, the owner's finding of 2026-11-30 16:03Z; the design's Part 5, 21.2
-        // rule 1).
-        <div className="relative">
-          <KindBullet
-            className="absolute top-0 right-full w-4 max-md:w-3"
-            colour={pageKindBullet.question}
-            mark="data-ask-bullet"
-          />
-          <div className="min-w-0">{rest}</div>
-        </div>
+        // In the card the words start at the card's own content edge, and nothing hangs in the
+        // card's padding beside them: the byline's avatar is the mark of the first line, and
+        // the kind stands in the card's head, so the card draws no blue bullet of its own
+        // (CR-4; c-fixes row 14, the owner's finding of 2026-11-30 16:03Z; the design's
+        // Part 5, 21.2 rule 1).
+        <div className="min-w-0">{rest}</div>
       ) : (
         // The bullet hangs left of the question's words, and everything under them stands at
         // the words' left edge: an 18 px column, its 7 px dot centred on the first line.

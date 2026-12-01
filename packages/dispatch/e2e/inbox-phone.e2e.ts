@@ -624,7 +624,8 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
     const card = view.getByTestId(`ask-${last}`);
     await card.locator("[data-ask-answer]").fill("Only on a cold start.");
     await resolveAsk(last, { kind: "retracted", reason: "Answered on another issue." }, session);
-    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    // The state stands once, in the card's head (CR-1, CR-3).
+    await expect(view.locator(`[data-ask-card="${last}"] [data-ask-state]`)).toBeVisible();
     await expect(view).toHaveAttribute("data-inbox-reading-row", last);
 
     const strip = view.locator("[data-inbox-reading-bar]");

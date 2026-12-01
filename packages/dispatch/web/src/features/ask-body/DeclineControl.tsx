@@ -5,13 +5,12 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, type WriteBounds } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
+import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  borderDefault,
   card,
-  cardHoverBorder,
   dangerText,
   focusBorder,
   pageFailedText,
@@ -29,6 +28,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textMutedOnSurface,
+  textPrimaryOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { MentionField } from "../conversation/MentionField";
@@ -43,19 +43,19 @@ import { type AskPalette, authored, type TextMarks } from "./ask-text";
 /**
  * The colours of Decline to answer and of its dialog by the palette the ask body's host hands
  * (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes
- * every surface of today's pages draws, and the new issue page's are the ask body's own actions
- * for the control (`AskBody`'s `ON_PAGE.action`) and, for the dialog, the page's Request changes
- * dialog (`doc/ApprovalChip.tsx`'s `ON_PAGE`), which this one follows: the paper inside its
- * hairline rule over the icon rail's dark, its heading the ink, its words and the field's label
- * the muted grey, the count the quiet grey, a refusal the failed red, Cancel the header
- * control's rule and muted words, and Decline to answer filled with the ink. The box keeps
- * `main`'s focus rule, the application's one focus indicator.
+ * every surface of today's pages draws, and the new issue page's take the role `main`'s colour
+ * has. The control itself is the ink in both, a quiet control of the card and no link (CR-6).
+ * The dialog follows the page's Request changes dialog (`doc/ApprovalChip.tsx`'s `ON_PAGE`):
+ * the paper inside its hairline rule over the icon rail's dark, its heading the ink, its words
+ * and the field's label the muted grey, the count the quiet grey, a refusal the failed red,
+ * Cancel the header control's rule and muted words, and Decline to answer filled with the ink.
+ * The box keeps `main`'s focus rule, the application's one focus indicator.
  */
 const TONES = {
   main: {
     backdrop: backdrop40,
     cancel: `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`,
-    control: `${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
+    control: textPrimaryOnSurface,
     count: textMutedOnSurface,
     decline: `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
     dialog: card,
@@ -68,7 +68,7 @@ const TONES = {
   page: {
     backdrop: "bg-icon-rail/40",
     cancel: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-    control: `${pageLineBorder} ${pageMutedText}`,
+    control: pageInkText,
     count: pageQuietText,
     decline: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
     dialog: `${pageHairBorder} ${pagePaperBg}`,
@@ -296,22 +296,28 @@ export function DeclineControl({
     },
   });
 
+  const words = write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline;
   return (
-    // 16 px under the answer controls: with 28 px controls their centres then stand 44 px apart,
-    // so each control's 44 px target is its own under a finger (`ds-control`).
-    <div className="mt-4">
+    // It stands in the box's one line of controls, which spaces it (`AskBody`'s
+    // `answerControls`): the way out of the question at the left, beside what the answer
+    // reaches (CR-8).
+    <>
       {question.reads}
-      {/* A ghost control at the one control height: Decline is no answer, so it takes neither
-          Answer's fill nor Ask back's outline (dispatch://INFRA-6758; the design's Part 5, 21.2
-          rule 3). */}
+      {/* A quiet control at the one control height, in the ink: Decline is no answer, so it
+          takes neither Answer's fill nor Ask back's outline, and it is no link either (CR-6;
+          the design's Part 5, 21.2 rule 3). Below 768 px it is its mark alone, named by its
+          tooltip, so the box's four controls hold one line on a phone (critic v7's fault 2). */}
       <button
-        className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium max-md:h-9 ${TONES[palette].control}`}
+        aria-label={words}
+        className={`${dsGhostControl} ${TONES[palette].control}`}
         disabled={write.isPending}
         onClick={() => setOpen(true)}
+        title={words}
         type="button"
         {...marks?.pageChrome}
       >
-        {write.isPending ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
+        <DeclineIcon className="hidden max-md:block" />
+        <span className="max-md:hidden">{words}</span>
       </button>
       {open ? (
         <DeclineDialog
@@ -336,6 +342,6 @@ export function DeclineControl({
           saving={write.isPending}
         />
       ) : null}
-    </div>
+    </>
   );
 }

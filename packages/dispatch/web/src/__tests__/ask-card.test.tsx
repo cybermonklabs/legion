@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -676,16 +676,16 @@ test("AskCard keeps the backlink control its count earned after an answer", asyn
   );
 
   try {
-    expect(view.getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Referenced by 2" })).toBeTruthy();
     await user.click(view.getByLabelText("Your answer"));
     await user.paste("Ship it.");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(view.getByText("Ship it.")).toBeTruthy());
-    expect(view.getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Referenced by 2" })).toBeTruthy();
 
     // Opened, the panel carries no heading of its own: the control above it already reads
-    // "Referenced by (2)", and a card that says it twice is a stutter.
-    await user.click(view.getByRole("button", { name: "Referenced by (2)" }));
+    // "Referenced by 2", and a card that says it twice is a stutter.
+    await user.click(view.getByRole("button", { name: "Referenced by 2" }));
     const panel = await view.findByRole("region", { name: "Referenced by" });
     expect(within(panel).queryByRole("heading")).not.toBeInTheDocument();
   } finally {
@@ -2520,7 +2520,10 @@ test("a resolved ask keeps its question and options, carries a resolution badge,
   try {
     expect(await view.findByText(input.question)).toBeTruthy();
     expect(view.getByRole("list", { name: "Options" }).children).toHaveLength(2);
-    expect(view.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    // The state stands once, in the card's head; the record under it draws no badge (CR-1 and
+    // CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
+    expect(view.queryByTestId("ask-resolution-badge")).toBeNull();
     const resolution = input.resolution;
     if (resolution === undefined) {
       throw new Error("resolved Ask fixture is missing its resolution");

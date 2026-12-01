@@ -757,6 +757,114 @@ export async function seedCardShapes(): Promise<CardShapes> {
   return { anchored, approval, decision, question, settled };
 }
 
+/** The cards row 22 reads, "a settled ask names its state once and draws one body": every way
+ *  an ask settles, each with the replies `settledAsk` writes, so the Inbox lists each as the
+ *  reader's own Reply row (`reply:<ask>`). The open question is read beside them: the row holds
+ *  a settled question's words to an open one's, and the quiet controls it names - Decline to
+ *  answer, Referenced by N, Show N earlier replies - stand on an open ask (CR-6). The approval
+ *  is answered, so its record names the document it covered, which the row reads as a link
+ *  (CR-10). */
+export interface SettledCardsSeed {
+  /** The reader's answer, with its chosen option and Change answer. */
+  answered: OpenAskSeed;
+  /** An approval the reader approved, whose record names spec.md at the version it covered. */
+  approval: OpenAskSeed;
+  /** One open question for each width the row reads at, which it retracts while its card is
+   *  open: the head drops the urgency and Snooze as the question closes (CR-5). Each width
+   *  takes its own, since a retraction stands. */
+  closing: OpenAskSeed[];
+  /** Declined with a note, which the record draws as its reason. */
+  declined: OpenAskSeed;
+  /** A decision block's question, resolved: the kind that read "Resolved" three times at
+   *  390 px (CR-1). */
+  decision: DecisionBlockSeed;
+  /** The open question the settled ones are read against, referenced once and with three
+   *  replies, so its card draws Referenced by 1 and the fold over its earlier reply. */
+  open: OpenAskSeed;
+  /** Resolved with a reason. */
+  resolved: OpenAskSeed;
+  /** Retracted with a reason. */
+  retracted: OpenAskSeed;
+  /** Withdrawn by the close of its issue, which carries no reason. */
+  withdrawn: OpenAskSeed;
+}
+
+export async function seedSettledCards(): Promise<SettledCardsSeed> {
+  // The first makes the project the others write into; each of the others writes an issue of
+  // its own, so they go out together.
+  const open = await seedOpenAsk({ replies: 3, title: "The ledger's cap while the offers move" });
+  const [answered, declined, retracted, resolved, withdrawn, decision, approval, closing] =
+    await Promise.all([
+      seedOpenAsk({ replies: 1, title: "The commitment's first year, once bought" }).then((seed) =>
+        settledAsk(seed, (ask) => answerWith(ask, OPTIONS[0], "Buy it before the offers move."))
+      ),
+      seedOpenAsk({ replies: 1, title: "The vendor's renewal, before the cap moves" }).then(
+        (seed) => settledAsk(seed, (ask) => declineAsk(ask.askId, { note: SETTLED_WORDS.declined }))
+      ),
+      seedOpenAsk({ replies: 1, title: "The old region's shutdown, asked again" }).then((seed) =>
+        settledAsk(seed, (ask) =>
+          resolveAsk(ask.askId, { kind: "retracted", reason: SETTLED_WORDS.retracted }, asker)
+        )
+      ),
+      seedOpenAsk({ replies: 1, title: "The new region's opening, settled elsewhere" }).then(
+        (seed) =>
+          settledAsk(seed, (ask) =>
+            resolveAsk(ask.askId, { kind: "resolved", reason: SETTLED_WORDS.resolved }, asker)
+          )
+      ),
+      seedOpenAsk({ replies: 1, title: "The mirror's first copy, before its issue closed" }).then(
+        (seed) => settledAsk(seed, (ask) => patchIssue(ask.issueKey, { status: "done" }))
+      ),
+      seedDecisionBlock({ replies: 1 }).then(async (seed) => {
+        await settledAsk(seed, (ask) =>
+          resolveAsk(ask.askId, { kind: "resolved", reason: SETTLED_WORDS.resolved }, asker)
+        );
+        return seed;
+      }),
+      seedApproval("The ledger's rollout plan, approved").then((seed) =>
+        settledAsk(seed, (ask) => review(ask, "Approve"))
+      ),
+      Promise.all([
+        seedOpenAsk({ title: "The lease's renewal, read at a desk" }),
+        seedOpenAsk({ title: "The lease's renewal, read on a phone" }),
+      ]),
+    ]);
+  await unassign(open.issueKey);
+  await referTo(open);
+  return {
+    answered,
+    approval,
+    closing,
+    declined,
+    decision,
+    open,
+    resolved,
+    retracted,
+    withdrawn,
+  };
+}
+
+/** The two cards row 23 reads, "the card's box and its bylines": an open question with three
+ *  replies, and a settled one with three - the reply it was seeded with, the reader's note and
+ *  the agent's answer to it, the last of which the reader has not read, so its byline carries
+ *  the unread mark. Nobody holds the open one's issue. */
+export interface BoxAndBylinesSeed {
+  open: OpenAskSeed;
+  settled: OpenAskSeed;
+}
+
+export async function seedBoxAndBylines(): Promise<BoxAndBylinesSeed> {
+  const open = await seedOpenAsk({ replies: 3, title: "The ledger's cap and its three replies" });
+  const settled = await seedOpenAsk({
+    replies: 1,
+    title: "The ledger's cap, answered, and its three replies",
+  }).then((seed) =>
+    settledAsk(seed, (ask) => answerWith(ask, OPTIONS[0], "Buy it before the offers move."))
+  );
+  await unassign(open.issueKey);
+  return { open, settled };
+}
+
 /** The plan's card-states table (design 9.5), by its names: each is one case of the row
  *  "inventory: the card draws each of its states in its frame", which `seedCardState` seeds. */
 export const CARD_STATES = [

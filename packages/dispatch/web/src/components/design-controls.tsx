@@ -84,3 +84,14 @@ export function AssignIcon({ className }: { className?: string }) {
     </StrokeIcon>
   );
 }
+
+/** Decline to answer's mark, which stands for the words on a phone (critic v7's fault 2): a
+ *  ring with a stroke through it, the "no answer" mark. */
+export function DeclineIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx={8} cy={8} r={5.5} />
+      <path d="m4.25 11.75 7.5-7.5" />
+    </StrokeIcon>
+  );
+}

@@ -492,7 +492,9 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const askTurn = page
       .getByRole("region", { name: "Conversation" })
       .locator(`[data-turn="ask:${ask.id}"]`);
-    await expect(askTurn.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
+    // The card's head names the state once (CR-1 and CR-3 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    await expect(askTurn.locator("[data-ask-state]")).toHaveText("Retracted");
 
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
@@ -510,7 +512,7 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
         ask: { resolution: { kind: "retracted" }, state: "resolved" },
         replies: [expect.objectContaining({ body: "Noted. What replaced it?" })],
       });
-    await expect(askTurn.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
+    await expect(askTurn.locator("[data-ask-state]")).toHaveText("Retracted");
   } finally {
     await alice.close();
   }

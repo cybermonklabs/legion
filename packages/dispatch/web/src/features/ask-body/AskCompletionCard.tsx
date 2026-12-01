@@ -9,29 +9,19 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import {
-  badgeLow,
-  calloutSuccessBg,
-  calloutSuccessBorder,
-  calloutSuccessText,
-  calloutSuccessTimestampText,
-  card,
   inlineWarningText,
   linkHoverText,
   linkText,
-  pageHairBorder,
   pageInkText,
-  pageLabelChip,
-  pagePaneBg,
-  pagePaperBg,
   pageQuietText,
   pageStateText,
   textMutedOnSurface,
-  textPrimaryOnSuccessCallout,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { askResolutionBadge, askResolutionReason } from "../refs/actor";
+import { askResolutionReason } from "../refs/actor";
 import { issueArtifactItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -53,37 +43,38 @@ import {
  * The colours of the settled record, and of an ask's earlier wordings and answers, by the
  * palette the ask body's host hands (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps
  * its own: `main`'s are the classes every surface of today's pages draws, and the new issue
- * page's take the role `main`'s colour has. The answered record, `main`'s success callout, is the
- * page's pane grey, the resolved one, `main`'s card, its paper, each inside the hairline rule;
- * the words in either are the ink, a link the ink as every link of the ask body is, what
- * qualifies them - who asked, when, who answered - the quiet grey, the resolution's badge the
- * page's label chip, and a quote whose words changed the page's waiting orange, as the open
- * body's warning is. Each pair is one `theme/classes.ts` registers for the page.
+ * page's take the role `main`'s colour has. The record draws no panel of its own in any state -
+ * no green fill on an answered ask, no card around a closed one - so a settled ask reads as one
+ * body on the card's own ground, in the words' own colours: the question and the answer the
+ * ink, a link the link colour, what qualifies them - who asked, when, who answered - the quiet
+ * grey, and a quote whose words changed the page's waiting orange, as the open body's warning
+ * is (CR-2 and CR-3 of
+ * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). Each
+ * pair is one `theme/classes.ts` registers for the page.
  */
 const TONES = {
   main: {
-    answered: `${calloutSuccessBorder} ${calloutSuccessBg} ${calloutSuccessText}`,
-    answeredInk: textPrimaryOnSuccessCallout,
-    answeredQuiet: calloutSuccessTimestampText,
-    badge: `${badgeLow.bg} ${badgeLow.text}`,
     ink: textPrimaryOnSurface,
     link: `${linkText} ${linkHoverText}`,
     quiet: textMutedOnSurface,
-    resolved: card,
     warning: inlineWarningText,
   },
   page: {
-    answered: `${pageHairBorder} ${pagePaneBg} ${pageInkText}`,
-    answeredInk: pageInkText,
-    answeredQuiet: pageQuietText,
-    badge: pageLabelChip,
     ink: pageInkText,
     link: pageInkText,
     quiet: pageQuietText,
-    resolved: `${pageHairBorder} ${pagePaperBg}`,
     warning: pageStateText.waiting,
   },
 } as const;
+
+/** The question of a settled ask, drawn exactly as an open one's is (`AskBody`'s `rest`): the
+ *  body size and weight in the ink, at the card's content edge, so a question reads the same
+ *  before and after it is settled (CR-2). */
+const RECORD_QUESTION = "min-w-0 text-sm leading-5";
+
+/** A quiet control of the record - Change answer - as every quiet control of the card is: the
+ *  design language's ghost control, in the ink rather than in the link colour (CR-6). */
+const RECORD_CONTROL = dsGhostControl;
 
 /** An ask's earlier wordings, under the ask: the card draws it for an open ask, and the record
  *  for a settled one, which names the agent that reworded each as the ask body does
@@ -175,13 +166,13 @@ export function AskAnswerHistory({
   if (earlier.length === 0 || latest === undefined) return null;
   const tones = TONES[palette];
   return (
-    <div className={`mt-2 text-xs ${tones.answeredQuiet}`}>
+    <div className={`mt-2 text-xs ${tones.quiet}`}>
       <p>
         {`${ASK_RECORD_WORDS.changed} `}
         <Timestamp at={latest.at} />
       </p>
       <details className="mt-1">
-        <summary className={`cursor-pointer font-medium underline ${tones.answeredInk}`}>
+        <summary className={`cursor-pointer font-medium underline ${tones.ink}`}>
           {earlier.length === 1
             ? ASK_RECORD_WORDS.earlier_answer
             : `${ASK_RECORD_WORDS.earlier_answers.before} ${earlier.length} ${ASK_RECORD_WORDS.earlier_answers.after}`}
@@ -306,18 +297,20 @@ function AnsweredAsk({
       ? answer.text
       : null;
   return (
+    // No panel: the record stands on the card's own ground, as the open body does, so the
+    // question keeps its place at the content edge and its own colour (CR-2).
     <article
-      className={`rounded-xl p-4 text-sm ${frame === "block" ? "mt-3" : ""} ${tones.answered}`}
+      className={`text-sm ${frame === "block" ? "mt-3" : ""}`}
       data-testid={`ask-${ask.id}`}
       ref={markRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="success" />
+        <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
         <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
         {sourceLine}
         {frame === "block" ? null : (
-          <div className={`font-medium ${tones.answeredInk}`}>
+          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
             {renderText({
               markdown: ask.question,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -327,12 +320,14 @@ function AnsweredAsk({
           </div>
         )}
         {sourceLine === undefined ? (
-          <p className={`mt-1 text-xs ${tones.answeredQuiet}`}>
+          <p className={`mt-1 text-xs ${tones.quiet}`}>
             <AskAgent actor={ask.author} agentNames={agentNames} inline />
           </p>
         ) : null}
         {ask.kind === "approval" && documentLink ? (
-          <p className={`mt-1 text-sm font-medium ${tones.answeredInk}`}>
+          // The documents the request covers are links, drawn in the link colour as every
+          // other link of the body is, not underlined in the ink (CR-10).
+          <p className={`mt-1 text-sm font-medium ${tones.link}`}>
             <AskApprovalLink ask={ask} />
           </p>
         ) : null}
@@ -352,7 +347,7 @@ function AnsweredAsk({
         />
         {otherText !== null && otherText !== "" ? (
           <div className="mt-2">
-            <p className={`text-sm font-medium ${tones.answeredInk}`}>{ASK_RECORD_WORDS.other}</p>
+            <p className={`text-sm font-medium ${tones.ink}`}>{ASK_RECORD_WORDS.other}</p>
             <div className="mt-1">
               {renderText({
                 markdown: otherText,
@@ -373,12 +368,12 @@ function AnsweredAsk({
           </div>
         )}
         {answer === null ? (
-          <p className={`mt-2 text-xs ${tones.answeredQuiet}`}>
+          <p className={`mt-2 text-xs ${tones.quiet}`}>
             {`${ASK_RECORD_WORDS.asked} `}
             <Timestamp at={ask.created_at} />
           </p>
         ) : (
-          <p className={`mt-2 text-xs ${tones.answeredQuiet}`}>
+          <p className={`mt-2 text-xs ${tones.quiet}`}>
             {`${ASK_RECORD_WORDS.asked} `}
             <Timestamp at={ask.created_at} />
             {/* The "·" stands in one unbreakable run with the words beside it, so no line of
@@ -396,8 +391,10 @@ function AnsweredAsk({
           renderText={renderText}
         />
         {onChangeAnswer === undefined ? null : (
+          // A quiet control in the ink, as Decline to answer and Referenced by N are: no
+          // underline and no link colour on a control that is not a link (CR-6).
           <button
-            className={`ds-control mt-2 inline-flex h-7 items-center text-sm font-semibold underline max-md:h-9 ${tones.answeredInk}`}
+            className={`mt-2 ${RECORD_CONTROL} ${tones.ink}`}
             onClick={onChangeAnswer}
             type="button"
           >
@@ -432,16 +429,16 @@ function ResolvedAsk({
   const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
   return (
-    <article
-      className={`rounded-xl p-4 text-sm ${frame === "block" ? "mt-3" : ""} ${tones.resolved}`}
-      data-testid={`ask-${ask.id}`}
-    >
+    // No panel and no badge: the state stands once, in the card's head
+    // (`inbox/AskFrameHead.tsx`'s `askStateWord`), and how it closed is the sentence under the
+    // question (CR-1, CR-2 and CR-3).
+    <article className={`text-sm ${frame === "block" ? "mt-3" : ""}`} data-testid={`ask-${ask.id}`}>
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
         <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
         {sourceLine}
         {frame === "block" ? null : (
-          <div className={`font-medium ${tones.ink}`}>
+          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
             {renderText({
               markdown: ask.question,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -450,12 +447,6 @@ function ResolvedAsk({
             })}
           </div>
         )}
-        <span
-          className={`mt-2 inline-block rounded-full px-2 py-1 text-xs font-medium ${tones.badge}`}
-          data-testid="ask-resolution-badge"
-        >
-          {askResolutionBadge(resolution)}
-        </span>
         {sourceLine === undefined ? (
           <p className={`mt-1 text-xs ${tones.quiet}`}>
             <AskAgent actor={ask.author} agentNames={agentNames} inline />
@@ -485,20 +476,21 @@ function ResolvedAsk({
           <Timestamp at={ask.created_at} />
           <span className="whitespace-nowrap"> · </span>
           <AskResolutionActor agentNames={agentNames} resolution={resolution} />
-          {reason === undefined ? null : (
-            <>
-              {" "}
-              -{" "}
-              {renderText({
-                markdown: reason,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
-                surface: "resolved-ask",
-                tree: ask.resolution.reason_tree,
-                variant: "inline",
-              })}
-            </>
-          )}
+          <span className="whitespace-nowrap"> · </span>
+          <Timestamp at={resolution.at} />
         </p>
+        {reason === undefined ? null : (
+          // The reason the question closed is the resolver's own words: the body's text size on
+          // its own line under the sentence that names them, with no dash before it (CR-7).
+          <div className={`mt-1 ${RECORD_QUESTION} ${tones.ink}`} data-ask-reason="">
+            {renderText({
+              markdown: reason,
+              source: textSourceOf("ask", ask.id, ask.issue_key),
+              surface: "resolved-ask",
+              tree: ask.resolution.reason_tree,
+            })}
+          </div>
+        )}
       </div>
     </article>
   );

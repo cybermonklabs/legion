@@ -22,13 +22,14 @@ import {
   pageLineBorder,
   pagePaneBg,
   pageQuietText,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurfaceMuted,
+  textMutedOnSurface,
+  textPrimaryOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
+  unreadDotBg,
 } from "../../theme/classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { AskAvatar } from "../ask-body/ask-agent";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
@@ -60,28 +61,46 @@ function AskReply({
   comment,
   current = false,
   markRef,
+  unread = false,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
+  /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
+   *  design's Part 2, 9.2 row 8; CR-4). */
+  unread?: boolean;
 }): ReactNode {
   return (
+    // No fill and no indent around a reply: the thread is a run of bylines on the card's own
+    // ground, each reply under the one before it in time order (CR-4).
     <li
       aria-current={current ? "true" : undefined}
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className="text-sm"
       data-reply=""
+      data-reply-unread={unread ? "" : undefined}
       ref={markRef}
     >
-      {/* Its author and age above its words (the design's Part 2, 9.2 row 8). The "·" stands in
-          one unbreakable run with the spaces beside it, so a byline that wraps never starts or
-          ends a line with one (the design's Part 5, 22.3). */}
-      <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
-        <AgentName actor={comment.author} inline />
-        <span className="whitespace-nowrap"> · </span>
-        <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+      {/* Its author's avatar, the unread mark, its author and its age above its words (the
+          design's Part 2, 9.2 row 8). The "·" stands in one unbreakable run with the spaces
+          beside it, so a byline that wraps never starts or ends a line with one (the design's
+          Part 5, 22.3). */}
+      <p className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${textMutedOnSurface}`}>
+        <AskAvatar actor={comment.author} />
+        {unread ? (
+          <span
+            aria-label="Unread"
+            className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+            role="img"
+          />
+        ) : null}
+        <span className="min-w-0">
+          <AgentName actor={comment.author} inline />
+          <span className="whitespace-nowrap"> · </span>
+          <Timestamp at={comment.created_at} />
+          <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+        </span>
       </p>
-      <div className={`mt-1 ${textPrimaryOnSurfaceMuted}`}>
+      <div className={`mt-1 ${textPrimaryOnSurface}`}>
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
@@ -271,8 +290,11 @@ export function AskReplyComposer({
   // it names the form it sends, so a press reaches this form from either place.
   const send = (
     <>
+      {/* Where the thread stands the send (`sendInto`), it keeps the right end of the box's one
+          line, with what the reply reaches at its left; where it stands under the box, it stays
+          at the line's start as it always did (CR-8). */}
       <button
-        className={`ds-control inline-flex h-7 items-center self-start rounded-md border px-3 text-sm font-medium max-md:h-9 ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
+        className={`ds-control inline-flex h-7 items-center rounded-md border px-3 text-sm font-medium max-md:h-9 ${sendInto === undefined ? "self-start" : "ml-auto"} ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
         disabled={body.trim() === "" || sending || uploading}
         form={formId}
         type="submit"
@@ -280,11 +302,13 @@ export function AskReplyComposer({
         {sending ? "Replying…" : "Reply"}
       </button>
       {submit.isError ? (
-        <QueryError
-          message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
-          onRetry={submit.retry}
-          retrying={submit.isPending}
-        />
+        <div className="basis-full">
+          <QueryError
+            message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
+            onRetry={submit.retry}
+            retrying={submit.isPending}
+          />
+        </div>
       ) : null}
     </>
   );
@@ -332,6 +356,10 @@ export interface AskThreadProps {
    *  box and the newest reply in either order (c-fixes row 12). */
   answerControls?: ReactNode;
   createReply?: CreateReply;
+  /** What a settled ask's reply reaches, which stands at the left of the reply box's own line,
+   *  with the send at its right (`AskRecipients`, CR-8): the card hands it, and a thread that
+   *  draws no composer of its own draws none. */
+  recipients?: ReactNode;
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
   showComposer?: boolean;
@@ -379,6 +407,7 @@ export function AskThread({
   answerBox,
   answerControls,
   createReply: reply = createReply,
+  recipients,
   showComposer = true,
   embedded = false,
   uploadOwner,
@@ -412,6 +441,7 @@ export function AskThread({
             current={comment.id === currentReplyId}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
+            unread={unread?.has(comment.id) ?? false}
           />
         ))}
       </ul>
@@ -426,7 +456,12 @@ export function AskThread({
       replies={(id) => (
         <ul className="space-y-4" id={id}>
           {folded.map((comment) => (
-            <AskReply comment={comment} current={comment.id === currentReplyId} key={comment.id} />
+            <AskReply
+              comment={comment}
+              current={comment.id === currentReplyId}
+              key={comment.id}
+              unread={unread?.has(comment.id) ?? false}
+            />
           ))}
         </ul>
       )}
@@ -489,8 +524,19 @@ export function AskThread({
   // the card's whole width, under a hairline, so a document scrolling above it is never read as
   // part of it.
   const pinned = pinAnswer && (answerBox !== undefined || answerControls !== undefined);
+  // The foot of the box: for an open question the card's own line of controls, and for a
+  // settled one the reply box's own line - what the reply reaches at its left and the send the
+  // composer stands here at its right, so a settled ask draws one box with one line under it,
+  // as an open ask's does (CR-8).
   const answerFoot =
-    answerControls === undefined && !ownComposer ? null : (
+    answerControls === undefined && !ownComposer ? null : ownComposer ? (
+      <div
+        className={`flex flex-wrap items-center gap-2 ${pinned && replies.length === 0 ? "" : "mt-3"}`}
+        ref={setSendFoot}
+      >
+        {recipients}
+      </div>
+    ) : (
       <div
         className={pinned && replies.length === 0 ? "space-y-3" : "mt-3 space-y-3"}
         ref={setSendFoot}
@@ -514,13 +560,15 @@ export function AskThread({
       ref={pinned ? watchThread : undefined}
     >
       {onOrderChange === undefined || replies.length === 0 ? null : (
-        <div className="flex items-center gap-2" data-thread-head="">
+        // The order control stands beside "N replies", not at the far end of the head: at
+        // 3840 px the two stood 2,282 px apart (CR-9).
+        <div className="flex flex-wrap items-center gap-2" data-thread-head="">
           <span className={`text-xs font-semibold ${pageQuietText}`}>
             {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
           </span>
           <button
             aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-            className={`ml-auto ${dsGhostControl} ${pageQuietText}`}
+            className={`${dsGhostControl} ${pageQuietText}`}
             data-thread-order={order}
             onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
             type="button"

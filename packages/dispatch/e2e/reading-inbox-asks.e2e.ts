@@ -228,7 +228,10 @@ test("resolved-ask: a resolved ask's question and reason draw every form of a st
   await page.goto("/");
   await selectRow(page, replyRowId(ask.id));
   const record = inboxPane(page).getByTestId(`ask-${ask.id}`);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+  // The state stands once, in the card's head (CR-1, CR-3).
+  await expect(inboxPane(page).locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText(
+    "Resolved"
+  );
   // The record draws the question and then, on its last line, the reason, and an ask with no
   // options and no earlier wording draws no other body.
   const bodies = record.locator(RENDERED_BODY);

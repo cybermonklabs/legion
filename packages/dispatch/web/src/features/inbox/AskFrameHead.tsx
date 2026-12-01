@@ -1,7 +1,7 @@
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { AskUrgency, InboxRow, IssuePriority } from "../../api/types";
+import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import {
@@ -18,6 +18,7 @@ import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { StatusIcon } from "../issue/StatusIcon";
 import { usePrototypeChoice } from "../prototype/prototype-choices";
+import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, type DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -133,6 +134,31 @@ export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
       role="img"
     >
       {URGENCY_WORDS[urgency]}
+    </span>
+  );
+}
+
+/** The state a settled ask's head names, or `undefined` while the ask is open: "Answered", or
+ *  how it closed ("Declined", "Retracted", "Resolved", "Withdrawn"). An open ask's state is its
+ *  turn line's ("Waiting on you"), which the body draws, so the head names none
+ *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1). */
+export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | undefined {
+  if (ask.state === "open") return undefined;
+  return ask.resolution === undefined
+    ? ASK_CARD_WORDS.answered
+    : askResolutionBadge(ask.resolution);
+}
+
+/** The state of a settled ask, 12 px weight 600 in the ink, where the urgency word stands while
+ *  it is open: the one place the card names it (CR-1), so the record under it draws no badge
+ *  (CR-3). */
+function StateWord({ state, word }: { state: string; word: string }): ReactNode {
+  return (
+    <span
+      className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageInkText}`}
+      data-ask-state={state}
+    >
+      {word}
     </span>
   );
 }
@@ -282,12 +308,19 @@ function MoreMenu({
 /**
  * The ask card's frame head (dispatch://INFRA-6758; the design's Part 2, 9.2 rows 1 and 2, with
  * the owner's requests of R2): one line of the design language's controls, 28 px from 768 px up
- * and 36 px below it, 8 px above and below. From the left: the kind with its mark, the urgency
- * word, the issue's priority beside it (R2: "those should be in the same spot"), and where the
- * host draws it the issue as one unit, cut to the line's room so the head stays one line (R2:
- * the head "still takes up too much vertical space"); at the right end Assign to me while
- * nobody holds the issue, Snooze, and the "⋯" menu. The head is the card's own: it replaces the
- * reading pane's head line and the urgency tab over the card's edge, so nothing is drawn twice.
+ * and 36 px below it, 8 px above and below. From the left: the kind with its mark, then the
+ * urgency word while the ask is open and the state word once it is settled ("Answered",
+ * "Declined"), the issue's priority beside it (R2: "those should be in the same spot"), and
+ * where the host draws it the issue as one unit, cut to the line's room so the head stays one
+ * line (R2: the head "still takes up too much vertical space"); at the right end Assign to me
+ * while nobody holds the issue, Snooze while the ask is open, and the "⋯" menu. The head is the
+ * card's own: it replaces the reading pane's head line and the urgency tab over the card's
+ * edge, so nothing is drawn twice.
+ *
+ * The state stands here and nowhere else in the card, and the urgency and Snooze stand only
+ * while the ask is open: a settled question is neither urgent nor deferrable, and its record
+ * draws no badge beside this word (CR-1, CR-3 and CR-5 of
+ * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22).
  *
  * In the Inbox drawer, whose head is narrower than 28 rem, the issue takes a line of its own
  * under that one, with Assign to me at its end. In the Inbox's phone reading view the head is
@@ -369,8 +402,11 @@ export function AskFrameHead({
         viewer={head.viewer}
       />
     ) : null;
+  // Snooze defers a question the reader still owes an answer: a settled ask has none, so the
+  // head draws neither it nor the urgency once the ask is answered or closed (CR-5).
+  const state = askStateWord(ask);
   const snooze =
-    head.onSnoozeLive === undefined ? null : (
+    head.onSnoozeLive === undefined || state !== undefined ? null : (
       <SnoozeControl
         askId={ask.id}
         label={label}
@@ -426,7 +462,13 @@ export function AskFrameHead({
     <div className={frameHead} data-ask-card-actions="" data-ask-card-head="">
       {head.lead}
       <KindLabel kind={kind} />
-      <UrgencyWord urgency={askUrgency(ask.urgency)} />
+      {/* The urgency of an open question, or the state of a settled one, in the one place the
+          card names either (CR-1, CR-5). */}
+      {state === undefined ? (
+        <UrgencyWord urgency={askUrgency(ask.urgency)} />
+      ) : (
+        <StateWord state={ask.state} word={state} />
+      )}
       {priorityControl}
       {issueLine === null && head.trail === undefined && headAssign === null ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">

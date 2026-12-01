@@ -743,8 +743,9 @@ test("a question closed under the reader keeps their unsent answer, out of the f
 
     // The form is gone - an answer sent now is one the server refuses - and the text it held is
     // where the reader can still read and copy it.
+    // The card's head names the state once, in place of the urgency (CR-1, CR-3 and CR-5).
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted")
     );
     expect(card.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     expect(view.container.querySelector("[data-ask-answer]")).toBeNull();
@@ -830,8 +831,9 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
     act(() => {
       first.queryClient.setQueryData<AskRead>(["ask-thread", answered.id], thread(retracted));
     });
+    // The card's head names the state once (CR-1, CR-3).
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(first.view.container.querySelector("[data-ask-state]")?.textContent).toBe("Retracted")
     );
     expect(card.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
   } finally {

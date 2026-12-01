@@ -471,9 +471,14 @@ test("a session retraction leaves its reason on the card and removes the human's
   // resolved comment threads.
   await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+  // The sentence names who retracted it and when, and the reason stands under it as text,
+  // with no dash between the two (CR-7 of
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText("Retracted by session:e2e-sess…");
   await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
-    "Retracted by session:e2e-sess… - A newer question supersedes this one."
+    "A newer question supersedes this one."
   );
+  await expect(margin.getByTestId(`ask-${ask.id}`)).not.toContainText("… - A newer question");
   // The conversation under it goes on: its thread keeps the reply composer (`takesReply`).
   await expect(
     margin.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })
@@ -493,10 +498,15 @@ test("a session retraction leaves its reason on the card and removes the human's
   await conversationFilter(issuePage, "Open").click();
   await expect(conversation.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await conversationFilter(issuePage, "Closed").click();
-  await expect(resolvedCard.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
-  await expect(resolvedCard).toContainText(
-    "Retracted by session:e2e-sess… - A newer question supersedes this one."
+  // The state stands once, in the card's head, and the reason is text on its own line under
+  // the sentence that names who retracted it, with no dash (CR-1, CR-3 and CR-7 of
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(conversation.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText(
+    "Retracted"
   );
+  await expect(resolvedCard).toContainText("Retracted by session:e2e-sess…");
+  await expect(resolvedCard).toContainText("A newer question supersedes this one.");
+  await expect(resolvedCard).not.toContainText("… - A newer question");
 
   await alice.close();
 });

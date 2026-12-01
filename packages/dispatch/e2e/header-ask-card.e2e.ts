@@ -54,6 +54,7 @@ import {
   seedAnsweredQuestion,
   seedApprovalOfTwo,
   seedApprovalWithReplies,
+  seedBoxAndBylines,
   seedCardShapes,
   seedCardState,
   seedDecisionBlock,
@@ -68,6 +69,7 @@ import {
   seedR1Shapes,
   seedRootIssue,
   seedRootWithLinks,
+  seedSettledCards,
   seedThreadRows,
   seedThreeOpenQuestions,
   TALL_DOCUMENT_STEPS,
@@ -290,8 +292,12 @@ test("row 4: each issue status draws one compact icon with no word @phone", asyn
           icon = page.locator("[data-header-status] [data-status-icon]").first();
         } else if (opened) {
           await openInboxItem(page, askId);
-          icon = page
-            .locator(`[data-ask-card="${askId}"] [data-issue-unit] [data-status-icon="${status}"]`)
+          // Below 768 px the issue stands once, in the strip of the reading view over the card
+          // (`PhoneReadingView`; INFRA-6758's architect,
+          // dispatch://INFRA-6758/comment/ad6f727d-3ed2-4d89-a7fe-67bef29dd26a), and from that
+          // width up in the card's own head, so the unit is read where the reader finds it.
+          icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
+            .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
             .first();
         } else {
           icon = page
@@ -1645,16 +1651,34 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
       await expect(head.locator("[data-ask-kind]").first(), named(`${what}: its kind`)).toHaveText(
         /Question/
       );
-      await expect(
-        head.locator("[data-ask-urgency]").first(),
-        named(`${what}: its urgency`)
-      ).toBeVisible();
-      // Snooze stands in the head wherever the card stands (the design's 9.2 row 1): the new
-      // page's host hands it the same write the Inbox's Snooze makes (`AskRowCard.tsx`).
-      await expect(
-        head.locator("[data-inbox-snooze]").first(),
-        named(`${what}: Snooze`)
-      ).toBeVisible();
+      // The urgency while the question is open, the state once it is answered, and Snooze only
+      // while it is open: a settled ask is neither urgent nor deferrable (CR-1 and CR-5,
+      // row 22). Snooze stands in an open card's head wherever it stands (the design's 9.2
+      // row 1): the new page's host hands it the same write the Inbox's Snooze makes
+      // (`AskRowCard.tsx`).
+      if (askId === seed.answeredAskId) {
+        await expect(
+          head.locator("[data-ask-state]").first(),
+          named(`${what}: its state`)
+        ).toHaveText(ASK_CARD_WORDS.answered);
+        await expect(
+          head.locator("[data-ask-urgency]"),
+          named(`${what}: no urgency once it is answered`)
+        ).toHaveCount(0);
+        await expect(
+          head.locator("[data-inbox-snooze]"),
+          named(`${what}: no Snooze once it is answered`)
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          head.locator("[data-ask-urgency]").first(),
+          named(`${what}: its urgency`)
+        ).toBeVisible();
+        await expect(
+          head.locator("[data-inbox-snooze]").first(),
+          named(`${what}: Snooze`)
+        ).toBeVisible();
+      }
       // The issue's priority in the head needs the priority an Inbox row carries, which an
       // ask's own read does not hold; the head draws it where its host knows it.
       await expect(card.locator("[data-issue-unit]"), named(`${what}: no issue line`)).toHaveCount(
@@ -1702,6 +1726,437 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
     const long = nodeRow(page, seed.longAskId).locator(`[data-ask-card="${seed.longAskId}"]`);
     for (const paragraph of [paragraphs[0] ?? "", paragraphs.at(-1) ?? ""]) {
       await expect(long, named("the long question, whole")).toContainText(paragraph);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rows 22 and 23 (the c-fixes of Verification v30): the requests INFRA-6935's architect sent
+// for the card, which INFRA-6758's architect took (CR-1 to CR-10 and critic v7's fault 2;
+// dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be and its reply).
+// ---------------------------------------------------------------------------
+
+/** How a part of the card is drawn, as the browser computes it: what these rows hold one
+ *  part's words to another's (CR-2, CR-6, CR-10). */
+interface DrawnType {
+  readonly colour: string;
+  readonly size: string;
+  readonly weight: string;
+}
+
+async function typeOf(part: Locator, named: string): Promise<DrawnType> {
+  await expect(part, named).toBeVisible();
+  return part.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { colour: style.color, size: style.fontSize, weight: style.fontWeight };
+  });
+}
+
+/** The element that draws `words` inside `root`: the deepest one that holds them, which is
+ *  where their size, weight and colour are set. */
+function drawnWords(root: Locator, words: string): Locator {
+  return root.getByText(words, { exact: true }).last();
+}
+
+/** Every fill or rule drawn between `root` and the element that holds `words`, `root`'s own
+ *  frame left out: the panel a settled record drew around its question (CR-2). */
+async function panelsAround(root: Locator, words: string): Promise<string[]> {
+  return root.evaluate((element, wanted) => {
+    const holder = [element, ...element.querySelectorAll("*")]
+      .filter((each) => (each.textContent ?? "").includes(wanted))
+      .at(-1);
+    if (holder === undefined) return [`no element holds "${wanted}"`];
+    const found: string[] = [];
+    for (
+      let node: Element | null = holder;
+      node !== null && node !== element;
+      node = node.parentElement
+    ) {
+      const style = getComputedStyle(node);
+      const tag = node.tagName.toLowerCase();
+      if (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent") {
+        found.push(`${tag} is filled ${style.backgroundColor}`);
+      }
+      if (
+        Number.parseFloat(style.borderTopWidth) > 0 ||
+        Number.parseFloat(style.borderLeftWidth) > 0
+      ) {
+        found.push(`${tag} draws a rule`);
+      }
+    }
+    return found;
+  }, words);
+}
+
+/** One settled card row 22 reads: the word its head says, and the reason its record draws under
+ *  the sentence that names who settled it, where it has one. */
+interface SettledCard {
+  readonly named: string;
+  readonly reason?: string;
+  readonly rowId: string;
+  readonly seed: OpenAskSeed;
+  readonly word: string;
+}
+
+test("row 22: a settled ask names its state once and draws one body @phone", async ({ page }) => {
+  // Eight asks seeded, and each opened at each width and let go quiet before it is read.
+  test.slow();
+  test.setTimeout(300_000);
+  const seeds = await seedSettledCards();
+  const question = "Do we buy the flat commitment now, or hold until the vendor's offers settle?";
+  const settled: readonly SettledCard[] = [
+    {
+      named: "the answered question",
+      rowId: `reply:${seeds.answered.askId}`,
+      seed: seeds.answered,
+      word: ASK_CARD_WORDS.answered,
+    },
+    {
+      named: "the declined question",
+      reason: SETTLED_WORDS.declined,
+      rowId: `reply:${seeds.declined.askId}`,
+      seed: seeds.declined,
+      word: ASK_SHARED_WORDS.resolution.declined,
+    },
+    {
+      named: "the retracted question",
+      reason: SETTLED_WORDS.retracted,
+      rowId: `reply:${seeds.retracted.askId}`,
+      seed: seeds.retracted,
+      word: ASK_SHARED_WORDS.resolution.retracted,
+    },
+    {
+      named: "the resolved question",
+      reason: SETTLED_WORDS.resolved,
+      rowId: `reply:${seeds.resolved.askId}`,
+      seed: seeds.resolved,
+      word: ASK_SHARED_WORDS.resolution.resolved,
+    },
+    {
+      named: "the withdrawn question",
+      rowId: `reply:${seeds.withdrawn.askId}`,
+      seed: seeds.withdrawn,
+      word: ASK_SHARED_WORDS.resolution.withdrawn,
+    },
+    {
+      named: "the resolved decision",
+      reason: SETTLED_WORDS.resolved,
+      rowId: `reply:${seeds.decision.askId}`,
+      seed: seeds.decision,
+      word: ASK_SHARED_WORDS.resolution.resolved,
+    },
+  ];
+  for (const [index, width] of inboxWidths([1440, 390]).entries()) {
+    await at(page, width);
+    const where = `at ${width} px`;
+    // Urgency and Snooze stand while the ask is open, and go as it closes under the reader:
+    // the card the question settles in is the one place both can be read in each state (CR-5).
+    // Each width retracts a question of its own, since a retraction stands.
+    const closing = seeds.closing[index] ?? seeds.closing[0];
+    if (closing !== undefined) {
+      const closingCard = await openCard(page, "inbox", closing, closing.askId);
+      await expect(
+        closingCard.locator("[data-ask-urgency]").first(),
+        `the question that closes ${where}: its urgency while it is open`
+      ).toBeVisible();
+      await expect(
+        closingCard.locator("[data-inbox-snooze]").first(),
+        `the question that closes ${where}: Snooze while it is open`
+      ).toBeVisible();
+      // The reader is writing an answer as the question closes, so the column keeps the card
+      // where they are (`inbox-reading-pane.e2e.ts`): the head is read in both states on the
+      // one card.
+      await closingCard.locator("[data-ask-answer]").first().fill("Only on a cold start.");
+      await retractAsk(closing.askId);
+      await expect(
+        closingCard.locator("[data-ask-card-head] [data-ask-state]").first(),
+        `the question that closes ${where}: its head names the state`
+      ).toHaveText(ASK_SHARED_WORDS.resolution.retracted, { timeout: LIVE_WAIT });
+      await expect(
+        closingCard.locator("[data-ask-urgency]"),
+        `the question that closes ${where}: no urgency once it closed`
+      ).toHaveCount(0);
+      await expect(
+        closingCard.locator("[data-inbox-snooze]"),
+        `the question that closes ${where}: no Snooze once it closed`
+      ).toHaveCount(0);
+    }
+    // The open question the settled ones are read against: its question's own type, and the
+    // quiet controls this row holds to the ink (CR-6).
+    const open = await openCard(page, "inbox", seeds.open, seeds.open.askId);
+    const openType = await typeOf(
+      drawnWords(open, question),
+      `the open question ${where}: its words`
+    );
+    await expect(
+      open.locator("[data-ask-urgency]").first(),
+      `the open question ${where}: its urgency stands while it is open`
+    ).toBeVisible();
+    await expect(
+      open.locator("[data-inbox-snooze]").first(),
+      `the open question ${where}: Snooze stands while it is open`
+    ).toBeVisible();
+    for (const [what, control] of [
+      [
+        ASK_DECLINE_WORDS.decline,
+        open.getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline }).first(),
+      ],
+      ["Referenced by 1", open.getByRole("button", { name: /^Referenced by 1$/ }).first()],
+      ["the fold over the earlier replies", foldOf(open)],
+    ] as const) {
+      const drawn = await typeOf(control, `the open question ${where}: ${what}`);
+      expect(drawn.colour, `the open question ${where}: ${what} draws in the ink`).toBe(
+        openType.colour
+      );
+    }
+    for (const card of settled) {
+      const named = `${card.named} ${where}`;
+      const settledCard = await openCard(page, "inbox", card.seed, card.rowId);
+      // The state once, in the head, and no pill or badge anywhere else in the card (CR-1,
+      // CR-3). The sentence that says how it closed holds the word inside a longer line, so
+      // the head's own word is the only element the state stands alone in.
+      await expect(
+        settledCard.locator("[data-ask-card-head] [data-ask-state]").first(),
+        `${named}: the head names its state`
+      ).toHaveText(card.word);
+      await expect(
+        settledCard.getByTestId("ask-resolution-badge"),
+        `${named}: no state badge in the body`
+      ).toHaveCount(0);
+      await expect(
+        settledCard.getByText(card.word, { exact: true }),
+        `${named}: the state stands once`
+      ).toHaveCount(1);
+      // Neither urgency nor Snooze on a settled ask (CR-5).
+      await expect(settledCard.locator("[data-ask-urgency]"), `${named}: no urgency`).toHaveCount(
+        0
+      );
+      await expect(settledCard.locator("[data-inbox-snooze]"), `${named}: no Snooze`).toHaveCount(
+        0
+      );
+      // One body: no panel or fill around the question, and the question drawn as an open
+      // one's (CR-2). A decision block's ask keeps its question in its block, so only the
+      // questions the card draws itself are read.
+      if (card.seed !== seeds.decision) {
+        expect(
+          await panelsAround(settledCard, question),
+          `${named}: no panel around its question`
+        ).toEqual([]);
+        expect(
+          await typeOf(drawnWords(settledCard, question), `${named}: its question`),
+          `${named}: its question is drawn as an open one's`
+        ).toEqual(openType);
+      }
+      // The reason as text of the body's size, on its own line under the sentence, with no
+      // dash before it (CR-7).
+      if (card.reason !== undefined) {
+        const reason = settledCard.locator("[data-ask-reason]").first();
+        await expect(reason, `${named}: its reason`).toContainText(card.reason);
+        const drawn = await typeOf(reason, `${named}: its reason`);
+        expect(drawn.size, `${named}: the reason is the body's size`).toBe(openType.size);
+        const sentence = settledCard
+          .locator("p")
+          .filter({ hasText: new RegExp(`^${ASK_RECORD_WORDS.asked} `) })
+          .first();
+        await expect(sentence, `${named}: the sentence that names who settled it`).toBeVisible();
+        expect(
+          (await sentence.textContent()) ?? "",
+          `${named}: the sentence holds neither the reason nor a dash before it`
+        ).not.toContain(card.reason);
+        const [above, below] = [
+          await boxOf(sentence, `${named}: the sentence`),
+          await boxOf(reason, `${named}: the reason`),
+        ];
+        expect(below.y, `${named}: the reason stands under the sentence`).toBeGreaterThanOrEqual(
+          above.y + above.height - 1
+        );
+      }
+    }
+    // The answered question's picked option: its ✓ alone, with no box and no fill (CR-3), and
+    // Change answer as a quiet control in the ink (CR-6).
+    const answered = await openCard(page, "inbox", seeds.answered, `reply:${seeds.answered.askId}`);
+    const picked = answered.locator('li[data-selected="true"]').first();
+    await expect(picked, `the answered question ${where}: its picked option`).toContainText("✓");
+    expect(
+      await picked.evaluate((option) => {
+        const style = getComputedStyle(option);
+        return [
+          style.backgroundColor === "rgba(0, 0, 0, 0)" ? "" : `filled ${style.backgroundColor}`,
+          Number.parseFloat(style.borderTopWidth) > 0 ? "boxed" : "",
+        ].filter((found) => found !== "");
+      }),
+      `the answered question ${where}: the picked option's ✓ stands alone`
+    ).toEqual([]);
+    const changeAnswer = await typeOf(
+      answered.getByRole("button", { exact: true, name: ASK_RECORD_WORDS.change_answer }),
+      `the answered question ${where}: Change answer`
+    );
+    expect(
+      changeAnswer.colour,
+      `the answered question ${where}: Change answer draws in the ink`
+    ).toBe(openType.colour);
+    // An approval's documents are links, in the link colour and not in the ink (CR-10).
+    const approval = await openCard(page, "inbox", seeds.approval, `reply:${seeds.approval.askId}`);
+    const document = await typeOf(
+      approval.getByRole("link", { name: /spec\.md/ }).first(),
+      `the approved request ${where}: the document it covered`
+    );
+    expect(
+      document.colour,
+      `the approved request ${where}: its document draws in the link colour, not the ink`
+    ).not.toBe(openType.colour);
+  }
+});
+
+/** The box's one line of controls (`AskBody`'s `answerControls`; CR-8). */
+function boxControlsOf(card: Locator): Locator {
+  return card.locator("[data-ask-box-controls]").first();
+}
+
+test("row 23: the card's box and its bylines @phone", async ({ page }) => {
+  // Two asks, each opened at each width and read whole.
+  test.slow();
+  const seeds = await seedBoxAndBylines();
+  for (const width of inboxWidths([1440, 390])) {
+    await at(page, width);
+    const where = `at ${width} px`;
+    for (const [what, seed, rowId] of [
+      ["the open question", seeds.open, seeds.open.askId],
+      ["the settled question", seeds.settled, `reply:${seeds.settled.askId}`],
+    ] as const) {
+      const named = `${what} ${where}`;
+      const card = await openCard(page, "inbox", seed, rowId);
+      // The asker's line is a byline: an avatar at the content edge, the name with its live
+      // state, then "· asked ‹age›", and no blue dot beside it (CR-4).
+      const byline = card.locator("[data-ask-byline]").first();
+      await expect(byline, `${named}: the asker's byline`).toBeVisible();
+      await expect(byline, `${named}: "· asked ‹age›"`).toContainText(
+        new RegExp(`· ${ASK_LINE_WORDS.asked}\\s`)
+      );
+      await expect(byline.locator("time").first(), `${named}: when it was asked`).toBeVisible();
+      const avatar = await boxOf(
+        byline.locator(":scope > span").first(),
+        `${named}: the asker's avatar`
+      );
+      expect(Math.round(avatar.width), `${named}: the avatar is the design's 20 px mark`).toBe(20);
+      await expect(
+        byline.locator('[role="img"][aria-label]').first(),
+        `${named}: the asker's live state`
+      ).toHaveAttribute("aria-label", /^(Running|Not running|Unresponsive|Running state unknown)/);
+      await expect(
+        card.locator("[data-ask-bullet]"),
+        `${named}: no blue dot beside the byline`
+      ).toHaveCount(0);
+      // Each reply: its avatar, its name and its age, with no indent and no fill, in time
+      // order (CR-4).
+      await readInOrder(card, "oldest", named);
+      const replies = card.locator("[data-reply]");
+      await expect(replies.first(), `${named}: its replies`).toBeVisible();
+      const drawn = await replies.evaluateAll((rows) =>
+        rows.map((row) => {
+          const style = getComputedStyle(row);
+          return {
+            at: row.querySelector("time")?.getAttribute("datetime") ?? "",
+            avatar: row.querySelector("span[aria-hidden='true']")?.getBoundingClientRect().width,
+            fill: style.backgroundColor,
+            left: style.paddingLeft,
+          };
+        })
+      );
+      for (const [index, reply] of drawn.entries()) {
+        expect(reply.fill, `${named}: reply ${index + 1} draws no fill`).toBe("rgba(0, 0, 0, 0)");
+        expect(reply.left, `${named}: reply ${index + 1} stands at no indent`).toBe("0px");
+        expect(reply.at, `${named}: reply ${index + 1} says its age`).not.toBe("");
+        expect(
+          Math.round(reply.avatar ?? 0),
+          `${named}: reply ${index + 1} draws its author's avatar`
+        ).toBe(20);
+      }
+      expect(
+        drawn.map((reply) => reply.at),
+        `${named}: the replies stand in time order`
+      ).toEqual([...drawn.map((reply) => reply.at)].sort());
+      // The order control beside "N replies", not at the other end of the head (CR-9).
+      const count = await boxOf(
+        card.locator("[data-thread-head] span").first(),
+        `${named}: "N replies"`
+      );
+      const order = await boxOf(
+        card.locator("[data-thread-order]").first(),
+        `${named}: the order control`
+      );
+      expect(
+        order.x - (count.x + count.width),
+        `${named}: the order control stands beside "N replies"`
+      ).toBeLessThanOrEqual(BESIDE);
+      // One box: the field, then one line with what the box reaches at its left and what sends
+      // it at its right (CR-8).
+      const settledHere = seed === seeds.settled;
+      const box = writingBoxOf(card, settledHere);
+      await expect(box, `${named}: the box`).toBeVisible();
+      await expect(card.getByRole("textbox"), `${named}: the card draws one box`).toHaveCount(1);
+      const send = card
+        .getByRole("button", {
+          exact: true,
+          name: settledHere ? "Reply" : ASK_FORM_WORDS.answer,
+        })
+        .first();
+      const reaches = card.getByRole("button", { name: /^Reaches \d+/ }).first();
+      const line = settledHere ? send.locator("xpath=..") : boxControlsOf(card);
+      const [lineBox, reachesBox, sendBox, fieldBox] = [
+        await boxOf(line, `${named}: the box's line of controls`),
+        await boxOf(reaches, `${named}: Reaches N`),
+        await boxOf(send, `${named}: what sends the box`),
+        await boxOf(box, `${named}: the box's field`),
+      ];
+      expect(lineBox.y, `${named}: the line stands under the field`).toBeGreaterThanOrEqual(
+        fieldBox.y + fieldBox.height - 1
+      );
+      expect(reachesBox.x, `${named}: Reaches N stands at the line's left`).toBeLessThan(sendBox.x);
+      expect(
+        lineBox.x + lineBox.width - (sendBox.x + sendBox.width),
+        `${named}: what sends the box keeps the line's right end`
+      ).toBeLessThanOrEqual(1);
+      // No control word twice in the box.
+      for (const word of settledHere
+        ? ["Reply"]
+        : [ASK_FORM_WORDS.answer, ASK_FORM_WORDS.ask_back, ASK_DECLINE_WORDS.decline]) {
+        await expect(
+          card.getByRole("button", { exact: true, name: word }),
+          `${named}: "${word}" stands once`
+        ).toHaveCount(1);
+      }
+      if (settledHere) continue;
+      // The four controls of an open question's box: Reaches N and Decline to answer at the
+      // left, Ask back and Answer at the right. On a phone Decline is its mark alone, named by
+      // its tooltip, so the four hold one line; where they still wrap, Ask back and Answer keep
+      // the right end (critic v7's fault 2).
+      const decline = card
+        .getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline })
+        .first();
+      const askBack = card
+        .getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back })
+        .first();
+      const declineBox = await boxOf(decline, `${named}: Decline to answer`);
+      const askBackBox = await boxOf(askBack, `${named}: Ask back`);
+      expect(declineBox.x, `${named}: Decline to answer stands at the line's left`).toBeLessThan(
+        askBackBox.x
+      );
+      expect(askBackBox.x, `${named}: Ask back stands before Answer`).toBeLessThan(sendBox.x);
+      if (width >= 768) continue;
+      await expect(decline, `${named}: Decline to answer is named by its tooltip`).toHaveAttribute(
+        "title",
+        ASK_DECLINE_WORDS.decline
+      );
+      expect(
+        (await decline.innerText()).trim(),
+        `${named}: on a phone Decline to answer is its mark alone`
+      ).toBe("");
+      expect(
+        (Math.abs(reachesBox.y - sendBox.y) <= 1 && Math.abs(declineBox.y - sendBox.y) <= 1) ||
+          lineBox.x + lineBox.width - (sendBox.x + sendBox.width) <= 1,
+        `${named}: the four controls hold one line, or Ask back and Answer keep the right end`
+      ).toBe(true);
     }
   }
 });
@@ -2634,8 +3089,18 @@ const CARD_FIELDS: readonly CardField[] = [
         "aria-label",
         /^Urgency: (Blocking|High|Medium|Low)$/
       ),
+    // The urgency stands while the ask is open: a settled one names its state in its place
+    // (CR-5, row 22).
     name: "the urgency",
-    shapes: SHAPES,
+    shapes: OPEN_SHAPES,
+  },
+  {
+    check: ({ named, scope }) =>
+      soft(scope.locator("[data-ask-state]").first(), named).toHaveText(ASK_CARD_WORDS.answered),
+    // What stands in the urgency's place once the ask is settled, and the one place the card
+    // names the state (CR-1, row 22).
+    name: "the state of a settled ask, in its head",
+    shapes: ["settled"],
   },
   {
     check: async ({ host, named, page, scope, width }) => {
@@ -2855,7 +3320,8 @@ const CARD_FIELDS: readonly CardField[] = [
   },
   {
     check: ({ named, scope }) =>
-      soft(scope.getByRole("button", { name: /^Referenced by \(1\)$/ }), named).toBeVisible(),
+      // "Referenced by N", with no brackets, a quiet control in the ink (CR-6, row 22).
+      soft(scope.getByRole("button", { name: /^Referenced by 1$/ }), named).toBeVisible(),
     name: "Referenced by",
     shapes: ["question"],
   },
@@ -3121,21 +3587,23 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       ).toBeVisible();
     },
   },
+  // Each settled state stands once, in the card's head (`[data-ask-state]`), and the body says
+  // how it closed in words: the record draws no badge of its own (CR-1 and CR-3, row 22).
   declined: {
     words: async ({ card, named }) => {
       await soft(
-        card.getByText(ASK_SHARED_WORDS.resolution.declined, { exact: true }).first(),
-        `${named}: the badge`
-      ).toBeVisible();
+        card.locator("[data-ask-state]").first(),
+        `${named}: its state, in the head`
+      ).toHaveText(ASK_SHARED_WORDS.resolution.declined);
       await soft(card, `${named}: the note, whole`).toContainText(SETTLED_WORDS.declined);
     },
   },
   retracted: {
     words: async ({ card, named }) => {
       await soft(
-        card.getByText(ASK_SHARED_WORDS.resolution.retracted, { exact: true }).first(),
-        `${named}: the badge`
-      ).toBeVisible();
+        card.locator("[data-ask-state]").first(),
+        `${named}: its state, in the head`
+      ).toHaveText(ASK_SHARED_WORDS.resolution.retracted);
       await soft(card, `${named}: "Retracted by ‹agent›"`).toContainText(/Retracted by \S/);
       await soft(card, `${named}: the reason, whole`).toContainText(SETTLED_WORDS.retracted);
     },
@@ -3143,9 +3611,9 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   "resolved with a reason": {
     words: async ({ card, named }) => {
       await soft(
-        card.getByText(ASK_SHARED_WORDS.resolution.resolved, { exact: true }).first(),
-        `${named}: the badge`
-      ).toBeVisible();
+        card.locator("[data-ask-state]").first(),
+        `${named}: its state, in the head`
+      ).toHaveText(ASK_SHARED_WORDS.resolution.resolved);
       await soft(card, `${named}: "Resolved by ‹agent›"`).toContainText(/Resolved by \S/);
       await soft(card, `${named}: the reason, whole`).toContainText(SETTLED_WORDS.resolved);
     },
@@ -3153,9 +3621,9 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
   withdrawn: {
     words: async ({ card, named }) => {
       await soft(
-        card.getByText(ASK_SHARED_WORDS.resolution.withdrawn, { exact: true }).first(),
-        `${named}: the badge`
-      ).toBeVisible();
+        card.locator("[data-ask-state]").first(),
+        `${named}: its state, in the head`
+      ).toHaveText(ASK_SHARED_WORDS.resolution.withdrawn);
       await soft(card, `${named}: "Withdrawn when ‹who› closed the issue"`).toContainText(
         /Withdrawn when \S.* closed the issue/
       );

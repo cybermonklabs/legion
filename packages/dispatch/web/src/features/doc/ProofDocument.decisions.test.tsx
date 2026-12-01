@@ -318,8 +318,9 @@ test("a closed issue's current document shows a withdrawn block's record from it
     await waitFor(() => expect(editors).toHaveLength(1));
     rerender({ isClosed: true });
     const current = within(mountBlock(0));
-    expect((await current.findByTestId("ask-resolution-badge")).textContent).toBe("Withdrawn");
-    expect(current.getByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    // The record draws no badge: it says how the question closed in words (CR-3).
+    expect(await current.findByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    expect(current.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(current.queryByText(/Withdrawn by the close of CORE-1/)).not.toBeInTheDocument();
     expect(current.queryByRole("radio")).not.toBeInTheDocument();
     expect(current.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();

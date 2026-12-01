@@ -226,6 +226,21 @@ export function AskCard({
         ) : null}
       </div>
     );
+  // What the answer or the reply reaches, which stands at the left of the box's one line of
+  // controls: the body places it for an open question (`AskBody`'s `recipients`) and the
+  // thread for a settled one, beside its reply box's send (CR-8). It reads the thread's own
+  // sessions, which only the card holds.
+  const recipients = (
+    <AskRecipients
+      askId={displayedAsk.id}
+      claimant={threadQuery.data?.claimant ?? null}
+      followers={threadQuery.data?.followers ?? []}
+      owner={displayedAsk}
+      route={threadQuery.data?.route ?? null}
+      routeHolder={threadQuery.data?.route_holder ?? null}
+      routeStatus={threadQuery.data?.route_status ?? null}
+    />
+  );
   // The card's thread, holding the box the reader answers in next to its newest reply and the
   // controls that send it under the whole thread: the body draws the question and its options,
   // hands the box and those controls here, and this places them (c-fixes row 12).
@@ -264,6 +279,7 @@ export function AskCard({
         // reader at the top of a long document reaches it without scrolling (the design's Part
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
         pinAnswer={documentPanel !== undefined}
+        recipients={recipients}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
@@ -288,6 +304,7 @@ export function AskCard({
       onAnswered={onAnswered}
       owner={owner}
       questionTestId={questionTestId}
+      recipients={recipients}
       renderText={markdownText}
       threadWithBox={completed === null ? threadWithBox : undefined}
       urgencyWord={false}
@@ -321,15 +338,6 @@ export function AskCard({
         {body}
         <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
         {referencedByNode}
-        <AskRecipients
-          askId={displayedAsk.id}
-          claimant={threadQuery.data?.claimant ?? null}
-          followers={threadQuery.data?.followers ?? []}
-          owner={displayedAsk}
-          route={threadQuery.data?.route ?? null}
-          routeHolder={threadQuery.data?.route_holder ?? null}
-          routeStatus={threadQuery.data?.route_status ?? null}
-        />
       </>
     );
 
@@ -366,8 +374,14 @@ export function AskCard({
       {/* The head stands over the question at every width, the phone's reading view included:
           there it is one 36 px line of controls, with the issue in the strip over the card and
           Assign to me in the card's own "⋯" (`AskFrameHead`; c-fixes row 15, Verification
-          v25). */}
-      <AskFrameHead ask={ask} head={head} reference={reference} />
+          v25). It names the state of a settled ask (CR-1), so it reads the state of the
+          thread's own ask, which a question answered or closed under the reader carries before
+          the host's row does. */}
+      <AskFrameHead
+        ask={{ ...ask, resolution: currentAsk.resolution, state: currentAsk.state }}
+        head={head}
+        reference={reference}
+      />
       {/* In the phone's reading view the body starts 8 px under the head's foot, so the item's
           words stand within the 92 px the 44 px strip and the 36 px head line leave above them
           (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25). */}

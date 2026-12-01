@@ -10,7 +10,6 @@ export function AskOptionList({
   options,
   palette = "main",
   renderText = markdownText,
-  rowClassName,
   selected,
   source,
 }: {
@@ -22,8 +21,6 @@ export function AskOptionList({
    *  as every surface of today's pages draws them, unless the ask body it stands in hands
    *  another. */
   renderText?: AskTextRenderer;
-  /** Extra classes for each unchosen row, e.g. a surface fill on a tinted host. */
-  rowClassName?: string;
   selected: readonly string[];
   /** The ask these options belong to (`TextSource`); none where they are a document block's
    *  own attributes, which no ask row stands behind. */
@@ -36,7 +33,6 @@ export function AskOptionList({
     <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
       {options.map((option) => (
         <AskRecordRow
-          className={rowClassName}
           key={option.label}
           option={option}
           palette={palette}

@@ -115,7 +115,9 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   // The issue page reads the closed question as the act the person took: declined, by them, with
   // what they wrote. It is none of the other three ways a question closes.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  // The state stands once, in the card's head, and the record says the act in words (CR-1,
+  // CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).toContainText(note);
   await expect(record).not.toContainText("Withdrawn");
@@ -154,7 +156,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
 
   // A decline with no note holds no reason, so the record's line ends at the act itself.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).not.toContainText("declined to answer -");
 });
@@ -270,8 +272,9 @@ test("a question waiting on its agent is declined from the Inbox", async ({ page
   await decline(page, card, "The agent decides this one without me.");
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  // The Conversation's own card, which the decline closed under the reader.
+  await conversationCard(page, issue.key, ask.id);
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
 });
 
 // SLOW(>=2s): three anchored asks settled into the document's margin, with a decline written in
@@ -355,7 +358,7 @@ test("an answered ask and a declined ask draw no Decline to answer, which an ope
   await expect(conversation.getByTestId(`ask-${answered.id}`)).toBeVisible();
   await expect(declineControl(conversation.getByTestId(`ask-${answered.id}`))).toHaveCount(0);
   await expect(
-    conversation.getByTestId(`ask-${declined.id}`).getByTestId("ask-resolution-badge")
+    conversation.locator(`[data-ask-card="${declined.id}"] [data-ask-state]`)
   ).toHaveText("Declined");
   await expect(declineControl(conversation.getByTestId(`ask-${declined.id}`))).toHaveCount(0);
   await expect(declineControl(conversation.getByTestId(`ask-${open.id}`))).toHaveCount(1);

@@ -8,7 +8,6 @@ import {
   badgeBlocking,
   badgeLow,
   dangerText,
-  surfaceBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
 } from "../../theme/classes";
@@ -283,7 +282,6 @@ function AttributeRecord({
           on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
       <AskOptionList
         options={facts.options}
-        rowClassName={surfaceBg}
         selected={facts.selected}
         source={textSourceOf("ask", ask?.id, ask?.issue_key)}
       />

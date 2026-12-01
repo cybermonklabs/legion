@@ -275,15 +275,19 @@ function AskThreadFacts({
               earlier wording of the question takes the words' own ink, never the old application's
               link blue. `AskRecipients` draws no renderer or row chip. */}
           <AskEditHistory ask={ask} edits={thread.edits ?? []} renderText={markdownText} />
-          <AskRecipients
-            askId={ask.id}
-            claimant={thread.claimant}
-            followers={thread.followers ?? []}
-            owner={ask}
-            route={thread.route}
-            routeHolder={thread.route_holder}
-            routeStatus={thread.route_status}
-          />
+          {/* Its own room here: the control spaces itself nowhere, since the card's box line
+              spaces it there (`inbox/AskRecipients.tsx`). */}
+          <div className="mt-4">
+            <AskRecipients
+              askId={ask.id}
+              claimant={thread.claimant}
+              followers={thread.followers ?? []}
+              owner={ask}
+              route={thread.route}
+              routeHolder={thread.route_holder}
+              routeStatus={thread.route_status}
+            />
+          </div>
         </div>
       )}
     </>

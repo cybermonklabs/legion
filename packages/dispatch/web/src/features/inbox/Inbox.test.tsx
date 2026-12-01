@@ -1595,12 +1595,12 @@ test("an ask card offers backlinks only when the batched count says it has some"
   try {
     const citedCard = await screen.findByTestId("ask-ask-cited");
     const uncitedCard = screen.getByTestId("ask-ask-uncited");
-    expect(within(citedCard).getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
+    expect(within(citedCard).getByRole("button", { name: "Referenced by 2" })).toBeTruthy();
     expect(within(uncitedCard).queryByText(/Referenced by/)).not.toBeInTheDocument();
     // The count came with the list: no card fetches the graph until the reader opens one.
     await waitFor(() => expect(mocks.getReferences).toHaveBeenCalledTimes(0));
 
-    await user.click(within(citedCard).getByRole("button", { name: "Referenced by (2)" }));
+    await user.click(within(citedCard).getByRole("button", { name: "Referenced by 2" }));
     await waitFor(() => expect(mocks.getReferences).toHaveBeenCalledTimes(1));
   } finally {
     unmount();
@@ -1619,7 +1619,7 @@ test("an unavailable backlink list stays quiet beside an ask card", async () => 
 
   try {
     const card = await screen.findByTestId("ask-ask-backlink");
-    await user.click(within(card).getByRole("button", { name: "Referenced by (1)" }));
+    await user.click(within(card).getByRole("button", { name: "Referenced by 1" }));
     expect(await within(card).findByText("Referenced by unavailable.")).toBeTruthy();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -3455,8 +3455,10 @@ test("a question the reader was answering keeps its text in the column, closed, 
 
     // The column keeps the question, shows its closed state in place of the answer form, and
     // keeps what the reader typed where they can read and copy it.
-    const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    const keptPane = screen.getByTestId("inbox-pane");
+    const kept = within(keptPane);
+    // The state stands once, in the card's head (CR-1, CR-3).
+    expect(keptPane.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
     expect(kept.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     expect(document.querySelector("[data-ask-answer]")).toBeNull();
     expect(kept.getByTestId("ask-unsent-answer")).toHaveTextContent(typed);
@@ -3483,8 +3485,9 @@ test("a question the reader was answering keeps its text in the column, closed, 
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
     });
     await waitFor(() => expect(rowIds()).toEqual([]));
-    const last = within(screen.getByTestId("inbox-pane"));
-    expect(last.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    const lastPane = screen.getByTestId("inbox-pane");
+    const last = within(lastPane);
+    expect(lastPane.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
     expect(last.getByTestId("ask-unsent-answer")).toHaveTextContent(lastTyped);
   } finally {
     unmount();

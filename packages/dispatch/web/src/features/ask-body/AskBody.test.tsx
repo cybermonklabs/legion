@@ -221,7 +221,9 @@ test("the answer box stands in place under the options with Answer, and Save ans
     const save = within(bodyOf(mine.container)).getByRole("button", { name: "Save answer" });
     const cancel = within(bodyOf(mine.container)).getByRole("button", { name: "Cancel" });
     expect(save.parentElement).toBe(cancel.parentElement);
-    expect(precedes(save, cancel)).toBe(true);
+    // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(precedes(cancel, save)).toBe(true);
   } finally {
     mine.unmount();
   }
@@ -350,7 +352,10 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   try {
     const record = within(declined.container).getByTestId("ask-ask-1");
     expect(record.querySelector("[data-ask-body]")).not.toBe(null);
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    // The body draws no state badge: the card's head names the state, and the record says how
+    // the question closed in words (CR-1 and CR-3).
+    expect(within(record).queryByTestId("ask-resolution-badge")).toBe(null);
+    expect(record.textContent).toContain("declined to answer");
     expect(within(record).queryByRole("textbox")).toBe(null);
   } finally {
     declined.unmount();

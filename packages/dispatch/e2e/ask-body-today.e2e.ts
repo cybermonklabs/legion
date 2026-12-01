@@ -341,16 +341,19 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   expect(sameLine, "in a body 32rem wide or wider the time opens a line of its own").toBe(true);
 }
 
-/** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
- *  their left and right edges within 2 px of its own; and "Asked of", where `askedOf` says the
- *  ask has it, stands under the words. */
+/** The words of an open ask take the body's whole column - the box beside the bullet's gutter,
+ *  or the body itself in the card, which draws no bullet (CR-4 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: its byline's avatar is
+ *  the first line's mark and the words start at the card's own content edge) - their left and
+ *  right edges within 2 px of its own; and "Asked of", where `askedOf` says the ask has it,
+ *  stands under the words. */
 async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
   // The words are drawn, waited for above, and the column and Asked of are drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
-    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
+    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling ?? root;
     const handOn = root?.querySelector("[data-ask-hand-on]");
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
@@ -429,14 +432,17 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       await expect(body.locator(OPTION)).toHaveCount(options.length);
       const other = body.getByRole(role, { exact: true, name: "Other" });
       await expect(other).not.toHaveAttribute("data-ask-option");
+      // The box's one line of controls, left to right: the way out of the question, then what
+      // sends it - Ask back, then Answer, the filled one at the right end (CR-8 of
+      // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
       await expectOrdered([
         ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
         ...options,
         other,
         body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Answer"),
-        button(body, surface.changing ? "Cancel" : "Ask back"),
         ...(surface.changing ? [] : [button(body, "Decline to answer")]),
+        button(body, surface.changing ? "Cancel" : "Ask back"),
+        button(body, surface.changing ? "Save answer" : "Answer"),
       ]);
 
       if (surface.multiple) {
@@ -1014,9 +1020,11 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   await expect(open.getByRole("group", { name: "Your answer reads as a question" })).toBeVisible();
   await expect(button(open, "Ask back instead")).toBeVisible();
   await expect(button(open, "Answer with it anyway")).toBeVisible();
-  await expect(turn(page, data.records.declined).getByTestId("ask-resolution-badge")).toHaveText(
-    "Declined"
-  );
+  // A settled ask names its state once, in the card's head; the record under it draws no badge
+  // (CR-1 and CR-3).
+  await expect(
+    page.locator(`[data-turn="ask:${data.records.declined}"] [data-ask-state]`)
+  ).toHaveText("Declined");
   await expect(
     turn(page, data.records.changed).getByText("Show 1 earlier answer", { exact: true })
   ).toBeVisible();
@@ -1061,10 +1069,11 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await expect(edit.locator(ANSWER)).toHaveValue(answer);
   const save = button(edit, "Save answer");
   const cancel = button(edit, "Cancel");
-  await expectOrdered([save, cancel]);
+  // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8).
+  await expectOrdered([cancel, save]);
   const [a, b] = await Promise.all([save.boundingBox(), cancel.boundingBox()]);
   expect(
-    a !== null && b !== null && a.x < b.x && a.y < b.y + b.height && b.y < a.y + a.height
+    a !== null && b !== null && b.x < a.x && a.y < b.y + b.height && b.y < a.y + a.height
   ).toBe(true);
 });
 

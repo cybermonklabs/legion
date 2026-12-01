@@ -4,6 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import {
   borderDefault,
   linkHoverText,
@@ -14,6 +15,7 @@ import {
   pageQuietText,
   pageRowAct,
   textMutedOnSurface,
+  textPrimaryOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { compiledBlockSchema } from "../doc/schema";
@@ -359,6 +361,10 @@ function Excerpt({
  *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
+ *  It reads "Referenced by N", with no brackets, and it is a quiet control of the design
+ *  language - one control height, in the ink - not a link (CR-6 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22).
+ *
  *  A block of a document has no such count - no listing the tabs read carries one - so `count`
  *  is left out there and the control offers itself without one, the panel's own read being the
  *  first thing that knows. */
@@ -375,10 +381,8 @@ export function ReferencedByToggle({
 }): ReactNode {
   if (count === 0) {
     return (
-      <span
-        className={`inline-flex min-h-11 shrink-0 items-center px-2 py-1 text-sm ${textMutedOnSurface}`}
-      >
-        Referenced by (0)
+      <span className={`inline-flex h-7 shrink-0 items-center px-2 text-sm ${textMutedOnSurface}`}>
+        Referenced by 0
       </span>
     );
   }
@@ -387,11 +391,11 @@ export function ReferencedByToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${linkText} ${linkHoverText}`}
+      className={`${dsGhostControl} ${textPrimaryOnSurface}`}
       onClick={onToggle}
       type="button"
     >
-      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+      {count === undefined ? "Referenced by" : `Referenced by ${count}`}
     </button>
   );
 }

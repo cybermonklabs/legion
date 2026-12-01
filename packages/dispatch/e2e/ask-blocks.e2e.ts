@@ -299,7 +299,11 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="resolved-decision"]');
     // The hosted card's resolution record, with its reason; no composer.
     const hosted = await expectHosted(ask);
-    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+    // The record says how the question closed in words: a block's card draws no badge, and no
+    // card head stands over it there (CR-1 and CR-3 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    await expect(hosted).toContainText(/Resolved by /);
+    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveCount(0);
     await expect(hosted).toContainText("The decision is no longer needed.");
     await expect(ask.locator("form")).toHaveCount(0);
   } finally {

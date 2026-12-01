@@ -18,10 +18,16 @@
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 
-/** The card's own words, around the body: its name for a screen reader, the box that keeps an
- *  answer the reader could not send, the session's copy handles, its word for a session with no
- *  title, and what it calls a question of a project's document. */
+/** The card's own words, around the body: its name for a screen reader, the state its head
+ *  names once an ask is settled, the box that keeps an answer the reader could not send, the
+ *  session's copy handles, its word for a session with no title, and what it calls a question
+ *  of a project's document. */
 export const ASK_CARD_WORDS = Object.freeze({
+  /** The state of an answered ask, which its head names once (`inbox/AskFrameHead.tsx`'s
+   *  `askStateWord`): a settled ask that was closed rather than answered is named by how it
+   *  closed (`ASK_SHARED_WORDS.resolution`). The card draws no badge of its own beside it
+   *  (dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3). */
+  answered: "Answered",
   copy_id: "ID",
   copy_id_what: "session ID",
   copy_title: "title",

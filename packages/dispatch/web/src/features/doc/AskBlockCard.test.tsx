@@ -789,7 +789,10 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   const card = renderCard({ ask: resolved, node: askNode({ state: "resolved" }) });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
+    // The record draws no badge: how the question closed is the sentence it says in words
+    // (CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
+    expect(card.section).toHaveTextContent(/Resolved by /);
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();
   } finally {
     card.unmount();
@@ -912,7 +915,7 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
-    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
+    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");

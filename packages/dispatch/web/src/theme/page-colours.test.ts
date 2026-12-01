@@ -44,7 +44,7 @@ const DESIGN: readonly DesignRow[] = [
   ["--color-page-statement-tint", "#f0fdfa", "#022f2e"],
   ["--color-page-check", "#4338ca", "#7c86ff"],
   ["--color-page-check-tint", "#eef2ff", "#1e1a4d"],
-  ["--color-page-step", "#b45309", "#ffb900"],
+  ["--color-page-step", "#a16207", "#ffb900"],
   ["--color-page-step-tint", "#fffbeb", "#461901"],
   ["--color-page-child", "#db2777", "#fb64b6"],
   ["--color-page-child-text", "#c6005c", "#fb64b6"],

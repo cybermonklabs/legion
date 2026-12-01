@@ -1,6 +1,7 @@
 import { type ReactNode, useId } from "react";
 
-import { linkHoverText, linkText } from "../../theme/classes";
+import { dsGhostControl } from "../../components/design-controls";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { earlierRepliesLabel } from "./thread-layout";
 
 /**
@@ -40,7 +41,8 @@ export function EarlierReplies({
       <button
         aria-controls={foldId}
         aria-expanded={open}
-        className={`ds-control inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+        // A quiet control of the design language, in the ink: the fold is no link (CR-6).
+        className={`${dsGhostControl} ${textPrimaryOnSurface}`}
         onClick={onToggle}
         type="button"
       >

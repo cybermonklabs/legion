@@ -1,9 +1,47 @@
 import type { ReactNode } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { pageAvatar, surfaceMutedStrongBg, textSecondaryOnSurface } from "../../theme/classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "../refs/AgentName";
-import { authored, type TextMarks } from "./ask-text";
+import { type AskPalette, authored, type TextMarks } from "./ask-text";
+
+/** The avatar's tile by the ground it stands on, as the body's own elements take the page's
+ *  colours inside `NoTooltips` (`AskBody`'s `ON_PAGE`). Each pair is one `theme/classes.ts`
+ *  registers. */
+const AVATAR_TONES = {
+  main: `${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
+  page: pageAvatar,
+};
+
+/**
+ * The avatar of a byline: the asker's over the question and a replier's over the reply (the
+ * design's Part 2, 9.2 rows 4 and 8; CR-4 of
+ * dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). The initials of the name
+ * as the Conversation's turns draw them (`useAgentText().initials`), in a 20 px tile - square
+ * for a session, round for a person - at the content edge of the line. A screen reader skips
+ * it: the name stands beside it, and reads the author once.
+ */
+export function AskAvatar({
+  actor,
+  tone = "main",
+}: {
+  actor: Actor;
+  /** The palette the tile draws in (`AVATAR_TONES`). */
+  tone?: AskPalette;
+}): ReactNode {
+  const text = useAgentText();
+  return (
+    <span
+      aria-hidden="true"
+      className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${
+        actor.kind === "session" ? "rounded-md" : "rounded-full"
+      } ${AVATAR_TONES[tone]}`}
+    >
+      {text.initials(actor)}
+    </span>
+  );
+}
 
 /** An agent, as the ask body names it (`AgentNames`): `live` draws `AgentName`, `cache` names it
  *  from the registry the cache already holds. A host that hands `marks` gets the cached name

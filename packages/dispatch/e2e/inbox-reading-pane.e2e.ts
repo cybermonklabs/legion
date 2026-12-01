@@ -295,7 +295,11 @@ test("a withdrawn question the reader was answering keeps its text in the column
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
-    await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
+    // The card's head names the state once; the record under it draws no badge (CR-1, CR-3 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    await expect(
+      pane.locator(`[data-ask-card="${seed.anchoredAskId}"] [data-ask-state]`)
+    ).toBeVisible();
     await expect(card.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
     await expect(card.locator("[data-ask-answer]")).toHaveCount(0);
     await expect.poll(() => paneHoldsText(page, typed)).toBe(true);
