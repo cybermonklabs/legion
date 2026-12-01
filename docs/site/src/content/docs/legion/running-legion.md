@@ -475,11 +475,11 @@ Dispatch read them, delete the files, then install every App from
   nodes of `limits.cpu: 256`, or three on each of `limits.memory` / 64 GiB floor nodes when that is
   smaller) once the probe pod and,
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
-  the daemon has started rather than the pods, since an issue keeps its pod where it holds no slot —
-  through `accepting`, `retro` and `merging`, which hold none, on to its own close — and an issue
-  waiting in a phase that keeps a slot keeps both, unless it waits on another issue, when it keeps only its pod
-  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)),
-  and an issue pod the pool cannot place stays `Pending` until
+  the daemon has started rather than the pods. An issue can keep its pod with no slot through
+  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
+  a slot, or while it has given back its slot to wait on another issue
+  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+  An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
 - **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That

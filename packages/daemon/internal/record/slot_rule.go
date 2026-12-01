@@ -34,6 +34,12 @@ type SlotRule struct {
 	// (SlotRule.PhaseKeepsSlot). A phase it leaves out holds none, and the start of that phase's
 	// worker waits for no slot (workflow.StartOrOwe). KeepsSlotAt reads the issue as well.
 	KeepsSlotIn []phase.Phase
+	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
+	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
+	// The engine writes the binding at that approval under such a rule alone. A parent held
+	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
+	// slot back in those three phases (blockers.waitsOf).
+	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf).
 	LinkWaitGivesBack bool
@@ -259,6 +265,7 @@ var MainRule = SlotRule{
 	Commit: "0d3786da536722f2eb26a793ab1b9827b6e90f47",
 	KeepsSlotIn: []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
 		phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging, phase.Held},
+	BindsPastReview:          true,
 	LinkWaitGivesBack:        true,
 	ChildrenWaitGivesBack:    true,
 	WaitGrace:                0,
@@ -299,8 +306,8 @@ func (r SlotRule) OrMain() SlotRule {
 // and every reader of the rule moves with it. Two read it through KeepsSlotAt, and a difference
 // between them would be a deadlock: the cap's own half (KeepsSlot) and the mark a start of a
 // phase worker carries for the slot it waits for (workflow.StartOrOwe), whose row the outbox
-// holds unclaimable while the issue holds no slot. InSlotlessPhase is the complement of KeepsSlot
-// over the working phases, for the repair that must reach an issue holding no row.
+// holds unclaimable while the issue holds no slot. InSlotlessPhase is the complement of
+// KeepsSlotAt over the working phases, for the repair that must reach an issue holding no row.
 func (r SlotRule) PhaseKeepsSlot(at phase.Phase) bool {
 	return slices.Contains(r.OrMain().KeepsSlotIn, at)
 }
@@ -353,21 +360,29 @@ func (r SlotRule) conflictPath() ConflictPath {
 	return cmp.Or(r.OrMain().Conflict, ConflictMergeForward)
 }
 
-// pastReviewSlotPhases is the set of phases whose slots depend on an approval binding.
+// pastReviewSlotPhases is the set of phases whose slots depend on an approval binding under
+// a rule with BindsPastReview set.
 var pastReviewSlotPhases = [...]phase.Phase{phase.Accepting, phase.Retro, phase.Merging}
 
-// PastReviewSlotPhase reports whether at is one of the phases whose slot needs an effective
-// review approval.
+// PastReviewSlotPhase reports whether at is one of the phases where a rule with BindsPastReview
+// requires a live binding of the effective review approval.
 func PastReviewSlotPhase(at phase.Phase) bool {
 	return slices.Contains(pastReviewSlotPhases[:], at)
 }
 
-// KeepsSlotAt is the slot rule for an issue at a given phase. Accepting, retro and merging
-// require a live binding. A parent held before its retro doesn't keep a slot while held.
-// Both a worker's start mark and KeepsSlot use this rule.
+// KeepsSlotAt says whether an issue can keep its slot at at. Under a rule with BindsPastReview,
+// accepting, retro and merging require a live binding, and a parent held before its retro keeps
+// none while held. Every other rule reads the phase alone (PhaseKeepsSlot). Both a worker's
+// start mark and KeepsSlot use this rule.
 func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
-	return r.PhaseKeepsSlot(at) && (!PastReviewSlotPhase(at) || issue.LiveSlotBinding() != nil) &&
-		!(at == phase.Retro && HeldForChildren(issue))
+	r = r.OrMain()
+	if !r.PhaseKeepsSlot(at) {
+		return false
+	}
+	if !r.BindsPastReview || !PastReviewSlotPhase(at) {
+		return true
+	}
+	return issue.LiveSlotBinding() != nil && !(at == phase.Retro && HeldForChildren(issue))
 }
 
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
@@ -385,7 +400,7 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue
-// stands, as StandsAt reads it, in a phase of phase.Order where KeepsSlot says no. Under
+// stands, as StandsAt reads it, in a phase of phase.Order where KeepsSlotAt says no. Under
 // MainRule this is accepting, retro and merging without a live binding, and a parent held before
 // its retro; the package's InSlotlessPhase reads those three phases alone, with no binding, for
 // the readers that mean the phases after the review whatever slot the issue holds. Under any
@@ -402,7 +417,7 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 // conflict path alone (Conflict).
 func (r SlotRule) InSlotlessPhase(issue Issue) bool {
 	at := StandsAt(issue)
-	return slices.Contains(phase.Order, at) && !r.KeepsSlot(issue)
+	return slices.Contains(phase.Order, at) && !r.KeepsSlotAt(issue, at)
 }
 
 // ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and
@@ -467,7 +482,9 @@ func (r SlotRule) ChildrenFirstCandidates(issues []Issue, gates map[string]TreeG
 // cybermonklabs/legion#5630 (RetroAfterClose), and leaves the tester's and the reviewer's round
 // to go on at a conflicting head since cybermonklabs/legion#6233 (ConflictDefersForRound); each
 // candidate, built from the daemon's own, keeps all five changes, and the recorded rules, whose
-// releases came before them, keep none.
+// releases came before them, keep none. The effective review approval binds a slot under the
+// daemon's own rule and the candidates that keep its choice (BindsPastReview), not under a
+// recorded rule, keep-past-review, cover or rework-first-keep.
 // `legion replay rules` prints them. Each answer is built afresh, so a caller that changes a rule
 // it was handed changes no other caller's.
 func SlotRules() []SlotRule {
@@ -509,7 +526,7 @@ func everyWorkflowPhase() []phase.Phase {
 }
 
 // windowOneRule is the rule named legion-v20.42.5, which releases 20.25.1 and 20.42.5 ran: the
-// daemon's own slot choices — no slot past the review (#3573) and none during a wait on another
+// slot choices of its release — no slot past the review (#3573) and none during a wait on another
 // issue (#3715) — and a head that conflicts with its base moving back to implementing by workflow's
 // TriggerConflict, the rows of that release's transition table the daemon's own table no longer
 // carries (workflow.TableFor), where main keeps the phase and merges the base forward (#4464). Its
@@ -523,6 +540,8 @@ func everyWorkflowPhase() []phase.Phase {
 func windowOneRule() SlotRule {
 	return mainRuleWith("legion-v20.42.5", func(rule *SlotRule) {
 		rule.Commit = conflictMovesBackCommit
+		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, PastReviewSlotPhase)
+		rule.BindsPastReview = false
 		rule.Conflict = ConflictMovesBack
 		rule.PriorityFirst = false
 		rule.WaitStopsPhase = false
@@ -546,6 +565,7 @@ func windowTwoRule() SlotRule {
 	return mainRuleWith("legion-v19.57.3", func(rule *SlotRule) {
 		rule.Commit = awaitingMergeCommit
 		rule.KeepsSlotIn = everyWorkflowPhase()
+		rule.BindsPastReview = false
 		rule.LinkWaitGivesBack, rule.ChildrenWaitGivesBack = false, false
 		rule.Conflict = ConflictChecksRed
 		rule.ReleaseAtReady = true
@@ -558,8 +578,8 @@ func windowTwoRule() SlotRule {
 	})
 }
 
-// windowThreeRule is the rule named legion-v22.14.1, which release 22.14.1 ran: the daemon's own
-// slot choices, and the conflict path of cybermonklabs/legion#4464 without #4979's
+// windowThreeRule is the rule named legion-v22.14.1, which release 22.14.1 ran: no slot past the
+// review, and the conflict path of cybermonklabs/legion#4464 without #4979's
 // (ConflictImplementerMergesForward): a conflicting head keeps its phase in every phase, accepting,
 // retro and merging included, and the implementer is asked at once to merge the base forward,
 // where main leaves a conflict in accepting or retro to wait for merging and asks the merger there.
@@ -571,6 +591,8 @@ func windowTwoRule() SlotRule {
 func windowThreeRule() SlotRule {
 	return mainRuleWith("legion-v22.14.1", func(rule *SlotRule) {
 		rule.Commit = implementerMergesForwardCommit
+		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, PastReviewSlotPhase)
+		rule.BindsPastReview = false
 		rule.Conflict = ConflictImplementerMergesForward
 		rule.PriorityFirst = false
 		rule.WaitStopsPhase = false
@@ -581,13 +603,14 @@ func windowThreeRule() SlotRule {
 	})
 }
 
-// keepPastReviewRule is the daemon's own rule with the slot kept in accepting, retro and merging
-// too, so a send-back past the review finds its issue holding its slot. A parent with an open
-// Dispatch child still moves into awaiting_children, from accepting too, and gives its slot back
-// there, as under the daemon's own rule (WaitStopsPhase).
+// keepPastReviewRule keeps the slot in accepting, retro and merging without requiring a live
+// binding, so a send-back past the review finds its issue holding its slot unless a wait gave it
+// back. A parent with an open Dispatch child still moves into awaiting_children, from accepting
+// too, and gives its slot back there, as under the daemon's own rule (WaitStopsPhase).
 func keepPastReviewRule() SlotRule {
 	return mainRuleWith("keep-past-review", func(rule *SlotRule) {
 		rule.KeepsSlotIn = everyWorkflowPhase()
+		rule.BindsPastReview = false
 	})
 }
 
@@ -623,6 +646,7 @@ func returnedByRankRule() SlotRule {
 func coverRule() SlotRule {
 	return mainRuleWith("cover", func(rule *SlotRule) {
 		rule.KeepsSlotIn = everyWorkflowPhase()
+		rule.BindsPastReview = false
 		rule.LinkWaitGivesBack, rule.ChildrenWaitGivesBack = false, false
 		rule.WaitStopsPhase = false
 		rule.Take = TakeCover
@@ -702,16 +726,16 @@ func reworkFirstRule() SlotRule {
 	})
 }
 
-// reworkFirstKeepRule is rework-first with the slot kept in accepting, retro and merging too, as
-// keep-past-review keeps it (LineReworkFirst, everyWorkflowPhase), so work sent back past the review
-// never waits for a slot at all, and the comparison reads the cost of returning work under the
-// owner's order with and without that candidate's slot. A parent with an open Dispatch child still
-// moves into awaiting_children and gives its slot back there, as under the daemon's own rule
-// (WaitStopsPhase).
+// reworkFirstKeepRule is rework-first with a slot in accepting, retro and merging without requiring
+// a live binding, as keep-past-review keeps it (LineReworkFirst, everyWorkflowPhase). The comparison
+// reads the cost of returning work under the owner's order with and without that candidate's slot.
+// A parent with an open Dispatch child still moves into awaiting_children and gives its slot back
+// there, as under the daemon's own rule (WaitStopsPhase).
 func reworkFirstKeepRule() SlotRule {
 	return mainRuleWith("rework-first-keep", func(rule *SlotRule) {
 		rule.Order = LineReworkFirst
 		rule.KeepsSlotIn = everyWorkflowPhase()
+		rule.BindsPastReview = false
 	})
 }
 

@@ -110,9 +110,9 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 }
 
 // An issue keeps its admission slot from the reviewer's approval through its acceptance and its
-// merge: accepting, retro and merging keep the slot the
-// issue held in reviewing (record.PhaseKeepsSlot), and the start of each of their workers waits on
-// that slot, which the issue already holds, so the start is claimable as soon as it is written.
+// merge: accepting, retro and merging keep the slot the issue held in reviewing when the
+// effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's
+// start waits on that slot, which the issue already holds, so it is claimable as soon as it is written.
 //
 // Every case runs under a full cap with an issue at work that holds no slot (heldWithNoSlot), so a
 // slot released by any pass goes to that issue, and a slot granted again carries the pass's clock

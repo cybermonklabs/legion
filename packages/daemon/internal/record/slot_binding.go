@@ -51,14 +51,14 @@ const clearSlotBindingSQL = `update issues set slot_binding_tree = null, slot_bi
 // issue can still stand in the same phase after a new pull request, so its already written
 // past-review starts must no longer wait for a slot either. The outbox's other fences still apply.
 func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, clearSlotBindingSQL+"key = $1 and slot_binding_tree is not null", issue)
+	tag, err := tx.Exec(ctx, clearSlotBindingSQL+clearedIssueRecord+" and slot_binding_tree is not null", issue)
 	if err != nil {
 		return fmt.Errorf("clear the admission slot binding of %s: %w", issue, err)
 	}
 	noteRowsWritten(ctx, tag)
 	if tag.RowsAffected() != 0 {
 		tag, err := tx.Exec(ctx, `update outbox set payload = payload - 'needsSlot'
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+			where `+pendingPhaseStart+`
 			  and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)`, issue, pastReviewSlotPhases[:])
 		if err != nil {
 			return fmt.Errorf("unmark the past-review starts of %s: %w", issue, err)

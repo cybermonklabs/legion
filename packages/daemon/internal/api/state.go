@@ -1051,12 +1051,13 @@ type Issue struct {
 	// TreeMovedAt is when the daemon last saw anything of this issue's tree move and QuietHours
 	// is how long that tree has been still at this read, in hours (contract 111). The two are one
 	// measure read at one instant (record.TreeQuiet, through projection's quietTrees), so every
-	// issue of one tree carries the same pair: an issue in accepting, retro or merging, which holds no slot, and
-	// a done child recorded under a live tree each answer their tree's quiet time, because what
-	// has stopped is the tree and not the issue a reader happens to hold. Both are absent
-	// together for an issue whose tree is not live — one whose tree has left the workflow, and
-	// one the workflow does not record — since there is no tree of the deployment's to measure,
-	// and both are absent from the body the route serves a caller below quietTimeContract
+	// issue of one tree carries the same pair, including an issue in accepting, retro or merging
+	// with no slot bound by the effective review approval of its head, and a done child recorded
+	// under a live tree. What has stopped is the tree, not the issue a reader happens to hold.
+	// Both are absent together for an issue whose tree is not live — one whose tree has left
+	// the workflow, and one the workflow does not record — since there is no tree of the
+	// deployment's to measure, and both are absent from the body the route serves a caller
+	// below quietTimeContract
 	// (shaping.go's stateFor, withoutQuietTime). A tree the record shows no movement for at
 	// all is measured from the zero time, as the measure defines it, and a Go duration saturates
 	// there, so such a tree reads as quiet for 2562047.788 hours — the largest span a duration

@@ -30,14 +30,7 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	t.Helper()
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
-	inTx(t, pool, func(tx pgx.Tx) {
-		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key,
-			HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen, Base: "main",
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
-		if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
-			t.Fatalf("record the pull request of %s: %v", key, err)
-		}
-	})
+	pwPullRequestNumbered(t, pool, key, number, record.PullRequestOpen)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer", Summary: pwReviewSummary,
 		HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour),
 		Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})

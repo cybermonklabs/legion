@@ -1620,6 +1620,7 @@ func newReplayRulesCommand(stdout, _ io.Writer) *cobra.Command {
 			}
 			fmt.Fprintf(stdout, "%s (commit %s)\n", rule.Name, rule.Commit)
 			fmt.Fprintf(stdout, "  keeps a slot in: %s\n", strings.Join(keeps, ", "))
+			fmt.Fprintf(stdout, "  a review approval binds the slot past review: %t\n", rule.BindsPastReview)
 			fmt.Fprintf(stdout, "  a link wait gives the slot back: %t\n", rule.LinkWaitGivesBack)
 			fmt.Fprintf(stdout, "  a children wait gives the slot back: %t\n", rule.ChildrenWaitGivesBack)
 			fmt.Fprintf(stdout, "  a wait gives the slot back after: %s\n", rule.WaitGrace)
@@ -1650,6 +1651,7 @@ type slotRuleView struct {
 	Name                     string              `json:"name"`
 	Commit                   string              `json:"commit"`
 	KeepsSlotIn              []phase.Phase       `json:"keepsSlotIn"`
+	BindsPastReview          bool                `json:"bindsPastReview"`
 	LinkWaitGivesBack        bool                `json:"linkWaitGivesBack"`
 	ChildrenWaitGivesBack    bool                `json:"childrenWaitGivesBack"`
 	WaitGrace                string              `json:"waitGrace"`
@@ -1669,7 +1671,8 @@ type slotRuleView struct {
 
 // slotRuleViewOf is rule as `legion replay rules --json` prints it (slotRuleView).
 func slotRuleViewOf(rule record.SlotRule) slotRuleView {
-	return slotRuleView{Name: rule.Name, Commit: rule.Commit, KeepsSlotIn: rule.KeepsSlotIn, LinkWaitGivesBack: rule.LinkWaitGivesBack,
+	return slotRuleView{Name: rule.Name, Commit: rule.Commit, KeepsSlotIn: rule.KeepsSlotIn,
+		BindsPastReview: rule.BindsPastReview, LinkWaitGivesBack: rule.LinkWaitGivesBack,
 		ChildrenWaitGivesBack: rule.ChildrenWaitGivesBack, WaitGrace: rule.WaitGrace.String(), WaitStopsPhase: rule.WaitStopsPhase,
 		OpenChildHoldsAcceptance: rule.OpenChildHoldsAcceptance, Order: rule.Order, PriorityFirst: rule.PriorityFirst, Take: rule.Take,
 		Conflict: rule.Conflict, ReleaseAtReady: rule.ReleaseAtReady, StartsNow: rule.StartsNow, RetroAfterClose: rule.RetroAfterClose,

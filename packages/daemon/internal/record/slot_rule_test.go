@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // fortyHex is a full commit id of cybermonklabs/legion.
@@ -93,6 +95,51 @@ func TestTheDaemonStartsAP0OutsideTheCapAndTheRecordedRulesDoNot(t *testing.T) {
 		if got := rule.StartsOutsideCap(urgent); got == off[rule.Name] || rule.StartsNow == off[rule.Name] {
 			t.Errorf("the rule %q starts a P0 issue outside the cap: %t (StartsNow %t), want %t", rule.Name, got, rule.StartsNow, !off[rule.Name])
 		}
+	}
+}
+
+// The recorded rules and the candidates that choose a slot past the review decide by phase
+// alone. The daemon's own rule instead keeps the slot there only with a live approval binding,
+// and even a bound parent gives its slot back while held before its retro.
+func TestTheRecordedRulesReadNoSlotBinding(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Key: "ACME-1", Tree: "ACME-1", Generation: 1, Phase: phase.Accepting}
+	held := issue
+	held.Phase = phase.Held
+	held.Hold = &Hold{From: phase.Retro, Reason: HoldForChildren}
+	for _, choice := range []struct {
+		rule SlotRule
+		keep bool
+	}{
+		{windowOneRule(), false}, {windowTwoRule(), true}, {windowThreeRule(), false},
+		{keepPastReviewRule(), true}, {coverRule(), true}, {reworkFirstKeepRule(), true},
+	} {
+		for _, at := range []phase.Phase{phase.Accepting, phase.Retro, phase.Merging} {
+			if got := choice.rule.PhaseKeepsSlot(at); got != choice.keep {
+				t.Errorf("%s lists %s for a slot: %t, want %t", choice.rule.Name, at, got, choice.keep)
+			}
+		}
+		for _, standing := range []Issue{issue, held} {
+			at := StandsAt(standing)
+			if got, want := choice.rule.KeepsSlotAt(standing, at), choice.rule.PhaseKeepsSlot(at); got != want {
+				t.Errorf("%s keeps an unbound issue's slot at %s (standing in %s): %t, want %t", choice.rule.Name, at, standing.Phase, got, want)
+			}
+		}
+	}
+	binding := &SlotBinding{Tree: issue.Tree, Generation: issue.Generation}
+	for _, at := range []phase.Phase{phase.Accepting, phase.Retro, phase.Merging} {
+		issue.Phase, issue.SlotBinding = at, nil
+		if MainRule.KeepsSlotAt(issue, at) {
+			t.Errorf("main keeps an unbound issue's slot in %s", at)
+		}
+		issue.SlotBinding = binding
+		if !MainRule.KeepsSlotAt(issue, at) {
+			t.Errorf("main gives a bound issue's slot back in %s", at)
+		}
+	}
+	held.SlotBinding = binding
+	if MainRule.KeepsSlotAt(held, StandsAt(held)) {
+		t.Error("main keeps the slot of a bound parent held before its retro")
 	}
 }
 

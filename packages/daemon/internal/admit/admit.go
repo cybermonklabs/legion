@@ -512,12 +512,16 @@ func (a *Admission) OpenFact(ctx context.Context) context.Context {
 }
 
 // SettleFact also restores a slot the workflow owes after settling, before its start is claimable.
+// Like promoteHolds, it grants no slot while the project is paused.
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := a.engine.SettleFact(ctx, tx); err != nil {
 		return err
 	}
 	if !workflow.SlotOwedInFact(ctx) {
 		return nil
+	}
+	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
+		return err
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
@@ -2757,6 +2761,10 @@ func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err := a.store.PutSlot(ctx, tx, slot); err != nil {
 		return record.Slot{}, fmt.Errorf("put admission slot for %s: %w", issue.Key, err)
 	}
+	// The mark of a release for a wait goes with the row's return: an issue holding a row has
+	// its place against the cap back, and a mark left standing would say it gave that place up
+	// (record.Issue.ReleasedForWaitAt). Only an issue that carries the mark is written, so an
+	// ordinary grant costs no statement.
 	if issue.ReleasedForWaitAt != nil {
 		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 			return record.Slot{}, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
@@ -2770,17 +2778,22 @@ func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue
 // needs no slot now, as for a parent parked while its children work.
 func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts, moves *passMoves) (bool, error) {
 	var live map[string]struct{}
+	var byKey map[string]record.Issue
 	var held map[string]bool
 	var inUse int
 	restored := false
 	var now time.Time
 	for _, issue := range issues {
-		if b := issue.LiveSlotBinding(); issue.Project != a.project || b == nil || !b.Owed {
+		if b := issue.LiveSlotBinding(); b == nil || !b.Owed {
 			continue
 		}
 		if live == nil {
 			now = a.now()
 			live = record.LiveRoots(issues, facts)
+			byKey = make(map[string]record.Issue, len(issues))
+			for _, member := range issues {
+				byKey[member.Key] = member
+			}
 			held = make(map[string]bool, len(slots))
 			for _, slot := range record.OwnSlots(issues, slots) {
 				held[slot.Issue] = true
@@ -2788,7 +2801,7 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 			}
 		}
 		_, running := live[issue.Tree]
-		if !held[issue.Key] && facts.NeedsSlot(issue, facts.Roots[issue.Tree], running) {
+		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -2803,6 +2816,7 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 			return false, err
 		}
 	}
+	workflow.SlotOwedAccounted(ctx)
 	return restored, nil
 }
 
@@ -4121,8 +4135,10 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 // members back and never names the mark, so the mark outlived it. Such a root holds the slot the
 // promotion granted, or carries the mark of the slot it gave back for a wait
 // (record.Issue.ReleasedForWaitAt), or stands in a phase of its own tree past admitted, as it does
-// once its tree has moved on to accepting, retro or merging, which keep no slot and clear the wait
-// mark under the rule every earlier release ran (record.MainRule's PhaseKeepsSlot, releaseSlots).
+// once its tree has moved on to accepting, retro or merging. An earlier release kept no slot
+// there and cleared the wait mark; under this release's rule, those phases keep a slot only with
+// a live binding of the effective review approval of the head (record.SlotRule.KeepsSlotAt,
+// releaseSlots).
 //
 // A marked root of this release is none of these. Its promotion clears the mark in the
 // transaction that grants the slot; its re-admission leaves its tree no slot of the generation

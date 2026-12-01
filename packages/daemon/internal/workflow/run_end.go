@@ -119,11 +119,19 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil)
 }
 
-// SlotOwedInFact reports whether the fact may owe a slot. Admission still reads the binding:
-// the pass may already have accounted for it, or another move may have ended it.
+// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
+// the project's owed marks. Admission still reads the binding, which another move may have ended.
 func SlotOwedInFact(ctx context.Context) bool {
 	runs, _ := factRunsOf(ctx)
 	return runs != nil && runs.owesSlot
+}
+
+// SlotOwedAccounted records that admission has checked the project's live issues and cleared
+// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
+func SlotOwedAccounted(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = false
+	}
 }
 
 // noteSlotOwed records that admission should check for a slot owed by this fact at settle.

@@ -2174,7 +2174,7 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, "key = $1", issue.Key, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, clearedIssueRecord, issue.Key, describe)
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
@@ -2185,14 +2185,16 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedTree, "tree = $1", tree, describe)
+	return s.clearGeneration(ctx, tx, clearedTree, clearedTreeRecords, tree, describe)
 }
 
-// The issues a clear covers, as the where clause of a statement over a table keyed by issue, with
-// the key as $1: one issue's (ClearGeneration) or every issue of a tree's (ClearTreeGeneration).
+// The issues a clear covers, with the key as $1: one issue's (ClearGeneration) or every issue
+// of a tree's (ClearTreeGeneration), over a table keyed by issue or over issues itself.
 const (
-	clearedIssue = "issue = $1"
-	clearedTree  = "issue in (select key from issues where tree = $1)"
+	clearedIssue       = "issue = $1"
+	clearedTree        = "issue in (select key from issues where tree = $1)"
+	clearedIssueRecord = "key = $1"
+	clearedTreeRecords = "tree = $1"
 )
 
 // forgetKept runs forget in tx over what the clear owes it, before the clear deletes the gates
@@ -2319,9 +2321,10 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 }
 
 // clearGeneration runs each statement with key as $1, where selecting the cleared issues' rows by
-// their issue column (clearedIssue, clearedTree). The design gates go with them, in a statement
-// of their own (clearGates), whose emptied issues it answers, and the rows of what each issue's
-// holders took of those gates go beside them.
+// their issue column (clearedIssue, clearedTree) and issueWhere selecting the issues themselves
+// (clearedIssueRecord, clearedTreeRecords) to clear their bindings. The design gates go with
+// them, in a statement of their own (clearGates), whose emptied issues it answers, and the rows
+// of what each issue's holders took of those gates go beside them.
 //
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of

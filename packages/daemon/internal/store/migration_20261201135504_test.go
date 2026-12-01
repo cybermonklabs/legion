@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // slotBindingVersion is the version of the migration this file tests.
@@ -59,10 +57,7 @@ func TestTheSlotBindingMigrationAndItsWayBack(t *testing.T) {
 			(14, 'LEGION-208', 'testing', 'start', null), (15, 'OTHER-208', 'merging', 'start', null),
 			(16, 'LEGION-208', 'merging', 'start', now() + interval '1 hour'),
 			(17, 'LEGION-208', 'merging', 'stop', null)) as starts(id, issue, phase, op, lease_until)`)
-	wayBack, err := migrations.WayBack(slotBindingVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
+	wayBack := wayBackOf(t, slotBindingVersion, "the slot binding migration")
 	exec(strings.ReplaceAll(wayBack, "<PROJECT>", "LEGION"))
 	if !read(`select ` + empty + ` from issues where key = 'LEGION-208'`) {
 		t.Fatal("the way back left part of the project's binding")

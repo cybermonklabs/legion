@@ -1,8 +1,6 @@
 package admit
 
 import (
-	"io"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -23,12 +21,12 @@ import (
 // earlierSlotAdmission uses the current engine and store with a test-local copy of the previous
 // release's slot rule. Its approvals write no binding and its starts past review wait for no slot.
 func earlierSlotAdmission(cap int) *Admission {
-	rule := record.MainRule
-	rule.KeepsSlotIn = slices.DeleteFunc(slices.Clone(rule.KeepsSlotIn), func(at phase.Phase) bool {
-		return at == phase.Accepting || at == phase.Retro || at == phase.Merging
+	rule := ruleWith(record.MainRule.Name, func(rule *record.SlotRule) {
+		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, record.PastReviewSlotPhase)
+		rule.BindsPastReview = false
 	})
 	clock := func() time.Time { return fixedNow }
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := silent()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log)

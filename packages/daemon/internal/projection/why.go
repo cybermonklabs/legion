@@ -38,13 +38,12 @@ import (
 // the commonest question a reader brings. An issue that matches none of the four carries no
 // answer at all: an issue of `admission.active` whose worker is running, an issue at
 // phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
-// stands in that same list, and an issue whose work is running in accepting, retro or merging, which holds
-// no slot since dispatch://INFRA-2560 and so stands in none of the three lists that place an
-// issue, only in `admission.held` (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot
-// back to wait on another issue stands in the line and reads `waiting` (blockers.waitsOf). A
-// hold from accepting, retro or merging keeps no slot (record.KeepsSlot, which reads
-// record.StandsAt), and no worker of such an issue runs, so it is in neither of those two and is
-// answered by the last arm.
+// stands in that same list, and an issue working in accepting, retro or merging with no slot
+// bound by the effective review approval of its head, which stands only in `admission.held`
+// (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot back to wait on another
+// issue stands in the line and reads `waiting` (blockers.waitsOf). A hold from accepting, retro
+// or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
+// worker and stands in neither the line nor `admission.active`, so the last arm answers it.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -177,11 +176,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		default:
 			// Neither the line nor `blocked` names it, so this arm reads out the two kinds
 			// that are working now before it names the rest unlisted: an issue holding one of
-			// the cap's slots, which `admission.active` names, and an issue whose work is
-			// running in accepting, retro or merging, which holds no slot and so stands in
-			// `admission.held` rather than in a list this pass reads (atWorkInSlotlessPhase). Each
-			// carries no answer, because `why` answers for an issue that is not working now and
-			// both of these are.
+			// the cap's slots, which `admission.active` names, and an issue working in accepting,
+			// retro or merging with no slot bound by the effective review approval of its head,
+			// which stands in `admission.held` (atWorkInSlotlessPhase). Neither carries an answer,
+			// because `why` answers for an issue that is not working now.
 			if _, placed := active[issue.Key]; placed {
 				continue
 			}
