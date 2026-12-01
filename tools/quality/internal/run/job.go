@@ -59,16 +59,18 @@ type stepEffect struct {
 // jobState is one running job's view: its contexts in the local view and in CI's, the
 // environment and PATH its steps have added, and its tools.
 type jobState struct {
-	mu      sync.Mutex
-	n       *node
-	local   Contexts
-	ci      Contexts
-	env     map[string]string
-	path    []string
-	tools   map[string]string
-	temp    string
-	logs    string
-	ctx     context.Context
+	mu    sync.Mutex
+	n     *node
+	local Contexts
+	ci    Contexts
+	env   map[string]string
+	path  []string
+	tools map[string]string
+	temp  string
+	logs  string
+	ctx   context.Context
+	// clock is the job's timeout-minutes, spent while its steps run.
+	clock   *jobClock
 	failed  string
 	results []string
 	// groups are the process groups the job's scripts ran in, by the identity of their result.
@@ -103,9 +105,8 @@ func (e *executor) runJob(ctx context.Context, n *node, local, ci Contexts) {
 			return
 		}
 	}
-	jctx, cancel := context.WithTimeoutCause(ctx, time.Duration(minutes*float64(time.Minute)), fmt.Errorf("the job's timeout-minutes, %v, ended", minutes))
-	defer cancel()
-	js.ctx = jctx
+	js.ctx = ctx
+	js.clock = newJobClock(time.Duration(minutes*float64(time.Minute)), fmt.Errorf("the job's timeout-minutes, %v, ended", minutes))
 	runnerTemp := map[string]any{"temp": js.temp}
 	for _, c := range []*Contexts{&js.local, &js.ci} {
 		c.Runner = maps.Clone(c.Runner)
@@ -363,6 +364,35 @@ func (e *executor) leftRunning(js *jobState) {
 		}
 		e.mu.Unlock()
 	}
+}
+
+// jobClock is a job's timeout-minutes, spent only while one of its steps runs: a local run's
+// jobs share a few slots, so a job waits for one where CI's job has a runner of its own, and the
+// wait is not the job's time.
+type jobClock struct {
+	mu    sync.Mutex
+	left  time.Duration
+	cause error
+}
+
+func newJobClock(budget time.Duration, cause error) *jobClock {
+	return &jobClock{left: budget, cause: cause}
+}
+
+// step is the context a step runs in, which ends with the clock's cause once the job's time is
+// spent, and the func that ends the step and spends what it ran.
+func (c *jobClock) step(parent context.Context) (context.Context, func()) {
+	c.mu.Lock()
+	left := c.left
+	c.mu.Unlock()
+	start := time.Now()
+	ctx, cancel := context.WithTimeoutCause(parent, max(left, 0), c.cause)
+	return ctx, sync.OnceFunc(func() {
+		cancel()
+		c.mu.Lock()
+		c.left -= time.Since(start)
+		c.mu.Unlock()
+	})
 }
 
 // keepGroup records the process group of the step identity, which has just ended, for the job's
@@ -720,10 +750,11 @@ func (e *executor) script(js *jobState, s *Step, c Contexts, extraEnv map[string
 	// The slot is held until the step's end is logged, so the log never shows more steps running
 	// than the slots allow.
 	e.slots <- struct{}{}
-	release := sync.OnceFunc(func() { <-e.slots })
+	stepCtx, spent := js.clock.step(js.ctx)
+	release := sync.OnceFunc(func() { spent(); <-e.slots })
 	defer release()
 	e.logf("▶ %s: %s", js.n.display, s.Display())
-	out, err := proc.RunCommand(js.ctx, cmd)
+	out, err := proc.RunCommand(stepCtx, cmd)
 	if err != nil {
 		res.Status, res.Reason = StepIncomplete, err.Error()
 		return stepEffect{outcome: ResultCancelled, reason: res.Reason}
@@ -1087,10 +1118,11 @@ func (e *executor) remoteIn(js *jobState, s *Step, c Contexts, res *StepResult, 
 	res.Command = s.Uses
 	res.Started = time.Now()
 	e.slots <- struct{}{}
-	release := sync.OnceFunc(func() { <-e.slots })
+	stepCtx, spent := js.clock.step(js.ctx)
+	release := sync.OnceFunc(func() { spent(); <-e.slots })
 	defer release()
 	e.logf("▶ %s: %s", js.n.display, s.Display())
-	got, err := impl(js.ctx, ActionCall{Uses: s.Uses, With: with, Env: full, Workspace: e.opts.Workspace, Home: e.opts.Home, RunnerTemp: js.temp, Job: js.n.display})
+	got, err := impl(stepCtx, ActionCall{Uses: s.Uses, With: with, Env: full, Workspace: e.opts.Workspace, Home: e.opts.Home, RunnerTemp: js.temp, Job: js.n.display})
 	res.Finished = time.Now()
 	res.Seconds = res.Finished.Sub(res.Started).Seconds()
 	effect := stepEffect{outputs: got.Outputs, env: got.Env, path: got.Path, tools: got.Tools, outcome: ResultSuccess}

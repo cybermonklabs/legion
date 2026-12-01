@@ -2,7 +2,9 @@ package run
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/proc"
 )
@@ -45,5 +47,37 @@ func TestIncompleteJobSetsTheResult(t *testing.T) {
 	e.incompleteJob(n, "its inputs cannot be read")
 	if n.result != ResultCancelled || n.reason != "its inputs cannot be read" {
 		t.Fatalf("the job's result is %q (%q), want cancelled with the reason", n.result, n.reason)
+	}
+}
+
+// A job's timeout-minutes is spent only while one of its steps runs: a local run's jobs share a
+// few slots, so a job waits for one where CI's has a runner of its own, and the wait is not the
+// job's. Once it is spent, a step's context ends at once with the job's cause.
+func TestJobClockSpendsOnlyWhileAStepRuns(t *testing.T) {
+	clock := newJobClock(300*time.Millisecond, errors.New("the job's timeout-minutes, 0.005, ended"))
+	for range 2 {
+		ctx, done := clock.step(context.Background())
+		time.Sleep(100 * time.Millisecond)
+		if ctx.Err() != nil {
+			t.Fatal("a step ended before the job's time was spent")
+		}
+		done()
+		time.Sleep(400 * time.Millisecond) // waiting for a slot: not the job's time
+	}
+	ctx, done := clock.step(context.Background())
+	select {
+	case <-ctx.Done():
+		t.Fatal("the third step ended at once, though 100 ms of the job's time is left")
+	case <-time.After(50 * time.Millisecond):
+	}
+	<-ctx.Done()
+	if cause := context.Cause(ctx); cause == nil || cause.Error() != "the job's timeout-minutes, 0.005, ended" {
+		t.Fatalf("the step ended with %v", cause)
+	}
+	done()
+	spent, done2 := clock.step(context.Background())
+	defer done2()
+	if spent.Err() == nil {
+		t.Fatal("a step after the job's time was spent did not end at once")
 	}
 }
