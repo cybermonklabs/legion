@@ -313,9 +313,10 @@ func (s *server) openAsk(
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
 	// asked on, with the documents it is anchored to and belongs to and who asked it
-	// (graphstore.AskFacts), read here in the read phase; its write is a step of the write phase,
-	// queued before the row's insert, which names the node, and what it states waits for the
-	// ask.opened event below (graphstore.QueueCaused).
+	// (graphstore.AskFacts), read here in the read phase, the asker's node and facts written as
+	// the owner (graphstore.PlanAuthored); its write is a step of the write phase, queued before
+	// the row's insert, which names the node, and what it states waits for the ask.opened event
+	// below (graphstore.QueueCaused).
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -331,7 +332,7 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	askNode := graphstore.PlanUncaused(nodes, facts)
+	askNode := graphstore.PlanAuthored(nodes, facts, actor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil

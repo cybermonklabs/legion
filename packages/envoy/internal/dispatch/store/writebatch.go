@@ -51,10 +51,14 @@ type ownerSection struct{ to, back int }
 //
 // It is for the rows a request's own write derives from what the caller wrote, whose far end the
 // request role may not see or no row holds: the reference rows of a source the caller writes, the
-// tuples of its blocks' links, and the person node and answered_by and decided_by tuples of an
+// tuples of its blocks' links, and the facts it states of the party it is made in the name of
+// (graphstore.UncausedTuple.ToActor) - the person node and answered_by and decided_by tuples of an
 // answer it settles, given in the name of a person the caller may not see (the approval carry's
-// approver). No statement of a section returns a row the request reads: what it writes is the
-// hidden end's record of the caller's own write, and nothing of that end comes back.
+// approver), and the node of the session its route accepted as its actor, with that session's
+// authored_by, alias_of and followed_by, which no viewer but the session's own sees while a project
+// is private when a shared-token request names it in its body. No statement of a section returns a
+// row the request reads: what it writes is the hidden end's record of the caller's own write, and
+// nothing of that end comes back.
 //
 // A statement that fails aborts the transaction, so nothing after it runs, as the owner or
 // otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so

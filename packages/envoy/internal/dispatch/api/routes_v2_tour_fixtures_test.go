@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -59,6 +60,13 @@ type routeTour struct {
 // the broker that decides a broker-issued token faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
+	return newRouteTourTraced(t, nil)
+}
+
+// newRouteTourTraced is newRouteTour on a database whose every statement tracer sees, the request
+// store's among them (testServerOptions.tracer); nil traces none.
+func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -77,6 +85,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		tracer:          tracer,
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {

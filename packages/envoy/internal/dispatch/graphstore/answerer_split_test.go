@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAnAnswerersWriteAppendsEveryFactOnceAndMovesEveryNode (UncausedTuple.ToAnswerer): a held
+// TestAnAnswerersWriteAppendsEveryFactOnceAndMovesEveryNode (UncausedTuple.ToActor): a held
 // write holding facts to the person who answered, beside a node and a fact of its own, writes the
 // answerer's node by a node write of its own and appends the facts to that person in statements of
 // their own, as the owner, and the rest as before. Each fact is appended once under the write's
@@ -39,8 +39,8 @@ func TestAnAnswerersWriteAppendsEveryFactOnceAndMovesEveryNode(t *testing.T) {
 		fact(TupleDecidedBy, KindPerson, "vera"),
 	}
 	held := PlanUncaused(nodes, stated)
-	held.Tuples[1].ToAnswerer = true
-	held.Tuples[2].ToAnswerer = true
+	held.Tuples[1].ToActor = true
+	held.Tuples[2].ToActor = true
 	runInOneTransaction(t, database, "the answerer's write", func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			QueueNodes(b, held)

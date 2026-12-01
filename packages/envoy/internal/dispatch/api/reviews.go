@@ -1009,7 +1009,8 @@ func (s *server) openApprovalAsk(
 	// The request's node goes in before its row, in the project of the document it is asked on,
 	// which the issue that owns the request is in too (an issue's document carries its issue's
 	// project), with the document a request on no issue belongs to and who requested it
-	// (graphstore.AskFacts); its write is queued before the row's insert, which names the node,
+	// (graphstore.AskFacts), the requester's node and facts written as the owner
+	// (graphstore.PlanAuthored); its write is queued before the row's insert, which names the node,
 	// and what it states waits for the ask.opened event below. The document is read already, so
 	// its project costs no round trip of its own.
 	project, parties := graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
@@ -1018,7 +1019,7 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	askNode := graphstore.PlanUncaused(nodes, facts)
+	askNode := graphstore.PlanAuthored(nodes, facts, actor)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil

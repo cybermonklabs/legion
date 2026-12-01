@@ -118,6 +118,21 @@ type Uncaused struct {
 	sentinel bool
 	// appended, where Counting set it, counts the tuples the append appends (queueAppend).
 	appended *int64
+	// actor says every node of the write is the node of the party the write is made in the name
+	// of (InNameOfActor), which QueueCaused states and moves as the owner whether or not a fact of
+	// the write names it (actorNodes).
+	actor bool
+}
+
+// InNameOfActor answers write, a node write of the party a write is made in the name of and of
+// nothing else, with every node of it held as that party's: QueueCaused moves each onto the cause
+// and states its base attributes as the owner (UncausedTuple.ToActor, actorNodes), as it does a
+// node a ToActor fact names. It is for the follow of an ask by its write's own session
+// (asks.followsAsActor), whose node the follow holds whether or not it states the followed_by that
+// would name it: an ask a process of the release before created has no node to name it from.
+func InNameOfActor(write Uncaused) Uncaused {
+	write.actor = true
+	return write
 }
 
 // Counting answers write with its append counting into appended the tuples it appends once
@@ -163,45 +178,53 @@ type UnheldLinks struct {
 // as the owner, in a statement of their own (store.QueueAsOwner), as refs.Replacement.Queue writes
 // the source's references, and the write's other facts under the request role.
 //
-// ToAnswerer marks a fact out of an ask to the person who answered it, answered_by or decided_by,
-// asserted or retracted, as asks.Settle states it. An answer is given in its person's name, who
-// need not be its writer - the approval carry answers an open approval request in its approver's
-// name, inside the request of whoever uploads the approved text again - so its far end may be a
-// person the writer does not see, whose tuples graph_tuples' policy refuses to the request role
-// and whose node graph_nodes' does. QueueCaused appends these facts as the owner, in the
-// statements the cited ones go in, and the write's node of each such far end, the answerer's
-// person node (answererNodes), is written as the owner by QueueNodes and stated and moved onto its
-// cause as the owner by QueueCaused; the write's other facts and nodes stay under the request
-// role.
+// ToActor marks a fact to the party the write is made in the name of, asserted or retracted: the
+// session author of what the write makes, the authored_by to it and the alias_of a credential
+// proved of it (AuthorFacts, which PlanAuthored marks), the person who answered an ask,
+// answered_by and decided_by (asks.Settle), and the session that follows an ask in a write of its
+// own, its followed_by (asks.PlannedFollow, asks.Follow). Such a party need not be one the writer
+// sees: a session that a shared-token request names in its body is seen by no viewer but its own
+// while a project is private (access.SessionClause), and the approval carry answers an open approval
+// request in its approver's name, inside the request of whoever uploads the approved text again.
+// So graph_tuples' policy may refuse its facts to the request role, and graph_nodes' its node.
+// QueueCaused appends these facts as the owner, in the statements the cited ones go in, and the
+// write's node of each such far end (actorNodes) is written as the owner by QueueNodes and stated
+// and moved onto its cause as the owner by QueueCaused; the write's other facts and nodes stay
+// under the request role. The far end is the actor the request's route accepted, or the person of
+// the answer the settle writes, and never anything else the caller sent.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	Cited           bool
-	ToAnswerer      bool
+	ToActor         bool
 }
 
-// ownedTuple is whether QueueCaused appends tuple as the owner: a cited fact, or one to the
-// person who answered an ask.
-func ownedTuple(tuple UncausedTuple) bool { return tuple.Cited || tuple.ToAnswerer }
+// ownedTuple is whether QueueCaused appends tuple as the owner: a cited fact, or one to the party
+// the write is made in the name of.
+func ownedTuple(tuple UncausedTuple) bool { return tuple.Cited || tuple.ToActor }
 
-// answererNodes parts the nodes of write between the request role and the owner: answerers are
-// each node a ToAnswerer fact of the write names as its far end, the person node of who answered
-// (UncausedTuple.ToAnswerer), and nodes the rest, each in the order write holds them. A write
-// holding no such fact answers its nodes whole and no answerer.
-func answererNodes(write Uncaused) (nodes, answerers []Node) {
-	if !slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToAnswerer }) {
+// actorNodes parts the nodes of write between the request role and the owner: actors are each
+// node a ToActor fact of the write names as its far end, the node of the party the write is made
+// in the name of (UncausedTuple.ToActor), or every node of a write held in that party's name
+// (InNameOfActor), and nodes the rest, each in the order write holds them. A write holding no such
+// fact answers its nodes whole and no actor.
+func actorNodes(write Uncaused) (nodes, actors []Node) {
+	if write.actor {
+		return nil, write.Nodes
+	}
+	if !slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool { return tuple.ToActor }) {
 		return write.Nodes, nil
 	}
 	for _, node := range write.Nodes {
 		if slices.ContainsFunc(write.Tuples, func(tuple UncausedTuple) bool {
-			return tuple.ToAnswerer && tuple.ToKind == node.Kind && tuple.ToID == node.ID
+			return tuple.ToActor && tuple.ToKind == node.Kind && tuple.ToID == node.ID
 		}) {
-			answerers = append(answerers, node)
+			actors = append(actors, node)
 		} else {
 			nodes = append(nodes, node)
 		}
 	}
-	return nodes, answerers
+	return nodes, actors
 }
 
 // PlanUncaused is a write whose nodes are written before the event that causes it exists, held
@@ -238,20 +261,22 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 
 // QueueNodes queues the node write of write (PlanUncaused) on b: every node now, at the sentinel,
 // each it makes or moves left marked for the append QueueCaused queues. It appends nothing. The
-// person node of who answered an ask (UncausedTuple.ToAnswerer, answererNodes) is written as the
-// owner (store.QueueAsOwner), by a node write of its own after the rest under the same mark, each
-// taking its rows in ascending (kind, id): the one writer that holds such a fact, an ask's settle,
-// writes no other node. The nodes, and the tuples read for a base attribute the writer states
-// itself, are read when the write phase sends the statements, so the writer does not change them
-// after this call, and a node that cannot be encoded fails Send rather than this call, which
-// answers nothing (QueueWrite).
+// node of the party the write is made in the name of (UncausedTuple.ToActor, actorNodes) is
+// written as the owner (store.QueueAsOwner), by a node write of its own after the rest under the
+// same mark, each taking its rows in ascending (kind, id): such a node is a person's or a
+// session's, and the one other node a writer holding such a fact writes beside it is an ask's
+// (AskFacts), which sorts before both, so the two writes take their rows in the order one would.
+// The nodes, and the tuples read for a base attribute the writer states itself, are read when the
+// write phase sends the statements, so the writer does not change them after this call, and a
+// node that cannot be encoded fails Send rather than this call, which answers nothing
+// (QueueWrite).
 func QueueNodes(b *store.WriteBatch, write Uncaused) {
 	tuple := func(index int) Tuple { return write.Tuples[index].Tuple }
-	nodes, answerers := answererNodes(write)
+	nodes, actors := actorNodes(write)
 	queueNodes(b, nodes, write.mark, len(write.Tuples), tuple)
-	if len(answerers) > 0 {
+	if len(actors) > 0 {
 		store.QueueAsOwner(b, func(b *store.WriteBatch) {
-			queueNodes(b, answerers, write.mark, len(write.Tuples), tuple)
+			queueNodes(b, actors, write.mark, len(write.Tuples), tuple)
 		})
 	}
 }
@@ -286,13 +311,13 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 // tuple a block. The writer does not change write after this call, and a tuple that cannot be
 // encoded fails Send rather than this call, which answers nothing (QueueWrite).
 //
-// The cited tuples of a write (UncausedTuple.Cited), its facts to the person who answered an ask
-// (UncausedTuple.ToAnswerer) with the base attributes and the move of that person's node, and its
+// The cited tuples of a write (UncausedTuple.Cited), its facts to the party it is made in the name
+// of (UncausedTuple.ToActor) with the base attributes and the move of that party's node, and its
 // unheld links (Uncaused.Unheld) are appended as the owner, inside the write phase's transaction
 // (store.QueueAsOwner), in statements of their own after the write's other facts, which are
 // appended under the request role as before, so the policies of graph_tuples and graph_nodes still
-// judge them: a cited tuple's far end is a target the caller's text names, and an answerer's the
-// person an answer is given in the name of, either of which the caller may not see or no row may
+// judge them: a cited tuple's far end is a target the caller's text names, and an actor's the
+// party the write is made in the name of, either of which the caller may not see or no row may
 // hold. The rows are those one statement would write; the owner's take their places in the log
 // after the write's other facts rather than among its relations, and no reader orders a fact of
 // one key by a fact of another. No statement returns a row but the count Counting reads.
@@ -302,7 +327,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	if slices.ContainsFunc(write.Tuples, ownedTuple) {
 		owned = func(index int) bool { return ownedTuple(write.Tuples[index]) }
 	}
-	nodes, answerers := answererNodes(write)
+	nodes, actors := actorNodes(write)
 	queueAppend(b, appending{
 		tuples: len(write.Tuples),
 		tuple: func(index int) Tuple {
@@ -314,7 +339,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 			}
 			return tuple
 		},
-		nodes: nodes, answerers: answerers, mark: write.mark, baseAt: write.baseAt,
+		nodes: nodes, actors: actors, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		owned: owned, unheld: write.Unheld,
 	})
@@ -647,13 +672,13 @@ type appending struct {
 	// itself, which it does not state twice.
 	tuples int
 	tuple  func(index int) Tuple
-	// nodes are the nodes the write wrote under the request role and answerers those it wrote as
-	// the owner, the person node of who answered an ask (answererNodes), whose base attributes and
-	// move the owner's statements carry; mark is what its node write left on the rows it made or
-	// moved (nodeMarks), 0 for none.
-	nodes     []Node
-	answerers []Node
-	mark      int64
+	// nodes are the nodes the write wrote under the request role and actors those it wrote as the
+	// owner, the node of the party the write is made in the name of (actorNodes), whose base
+	// attributes and move the owner's statements carry; mark is what its node write left on the
+	// rows it made or moved (nodeMarks), 0 for none.
+	nodes  []Node
+	actors []Node
+	mark   int64
 	// baseAt is how many of tuples the base attributes follow.
 	baseAt int
 	// cause is the event every base attribute and every node moved here takes, nil for a write
@@ -664,8 +689,8 @@ type appending struct {
 	// appended, where Counting set it, counts the tuples the append appends (queueAppend).
 	appended *int64
 	// owned, where it is set, says which of tuples the append appends as the owner, in statements
-	// of their own after the others: the cited ones (UncausedTuple.Cited) and those to the person
-	// who answered an ask (UncausedTuple.ToAnswerer); nil for a write that holds none.
+	// of their own after the others: the cited ones (UncausedTuple.Cited) and those to the party
+	// the write is made in the name of (UncausedTuple.ToActor); nil for a write that holds none.
 	owned func(index int) bool
 	// unheld is the links the write retracts without reading them (UnheldLinks), nil for none.
 	unheld *UnheldLinks
@@ -708,13 +733,13 @@ type appending struct {
 // their 150,001 tuples bound some 81 MB of arguments and held 377 MB of encoding at the heap's
 // peak.
 func queueAppend(b *store.WriteBatch, write appending) {
-	if write.tuples == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes)+len(write.answerers) > 0) && write.unheld == nil {
+	if write.tuples == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes)+len(write.actors) > 0) && write.unheld == nil {
 		return
 	}
 	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
-	nodes, answerers := write.nodes, write.answerers
+	nodes, actors := write.nodes, write.actors
 	if write.mark == 0 && !write.sentinel {
-		nodes, answerers = nil, nil
+		nodes, actors = nil, nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
 	// The owned tuples leave the order of the rest, which keeps every place it held, and the base
@@ -745,13 +770,13 @@ func queueAppend(b *store.WriteBatch, write appending) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 	}
-	if len(ownedOrder) == 0 && len(answerers) == 0 && write.unheld == nil {
+	if len(ownedOrder) == 0 && len(actors) == 0 && write.unheld == nil {
 		return
 	}
 	store.QueueAsOwner(b, func(b *store.WriteBatch) {
-		for _, segment := range appendSegments(len(ownedOrder), ownedBefore, len(answerers), appendCut) {
+		for _, segment := range appendSegments(len(ownedOrder), ownedBefore, len(actors), appendCut) {
 			queueAppendStatement(b, ownedOrder[segment.tuplesFrom:segment.tuplesTo], ownedMajors[segment.tuplesFrom:segment.tuplesTo],
-				answerers[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
+				actors[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 		}
 		if write.unheld != nil {
 			queueUnheld(b, *write.unheld, write.cause, write.appended)

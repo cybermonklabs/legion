@@ -101,11 +101,11 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 //
 // The person who gave the answer, their node and the answered_by and decided_by tuples to them,
 // asserted or retracted, are written as the owner inside the same transaction
-// (graphstore.UncausedTuple.ToAnswerer): an answer is given in its person's name, who need not be
-// the writer and may be a person the writer does not see, as the approval carry answers an open
-// request in its approver's name. Their ends are the ask this settles and the person of the answer
-// it writes, or of the one the node holds; every other fact and the row are written as the
-// transaction runs.
+// (graphstore.UncausedTuple.ToActor): an answer is given in its person's name, the party the
+// settle is made in the name of, who need not be the writer and may be a person the writer does
+// not see, as the approval carry answers an open request in its approver's name. Their ends are
+// the ask this settles and the person of the answer it writes, or of the one the node holds; every
+// other fact and the row are written as the transaction runs.
 //
 // The node holds the answer only once the row names it (asks.node_kind): a row a process of the
 // release before wrote names none until the boot step's backfill states the whole row on the node
@@ -218,10 +218,10 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 		settled.Held = graphstore.PlanUncaused(nodes, tuples)
 		// The facts to the person who answered are given in that person's name, who need not be
 		// the writer and whom the writer may not see, so they are appended as the owner with that
-		// person's node (graphstore.UncausedTuple.ToAnswerer); every other fact stays the
-		// request role's.
+		// person's node (graphstore.UncausedTuple.ToActor); every other fact stays the request
+		// role's.
 		for index := range settled.Held.Tuples {
-			settled.Held.Tuples[index].ToAnswerer = slices.Contains(answerRelationKinds[:], settled.Held.Tuples[index].Kind)
+			settled.Held.Tuples[index].ToActor = slices.Contains(answerRelationKinds[:], settled.Held.Tuples[index].Kind)
 		}
 	}
 	settled.leaves = leftBy(held, settled.Ask, tuples)

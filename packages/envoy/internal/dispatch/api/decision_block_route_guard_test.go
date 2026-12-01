@@ -259,23 +259,29 @@ func routeTableHandlers(t *testing.T, graph *lockGraph, keep func(name string) b
 }
 
 // mountedRequests is, for every route the table mounts with its test hooks in, by "<method>
-// <pattern>", the zero value of each Go type its request may be: what the guard reads a route's
-// body off. That is its shape's request (apiRoute.shape), or for a state or kind union, whose shape
-// leaves the request out, each of its arms.
+// <pattern>", the zero value of each Go type its request may be (routeRequestTypes): what the
+// guard reads a route's body off.
 func mountedRequests() map[string][]any {
 	requests := map[string][]any{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		name := route.Method + " " + route.Pattern
-		switch route.Body.Kind {
-		case bodyStateUnion, bodyKindUnion:
-			for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
-				requests[name] = append(requests[name], route.Body.Arms[arm])
-			}
-		default:
-			requests[name] = []any{route.shape().Request}
-		}
+		requests[route.Method+" "+route.Pattern] = routeRequestTypes(route)
 	}
 	return requests
+}
+
+// routeRequestTypes is the zero value of each Go type route's request may be: its shape's request
+// (apiRoute.shape), or for a state or kind union, whose shape leaves the request out, each of its
+// arms.
+func routeRequestTypes(route apiRoute) []any {
+	switch route.Body.Kind {
+	case bodyStateUnion, bodyKindUnion:
+		requests := make([]any, 0, len(route.Body.Arms))
+		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
+			requests = append(requests, route.Body.Arms[arm])
+		}
+		return requests
+	}
+	return []any{route.shape().Request}
 }
 
 // decisionBlockChecked reports whether running one of handlers runs the shared check: a call of

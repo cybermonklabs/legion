@@ -1846,7 +1846,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	// name a person that writer may not see. vera, a full member no list names, approves SEAL's
 	// spec while SEAL is public; the agent's edit stales the approval and alice requests approval
 	// of that version; SEAL turns private, listing lena, who then uploads the approved text. The
-	// settle appends the answerer's facts as the owner (graphstore.UncausedTuple.ToAnswerer), so
+	// settle appends the answerer's facts as the owner (graphstore.UncausedTuple.ToActor), so
 	// the upload is lena's own write and succeeds, and each viewer then reads those facts as its
 	// rules read them. It lists lena on a project of its own, so it stands after every row that
 	// reads what she sees.

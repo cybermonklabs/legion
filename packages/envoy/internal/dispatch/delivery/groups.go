@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -267,13 +268,71 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	`, name, actorJSON).Scan(&id); err != nil {
 		return SessionGroup{}, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into delivery_session_group_members (session_id, group_id)
-		select unnest($1::text[]), $2::uuid
-	`, sessions, id); err != nil {
+	if err := insertMembers(ctx, tx, id, sessions, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	return getSessionGroup(ctx, tx, id)
+}
+
+// insertMembers writes the memberships of sessions in the group id, in tx. The membership of the
+// write's own actor - the session its route accepted, which puts itself in a group - is its own
+// record of its own write, whose ends are that session and the group the same transaction writes,
+// so it is written as the owner (store.AsOwner): a session a shared-token request names in its body
+// is seen by no viewer but its own while a project is private (access.SessionClause), and
+// delivery_session_group_members' policy refuses its row to its own request. Every other member is
+// a session the caller names, which the policy judges as it reads, under the request role: a
+// member the caller does not see stays refused. No statement returns a row the request reads.
+func insertMembers(ctx context.Context, tx pgx.Tx, id string, sessions []string, actor model.Actor) error {
+	const insert = `
+		insert into delivery_session_group_members (session_id, group_id)
+		select unnest($1::text[]), $2::uuid`
+	own, others := actorMembership(sessions, actor)
+	if len(others) > 0 {
+		if _, err := tx.Exec(ctx, insert, others, id); err != nil {
+			return err
+		}
+	}
+	if own == "" {
+		return nil
+	}
+	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, insert, []string{own}, id)
+		return err
+	})
+}
+
+// deleteMembers takes the memberships of sessions out of the group id, in tx, the write's own
+// actor's as the owner and every other under the request role, as insertMembers writes them.
+func deleteMembers(ctx context.Context, tx pgx.Tx, id string, sessions []string, actor model.Actor) error {
+	const remove = `delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)`
+	own, others := actorMembership(sessions, actor)
+	if len(others) > 0 {
+		if _, err := tx.Exec(ctx, remove, id, others); err != nil {
+			return err
+		}
+	}
+	if own == "" {
+		return nil
+	}
+	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, remove, id, []string{own})
+		return err
+	})
+}
+
+// actorMembership parts sessions between own, the session of actor where the write's own actor is
+// a session that sessions names, "" otherwise, and others, the rest in their order.
+func actorMembership(sessions []string, actor model.Actor) (own string, others []string) {
+	if actor.Kind != "session" || !slices.Contains(sessions, actor.ID) {
+		return "", sessions
+	}
+	others = make([]string, 0, len(sessions)-1)
+	for _, session := range sessions {
+		if session != actor.ID {
+			others = append(others, session)
+		}
+	}
+	return actor.ID, others
 }
 
 // SessionGroupUpdate is one edit of a group: a new name, sessions to add and sessions to remove,
@@ -351,17 +410,12 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 		return SessionGroup{}, err
 	}
 	if len(removed) > 0 {
-		if _, err := tx.Exec(ctx, `
-			delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)
-		`, id, removed); err != nil {
+		if err := deleteMembers(ctx, tx, id, removed, actor); err != nil {
 			return SessionGroup{}, err
 		}
 	}
 	if len(added) > 0 {
-		if _, err := tx.Exec(ctx, `
-			insert into delivery_session_group_members (session_id, group_id)
-			select unnest($2::text[]), $1::uuid
-		`, id, added); err != nil {
+		if err := insertMembers(ctx, tx, id, added, actor); err != nil {
 			return SessionGroup{}, err
 		}
 	}

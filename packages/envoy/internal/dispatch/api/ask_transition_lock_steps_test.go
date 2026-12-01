@@ -28,7 +28,7 @@ import (
 //     before the row it settles, the ask's row written, the ask.answered, and the answer's facts
 //     under it: its values under the request role first, a plain insert, and then, as the owner,
 //     its facts to the answerer with the base attributes and the move of the answerer's node
-//     (graphstore.UncausedTuple.ToAnswerer), which take no lock the path does not hold by then;
+//     (graphstore.UncausedTuple.ToActor), which take no lock the path does not hold by then;
 //   - the close of an issue that holds an open ask (recordWithdrawnAsksTx, through the issue's
 //     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
 //     the withdrawal's facts under it, which come before the issue.closed;
