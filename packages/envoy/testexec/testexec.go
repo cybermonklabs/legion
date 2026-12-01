@@ -106,7 +106,7 @@ func busyRunVerdict(answer error) (fail string) {
 		return ""
 	case answer == nil:
 		return "this kernel ran a program this process held open for writing rather than refuse it with ETXTBSY, as gVisor does, " +
-			blind + "; run it on a native Linux kernel, which refuses such a run (a build pod's --class build-nosandbox-spot)"
+			blind + "; run it on a native Linux kernel, which refuses such a run (a build pod's --runtime native)"
 	default:
 		return "a run of a program this process held open for writing answered " + answer.Error() +
 			", neither ETXTBSY nor a run, " + blind
