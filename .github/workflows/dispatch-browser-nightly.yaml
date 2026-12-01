@@ -121,10 +121,15 @@ jobs:
   # the pod and 436 s on the runner, so the step's maximum is 683 + 436 = 1119 s, and
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
-  # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
+  # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30. dispatch://INFRA-6938 reads every
+  # layout row at seven widths rather than five and the new issue page's at twelve, and adds
+  # routes, states and a comparison run per pair: the step measured 974 s on main's nightly
+  # 46573883205, and the layout readings grow from about 330 to about 950, so the first run of
+  # that branch gets a ceiling of 60 minutes for the step and 70 for the job, which its measured
+  # time replaces by the rule above.
   re-record:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 70
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
     # engine other than Chromium, so it keeps that one download, and it runs `go` through the
@@ -175,7 +180,7 @@ jobs:
         run: bunx playwright install chromium
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
-        timeout-minutes: 22
+        timeout-minutes: 60
         # Into a directory of its own, never over the committed set: a recording compared with
         # itself can never differ, so the committed recording that no row writes any more -
         # a row deleted, or one that stopped reading what it read - would be found by nobody.
