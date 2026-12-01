@@ -1,0 +1,40 @@
+name: CI results push
+
+# The push's caller of .github/workflows/ci-results.yaml: on a push of a branch, its one job calls
+# main's copy of that reusable workflow, which runs the program checks of .dispatch/spec that name
+# one of its jobs on the pushed commit and writes each result to Dispatch through the secrets
+# broker. It calls main's copy and not the branch's own, since the broker takes a result only from
+# a run whose job_workflow_ref names ci-results.yaml at the default branch: a run of a branch's own
+# copy writes nothing, so a call pinned to a commit SHA, or at the branch, would write nothing too.
+#
+# A push of any branch but main, the merge queue's and Dependabot's: the broker grants a result to a
+# run of refs/heads/* and main matches that too, so branches-ignore is what keeps a push of main
+# out, and a branch of a fork never reaches this repository's push. Rule 27 (k) of
+# .github/scripts/check-ci-filters.sh holds this trigger, and rule 27 (p) holds the one job below,
+# key by key.
+on:
+  push:
+    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+
+# A newer push of a branch replaces the older push run of that branch, whose results the newer
+# commit's own results stand in for.
+concurrency:
+  group: ci-results-push-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The call, exactly as rule 27 (p) holds it: it grants the called jobs contents: read and
+  # id-token: write, which the results action trades at the broker, since a called job holds no
+  # permission its caller's job does not grant; it calls main's copy; and it passes the one secret
+  # by name, never inherit. With no with:, the call runs at the depth ci, and with no name:, each
+  # called job's check run is named `ci-results / <job id>`.
+  ci-results:
+    permissions:
+      contents: read
+      id-token: write
+    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+    secrets:
+      CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}

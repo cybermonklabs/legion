@@ -63,6 +63,12 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                              "the fill's key, and ci_only_documents, which finds the files only ci.yaml calls; so does "
                              "ci_report_rule.py's check_report_steps, which holds a job of any of them that runs the "
                              "results action to its list of go test lines"),
+    # Rule 27 (m) reads the spec files directly in .dispatch/spec, which holds no file on main; the
+    # read names .dispatch whole because a read that matches no file is refused, as envoy-go-build's
+    # read of the same directory does.
+    (".dispatch/**", "ci_workflow_rules.py's check_ci_results_workflow, rule 27 (m), reads each spec file of "
+                     ".dispatch/spec and holds the job each program check names to a job of ci-results.yaml that "
+                     "reports, so a change to a spec file must run this check"),
     # Every filter is computed from two sets this check reads in every Go file: the //ci: lines
     # of the tests, and the repository's Go test files the `!` patterns keep a filter off. A test
     # file added, deleted or given a //ci: line anywhere changes what the changes job computes, so
