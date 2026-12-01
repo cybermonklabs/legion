@@ -185,9 +185,12 @@ type Config struct {
 	GitHubGraphQLShare float64
 
 	// GitHubURL is the deployment's GitHub base (`github_url`, readGitHubURL): where every
-	// provision, fetch and clone remote, every clone's credential helper scope and every role's
-	// git credential settings reach GitHub, in either runtime. A deployment whose file names no key,
-	// or names GitHub's own URL, hands its pods and panes nothing.
+	// provision, fetch and clone remote Legion makes, every clone's credential helper scope and
+	// every role's git credential settings reach GitHub, in either runtime, a tmux shared clone made
+	// under the other base included (workspace.ConfigureRepositoryCredential); under a base other
+	// than GitHub's own the git settings a role is told also take GitHub's own URLs to it
+	// (sandbox.GitConfigPairs). A deployment whose file names no key, or names GitHub's own URL,
+	// hands its pods and panes nothing.
 	GitHubURL workspace.GitHubBase
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when

@@ -1749,6 +1749,109 @@ func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateIsPlacedElsewhere(t *te
 	})
 }
 
+// A cache whose Sandbox's pod template runs its process at another GitHub base than the deployment
+// names now — `--github-url http://github.com` where github_url is GitHub's own, or no flag where it
+// is http://github.com — is made again on the replacement path, in both directions, though its pod
+// runs the runtime's image on the account a cache pod runs as: the process fetches at the base its
+// command named when it started (internal/repocache's server) and goes on renewing its lease and
+// refreshing its installation token there, so a cache left on http://github.com after the operator
+// took that base out would keep sending fresh tokens over plain HTTP. The template is read, never
+// the pod, as for its reservation (templateRebased beside templateResized). The replacement keeps
+// the Sandbox, by uid, and its volume claim template; its template and the pod the controller makes
+// from it run the process at the base now, and the next ensure writes nothing. A cache whose
+// template already names the base now is left alone under either base.
+func TestEnsureRepositoryCacheReplacesACacheWhoseTemplateReachesAnotherGitHubBase(t *testing.T) {
+	t.Parallel()
+	name := CacheSandboxName(testProject, cacheRepo)
+	own, plain := workspace.GitHubBase{}, workspace.MustParseGitHubURL("http://github.com")
+	under := func(base workspace.GitHubBase) func(*Options) { return func(o *Options) { o.GitHubURL = base } }
+	// told is the base spec's cache container is told: the value of its --github-url, "" for none.
+	told := func(t *testing.T, spec corev1.PodSpec) string {
+		t.Helper()
+		command := containerNamed(t, spec, cacheContainer).Command
+		if i := slices.Index(command, "--github-url"); i >= 0 && i+1 < len(command) {
+			return command[i+1]
+		}
+		return ""
+	}
+	// flagOf is the --github-url value a cache pod is told under base.
+	flagOf := func(base workspace.GitHubBase) string {
+		if base.IsZero() {
+			return ""
+		}
+		return base.URL()
+	}
+	for _, tc := range []struct {
+		name         string
+		written, now workspace.GitHubBase
+	}{
+		{"a cache made under GitHub's own base and now under http://github.com is made again", own, plain},
+		{"a cache made under http://github.com and now under GitHub's own base is made again", plain, own},
+		{"a cache under GitHub's own base is left alone", own, own},
+		{"a cache under http://github.com is left alone", plain, plain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			written := cacheObjectOf(t, configuredRuntime(t, under(tc.written)), cacheRepo, "uid-cache", modeRunning, "")
+			live := cachePod(cacheRepo, "uid-pod-old", "uid-cache", testImage, corev1.PodRunning)
+			g := newRig(t, []k8sruntime.Object{written, live}, withOptions(under(tc.now)))
+			before := g.sandbox(name)
+			if got, want := told(t, before.Spec.PodTemplate.Spec), flagOf(tc.written); got != want {
+				t.Fatalf("the cache's stored template is told --github-url %q, want %q", got, want)
+			}
+			ensure := func() []string {
+				t.Helper()
+				g.clearActions()
+				if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
+					t.Fatalf("EnsureRepositoryCache: %v", err)
+				}
+				var writes []string
+				for _, w := range g.writes() {
+					if w.resource == "sandboxes" || w.resource == "pods" {
+						writes = append(writes, w.String())
+					}
+				}
+				return writes
+			}
+			writes := ensure()
+			if tc.written == tc.now {
+				if len(writes) > 0 {
+					t.Errorf("a cache whose template names the base now was written: %q", writes)
+				}
+				return
+			}
+			var suspended, running bool
+			for _, w := range g.writes() {
+				if w.resource == "sandboxes" && w.verb == "patch" {
+					suspended = suspended || modePatched(t, w.patch, modeSuspended)
+					running = running || suspended && modePatched(t, w.patch, modeRunning) && templatePatch(t, w.patch) != nil
+				}
+			}
+			if !suspended || !running {
+				t.Fatalf("the ensure of a cache made under %s, now under %s, suspended %t and set Running with a template %t, want both: writes %q",
+					tc.written.URL(), tc.now.URL(), suspended, running, writes)
+			}
+			after := g.sandbox(name)
+			if after == nil || after.UID != before.UID || !jsonEqual(t, after.Spec.VolumeClaimTemplates, before.Spec.VolumeClaimTemplates) {
+				t.Fatalf("the cache Sandbox is %+v, want %s kept with its volume claim template %+v", after, before.UID, before.Spec.VolumeClaimTemplates)
+			}
+			if got, want := told(t, after.Spec.PodTemplate.Spec), flagOf(tc.now); got != want {
+				t.Errorf("the replacement's template is told --github-url %q, want %q", got, want)
+			}
+			g.eventually("the replacement pod at "+tc.now.URL(), func() bool {
+				pod := g.r.storedPod(name)
+				return pod != nil && pod.UID != live.UID && ownedBy(pod, before.UID) && pod.DeletionTimestamp == nil
+			})
+			if got, want := told(t, g.r.storedPod(name).Spec), flagOf(tc.now); got != want {
+				t.Errorf("the replacement pod is told --github-url %q, want %q", got, want)
+			}
+			if writes := ensure(); len(writes) > 0 {
+				t.Errorf("the ensure after the replacement wrote %q, want nothing: the replacement names the base now", writes)
+			}
+		})
+	}
+}
+
 // A repository of the cache set whose cache cannot be made — its token cannot be minted — is logged
 // as the sweep's warning naming the cache and tried at the next sweep; ReconcileOrphans answers
 // nil, since its error holds the claims' launches back at boot and each launch ensures its own

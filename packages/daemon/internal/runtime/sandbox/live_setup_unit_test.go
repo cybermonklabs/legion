@@ -917,7 +917,9 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 // under the owners directory the rig names. The fake ls-remote reads its configuration through the
 // real git as a real ls-remote does: from the directory it runs in, with git's repository discovery
 // and GIT_CEILING_DIRECTORIES, never through GIT_CONFIG. It succeeds when that configuration
-// rewrites github.com with url.insteadOf (the rewritten server answers it) or names an
+// rewrites the URL it reads with url.insteadOf (the rewritten server answers it), as git rewrites a
+// URL that begins with the setting's value alone (the role's own pair under http://github.com,
+// which takes https://github.com/ to the base, rewrites no URL of the base's), or names an
 // http.extraHeader for github.com, or when the real git's `credential fill` for
 // sjawhar/legion-smoke, run with the environment the probe gave it, returns a password. Otherwise it
 // ends as the rig's network says: as git refuses a private repository with no credential
@@ -1038,8 +1040,15 @@ ls-remote)
     esac
   fi
   if [ "$network" != public ]; then
-    rewrite=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrite=
-    [ -z "$rewrite" ] || exec "$real" "$@"
+    rewrites=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrites=
+    rewritten=
+    while read -r key prefix; do
+      [ -n "$prefix" ] || continue
+      case $url in "$prefix"*) rewritten=$key ;; esac
+    done <<EOF
+$rewrites
+EOF
+    [ -z "$rewritten" ] || exec "$real" "$@"
     header=$(env -u GIT_CONFIG "$real" config --get-urlmatch http.extraheader "$scheme://$host/" 2>/dev/null) || header=
     if [ -z "$header" ]; then
       answer=$(printf 'protocol=%%s\nhost=%%s\npath=%%s.git\n\n' "$scheme" "$host" "$path" | "$real" credential fill 2>/dev/null) || answer=
@@ -1197,7 +1206,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
-	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, r.base); err != nil {
+	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, setupRigRepository(r.t), r.base); err != nil {
 		r.t.Fatalf("configure repository credential: %v", err)
 	}
 	return clone

@@ -160,12 +160,16 @@ var runtimeOwned = func() map[string]bool {
 		// another base would send every git credential of the pod there.
 		workspace.GitHubURLVar: true,
 	}
-	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets, which
-	// are the same names under every GitHub base, and the reviewer's (gitConfigEnvFor): its two
-	// pairs more, no global or system configuration, and the head and the default branch its
-	// role-init checks its own clone out at (agentEnv).
-	for _, entry := range slices.Concat(GitConfigEnv(workspace.GitHubBase{}), gitConfigEnvFor(claim.RoleReviewer, workspace.GitHubBase{})) {
-		owned[entry.Name] = true
+	// GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> GitConfigEnv sets, and the
+	// reviewer's (gitConfigEnvFor): its two pairs more, no global or system configuration, and the
+	// head and the default branch its role-init checks its own clone out at (agentEnv). They are
+	// taken under both GitHub bases, since http://github.com's pairs are one more than GitHub's own
+	// (GitConfigPairs): a name a pod under one base is not told is owned there all the same, so an
+	// operator's pod env cannot hold a pair that a change of github_url would set over.
+	for _, github := range []workspace.GitHubBase{{}, workspace.MustParseGitHubURL("http://github.com")} {
+		for _, entry := range slices.Concat(GitConfigEnv(github), gitConfigEnvFor(claim.RoleReviewer, github)) {
+			owned[entry.Name] = true
+		}
 	}
 	owned["LEGION_DEFAULT_BRANCH"] = true
 	owned[workspace.ReviewHeadEnv] = true
@@ -2088,17 +2092,29 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 // commit` of one role would run a program another planted, with the first role's credentials.
 // These are two of the settings that can do so, not all: a diff driver, a filter driver or a
 // signing program a role plants in the shared clone still runs in a sibling's git, and the roles
-// are no boundary against each other's code (docs/kubernetes.md). Last come the four pack
+// are no boundary against each other's code (docs/kubernetes.md). Then come the four pack
 // settings of workspace.PackWindowConfig, so every git a role runs, the git jj runs for a push or a
 // fetch among them, maps packs in small windows whatever image the deployment runs; a role's own
-// `-c` still overrides one for its command. The keys and values are the same for every base but the
-// URL in the first three keys. `legion gh` hands the git gh runs a caller's GIT_CONFIG pair only
-// where it is one of these, key and value alike (cmd/legion's ghChildGitConfig).
+// `-c` still overrides one for its command. Last, under a base other than GitHub's own, comes
+// url.<base>/.insteadOf=https://github.com/, so every git a role runs takes a GitHub URL it is
+// handed to the base, whose protocol and host alone the helper answers: gh 2.98.0's `repo clone`
+// builds its clone URL from the API's answer as https://github.com/<owner>/<repo> whatever the base
+// (cli/cli pkg/cmd/repo/clone/clone.go, internal/ghrepo/repo.go, internal/ghinstance/host.go), and
+// a URL a role reads elsewhere is such a URL too. git hands a pre-push hook the URL this rewrote,
+// so the leak guard's read of that destination, which takes no GIT_CONFIG entry, reads the base.
+// GitHub's own base takes no such pair, since every GitHub URL is already its own. The keys and
+// values are the same for every base but the URL in the first three keys and that last pair.
+// `legion gh` hands the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key
+// and value alike (cmd/legion's ghChildGitConfig).
 func GitConfigPairs(github workspace.GitHubBase) [][2]string {
-	return slices.Concat(github.CredentialPairs(), [][2]string{
+	pairs := slices.Concat(github.CredentialPairs(), [][2]string{
 		{"core.fsmonitor", ""},
 		{"core.hooksPath", "/dev/null"},
 	}, workspace.PackWindowConfig())
+	if github.IsZero() {
+		return pairs
+	}
+	return append(pairs, [2]string{"url." + github.URL() + "/.insteadOf", workspace.DefaultGitHubURL + "/"})
 }
 
 // GitConfigEnv is GitConfigPairs for the GitHub base github as GIT_CONFIG_COUNT,

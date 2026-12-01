@@ -616,12 +616,14 @@ func issuePodRefspecs(defaultBranch, bookmark string) []string {
 	return refspecs
 }
 
-// configureIssueOrigin names origin, the clone's GitHub remote under the source's base, and its
-// persistent narrow refspecs.
+// configureIssueOrigin names origin, the clone's GitHub remote under the source's base
+// (setOriginURL), and its persistent narrow refspecs.
 func configureIssueOrigin(ctx context.Context, run Runner, cloneDir, origin string, refspecs []string) error {
+	if err := setOriginURL(ctx, run, cloneDir, origin); err != nil {
+		return err
+	}
 	gitDir := filepath.Join(cloneDir, ".git")
 	commands := [][]string{
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", origin},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.fetch", refspecs[0]},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.tagOpt", "--no-tags"},
 	}
@@ -634,6 +636,46 @@ func configureIssueOrigin(ctx context.Context, run Runner, cloneDir, origin stri
 		}
 	}
 	return nil
+}
+
+// setOriginURL names url as the clone's origin, in place of every URL origin named before: an
+// issue pod's clone at each fetch (configureIssueOrigin), and a shared clone made under another
+// GitHub base (configureRepositoryOrigin).
+func setOriginURL(ctx context.Context, run Runner, cloneDir, url string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--replace-all", "remote.origin.url", url}
+	_, err := RunChecked(ctx, run, argv, nil, cloneDir)
+	return err
+}
+
+// configureRepositoryOrigin brings the shared clone's origin to repository's URL under the GitHub
+// base github (setOriginURL) where origin names repository's URL under another base, and reports
+// whether it did. A deployment's github_url can change under a clone it made: the clone keeps the
+// remote it was cloned from, its credential helper is scoped to the base now
+// (configureRepositoryCredential), and its fetch under the one-shot credential may reach the
+// base's protocol alone (newProvisioningCredential), so the old origin would be refused. Any other
+// origin — another repository, a fork, a local path, or none — is left as it is.
+func configureRepositoryOrigin(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, github GitHubBase) (bool, error) {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--get", "remote.origin.url"}
+	result, err := runCommand(ctx, run, argv, nil, cloneDir)
+	if err := answered(argv, result, err); err != nil {
+		return false, fmt.Errorf("read the shared clone's remote.origin.url: %w", err)
+	}
+	switch result.ExitCode {
+	case 0:
+	case 1:
+		// git config exits 1 for a key the clone does not set: no origin.
+		return false, nil
+	default:
+		return false, fmt.Errorf("read the shared clone's remote.origin.url: %w", commandFailure(argv, result))
+	}
+	prefix, named := strings.CutSuffix(strings.TrimSuffix(result.Stdout, "\n"), "/"+repository.String())
+	if !named {
+		return false, nil
+	}
+	if base, err := ParseGitHubURL("origin", prefix); err != nil || base == github {
+		return false, nil
+	}
+	return true, setOriginURL(ctx, run, cloneDir, github.RepositoryURL(repository))
 }
 
 // setIssueHeads makes a local branch of each of defaults at origin's, and points HEAD at the

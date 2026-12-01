@@ -633,6 +633,62 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 	github.tokensPresented(t, token)
 }
 
+// Under http://github.com, a pod reviewer's clone fetches a head the shared clone lacks from GitHub
+// at the base, the stand-in's plain-HTTP listener, with the reviewer's own credential helper
+// (OriginWithHelper) asked for the base's protocol: git asks `legion git-credential`, here a
+// stand-in first on PATH that answers a request for http, github.com and the repository's path
+// alone, and presents the token it answers, without which the stand-in GitHub takes no request. A
+// request whose origin is the repository's https://github.com URL under that base is refused,
+// naming the head and the origin, and reaches GitHub not at all: the fetch takes the base's
+// protocol alone (fetchFromOrigin).
+func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksFromTheHTTPBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const token = "reviewer-helper-token"
+	github := newGitHubStandIn(t, false, token)
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
+[ "$1 $2" = "git-credential get" ] || exit 0
+request=$(cat)
+printf '%s\n' "$request" | grep -qx 'protocol=http' || exit 0
+printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
+printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
+printf 'username=x-access-token\npassword=%s\n' '`+token+`'
+`)
+	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	run := NewRunnerIn(env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	base := MustParseGitHubURL("http://github.com")
+
+	// The branch moves at GitHub, and the shared clone does not fetch it.
+	second := f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
+	if _, err := f.setup.Try(f.request.Clone, f.git, "cat-file", "-e", second+"^{commit}"); err == nil {
+		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", second)
+	}
+	f.request.Head, f.request.GitHubURL = second, base
+
+	https := f.request
+	https.Origin = OriginWithHelper(GitHubBase{}.RepositoryURL(f.request.Repo))
+	if err := ProvisionReviewClone(context.Background(), run, https); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), https.Origin.URL) {
+		t.Fatalf("a provision at %s from origin %s under %s = %v, want a refusal naming the head and that origin", second, https.Origin.URL, base.URL(), err)
+	}
+	if attempts, plain := github.attemptCount(), github.plainRequests(); attempts != 0 || plain != 0 {
+		t.Fatalf("the refused provision reached GitHub: %d transfers, %d requests over plain HTTP, want none", attempts, plain)
+	}
+
+	f.request.Origin = OriginWithHelper(base.RepositoryURL(f.request.Repo))
+	if err := ProvisionReviewClone(context.Background(), run, f.request); err != nil {
+		t.Fatalf("a provision at %s, which the shared clone lacks and GitHub holds at %s: %v", second, base.URL(), err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
+		t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
+	}
+	github.tokensPresented(t, token)
+	if github.plainRequests() == 0 {
+		t.Errorf("the fetch from %s reached the stand-in over plain HTTP not at all", f.request.Origin.URL)
+	}
+}
+
 // The request a pod reviewer's role-init makes fetches a head the shared clone lacks from GitHub
 // at the repository the layout names, the issue's recorded repository, with the reviewer's own
 // credential helper, and never from a URL the shared clone's configuration names.

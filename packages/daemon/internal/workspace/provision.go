@@ -109,6 +109,14 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, source.github.RepositoryURL(request.Repo), source); err != nil {
 		return Workspace{}, err
 	}
+	// A shared clone made under another GitHub base names that base's URL as origin, which the
+	// fetch below, allowed the base's protocol alone, would be refused; an issue pod's fetch names
+	// its origin itself (configureIssueOrigin).
+	if source.issue == nil {
+		if _, err := configureRepositoryOrigin(ctx, run, workspace.Clone, request.Repo, source.github); err != nil {
+			return Workspace{}, err
+		}
+	}
 	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
 		return Workspace{}, err
 	}

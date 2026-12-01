@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -231,6 +232,62 @@ func TestATransferUnderAnHTTPBaseReachesItsRemoteThroughTheRunner(t *testing.T) 
 	}
 	if result, got := read(GitHubBase{}); len(got) != 0 || !strings.Contains(result.Stderr, "transport 'http' not allowed") {
 		t.Errorf("git under the zero base's credential asked the stand-in %q and said %q, want no request and the transport refused", got, result.Stderr)
+	}
+}
+
+// A shared clone made under one GitHub base is provisioned for another issue under the other, in
+// both directions, against the stand-in GitHub, which serves both: the provision brings the clone's
+// origin, the repository's URL under the base the clone was made under, to the repository's URL
+// under the base now before its fetch, which the one-shot credential lets reach that base's
+// protocol alone (GIT_ALLOW_PROTOCOL) with a helper scoped to that base alone. The fetch then
+// brings the commit GitHub gained since, over that base's way to the stand-in, and the new
+// workspace starts on it. A fetch from the old origin would be refused its protocol.
+func TestASharedCloneMadeUnderOneGitHubBaseIsProvisionedUnderTheOther(t *testing.T) {
+	t.Parallel()
+	plain := MustParseGitHubURL("http://github.com")
+	for _, tc := range []struct {
+		name      string
+		made, now GitHubBase
+	}{
+		{"made under GitHub's own base, provisioned under http://github.com", GitHubBase{}, plain},
+		{"made under http://github.com, provisioned under GitHub's own base", plain, GitHubBase{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newGitHubStandIn(t, false, testInstallationToken)
+			run := github.runner(t)
+			req := provisionRequest(t)
+			req.Source = FromGitHub(staticToken(testInstallationToken), req.StateDir)
+			req.GitHubURL = tc.made
+			first, err := Provision(context.Background(), run, req)
+			if err != nil {
+				t.Fatalf("Provision under %s: %v", tc.made.URL(), err)
+			}
+			origin := func() string {
+				t.Helper()
+				return strings.TrimSpace(runSetup(t, first.Clone, "git", "--git-dir="+filepath.Join(first.Clone, ".git"), "config", "remote.origin.url"))
+			}
+			if got, want := origin(), tc.made.RepositoryURL(req.Repo); got != want {
+				t.Fatalf("the clone made under %s names origin %s, want %s", tc.made.URL(), got, want)
+			}
+
+			moved := pushRemoteBranch(t, github.remote, "main", "moved.txt")
+			plainBefore := github.plainRequests()
+			req.Issue, req.GitHubURL = "WIDGETS-43", tc.now
+			second, err := Provision(context.Background(), run, req)
+			if err != nil {
+				t.Fatalf("Provision of the clone made under %s, now under %s: %v", tc.made.URL(), tc.now.URL(), err)
+			}
+			if got, want := origin(), tc.now.RepositoryURL(req.Repo); got != want {
+				t.Errorf("the clone provisioned under %s names origin %s, want %s", tc.now.URL(), got, want)
+			}
+			if parent := commitOf(t, second.Dir, "@-"); parent != moved {
+				t.Errorf("the new workspace's @- is %s, want main's head at GitHub %s", parent, moved)
+			}
+			if reached := github.plainRequests() > plainBefore; reached != !tc.now.IsZero() {
+				t.Errorf("the provision under %s reached the stand-in over plain HTTP: %t, want %t", tc.now.URL(), reached, !tc.now.IsZero())
+			}
+		})
 	}
 }
 

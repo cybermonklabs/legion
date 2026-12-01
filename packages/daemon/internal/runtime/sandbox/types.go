@@ -234,8 +234,8 @@ type Options struct {
 	// GitHub's own is handed to each process of a pod that reaches GitHub by the route that hands it
 	// its other settings: an issue pod's workspace-init and a repository cache pod's process get
 	// --github-url, and a role gets LEGION_GITHUB_URL (workspace.GitHubURLVar). Every role gets the
-	// base's git credential settings (GitConfigEnv). GitHub's own base adds no flag and no
-	// variable.
+	// base's git credential settings (GitConfigEnv), which under such a base also take GitHub's own
+	// URLs to it. GitHub's own base adds no flag and no variable.
 	GitHubURL workspace.GitHubBase
 	Tools     Tools
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.

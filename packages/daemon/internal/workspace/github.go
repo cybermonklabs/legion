@@ -25,11 +25,14 @@ const DefaultGitHubURL = "https://github.com"
 // DefaultGitHubURL.
 const GitHubURLVar = "LEGION_GITHUB_URL"
 
-// GitHubBase is a GitHub base: the scheme and host where every provision, fetch and clone remote,
-// every clone's credential helper scope and every role's git credential settings reach GitHub. Its
-// zero value is GitHub's own, DefaultGitHubURL, which a deployment that sets no github_url, and one
-// that sets that URL, both hold; ParseGitHubURL reads every other base from text. Only the two
-// bases ParseGitHubURL answers can be held, so a holder never reads one again.
+// GitHubBase is a GitHub base: the scheme and host where every provision, fetch and clone remote
+// Legion makes, every clone's credential helper scope and every role's git credential settings
+// reach GitHub; under a base other than GitHub's own, the git settings a role is told also take
+// GitHub's own URLs to the base (internal/runtime/sandbox's GitConfigPairs), so a clone a role
+// makes of one reaches it too. Its zero value is GitHub's own, DefaultGitHubURL, which a
+// deployment that sets no github_url, and one that sets that URL, both hold; ParseGitHubURL reads
+// every other base from text. Only the two bases ParseGitHubURL answers can be held, so a holder
+// never reads one again.
 type GitHubBase struct {
 	// url is the base's URL, empty for GitHub's own.
 	url string
@@ -93,8 +96,9 @@ func ParseOptionalGitHubURL(what, value string) (GitHubBase, error) {
 	return ParseGitHubURL(what, value)
 }
 
-// MustParseGitHubURL is ParseGitHubURL of a base the caller wrote as a literal, a test's fixture:
-// it panics on one ParseGitHubURL refuses.
+// MustParseGitHubURL is ParseGitHubURL of a base the caller wrote as a literal, a test's fixture or
+// a list of both bases (internal/runtime/sandbox's runtimeOwned): it panics on one ParseGitHubURL
+// refuses.
 func MustParseGitHubURL(value string) GitHubBase {
 	base, err := ParseGitHubURL("base", value)
 	if err != nil {

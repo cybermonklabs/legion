@@ -95,3 +95,67 @@ func TestTmuxBootScopesEveryClonesHelperToTheGitHubBase(t *testing.T) {
 		t.Errorf("the fix-up logged %q, want a line naming %s", logs.String(), located.Clone)
 	}
 }
+
+// A tmux daemon's boot brings every shared clone's origin to its repository's URL under the
+// deployment's GitHub base where it names that repository's URL under the other base, beside the
+// helper: a clone made under https://github.com and booted under http://github.com names
+// http://github.com/acme/widgets, and booted back under GitHub's own base, where both bases'
+// helper keys are already current, names https://github.com/acme/widgets again, each boot logging
+// the clone. A later boot writes and logs nothing, and an origin that is no URL of the clone's
+// repository under either base is left as it is.
+func TestTmuxBootBringsEveryClonesOriginToTheGitHubBase(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skipf("no git at %s: %v", realGit, err)
+	}
+	// As TestTmuxBootRewritesEveryOlderClonesCredentialHelper says, neither the global nor the
+	// system file may reach the fix-up's git.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	cfg := config.Config{Project: "WIDGETS", StateDir: t.TempDir(), Runtime: config.Runtime{Name: "tmux"}}
+	tools := map[string]string{"git": realGit}
+	repo := ghrepo.MustParse("acme/widgets")
+	located, err := workspace.Location(cfg.StateDir, repo, "WIDGETS-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(located.Clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixturegit.Isolated(t, t.TempDir()).Run(located.Clone, append([]string{realGit}, fixturegit.InitWorkTree(located.Clone, "")[1:]...)...)
+	git(t, located.Clone, "remote", "add", "origin", workspace.GitHubBase{}.RepositoryURL(repo))
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	boot := func(base workspace.GitHubBase) {
+		t.Helper()
+		logs.Reset()
+		cfg.GitHubURL = base
+		if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
+			t.Fatalf("reconfigureCloneCredential under %s: %v", base.URL(), err)
+		}
+	}
+	origin := func() string { return strings.TrimSpace(git(t, located.Clone, "config", "remote.origin.url")) }
+	boot(workspace.GitHubBase{})
+
+	for _, base := range []workspace.GitHubBase{workspace.MustParseGitHubURL("http://github.com"), {}} {
+		boot(base)
+		if got, want := origin(), base.RepositoryURL(repo); got != want {
+			t.Errorf("the clone's origin after the boot under %s is %s, want %s", base.URL(), got, want)
+		}
+		if !strings.Contains(logs.String(), located.Clone) {
+			t.Errorf("the boot under %s logged %q, want a line naming %s", base.URL(), logs.String(), located.Clone)
+		}
+		before := git(t, located.Clone, "config", "--list", "--local")
+		boot(base)
+		if after := git(t, located.Clone, "config", "--list", "--local"); after != before || logs.Len() != 0 {
+			t.Errorf("the next boot under %s rewrote the clone's config from %q to %q, logged %q; want nothing done", base.URL(), before, after, logs.String())
+		}
+	}
+
+	other := "http://github.com/acme/gadgets"
+	git(t, located.Clone, "config", "remote.origin.url", other)
+	boot(workspace.GitHubBase{})
+	if got := origin(); got != other || logs.Len() != 0 {
+		t.Errorf("the boot left the origin %s as %s and logged %q, want it left as it was and nothing logged", other, got, logs.String())
+	}
+}

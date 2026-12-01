@@ -170,18 +170,19 @@ func (r *Runtime) cacheManifest(repo ghrepo.Repository) sandbox {
 // TMPDIR for the cache's one-shot credential and a readinessProbe of GET /readyz on
 // repocache.Port, which needs no token. Restarted Always. It carries no model-route volume,
 // provider key, operator mount or Dispatch variable: the process reads GitHub and serves pods,
-// nothing else; the deployment's GitHub base, where it sets one, is its --github-url (githubFlag).
-// It runs as cachePodAccount, and while the cache's bucket is on its container is
-// also told the bucket (repocache.BucketEnv), which is all the bucket changes: the argv and the
-// Secret's projection are the same either way. The token automount stays off with the bucket on
-// too: on GKE the cache's Google identity comes from the node's metadata server through Workload
-// Identity, never from a mounted Kubernetes token. The pod carries the Cluster Autoscaler's
-// safeToEvictAnnotation as "true", with the bucket on or off, where an issue pod's and the
-// controller's carry "false" (podTemplate): a Sandbox is no controller the cluster autoscaler
-// knows, so without the annotation the autoscaler keeps every node a cache pod runs on
-// (no.scale.down.node.pod.not.backed.by.controller). A move makes the pod again on the same volume,
-// in the same zone; a /tar stream the move cuts fails its fetch, and the daemon makes that issue
-// pod again. Karpenter's do-not-disrupt, which the cluster autoscaler ignores, stays "true".
+// nothing else; the deployment's GitHub base, where it sets one, is its --github-url (githubFlag,
+// which templateRebased holds a stored template to). It runs as cachePodAccount, and while the
+// cache's bucket is on its container is also told the bucket (repocache.BucketEnv), which is all
+// the bucket changes: the argv and the Secret's projection are the same either way. The token
+// automount stays off with the bucket on too: on GKE the cache's Google identity comes from the
+// node's metadata server through Workload Identity, never from a mounted Kubernetes token. The pod
+// carries the Cluster Autoscaler's safeToEvictAnnotation as "true", with the bucket on or off,
+// where an issue pod's and the controller's carry "false" (podTemplate): a Sandbox is no controller
+// the cluster autoscaler knows, so without the annotation the autoscaler keeps every node a cache
+// pod runs on (no.scale.down.node.pod.not.backed.by.controller). A move makes the pod again on the
+// same volume, in the same zone; a /tar stream the move cuts fails its fetch, and the daemon makes
+// that issue pod again. Karpenter's do-not-disrupt, which the cluster autoscaler ignores, stays
+// "true".
 func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTemplate {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	container := corev1.Container{
@@ -472,11 +473,13 @@ func (r *Runtime) cacheURL(name string) string {
 // failed earlier run left Suspended), s's pod template reserves other than the configuration's
 // runtime.kubernetes.repository_cache.resources (templateResized: the operator changed them),
 // binds the cache to another bucket or account than the configuration now does (templateRebound:
-// the bucket turned on or off, or another bucket or account configured), or places the pod other
-// than cachePodTemplate places it now (templateMoved: its RuntimeClass, node selector or
-// tolerations differ, as for a cache an earlier release made on the retired Legion pool, or after
-// the operator changed runtime.kubernetes.scheduling's node_selector or tolerations; a change of
-// its priority_class alone does not make the pod again), or the pod it owns runs an image other
+// the bucket turned on or off, or another bucket or account configured), runs the cache's process
+// at another GitHub base than the deployment's github_url now names (templateRebased: the operator
+// set or took out http://github.com), or places the pod other than cachePodTemplate places it now
+// (templateMoved: its RuntimeClass, node selector or tolerations differ, as for a cache an earlier
+// release made on the retired Legion pool, or after the operator changed
+// runtime.kubernetes.scheduling's node_selector or tolerations; a change of its priority_class
+// alone does not make the pod again), or the pod it owns runs an image other
 // than the runtime's (imageDrift), runs as a ServiceAccount other than the one a cache pod runs as
 // now (cachePodAccount, accountDrift: the account is fixed for the pod's life, so a cache pod
 // reaches the new one only by being made again), or has ended (terminal: evicted, say). The
@@ -487,12 +490,12 @@ func (r *Runtime) cacheURL(name string) string {
 // fails each fetch reading one and has the daemon make its issue pod again, so the replacement is
 // left to a later sweep while a tar is sent or queued. It then suspends s when it is not already,
 // waits the old pod out (awaitPodGone), and sets the pod template, on the runtime's image,
-// reservation, placement, bucket and account, and Running in one patch, as relaunch does. The
-// Sandbox and its volume are kept through every replacement: a drifted pod costs a new pod, not a
-// new clone. A Running Sandbox whose template reserves, binds and places as the configuration
-// does, and whose pod is live on the right image under the right account or not made yet — the
-// controller makes one — is left alone, so the pod a replacement makes is accepted by the next
-// ensure.
+// reservation, placement, bucket, account and GitHub base, and Running in one patch, as relaunch
+// does. The Sandbox and its volume are kept through every replacement: a drifted pod costs a new
+// pod, not a new clone. A Running Sandbox whose template reserves, binds, places and reaches GitHub
+// as the configuration does, and whose pod is live on the right image under the right account or
+// not made yet — the controller makes one — is left alone, so the pod a replacement makes is
+// accepted by the next ensure.
 func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo.Repository) error {
 	pod := r.storedPod(s.Name)
 	owned := ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil
@@ -500,7 +503,8 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	_, imageDrifted := imageDrift(pod, r.image)
 	_, accountDrifted := accountDrift(pod, account)
 	drifted := imageDrifted || accountDrifted
-	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling)
+	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) ||
+		templateRebased(s, r.githubFlag()) || templateMoved(s, r.scheduling)
 	if s.mode() != modeSuspended && !retemplated && (!owned || (!drifted && !terminal(pod))) {
 		return nil
 	}
@@ -567,6 +571,29 @@ func templateRebound(s *sandbox, bucket, account string) bool {
 			}
 		}
 		return told != bucket
+	}
+	return true
+}
+
+// templateRebased is whether s's pod template runs the cache's process at another GitHub base than
+// flag, githubFlag's words for the deployment's base now: its cache container's command carries
+// another `--github-url <base>`, or one where flag is none (GitHub's own base), or none where flag
+// names a base. The process fetches at the base its command named when it started
+// (internal/repocache's server), and refreshes its installation token there for as long as it
+// runs, the lease the token refresher renews keeping it running, so a cache left on
+// http://github.com after the operator took that base out would go on sending fresh tokens over
+// plain HTTP. It reads the template, as templateResized does, since the template is the pod the
+// controller makes next.
+func templateRebased(s *sandbox, flag []string) bool {
+	for _, c := range s.Spec.PodTemplate.Spec.Containers {
+		if c.Name != cacheContainer {
+			continue
+		}
+		var told []string
+		if i := slices.Index(c.Command, "--github-url"); i >= 0 {
+			told = c.Command[i:min(i+2, len(c.Command))]
+		}
+		return !slices.Equal(told, flag)
 	}
 	return true
 }

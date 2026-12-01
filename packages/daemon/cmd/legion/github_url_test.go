@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fakegithub"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -83,6 +89,60 @@ func TestGhsGitFollowsTheGitHubBase(t *testing.T) {
 	}
 	if pairs := gitConfigPairsOf(t, gitConfigBlock(mustUseHTTPPath(t, ghChildEnviron(broken, nil)))); pairs[len(pairs)-1] != [2]string{"credential.https://github.com.useHttpPath", "true"} {
 		t.Errorf("gh's git told a value that is no base reads %q last, want useHttpPath for https://github.com", pairs[len(pairs)-1])
+	}
+}
+
+// Under http://github.com, the git `legion gh` hands gh clones the URL gh 2.98.0's `repo clone`
+// builds from the API's answer whatever the base, https://github.com/<owner>/<repo> (cli/cli
+// pkg/cmd/repo/clone/clone.go, internal/ghrepo/repo.go, internal/ghinstance/host.go), at the base:
+// the role's pairs take https://github.com/ to http://github.com/ (sandbox.GitConfigPairs), and
+// ghChildGitConfig keeps that pair, so git asks `legion git-credential`, here a stand-in first on
+// PATH that records each request and answers the repository's token, for protocol http, host
+// github.com and the repository's path, and clones the private repository from the fake GitHub's
+// plain-HTTP listener. Nothing reaches GitHub over https: that proxy refuses every connection.
+func TestGhsGitClonesAGitHubHTTPSURLAtTheHTTPBase(t *testing.T) {
+	t.Parallel()
+	base := workspace.MustParseGitHubURL("http://github.com")
+	github := fakegithub.Start(t, fakegithub.Options{PlainHTTP: true})
+	repo := github.NewRepository(t, "acme", "widgets", false)
+	const token = "ghs_acme_widgets_read"
+	github.Grant(token, false)
+	asked := filepath.Join(t.TempDir(), "asked")
+	bin := t.TempDir()
+	legion := `#!/bin/sh
+[ "$1 $2" = "git-credential get" ] || exit 0
+request=$(cat)
+printf '%s\n--\n' "$request" >>'` + asked + `'
+printf '%s\n' "$request" | grep -qx 'protocol=http' || exit 0
+printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
+printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
+printf 'username=x-access-token\npassword=%s\n' '` + token + `'
+`
+	if err := execfile.Write(filepath.Join(bin, "legion"), []byte(legion), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("the clone runs a real git: %v", err)
+	}
+	caller := append([]string{
+		"PATH=" + bin + ":" + filepath.Dir(git) + ":/usr/bin:/bin", "HOME=" + t.TempDir(), "GIT_TERMINAL_PROMPT=0",
+		workspace.GitHubURLVar + "=" + base.URL(),
+		"http_proxy=http://" + github.PlainAddr(), "https_proxy=http://" + testport.Refused(t), "no_proxy=", "NO_PROXY=",
+	}, gitConfigEnviron(sandbox.GitConfigPairs(base))...)
+	clone := filepath.Join(t.TempDir(), "widgets")
+	cmd := exec.Command(git, "clone", "--quiet", repo.URL(), clone)
+	cmd.Dir = t.TempDir()
+	cmd.Env = mustUseHTTPPath(t, ghChildEnviron(caller, nil))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone %s under %s, with the environment `legion gh` hands gh: %v\n%s", repo.URL(), base.URL(), err, out)
+	}
+	requests, err := os.ReadFile(asked)
+	if err != nil || !strings.Contains(string(requests), "protocol=http\nhost=github.com\npath=acme/widgets\n") || strings.Contains(string(requests), "protocol=https") {
+		t.Errorf("legion git-credential was asked %q (%v), want protocol http, host github.com and path acme/widgets, and never https", requests, err)
+	}
+	if !slices.Contains(github.Requests(), "POST github.com/acme/widgets/git-upload-pack -> 200") {
+		t.Errorf("the fake GitHub answered %q, want the clone's pack request at github.com", github.Requests())
 	}
 }
 
