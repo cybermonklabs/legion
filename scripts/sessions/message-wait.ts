@@ -103,7 +103,6 @@ arrival are the ones whose own span holds that instant, not the ones open where 
 
 Exit status: 0 when the measurement ran, whatever it found; 2 when it could not run.`;
 
-/** The refusal of a run given no `--dsn-file`, which is the only route to the store. */
 const NO_DSN_FILE =
   "unavailable: no --dsn-file: give --dsn-file a file that holds the URL of your deployment's " +
   "read-only route to the session store";
