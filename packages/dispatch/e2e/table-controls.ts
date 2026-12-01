@@ -433,7 +433,7 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
   expect(Math.abs(height - PHONE_BAR_HEIGHT), `${where}: ${height}px high`).toBeLessThanOrEqual(1);
 }
 
-/** k-one-row below 768px: the list's bar and the open item's strip each fit one line. */
+/** k-one-row below 768px: the list bar, reading strip and selection bar each fit one line. */
 export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): Promise<void> {
   await page.goto("/?group=none");
   const list = inboxList(page);
@@ -459,6 +459,15 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   await bar.getByRole("button", { name: "Close search" }).click();
   await expect(search).toBeFocused();
 
+  const rowIds = await rows.evaluateAll((all) =>
+    all.map((row) => row.getAttribute("data-inbox-row"))
+  );
+  const openedIndex = rowIds.indexOf(scene.id);
+  expect(openedIndex, `${where}: the question to open is in the list`).toBeGreaterThanOrEqual(0);
+  const nextId = rowIds[openedIndex + 1];
+  const stepId = nextId ?? rowIds[openedIndex - 1];
+  if (stepId == null) throw new Error(`${where}: ${scene.id} has no item to step to`);
+
   await selectRow(page, scene.id);
   const view = readingViewOf(page, scene.id);
   const strip = view.locator("[data-inbox-reading-bar]");
@@ -467,7 +476,8 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   await expectPhoneHeight(strip, `${where}: the reading strip`);
   await expect(strip.getByRole("link", { name: new RegExp(scene.issue) })).toBeVisible();
   await expect(strip).toContainText("HIGH");
-  for (const name of ["Back to the Inbox list", "Previous item", "Next item", "More"]) {
+  const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
+  for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
   await expectPhoneWords(
@@ -483,15 +493,51 @@ export async function expectPhoneInboxOneRow(page: Page, scene: PhoneBarScene): 
   await expect(strip).toBeHidden();
   await expectPhoneHeight(selection, `${where}: replacement for the reading strip`);
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
+  const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
+  // Next item comes first so the control without the portal fails on its locator.
+  for (const name of readingButtons) {
+    await expect(selectionButton(name)).toBeVisible();
+  }
+  const { controls } = await readBar(selection, true);
+  const line = [...controls].sort((a, b) => a.left - b.left);
+  const boxes = line.map(
+    ({ name, left, right, height }) => `"${name}" [${left}, ${right}] × ${height}px`
+  );
+  const windowWidth = await page.evaluate(() => innerWidth);
+  expect(
+    line.filter(
+      ({ left, right }, index) =>
+        left < -1 || right > windowWidth + 1 || right > (line[index + 1]?.left ?? windowWidth) + 1
+    ),
+    `${where}: selection controls overlap or extend past ${windowWidth}px: ${boxes.join(", ")}`
+  ).toEqual([]);
+  for (const name of readingButtons) {
+    expect(
+      line.find((control) => control.name === name)?.missedTouchPoints,
+      `${where}: "${name}" must have a 44×44px touch area: ${boxes.join(", ")}`
+    ).toEqual([]);
+  }
+  const more = selectionButton("More");
+  const itemMenu = view.locator("[data-inbox-more-menu]");
+  await more.click();
+  await expect(itemMenu).toBeVisible();
+  await more.click();
+  await expect(itemMenu).toBeHidden();
+
   const answer = view.getByRole("textbox", { name: "Your answer" });
   await answer.click();
   await expect(answer).toBeFocused();
   await expect(selection).toContainText("1 selected");
   await expectPhoneFixedPart(page, `${where}: one row marked, answer box focused`);
 
+  await selectionButton(nextId == null ? "Previous item" : "Next item").click();
+  const steppedView = readingViewOf(page, stepId);
+  await expect(steppedView).toBeVisible();
+  await expect(selection).toContainText("1 selected");
+
   // The selection bar replaced the strip, so it now holds the way back to the list.
-  await selection.getByRole("button", { exact: true, name: "Back to the Inbox list" }).click();
-  await expect(view).toHaveCount(0);
+  await selectionButton("Back to the Inbox list").click();
+  await expect(steppedView).toHaveCount(0);
   await expect(list).toBeVisible();
   await expectPhoneHeight(selection, `${where}: replacement for the list bar`);
   await expect(bar).toBeHidden();

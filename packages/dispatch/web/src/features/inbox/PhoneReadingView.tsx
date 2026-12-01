@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/classes";
@@ -85,7 +86,8 @@ const SCROLL_SLACK = 4;
  *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
  *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
  *   in place.
- *   While rows are marked the selection bar uses this slot instead.
+ *   While rows are marked, the selection bar takes the strip's place and the item's Previous
+ *   item, Next item and More move into its leading slot after Back.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
@@ -95,6 +97,7 @@ const SCROLL_SLACK = 4;
  */
 export function PhoneReadingView({
   children,
+  itemControlsHost,
   more,
   onBack,
   row,
@@ -103,6 +106,8 @@ export function PhoneReadingView({
   viewRef,
 }: {
   children: ReactNode;
+  /** The selection bar's host for the item controls, once the bar is drawn. */
+  itemControlsHost: HTMLSpanElement | null;
   more: RefObject<PhoneMore | null>;
   onBack: () => void;
   row: InboxListRow;
@@ -214,6 +219,42 @@ export function PhoneReadingView({
         };
   const previous = step(steps.previous);
   const next = step(steps.next);
+  const itemControls = (
+    <>
+      <button
+        aria-label="Previous item"
+        className={phoneControl}
+        data-inbox-previous=""
+        disabled={previous === undefined}
+        onClick={previous}
+        type="button"
+      >
+        <PhoneShape shape="previous" />
+      </button>
+      <button
+        aria-label="Next item"
+        className={phoneControl}
+        data-inbox-next=""
+        disabled={next === undefined}
+        onClick={next}
+        type="button"
+      >
+        <PhoneShape shape="next" />
+      </button>
+      <button
+        aria-controls={menuId}
+        aria-expanded={menuOpen}
+        aria-label="More"
+        className={phoneControl}
+        data-inbox-more=""
+        onClick={menuOpen ? closeMenu : openMenu}
+        ref={triggerRef}
+        type="button"
+      >
+        <PhoneShape shape="more" />
+      </button>
+    </>
+  );
   return (
     // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
     // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
@@ -233,40 +274,12 @@ export function PhoneReadingView({
           <PhoneBackButton onBack={onBack} />
           <ReadingViewTitle row={row} />
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
-          <button
-            aria-label="Previous item"
-            className={phoneControl}
-            data-inbox-previous=""
-            disabled={previous === undefined}
-            onClick={previous}
-            type="button"
-          >
-            <PhoneShape shape="previous" />
-          </button>
-          <button
-            aria-label="Next item"
-            className={phoneControl}
-            data-inbox-next=""
-            disabled={next === undefined}
-            onClick={next}
-            type="button"
-          >
-            <PhoneShape shape="next" />
-          </button>
-          <button
-            aria-controls={menuId}
-            aria-expanded={menuOpen}
-            aria-label="More"
-            className={phoneControl}
-            data-inbox-more=""
-            onClick={menuOpen ? closeMenu : openMenu}
-            ref={triggerRef}
-            type="button"
-          >
-            <PhoneShape shape="more" />
-          </button>
+          {itemControls}
         </div>
       )}
+      {selectionShown && itemControlsHost !== null
+        ? createPortal(itemControls, itemControlsHost)
+        : null}
       <div
         className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""

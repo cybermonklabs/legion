@@ -1091,6 +1091,8 @@ export interface InboxProps {
  * whichever control pressed it. The compose dialog that **New message** and `n` open stands here,
  * over the list rather than in it, so neither the list's loading line nor its error takes the
  * message the person is writing.
+ * On a phone, while rows are marked over an opened item, the selection bar takes the strip's
+ * place. It holds Back and the item's Previous item, Next item and More before the count.
  */
 export function Inbox({
   filter,
@@ -1177,6 +1179,7 @@ function InboxBody({
   // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
   // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
   const phonePage = useMediaQuery(PHONE_VIEWPORT_QUERY) && pane;
+  const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   // On a phone the search box stands in the bar while it is open, and only Close search shuts
   // it: emptying the box keeps it, with the focus and the phone's keyboard in it. Inbox search
   // and `f` open it, and so does a search the address brings (a link, a reload, Back), read as
@@ -3114,7 +3117,14 @@ function InboxBody({
           ? {
               leading:
                 mode === "reading" && paneSelection.id !== undefined ? (
-                  <PhoneBackButton onBack={paneSelection.close} />
+                  // Square corners make the whole 44×44 px box a touch target.
+                  <div className="flex shrink-0 items-center gap-1 [&_button]:rounded-none">
+                    <PhoneBackButton onBack={paneSelection.close} />
+                    <span
+                      className="flex shrink-0 items-center gap-1"
+                      ref={setPhoneItemControlsHost}
+                    />
+                  </div>
                 ) : undefined,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
             }
@@ -3430,6 +3440,7 @@ function InboxBody({
                 {readingView ? (
                   phonePage ? (
                     <PhoneReadingView
+                      itemControlsHost={phoneItemControlsHost}
                       more={phoneMore}
                       onBack={paneSelection.close}
                       row={subject}
