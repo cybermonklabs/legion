@@ -490,6 +490,37 @@ async function waitForLayoutFonts(page: Page): Promise<void> {
   await expectPinnedFacesLoaded(page);
 }
 
+/** Waits until the page's reads have been quiet (as a recording row waits before it leaves a
+ *  document) and then until no box inside `[data-issue-page]` moves over two frames, or each
+ *  wait's bound. Reading 6 compares two documents box by box, so each must be read once it has
+ *  stopped moving: a read that answers after the settle wait (the asks that make the header's
+ *  turn a control, a pull request's checks in Details) changes what the page draws, and a width
+ *  change starts readings of its own over the next frames (the header's labels fold to the line
+ *  they are read off, `IssuePropertiesRow.tsx`), which opening Details is. */
+async function settleForComparison(page: Page, inFlight: InFlightRequests): Promise<void> {
+  await drainLayoutRequests(inFlight, expectTimeout, true);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            new Promise<boolean>((resolve) => {
+              const boxes = () =>
+                [...document.querySelectorAll("[data-issue-page] *")]
+                  .map((element) => {
+                    const { height, width, x, y } = element.getBoundingClientRect();
+                    return `${x},${y},${width},${height}`;
+                  })
+                  .join(";");
+              const before = boxes();
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(boxes() === before)));
+            })
+        ),
+      { message: "the page beside Details stopped moving", timeout: expectTimeout }
+    )
+    .toBe(true);
+}
+
 /** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
  *  since a state draws on the page its route loads. */
 export function requiredGroupsOf(
@@ -611,6 +642,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       failures.push(...judgeWidths(place, widths, overlaysAt1440.get(state)));
       if (!detailsOpen || width <= 761) continue;
 
+      await settleForComparison(page, inFlight);
       const open = await page.evaluate(measureIssueGeometry, {
         controls: state.details === "open",
         pinnedFoot,
@@ -628,6 +660,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       await state.act?.(page);
       if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
       await waitForLayoutFonts(page);
+      await settleForComparison(page, inFlight);
       const closed = await page.evaluate(measureIssueGeometry, { pinnedFoot, snapshot: true });
       failures.push(...judgeIssueGeometry({ ...place, width: reference.width }, closed));
       if (closed.snapshot !== undefined) {
