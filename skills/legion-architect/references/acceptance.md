@@ -20,7 +20,11 @@ Read, against the goal, every check and every requirement:
 
 3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
-4. `gh pr view <n> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
+
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
 If no tester step and no reviewer step comes before acceptance, decide each `before_merge` check yourself at every acceptance.
 Run those checks where the deployment sends heavy work, never as a heavy run in the pod.
