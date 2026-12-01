@@ -311,13 +311,9 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       path: testInfo.outputPath(`agents-expanded-${width}.png`),
     });
 
-    // Each pill opens the Inbox narrowed to this session's asks. Needs you opens the agent
-    // narrowing alone (D29): the session's asks on the reader's own work, both turns - its one
-    // question waiting on the reader, which its number counts, and the one whose move is the
-    // session's - with no switch beside it. The Inbox's reading column writes the row it selects
-    // into that address as `?item=` (INFRA-575), so each list here carries the selection beside
-    // the filter its link named, and a question's text is read in the list column, which the
-    // column beside it repeats for the selected row.
+    // Needs you opens both turns for this session, but its badge counts only the reader's
+    // turn. At reading-column widths the Inbox can add `item` to the URL without changing
+    // the narrowing. Scope the text checks to the list because the pane repeats the selected row.
     const selected = "(?:item=[^&]+&)?";
     const list = inboxList(page);
     await needsYou.click();

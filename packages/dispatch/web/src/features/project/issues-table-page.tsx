@@ -214,9 +214,8 @@ type ToolbarPanel = "flags" | "view";
  * among them. A column's filter is set on that column's header, where `ColumnFilter` draws it,
  * and its chip is drawn here as well, so a column the reader hid keeps its narrowing in sight.
  *
- * The placeholder is the box's name, `Search issues`, which still says what it searches where
- * the bar gives the box its least room: beside a priority's margin, and at the phone's width
- * (the measurement of 2026-11-24, INFRA-4948's `r8-bar-measurement-md`).
+ * Use the short placeholder `Search issues` so it stays legible on a phone or beside
+ * a priority's margin.
  */
 export function IssueTableToolbar({
   selection,

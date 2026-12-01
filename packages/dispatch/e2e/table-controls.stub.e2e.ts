@@ -1,9 +1,4 @@
-/** The shared search, sort and filter controls as the eight stubbable pages of INFRA-4948's R8
- *  (six of them INFRA-3135's R2) draw them: one row of controls per page, nothing else between a
- *  page's title and its first row but the Inbox's header line, nothing a reader presses moving
- *  that first row, exactly the controls the design gives each page, one look across two pages of
- *  a size family, each control at the size its page passes, the Inbox's header line one line, and
- *  the Inbox still a list of rows with a reading pane beside it.
+/** Check that the controls fit without moving the first row when a filter changes.
  *
  *  Every row reads what the page draws over one fixed answer - a box's height, a computed
  *  colour, the `data-control` values in the document - so each runs against a recording rather
@@ -613,10 +608,8 @@ test("k-one-row: the Inbox's header line is one line, its search box after the h
 });
 
 /**
- * `k-one-row`'s rule that the page does not scroll sideways, in the drawer: neither the drawer nor
- * its control bar holds more than its own width. The drawer is 448 px wide at 1440x900
- * (`md:max-w-md`), and a bar kept to one line by the window's width ran 34 px past the drawer's
- * edge there, so the drawer scrolled sideways (builds Job infra-3135-probe4-k88vm at 968e2b90).
+ * A wide window can still contain a narrow drawer. Check the drawer and bar separately
+ * so a bar that fits the window but overflows the drawer fails.
  */
 async function expectDrawerNotSideways(drawer: Locator, where: string): Promise<void> {
   await assertNoSidewaysScroll(drawer, `${where}: the drawer`);

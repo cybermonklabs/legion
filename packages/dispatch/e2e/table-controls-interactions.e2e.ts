@@ -669,12 +669,8 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
       // The List is the stored view from here on, so its address below opens on it.
       if (surface.name === "project List") await openSurface(page, "project List", scene);
       await page.goto(surface.path);
-      // Below 640 px of the bar's width its chips leave the line and no Clear filters is drawn
-      // (R8): each narrowing is taken off at the top of the Filter panel, which stays open. That
-      // list hands the focus on as the line does (D26): to the chip now at the taken chip's place,
-      // else to the one before it, and once no chip is left to the panel's first field - never onto
-      // the page. The turns: the list's last chip by Enter, then its first by Space, then its first
-      // by Enter until none is left.
+      // A narrow bar puts removal controls in the Filter panel. Check both directions of
+      // the focus transfer and remove the last chip to check the transfer to the first field.
       const barWidth = await row.evaluate((node) => node.getBoundingClientRect().width);
       if (barWidth < NARROW_BELOW) {
         if (surface.name === "Inbox") await showPhoneOptions(page);
@@ -974,9 +970,8 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       (await inboxBox(3).getAttribute("aria-label")) ?? ""
     );
     // A snooze picked in the bar folds every marked row into Later, the row marked last with
-    // them, and the bar goes once the write lands: the focus goes to the row of the item after
-    // the last of them in the list (dispatch://INFRA-2160, R8), which is the row that moved up
-    // into the place of the row marked last, and the hand-off brings that row into view.
+    // them. Record the next item's ID before the write removes the marked rows. That row
+    // must take focus when the bar closes.
     await mark(inboxBox(2));
     await mark(inboxBox(1));
     const afterMarked = (await rows.nth(3).getAttribute("data-inbox-row")) ?? "";
@@ -1153,9 +1148,7 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
       .toBe(wanted)
       .then(() => wanted)
       .catch(() => focused());
-  /** The item after `id` in the list as it is drawn now, else the item before it: where a press
-   *  on `id` hands the reader on to (dispatch://INFRA-2160, R8), or "Inbox empty state", the
-   *  name of the list's empty message, where `id` is all the list holds. */
+  /** Choose the expected focus target from the order before the press removes the row. */
   const handOffFrom = async (id: string) => {
     const drawn = await drawnIds(main);
     const at = drawn.indexOf(id);
@@ -1211,8 +1204,6 @@ test("a thread dismissed from the selection bar, or moved back to the Inbox from
       );
     }
   }
-  // The ruling the bar's hand-off is built to: a press of the bar hands the focus to the item
-  // after the rows it took (R8), or to the view's empty message, and never to the body.
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -2031,9 +2022,8 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 // resolves it, so the filter takes the turn away, a loss the reader did not cause. At e9ed2743
 // and at 90fa8211 the focus goes into the next turn - its Pin, its Reply, its Expand thread or its
 // body - at 1440 and at 390 px in Chromium, Firefox and WebKit, six runs of six: a turn carries no
-// row marker (`components/row-marker.ts`), so the app-wide hand-off those commits had takes the
-// next turn's control for a control in no row. At a20e0b05 the focus goes to the page body in all
-// six.
+// row marker (`components/row-marker.ts`), so a generic hand-off could mistake the next
+// turn's controls for controls in the same turn.
 // The architect's rule of 2026-11-19: a loss the reader did not cause moves the focus into no
 // other row of a list. A focused control taken away, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
@@ -2097,11 +2087,8 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
 // margin's Pinned tab when their other device unpins that card, a loss the reader did not cause.
 // At both commits the focus goes into the next card - its Unpin in Chromium, its author link in
 // Firefox and WebKit - at 1440 and 1280 px: there the tab's cards, each an <article> in a <div>
-// (`features/margin/PinnedTab.tsx`), were no row by the app-wide hand-off's rule at those commits
-// and carried no marker (`components/row-marker.ts`), so that hand-off took the next card's
-// control for a control in no row. The architect's rule of 2026-11-20 (open-items.md, "an
-// uncaused loss does what main does"): a loss the reader did not cause leaves the focus on the
-// body, as main does,
+// (`features/margin/PinnedTab.tsx`), have no row marker. A generic hand-off could mistake the
+// next card's controls for controls in the same card. A remote removal leaves focus on the body,
 // but in an open modal dialog, which takes it itself; so it lands in no card. A focused control
 // taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit` and
 // `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
@@ -3492,19 +3479,9 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 // where the row marked last stood. A focused control taken away, for which Firefox and WebKit
 // fire no `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own
 // focus row (e2e/playwright.config.ts).
-// INFRA-2160's R8, merged over this row: the item after the last of the rows a bulk action is
-// on is selected and its row has the keyboard focus, not a control in it. That row is the one now
-// at the marked row's place, and where it stands partly out of the reader's sight there, the
-// hand-off brings it whole into sight at its nearest edge, the one scroll a landing may make
-// (INFRA-3135's ruling of 2026-11-21 12:3xZ) beside the line that closes above the list. Measured
-// at 390x664 in the full lane's Jobs at 3a7a98a9 (infra-2160-fullproof-shard-2 and -4), with the
-// bar's own focus scrolling to that row while the threads still stood: the row stood at the
-// window's top, 266 px above the place, for one thread, and 1045 px above the window for two, in
-// Chromium, Firefox and WebKit. The nearest edge is the window's own, and no scroll padding:
-// #3729's 05c3e917 (its tester's red row 5994f791, a landing cut by the window's bottom at 390 px)
-// lands the bar's hand-off by the window's and each box's visible edges (`landNearest`), not by
-// the root's `scroll-padding-bottom` below 1280 px. Measured at bca3e9a0 (builds Job
-// infra-2160-bdb-bca3-xvhqv): the row stood 80 px, that padding, lower than a padded edge.
+// Measure after the marked rows disappear because removing them moves the destination.
+// The next row itself takes focus. Measure the scroll from the visible edge, not the root's
+// bottom scroll padding, which exists for the page footer.
 test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place, and scrolls by no more than the line that closes above the list and what shows that row whole @firefox @webkit", async ({
   page,
 }) => {
@@ -3714,14 +3691,7 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-/** Where a box `height` tall whose top stands at `top` stands once it is scrolled to its nearest
- *  edge in the part of the window the reader sees from `viewTop` to `viewBottom`, as
- *  `scrollIntoView({ block: "nearest" })` puts it with no scroll padding: where it stands while it
- *  is wholly in that part or overhangs both its ends; else, with one end out, at the top of that
- *  part where the top is out and it fits, or where the foot is out and it does not, and at its
- *  foot otherwise. INFRA-2160's R8 hand-off scrolls the row it focuses so, by the window's and
- *  each box's visible edges (`landNearest`), the one scroll a landing may make (INFRA-3135's
- *  ruling of 2026-11-21 12:3xZ). */
+/** Predict the landing with `scrollIntoView({ block: "nearest" })` geometry but no scroll padding. */
 function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom: number): number {
   const bottom = top + height;
   const fits = height <= viewBottom - viewTop;
@@ -5008,13 +4978,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 // at 683f1fdf). A keyboard reader then sees part of the chip Enter takes off, which round 13
 // failed. The earlier chip focus row walks the same panel by Tab but reads a chip's clip sideways
 // alone (`shownOf`), so a chip cut at the panel's bottom passes it.
-// R8 (INFRA-4948) moves that panel at 390: below 640 px of the bar's width the chips leave the
-// bar's line and no `+N more` stands for them. The Filter panel lists every narrowing that is on
-// at its top, above its fields, each with its remove control (`PanelChips`,
-// web/src/components/ControlRow.tsx), in the same frame (`PANEL_FRAME`), and that is where a
-// keyboard reader at 390 takes one off. So the row walks that list: the ten chips these
-// narrowings draw (the switch's Blocked on you draws none) over the panel's five fields, more than
-// its box holds.
+// On a narrow bar the removal controls are in Filter. Seed enough chips to require vertical
+// scrolling so the test catches clipping below the panel's visible edge.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
@@ -5147,12 +5112,8 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // failure of this pull request's controls (open-items.md, the rescue's removal, 2026-11-23 21:2xZ).
 // WebKit's own scroll anchoring adjusts a layout late (features/shell/ViewportAnchor.tsx:328-332),
 // beside the anchor's, so the row runs in all three engines.
-// R8 (INFRA-4948) takes both presses out of the bar at 390: below 640 px of the bar's width the
-// chips leave its line, and no Clear filters stands beside Filter; the reader takes a narrowing
-// off at the top of the Filter panel (components/ControlRow.tsx, `PanelChips`), which stays open
-// and hands the focus to its first field once no chip is left (D26). So the row presses the only
-// chip there, with the window scrolled as above, and reads R8's rule where it pressed Clear
-// filters: none is drawn.
+// The panel stays open after its last chip is removed. Check its first field after the list's
+// scroll settles so a later scroll cannot leave the focused control out of view.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
@@ -5618,11 +5579,8 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // and it passes in every Chromium and Firefox run there, where the landing is right; at 4f1ad776
 // WebKit's landing at 1440 was whole in 3 of 3 probe runs. So a pass at a fixed head counts only
 // over 8 or more WebKit repeats (the architect, 2026-11-25 21:20Z).
-// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
-// b): the item after the last of the rows a bulk action is on is selected and its row has the
-// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
-// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
-// (`landNearest`), and the row marked last is cut by more than its checkbox is.
+// Clip the row rather than its checkbox. The next row itself takes focus, so its box
+// determines the least scroll needed after the marked rows leave.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
@@ -5758,11 +5716,8 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 // row marked last cut by 70% at the bottom edge of the Inbox list's box, the bar's Snooze
 // (Tomorrow) lands the focus on the checkbox of the row now at the place in Chromium and Firefox,
 // shown whole by a scroll of the cut (11 px). In WebKit it leaves the focus on the page body.
-// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
-// b): the item after the last of the rows a bulk action is on is selected and its row has the
-// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
-// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
-// (`landNearest`), and the row marked last is cut by more than its checkbox is.
+// Measure the cut and landing with the full rows. A visible checkbox does not establish
+// that the focused row is visible.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
@@ -5829,8 +5784,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await trigger.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.type("tom");
-  // The Snooze list stands in a menu's place and draws each choice's digit after its words
-  // (dispatch://INFRA-2160, D5), so the option is read by the words it starts with.
+  // Match the label prefix because the shortcut digit follows the option's words.
   await expect(listOf(trigger).getByRole("option")).toHaveText([/^Tomorrow/]);
   await page.keyboard.press("Enter");
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0, { timeout: 15_000 });
@@ -5887,10 +5841,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // held read left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band in a commit
 // after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in
 // each engine.
-// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
-// b): the item after the last of the rows a bulk action is on is selected and its row has the
-// keyboard focus, not a control in it, so the landing is read on that row. The reads it holds are
-// the Inbox's own ask reads (`GET /api/v1/inbox`).
+// Hold only Inbox reads, not the Snooze write. Focus can move as soon as the rows leave.
 // SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held for two seconds.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit", async ({
   page,
@@ -5932,8 +5883,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await trigger.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.type("tom");
-  // The Snooze list stands in a menu's place and draws each choice's digit after its words
-  // (dispatch://INFRA-2160, D5), so the option is read by the words it starts with.
+  // Match the label prefix because the shortcut digit follows the option's words.
   await expect(listOf(trigger).getByRole("option")).toHaveText([/^Tomorrow/]);
   await page.keyboard.press("Enter");
   const landing = inboxRow(page, after);
@@ -5964,11 +5914,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // at 876. Chromium and Firefox show that checkbox whole by the cut alone. The same landing at 30%
 // is the row above; this one is its deeper cut, where the rows the press takes away free the most
 // space above the place.
-// INFRA-2160's R8, merged over this row by the architect's ruling of 2026-11-26T10:51Z (option
-// b): the item after the last of the rows a bulk action is on is selected and its row has the
-// keyboard focus, not a control in it. So the landing is read on the row now at the place, and
-// the least scroll by the rows' own boxes: the hand-off shows that row whole at its nearest edge
-// (`landNearest`), and the row marked last is cut by more than its checkbox is.
+// Measure the next row itself. A visible checkbox would not catch a cut at the row's foot.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
 // SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
@@ -6661,8 +6607,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
         box.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN;
       const step = () => {
         if (!record.on) return;
-        // R8 (merged over this row): the bar's Snooze hands the focus to the row after the
-        // marked ones (`[data-inbox-row]`), not to its checkbox.
+        // Read the first frame after focus reaches the row itself, not one of its controls.
         const landedRow = box.querySelector(`[data-inbox-row="${rows.after}"]`);
         const barGone =
           document.querySelector('[role="toolbar"][aria-label="Selected rows"]') === null;
@@ -6930,12 +6875,8 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
 });
 
 // SLOW(>=2s): the Delivery page opened four times, in each view, at two widths.
-// INFRA-3135's review round 1 (threads PRRT_kwDORFy7ds63p6zB and PRRT_kwDORFy7ds63p6zE): on the
-// Timeline, the view the page opens on, the row's panel held four of the nine facets and the row
-// drew no chip or count for the other five, which `/delivery?author=x` still narrowed by; a
-// value picked on a column's header in the List drew no chip in the row; and the List's arrows
-// were answered while the list held any row, so ArrowDown with the focus on the page's body
-// moved the focus into the list instead of scrolling the page.
+// A facet can narrow the Timeline from the address even when its control is missing.
+// Check the panel, chip and count so a working address filter alone cannot pass.
 test("the Delivery page reaches every facet from its row, in both views, and its list answers keys only on a focused row", async ({
   page,
 }) => {
@@ -7032,11 +6973,7 @@ test("the Delivery page reaches every facet from its row, in both views, and its
     .toBeGreaterThan(0);
 });
 
-// INFRA-3135's review round 1, F2 item 1 (the architect's chip rule, restated 2026-11-15): a
-// column filter showed only on its column's header, and the columns menu hides any column, so a
-// reader could hide the column a link had narrowed by and be left with a list narrowed by a
-// filter they could neither see nor take off. Every narrowing that is on is a chip of the row,
-// whatever set it, and the row's trigger counts it.
+// Hiding a column must not hide the only way to see or remove its active filter.
 test("a column filter is visible and removable from the row even while its column is hidden", async ({
   page,
 }) => {
@@ -7147,19 +7084,8 @@ test("a date the reader gives the search bar's Updated since is their press, so 
 });
 
 // SLOW(>=2s): a save whose re-read is held offline until the 30 s request deadline ends its hold.
-// INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p1-h and -p1-b at
-// da0804df and a1c78223): at 1440 px the reader presses Enter on Save delivery settings, the
-// save lands, and the browser is offline before the page reads its answer, so the re-read that
-// draws the stored record is one TanStack pauses. Save is disabled from the press, so the focus
-// falls to the body. At da0804df the hold ends at the request deadline, 30 s after the save's
-// answer, but the app-wide hand-off those commits had hands the focus on at 30.03 s, before Save
-// is enabled again, to the Preview section's New issue page checkbox, so Save gets nothing back and
-// the reader's next Space toggles that setting. At a1c78223 that hand-off moves the focus to the
-// same checkbox at 30.07 s, with Save still held after 45 s. The architect's rulings of
-// 2026-11-20 20:3xZ (open-items.md, "Review round 3"): the form keeps its identity through a
-// save, so Save keeps the reader's focus, and every hold ends at a timer of its own while the
-// browser is offline too. No engine tag: where the focus rests is decided by the hold's timer, in
-// the page's own code, so another engine would repeat what Chromium shows.
+// An offline reread can outlast the write, but the hold must still expire. Restore focus
+// to Save so the next Space cannot toggle an unrelated setting.
 test("Save delivery settings keeps the keyboard focus through a save whose re-read the browser cannot send", async ({
   page,
 }) => {

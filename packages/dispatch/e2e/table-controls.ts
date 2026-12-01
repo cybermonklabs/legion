@@ -1,12 +1,7 @@
-/** The ten pages of INFRA-4948's R8 (eight of them INFRA-3135's R2), as a browser row drives
- *  them, and the readings R1, R2, R4 and R8 are made with. The real-stack table-controls specs and
- *  `table-controls.stub.e2e.ts` use them, so a page whose controls move is edited here once.
+/** The real-stack and stubbed tests share these helpers so both check the same controls.
  *
- *  Nothing here asserts but R8's readings of the bar at the end of the file, which the rows of
- *  `k-one-row`, `k-bar` and `k-no-growth` in both files run page by page, so a page reads one way
- *  in either. Every other function hands back what a row reads, and the row says what it expects
- *  of it; the one exception is the waiting each opener does, which is how it knows the surface is
- *  drawn at all.
+ * The shared bar assertions let both suites expect the same layout. The openers wait for
+ * each surface to draw before a test reads it.
  */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -2025,9 +2020,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
   }
 }
 
-/** The pages whose bar draws **Clear filters** beside its trigger while a narrowing is on: the
- *  Inbox's, and the project List's bar, which a priority's own page draws too. Every other page
- *  had none before the bar and has none in it (D24). */
+/** A priority's page uses the project List bar, so it also offers **Clear filters**. */
 const CLEARS: readonly SurfaceName[] = ["Inbox", "project List", "priority page"];
 
 /** The Inbox's two bars, on the page and in the drawer. */

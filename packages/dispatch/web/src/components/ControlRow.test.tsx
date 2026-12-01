@@ -904,10 +904,8 @@ test("the trigger's panel lists each chip at its top, at every width, each with 
   }
 });
 
-// D26 in the trigger's panel: its list of chips is a focus place of its own, as the bar's line
-// is, so a chip taken off there hands the focus to the chip now at its place, else to the one
-// before it - never past the list to the panel's own field after it while a chip is left. The
-// list's last chip takes the list with it, and the panel hands the focus to that field.
+// Check that the panel does not take focus from the chip list while a chip remains.
+// Only removing the last chip gives focus to the panel's first field.
 test("a chip taken off in the trigger's panel hands the focus to the next chip, else the one before", async () => {
   const user = userEvent.setup();
   const view = render(

@@ -1263,12 +1263,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page).not.toHaveURL(/[?&]type=/);
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
-  // The keys the Inbox's list answers (`Inbox.tsx`'s keymap), below the reading column's width,
-  // where the keys move the focus over short rows and a row's answer box, Snooze and options are
-  // its reading view's (main's #5223): Enter opens the focused row's view, and Enter there puts
-  // the reader in its answer box; `h`, a digit and `y` open the view and act there; Escape from
-  // outside a text field is the way back to the list, at the row; `l`, which takes the focus into
-  // the reading column where one is drawn; and `g i`, the global binding that opens the Inbox.
+  // Below the reading column's width, the short rows have no answer or action controls.
+  // These keys must still reach those controls by opening the item first.
+  // `l` checks the reading column where it is available, and `g i` checks the global binding.
   const copied = await recordClipboard(page);
   await page.setViewportSize({ height: 900, width: 1024 });
   await page.goto("/?assignee=everyone&group=none");
@@ -1574,13 +1571,8 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page, "o opened no issue from the Board").toHaveURL(/\/issues\/CORE-\d+/);
 });
 
-// k-keep on the priorities page and a priority's own page. What each offered before R8, paths
-// under `web/src/features/priorities/`: the priorities table's search box, the filter on each of
-// its column headers with a chip each in its bar, its grouping in the display menu, its columns
-// menu and New priority (`priority-table-controls.tsx`, `PrioritiesTable.tsx`), and its `j`, `k`,
-// `o` and Enter (`PrioritiesTable.tsx`, `NAMES`); a priority's own page draws the project List's
-// bar above its issues table, with the List's `j`, `k`, `x`, `o` and Enter. No global binding opens
-// either page: the rail's Priorities link does.
+// A priority's page uses the project List's controls and keys, not the priorities table's.
+// The rail link opens the priorities page because it has no global binding.
 // SLOW(>=2s): three priorities and their work seeded, and both pages worked through.
 test("k-keep: the priorities page keeps its search, column filter and chip, grouping, columns, New priority and keys, and a priority's own page its issues table's", async ({
   page,
@@ -3313,9 +3305,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await expect(rows, "the Dismissed view lists no dismissed thread").toHaveCount(1);
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
 
-  // With Blocked on you chosen again, an agent narrowing takes `section` out too: the reader
-  // leaves for the Agents page and follows the session's Needs you pill, which opens the agent
-  // narrowing alone (D29), and no switch is drawn beside it.
+  // The agent link must replace the section filter, not combine the two narrowings.
   await page.goto("/");
   await blocked.click();
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);

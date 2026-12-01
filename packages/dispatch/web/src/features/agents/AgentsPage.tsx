@@ -995,9 +995,7 @@ const GROUP_FILTER_LABELS: ReadonlyMap<string, string> = new Map(
  * A pick that would take the machine or the role list past what the address keeps is refused, in
  * words under that list (`boundedList`).
  *
- * The placeholder is the box's name, `Search agents`, which still says what it searches where the
- * bar gives the box its least room, at the phone's width (the measurement of 2026-11-24,
- * INFRA-4948's `r8-bar-measurement-md`).
+ * Use the short placeholder `Search agents` so it stays legible in the phone bar.
  */
 function AgentFilterBar({
   agents,

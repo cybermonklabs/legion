@@ -343,11 +343,8 @@ test("New document's form and a staged file stand under the bar, and the bar off
   }
 });
 
-// R8 put the staged file's line under the bar, outside it, so the bar's own hand-off no longer
-// covers it: the line hands off the focus it goes with itself. Its Upload, pressed by the
-// keyboard, keeps the focus while the upload is out; the upload lands, the line goes, and the
-// focus is on the bar's Upload, drawn again in the same commit, rather than on the page's body.
-// Its Cancel hands the focus there too.
+// The staged file sits outside the bar, so its own line must transfer focus when it disappears.
+// The bar's focus handling cannot see that removal.
 test("a staged file's Upload and Cancel hand the focus to the bar's Upload as the line goes", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);

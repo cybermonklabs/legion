@@ -5,10 +5,8 @@ import { join } from "node:path";
 import { stripComments } from "../__tests__/strip-comments";
 
 /**
- * The ten pages R8 of INFRA-4948 draws its control bar on, in the spec's own words, and the file
- * under `web/src/features/` that draws `ControlRow` for each (the plan's I7). A file that draws
- * the bar and is not here is a page whose bar no check reads; a page no file here draws is a page
- * that lost its bar. Each is a failure of this test, by name.
+ * Keep this list separate from the component scan so the test catches both pages that
+ * lose their bar and pages that add a bar without a browser check.
  */
 const PAGES = [
   "the Inbox at /",

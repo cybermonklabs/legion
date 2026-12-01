@@ -658,10 +658,8 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   }
 });
 
-// R8 with D24: the List's Clear filters keeps its scope - the table's filters, its search and
-// the two flags - and the bar offers it only while one of those differs from the view the table
-// opens with: the open statuses alone offer none, and a search typed alone offers it, though the
-// trigger counts no search. The box's placeholder is its name, which fits its least room.
+// A search alone needs Clear filters even though the trigger does not count the search.
+// The default open-status filter does not need it.
 test("the List's bar offers Clear filters only while something it sets back differs from the open view", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1", { title: "Rank the queue" })]);

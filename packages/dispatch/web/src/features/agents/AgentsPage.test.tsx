@@ -723,7 +723,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
-    // The pill opens the agent narrowing alone, the Inbox drawing no switch beside it (D29).
+    // The count is for the reader's turn, but the link must let the Inbox show both turns.
     expect(needsYou).toHaveAttribute("href", "/?agent=planner-session");
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();

@@ -591,9 +591,8 @@ function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
   });
 }
 
-// Off the pull-request lane, where it was the slowest row (55.0 s on dispatch-browser-pr at
-// 93561b1e): reference-titles.e2e.ts and reference-cards.e2e.ts keep reference rows there, and the
-// full lane, the merge queue and the nightly run this one.
+// The pull-request lane checks titles and cards separately to avoid running this slower
+// live-editor case there as well.
 test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written", async ({
   browser,
 }) => {

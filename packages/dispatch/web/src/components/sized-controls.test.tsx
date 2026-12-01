@@ -229,8 +229,7 @@ test("R2: the DataTable takes its size from the page - compact and comfortable d
   );
 });
 
-// INFRA-4948, R8 (plan T11 step 3): every control the control bar draws takes the page's size,
-// and the bar hands its own size to each, its Clear filters, +N more and More among them.
+// Include controls that only appear for certain layouts, such as +N more.
 
 const ICON = <svg aria-hidden="true" />;
 

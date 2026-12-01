@@ -223,7 +223,7 @@ function triggerOf(root: Element): HTMLElement | null {
  * The chips at the top of the trigger's panel, each with its remove control. The list is a focus
  * place of its own (`useFocusPlace`), as the bar's line is: a chip taken off hands the focus to the
  * chip now at its place, else to the one before it, rather than to the panel's next field, which
- * `PanelTrigger`'s own hand-off, counting the whole panel, would land on (D26). Its check runs
+ * `PanelTrigger`'s own hand-off, counting the whole panel, would land on. Its check runs
  * before the panel's, a child's effect before its parent's, so it lands first. The list goes with
  * its last chip, and the panel's hand-off then lands on the control now at its place, the panel's
  * first field. A chip's press arms the hand-off at the list's root (`armOnPress`), as every
@@ -304,8 +304,7 @@ export interface PhoneRowParts {
 /** What a phone hands the row (`ControlRowProps`'s `phone`): the page's one bar, which the row
  *  draws in its first line's place, and what the panel the bar opens holds before that line. */
 export interface ControlRowPhone {
-  /** The page's bar, drawn from the parts the row hands it: its search box, its main action and
-   *  the props of the control that opens a panel (#6159's `PhoneInboxBar` and its Inbox options). */
+  /** The phone bar uses the row's panel trigger props to open the panel that holds its controls. */
   readonly bar: (parts: PhoneRowParts) => ReactNode;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
@@ -339,8 +338,8 @@ export interface ControlRowProps<TData = unknown> {
   readonly main?: BarActionProps;
   /** The bar's narrow display rule, which the Inbox and its drawer set: below 640 px of the
    *  bar's width the display menu is an item of **More** rather than a control of the line,
-   *  because the Inbox's bar has no room for it there (the measurement of 2026-11-24). **More**
-   *  is then drawn while it holds the display menu alone. */
+   *  because the Inbox's bar has no room for it there. **More** is then drawn while it holds the
+   *  display menu alone. */
   readonly narrowDisplayInMore?: boolean;
   /** A phone's places for the row's parts (`ControlRowPhone`), below 768 px where the page has
    *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
