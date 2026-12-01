@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1088,53 +1088,134 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 	}
 }
 
-// git follows a symlinked directory under refs while it reads loose refs, and its prune deletes
-// each ref-like file it packed, so the pass packs nothing while .git/refs, .git/refs/jj or a
-// directory under refs/jj is a symlink. Each row moves that directory aside, leaves a link to it,
-// and puts beside its contents files that each hold the clone's commit, as a loose ref does; it
-// writes 64 loose keep refs where the clone's own refs/jj still is, so a clock pass would pack. The
-// pass starts no git, writes its refusal naming the link, and leaves every file of the directory
-// moved aside with its content. A linked refs/jj counts nothing, since the count follows no link,
-// and its pass writes the refusal all the same.
+// The pack itself over the inventory's second axis: one pass of the sweep — its walk and removals
+// (workspace.GitLocksOf, decide), the dot-file's write (workspace.KeepPackDirectories), the layout
+// guard (workspace.PackRefsCommand) and git pack-refs — over each path fixturegit.GitLayout names,
+// each redirected outside the clone in each of its ways (fixturegit.GitPath.Redirects): a symlink
+// to a directory outside at a directory, a symlink to a file outside and a fifo at a file, a
+// commondir naming a copy of the git directory outside, and a configuration naming the reftable
+// store with reftable linked outside. internal/workspace's TestEachRemovalFollowsNoLink is the same
+// inventory for that package's other operations on a repository, and says how both axes were read:
+// the first from the calls the pack and the sweeps reach, the second from git's
+// gitrepository-layout page at the tag v2.47.3 and the paths the operations open themselves.
+//
+// Each row is one path and one redirect, its subtest named after both: the clone newPackClone
+// builds with 64 loose keep refs written (writeRefs), the redirect planted
+// (fixturegit.Outside.Plant), whose place outside holds what git would read through it and a file
+// of each kind the pass touches, and one pass, which must return within
+// fixturegit.OperationBound. Each row runs a first pass: it removes every lock the walk answered
+// that no process holds, whatever its age, as the launcher's own first pass and a role start's do,
+// so the sweep's own removals run over the redirect before the dot-file's write and the pack, and
+// it packs whatever the count; a clock pass would keep every lock a row plants, each younger than
+// its guard. The 64 refs are the count a clock pass packs at, so every pack has refs to prune.
+//
+// The sweep's git is one program in every row, a stand-in that records each start and then runs
+// the real git in its place (recordingRealGit): a row the pass must refuse reads no start, and
+// every other row reads one, so the real git ran over the redirect. The pass refuses (refusalOf),
+// starting no git, a symlinked git directory or .git/worktrees, which the walk refuses before
+// anything is decided, its line naming the link; and, with the pack's line saying it did not start
+// and naming the redirected path, a symlink at refs, refs/jj, refs/jj/keep or a loose ref under
+// it, which git would follow while it reads and prunes; a HEAD, config, packed-refs or
+// objects/info/alternates that is a symlink or a fifo, through which git writes packed-refs
+// outside or on which it waits; a commondir of any kind, through which git packs and prunes the
+// refs of the directory it names; the reftable configuration, the refusal naming the
+// configuration, under which git rewrites the tables wherever reftable points; and a symlink or a
+// fifo at the dot-file, refused by the guard or by the dot-file's write. A link or fifo at
+// refs/jj/keep/x.lock, packed-refs.lock or packed-refs.new the first pass removes itself, and
+// nothing it names, so the real git runs there. In every row, after the pass, every entry of the
+// place outside is there as it was, by kind and content, and no entry was added there.
 func TestRefPackFollowsNoLink(t *testing.T) {
 	t.Parallel()
-	for _, linked := range []string{"refs", "refs/jj", "refs/jj/keep"} {
-		t.Run("a linked "+linked, func(t *testing.T) {
-			t.Parallel()
-			c := newPackClone(t)
-			c.writeRefs(keepRefs("k", 64)...)
-			git, started := recordingGit(t)
-			log := &lockedBuffer{}
-			s := c.sweep(log, procRoot(t, os.Getpid()))
-			s.git = git
-			path := filepath.Join(c.gitDir, filepath.FromSlash(linked))
-			outside := filepath.Join(t.TempDir(), "outside")
-			if err := os.Rename(path, outside); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, path); err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range []string{"ref1", "jj/ref2", "keep/ref3", "jj/keep/ref4"} {
-				file := filepath.Join(outside, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-					t.Fatal(err)
+	tables := fixturegit.ReftableTables(t)
+	realGit := fixturegit.CompiledGit(t)
+	for _, path := range fixturegit.GitLayout {
+		for _, redirect := range path.Redirects() {
+			refusal := refusalOf(path, redirect)
+			t.Run(path.Label()+", "+redirect.String(), func(t *testing.T) {
+				t.Parallel()
+				c := newPackClone(t)
+				c.writeRefs(keepRefs("k", 64)...)
+				git, started := recordingRealGit(t, realGit)
+				log := &lockedBuffer{}
+				s := c.sweep(log, procRoot(t, os.Getpid()))
+				s.git = git
+				planted := fixturegit.Outside{Commit: c.commit, Tables: tables}.Plant(t, c.gitDir, path, redirect)
+				before := fixturegit.Snapshot(t, planted.Outside)
+				what := "the sweep's first pass over " + path.Label() + " (" + path.Source + "), " + redirect.String() + ","
+				fixturegit.ReturnsWithin(t, planted.Path, what, func() { s.pass(context.Background(), true) })
+				fixturegit.RequireUnchanged(t, what, planted.Outside, before)
+				switch refusal {
+				case walkRefuses:
+					requireNoStart(t, started, log)
+					if !lineHolding(log, planted.Named+" is a symlink") {
+						t.Errorf("%s wrote no refusal naming %s:\n%s", what, planted.Named, log.String())
+					}
+				case packRefuses:
+					requireNoStart(t, started, log)
+					if !lineHolding(log, "did not start", planted.Named) {
+						t.Errorf("%s wrote no line saying the pack did not start, naming %s:\n%s", what, planted.Named, log.String())
+					}
+				default:
+					if body, err := os.ReadFile(started); err != nil || len(body) == 0 {
+						t.Errorf("%s started no git (%v); its log:\n%s", what, err, log.String())
+					}
+					if lineHolding(log, "did not start") {
+						t.Errorf("%s wrote that the pack did not start:\n%s", what, log.String())
+					}
 				}
-				if err := os.WriteFile(file, []byte(c.commit+"\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := filesOf(t, outside)
-			s.pass(context.Background(), false)
-			requireNoStart(t, started, log)
-			if !strings.Contains(log.String(), "did not start") || !strings.Contains(log.String(), path+" is a symlink") {
-				t.Errorf("the pass over the linked %s wrote no refusal naming it:\n%s", path, log.String())
-			}
-			if after := filesOf(t, outside); !maps.Equal(before, after) {
-				t.Errorf("the pass over the linked %s changed the files outside the clone from %q to %q", path, before, after)
-			}
-		})
+			})
+		}
 	}
+}
+
+// passRefusal is what refuses a redirect in the sweep's first pass before any git starts.
+type passRefusal int
+
+const (
+	// gitRuns is no refusal: the pass runs the real git over the redirect.
+	gitRuns passRefusal = iota
+	// walkRefuses is the walk's (workspace.GitLocksOf), the sweep's refusal line.
+	walkRefuses
+	// packRefuses is the pack's guard's (workspace.PackRefsCommand) or the dot-file's write's
+	// (workspace.KeepPackDirectories), the pack's line saying it did not start.
+	packRefuses
+)
+
+// refusalOf is what refuses path, redirected by redirect, in the sweep's first pass: the walk a
+// symlinked git directory or .git/worktrees, which gitWorktreeEntries refuses; the pack every
+// redirect workspace.PackRefsCommand's guard names and a fifo at the dot-file, which
+// KeepPackDirectories refuses; and nothing else, a link or fifo at a lock the walk answers among
+// them, which the first pass removes before the pack.
+func refusalOf(path fixturegit.GitPath, redirect fixturegit.Redirect) passRefusal {
+	switch {
+	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{".", "worktrees"}, path.Name):
+		return walkRefuses
+	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{"refs", "refs/jj", "refs/jj/keep"}, path.Name),
+		slices.Contains([]string{"HEAD", "config", "packed-refs", "objects/info/alternates", "commondir", "refs/jj/keep/" + workspace.PackKeepFile}, path.Name),
+		redirect == fixturegit.LinkToFile && path.Name == "refs/jj/keep/k0",
+		redirect == fixturegit.RefTableConfig:
+		return packRefuses
+	}
+	return gitRuns
+}
+
+// recordingRealGit is a stand-in that writes each start of it to started, as recordingGit's does,
+// and then runs git, the real one, in its place, with the arguments and environment the sweep
+// gave it.
+func recordingRealGit(t *testing.T, git string) (string, string) {
+	t.Helper()
+	started := filepath.Join(t.TempDir(), "started")
+	return standInGit(t, "printf '%s\\n' \"$*\" >> "+shellprefix.Literal(started)+"\nexec "+shellprefix.Literal(git)+" \"$@\"\n"), started
+}
+
+// lineHolding says one line of the log holds each of words.
+func lineHolding(log *lockedBuffer, words ...string) bool {
+	for _, line := range strings.Split(log.String(), "\n") {
+		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(line, word) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // After it packs every keep ref, git's prune removes refs/jj/keep, which is then empty (it leaves
@@ -1167,29 +1248,6 @@ func TestRefPackKeepsRefsJJKeepWithItsDotFile(t *testing.T) {
 	if said, err := c.run.Try(c.clone, "git", "for-each-ref", "refs/jj"); err != nil || strings.Contains(said, "warning") || strings.Contains(said, workspace.PackKeepFile) {
 		t.Fatalf("git for-each-ref refs/jj beside the dot-file answered %v:\n%s", err, said)
 	}
-}
-
-// filesOf is each regular file under dir, by its path from dir, with its content, read without
-// following a link.
-func filesOf(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		relative, err := filepath.Rel(dir, path)
-		files[relative] = string(content)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return files
 }
 
 // A pack that exits 0 and leaves the count as it was — refs git does not pack, broken ones here —
