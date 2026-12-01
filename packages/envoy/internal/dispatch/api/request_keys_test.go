@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedRequest sends body to target as login, under key when key is not empty, as the dashboard
-// sends a write.
+// keyedRequest sends body to target as login (as no caller when login is empty), under key when
+// key is not empty, as the dashboard sends a write.
 func keyedRequest(t *testing.T, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
@@ -75,7 +75,13 @@ func newKeyedRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *
 // pattern carries (v1Route), with no replay.
 func newKeyedRigAt(t *testing.T, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
 	t.Helper()
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	return newKeyedRigWith(t, testServerOptions{}, pattern, answer)
+}
+
+// newKeyedRigWith builds the rig with server options, such as a clock the test drives.
+func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, answer func(run int32, w http.ResponseWriter, r *http.Request)) *keyedRig {
+	t.Helper()
+	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
@@ -253,23 +259,30 @@ func TestARepeatWhileTheFirstRunsIsInFlight(t *testing.T) {
 }
 
 // Many attempts under one key at once: one runs, and every other is told it is in flight or, once
-// the one has answered, given its answer.
+// the one has answered, given its answer. Hold the first run until the other attempts answer
+// so they all encounter the same in-flight key.
 func TestConcurrentAttemptsUnderOneKeyRunOnce(t *testing.T) {
 	t.Parallel()
+	release, releaseOnce := heldUntilReleased(t)
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		time.Sleep(50 * time.Millisecond)
+		if run == 1 {
+			<-release
+		}
 		answerRun(run, w, r)
 	})
 	const attempts = 8
-	var wait sync.WaitGroup
 	responses := make(chan *httptest.ResponseRecorder, attempts)
 	for range attempts {
-		wait.Go(func() { responses <- rig.send(t, "a", map[string]any{"n": 1}, "alice", "race") })
+		go func() { responses <- rig.send(t, "a", map[string]any{"n": 1}, "alice", "race") }()
 	}
-	wait.Wait()
-	close(responses)
+	var answers [attempts]*httptest.ResponseRecorder
+	for i := range answers[:attempts-1] {
+		answers[i] = awaitResponse(t, responses)
+	}
+	releaseOnce()
+	answers[attempts-1] = awaitResponse(t, responses)
 	fresh := 0
-	for response := range responses {
+	for _, response := range answers {
 		switch {
 		case response.Code == http.StatusCreated && !replayed(response):
 			fresh++
@@ -570,6 +583,8 @@ func TestALapsedHolderIsTakenOver(t *testing.T) {
 		}
 		answerRun(run, w, r)
 	})
+	// The lease is aged by the test, so a renewal must not race the takeover.
+	rig.server.requestKeyRenewal = pastTheRun
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "stalled") }()
 	testwait.Receive(t, "the held keyed handler to run", running)
@@ -599,8 +614,13 @@ type rigWrite func(ctx context.Context, held func()) error
 // one insert and commit, under the context the handler is given.
 func newWritingRig(t *testing.T, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *keyedRig {
 	t.Helper()
+	return newWritingRigWith(t, testServerOptions{}, answer)
+}
+
+func newWritingRigWith(t *testing.T, options testServerOptions, answer func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite)) *keyedRig {
+	t.Helper()
 	var database *store.Store
-	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
+	rig := newKeyedRigWith(t, options, keyedRigPattern, func(run int32, w http.ResponseWriter, r *http.Request) {
 		answer(run, w, r, func(ctx context.Context, held func()) error {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -776,6 +796,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		}
 		answerRun(run, w, r)
 	})
+	// The lease is aged by the test, so a renewal must not race the takeover.
+	rig.server.requestKeyRenewal = pastTheRun
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.send(t, "a", nil, "alice", "slow-write") }()
 	testwait.Receive(t, "the keyed handler to hold its write", holding)
@@ -787,7 +809,7 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := <-slow; err != errRequestKeyTakenOver {
+	if err := testwait.Receive(t, "the old holder's commit result", slow); err != errRequestKeyTakenOver {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
@@ -808,7 +830,11 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	rig := newWritingRig(t, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
 		ctx := context.WithoutCancel(r.Context())
 		go func() {
-			<-answeredSignal
+			select {
+			case <-answeredSignal:
+			case <-t.Context().Done():
+				return
+			}
 			detached <- write(ctx, nil)
 		}()
 		answerRun(run, w, r)

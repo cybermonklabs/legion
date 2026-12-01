@@ -586,7 +586,7 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, from, query.To)
+	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

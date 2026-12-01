@@ -196,11 +196,23 @@ func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, name, runtime.JoinRoles(claim.Roles))
 		}
 		if role == claim.RoleArchitect {
-			return nil, fmt.Errorf("%s names the architect, which no hook writes to: the daemon's own wake to an architect is a notice", key)
+			return nil, &hookRoleRefusal{field: key, role: role}
 		}
 		roles = append(roles, role)
 	}
 	return roles, nil
+}
+
+// hookRoleRefusal is the refusal of a role a hook's `roles` may not name (readHookRoles): field is
+// the key that names it, `hooks[<i>].roles`, and role the role it names, the architect. A reader
+// that needs either takes it from these fields (errors.As), not from the sentence.
+type hookRoleRefusal struct {
+	field string
+	role  claim.Role
+}
+
+func (r *hookRoleRefusal) Error() string {
+	return fmt.Sprintf("%s names the %s, which no hook writes to: the daemon's own wake to an architect is a notice", r.field, r.role)
 }
 
 // readHookMoves is a hook's `moves`: the moves back it selects, each written "<from>-<to>" as the
