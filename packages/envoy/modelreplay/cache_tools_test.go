@@ -2,11 +2,12 @@ package modelreplay
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestCacheKeysExecutableContents(t *testing.T) {
@@ -23,10 +24,7 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 			if tool.name == "Quint executable" {
 				bin := t.TempDir()
 				replaced = filepath.Join(bin, "quint")
-				write(t, replaced, fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", installed.binary))
-				if err := os.Chmod(replaced, 0o755); err != nil {
-					t.Fatal(err)
-				}
+				writeProgram(t, replaced, fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", installed.binary))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			} else {
 				home := t.TempDir()
@@ -42,9 +40,9 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 				t.Fatalf("initial tool produced %d traces, want one", len(first))
 			}
 			if tool.name == "Quint executable" {
-				write(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
+				writeProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
 			} else {
-				write(t, replaced, "#!/bin/sh\nexit 29\n")
+				writeProgram(t, replaced, "#!/bin/sh\nexit 29\n")
 			}
 			// Construct another runner: each runner snapshots tool identities once.
 			changed := Quint(t)
@@ -60,24 +58,18 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 	}
 }
 
+// copyExecutable copies a tool the test then runs, under the fork lock as writeProgram writes one.
 func copyExecutable(t *testing.T, from, to string) {
 	t.Helper()
+	content, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	src, err := os.Open(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer src.Close()
-	dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, copied := io.Copy(dst, src)
-	closed := dst.Close()
-	if copied != nil || closed != nil {
-		t.Fatalf("copy executable: %v; close: %v", copied, closed)
+	if err := testexec.WriteFile(to, content, 0o755); err != nil {
+		t.Fatalf("copy executable: %v", err)
 	}
 }
 

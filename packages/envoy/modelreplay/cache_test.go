@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // cacheRoot is a repository root holding a model whose main file imports a second file.
@@ -32,6 +33,20 @@ func write(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeProgram writes a file the test then runs. These tests start commands from goroutines of
+// their own and run beside others that do, so a write by package os could meet a fork that holds
+// its descriptor until its exec, and the run then fails with ETXTBSY; testexec.WriteFile holds
+// the fork lock while the file is open (docs/testing.md, "A file a test runs").
+func writeProgram(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(path, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -69,7 +84,7 @@ func fakeQuint(t *testing.T) standIn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, quint.binary, fmt.Sprintf(`#!/bin/sh
+	writeProgram(t, quint.binary, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = parse ]; then echo parse >> %q; exec %q "$@"; fi
 for a in "$@"; do case "$a" in --out-itf=*) out="${a#--out-itf=}";; esac; done
 echo run >> %q
@@ -77,9 +92,6 @@ if [ -p %q ]; then read gate < %q || exit 1; fi
 cp %q "$(printf '%%s' "$out" | sed 's/{seq}/0/')"
 [ ! -e %q ]
 `, quint.count, pinned, quint.count, quint.gate, quint.gate, itf, quint.fail))
-	if err := os.Chmod(quint.binary, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	return quint
 }
 

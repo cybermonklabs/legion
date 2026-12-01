@@ -3,10 +3,11 @@ package modelreplay
 import (
 	"fmt"
 	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
@@ -26,7 +27,7 @@ func TestFindQuintRefusesVersionNotPinnedInYAML(t *testing.T) {
 
 	bin := t.TempDir()
 	binary := filepath.Join(bin, "quint")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)

@@ -20,7 +20,7 @@ func TestCacheValidatesEveryTraceBeforePublishing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, quint.binary, fmt.Sprintf(`#!/bin/sh
+	writeProgram(t, quint.binary, fmt.Sprintf(`#!/bin/sh
 if [ "$1" = parse ]; then exec %q "$@"; fi
 for a in "$@"; do case "$a" in --out-itf=*) out="${a#--out-itf=}";; esac; done
 echo run >> %q
