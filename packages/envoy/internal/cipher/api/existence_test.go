@@ -335,7 +335,7 @@ func (*throttled) Error() string {
 
 // TestARereadNoCallerWaitsOnLogsTheStoresFailure: a reread run after its 202, whose store fails,
 // has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
-// "broker: reread secret failed" that an operator's alert counts, naming the secret.
+// "broker: reread secret failed", which reports the store's failures, naming the secret.
 func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	local := memory.New()

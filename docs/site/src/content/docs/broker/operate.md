@@ -1840,7 +1840,7 @@ gets one until the broker is rolled forward again.
     answered `202` for still reaches the other pods. The reread run after a `202` writes these
     lines:
     - `broker: reread secret failed`, at ERROR, when the store or the writer lock fails it: the
-      line an alert on a failing store counts;
+      line that reports a failing store to whoever reads the broker's ERROR lines;
     - `broker: reread panicked` and `broker: peer notice panicked`, at ERROR with the panic and
       its stack, when the reread or its notice to the other pods panics, which the broker
       recovers;
@@ -2345,7 +2345,8 @@ writes a line when a secret's state changes, not at each load. A standing state 
 metrics hold ([Metrics](#metrics)).
 
 The table names each line by its `message`, then its fields as `field=<value>`, and says the
-severity it is written at (WARN is written `WARNING`). The lines worth alerting or searching on:
+severity it is written at (WARN is written `WARNING`). These are the lines worth searching on; an
+alert reads a metric where one holds the condition ([What to alert on](#what-to-alert-on)).
 
 | Log line | Meaning |
 | --- | --- |
@@ -2376,7 +2377,7 @@ severity it is written at (WARN is written `WARNING`). The lines worth alerting 
 | `broker: answered the github_app field of an earlier agent-secrets at=<request or release> name=<stored secret> profile=<profile served> request=… state=… grant=… enrollment=… kind=… person=… service=… owner=… repositories=[…] read_only=<true or false>` | At INFO, once for each request and each release that answered the `github_app` field of an `agent-secrets` of a release before `--target` ([Earlier clients' github_app field](#earlier-clients-github_app-field)). A release line names the grant and no request or state. When none has been written for long enough that no released client still runs, set `BROKER_GITHUB_APP_FIELD=off`. |
 | `agent secret policy no longer refused name=<secret's name in the store> reason=<the reason it had> owner=<owner tag> now=<servable, pending or absent>` | At INFO, when a secret the broker refused is refused no longer: `now=servable` when the broker serves it, `now=pending` when it is a new secret of that name waiting for its value (the line below), and `now=absent` when the store no longer holds it (deleted, or scheduled for deletion). |
 | `agent secret policy waiting for a value name=<secret's name in the store> reason=pending-value owner=<owner tag> first_load=<true or false>` | At INFO, once, when the broker first finds a secret that `agent-secrets secret create` made and has not yet filled: it carries the `agent-secrets-create` label the create gives a Google Secret Manager secret it makes before the value, holds no version at all, and the store created it less than ten minutes ago, while the person types or pipes the value. On AWS Secrets Manager the create makes the secret with its value and writes no such tag, so a secret there waits only where another writer gave it a tag of that name and no value. The broker serves it to nobody, a request for it is refused `PENDING_VALUE`, with no request recorded and no approver asked, and a reread answers `reason=pending-value`, but it is no refusal: `broker_unservable_secrets` holds no series for it, and the loads that find it still waiting write nothing. Its value landing serves it and writes no line, as does its leaving the store. Ten minutes after its creation the create that made it gives up and deletes it, or, where the person was still typing or pasting then, deletes it when that entry ends: at Enter, or at a signal that ends the process, such as a hang-up, or Ctrl-C typed outside a paste where it still sends SIGINT. One still there without a value past the ten minutes is refused `no-current-value` (the `agent secret policy refused` line, and a `broker_unservable_secrets` series until the create deletes it). The broker itself deletes nothing: a create that was killed leaves its secret in the store with no version, refused from then on, until its owner frees the name with `gcloud secrets delete <id> --project <project number>` or stores its value; `agent-secrets secret delete NAME` only schedules the deletion 30 days out, and the name stays taken until then. A secret without that label, one holding any version, and one whose listing names no creation time are never waiting: one without a value is refused `no-current-value` at once. |
-| `agent secret policy load failed; previous policy kept error=…` | At ERROR, in two cases. The five-minute reload of the namespace failed (the secret store out of reach, or refusing the broker; a Secret Manager failure names its gRPC status code alone, never the status message), and the broker keeps serving the policy from its last good read: the first failed reload of a run writes the line, and the reloads after it write nothing until one succeeds, which writes `agent secret policy load succeeded again`. Or, with `name=<NAME>` (the name a request asked for), the request named a secret the broker did not serve and the broker's reread of that one secret failed, so the request is refused `UNKNOWN_SECRET`: one line for each such request. A read in flight when the broker shuts down, and a request's reread its own caller abandoned, are not one of these and log nothing. |
+| `agent secret policy load failed; previous policy kept error=…` | At ERROR, in two cases. The five-minute reload of the namespace failed (the secret store out of reach, or refusing the broker; a Secret Manager failure names its gRPC status code alone, never the status message), and the broker keeps serving the policy from its last good read: the first failed reload of a run writes the line, and the reloads after it write nothing until one succeeds, which writes `agent secret policy load succeeded again`. Or, with `name=<NAME>` (the name a request asked for), the request named a secret the broker did not serve and the broker's reread of that one secret failed: one line for each such failed name reread, which can be several for one request. A read in flight when the broker shuts down, and a request's reread its own caller abandoned, are not one of these and log nothing. |
 | `agent secret policy load succeeded again` | At INFO: the first reload that succeeds after the line above began a run of failed ones. |
 | `agent secret value read failed; its state kept name=<secret's name in the store> version=<version> error=…` | At WARN: the broker could not read a type secret's stored value to check it ([the value read](#the-value-read)), for a permission, a timeout or the store's own failure, which `error` names by its call and its class and never by a byte of the value. A stored value that is not text is no failed read: it is refused `value-malformed`. The secret keeps the state it had, but for a `value-malformed` refusal of an older version: a failed read of a version the store listed since ends that refusal, which writes `agent secret policy no longer refused`. Each load after it reads the value again and writes nothing more until a read succeeds. |
 | `agent secret value read succeeded again name=<secret's name in the store> version=<version>` | At INFO: the first read of that secret's value that succeeds after the line above. |
@@ -2814,6 +2815,33 @@ own listing.
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
 scrape.
+
+### What to alert on
+
+Alert on a metric where one holds the condition, not on the text of a log line; neither alert
+below reads one. A policy line is written when a secret's state changes, so a filter on it sees
+the change but not how long the state stands. A refusal line is written for each refused answer,
+and the answer counter counts the same answers without depending on the wording of a line. No
+metric counts a pod's failed request for its proxy's intermediate, so
+[Health and logs](#health-and-logs) names its line, `proxy intermediate request failed`, as the
+one to alert on. The window, the threshold, how long a condition must hold and what happens when
+no series matches are settings of the alert, not of the broker.
+
+- **A secret the broker cannot serve:** `broker_unservable_secrets`, labelled `secret`, `reason`
+  and `owner`: one incident for each `secret`. Take the largest value across pods for each
+  secret, not the sum, since each pod reports the secrets its own policy refuses: two pods report
+  the same secret twice, and for a short time they can disagree. A change of reason or owner
+  replaces the labelled series with another for the same `secret`, so the largest value for that
+  secret stays 1. A pod drops the secret's series at its next scrape once its policy no longer
+  refuses the secret: the secret became servable (its value or a tag fixed), it waits for its
+  first value (`agent secret policy waiting for a value`, which is no refusal), or it left the
+  store. Whether an incident closes when its series ends is a setting of the alert.
+- **A rise in refusals:** `broker_answers_total{outcome="refused"}`. Take the rate of each
+  series, then sum across pods and `caller_class`, grouped by `code`. A counter's series stays
+  once written, unchanged while no refusal of that code comes, and a pod that restarts counts from
+  zero again, so alert on its rate over a window and never on its value. One refused request,
+  such as a `400 UNKNOWN_SECRET` for a name the broker does not hold, is one refusal, and a caller
+  that repeats it makes many, so this alert is a ticket rather than a page.
 
 ## Running more than one pod
 

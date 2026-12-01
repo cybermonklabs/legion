@@ -11,7 +11,8 @@ import (
 // object's login_hint holds a character the broker's store cannot write, U+0000, is refused 400
 // REQUEST_INVALID before any row is written, at the edge and on the broker's own address alike. It
 // is never a 500 server_error: at the edge a caller anywhere on the internet writes the object, and
-// a 500 there is an alert any caller can raise, and a refusal the client cannot read as its own.
+// a 500 there is a failure of the broker's own that any caller could cause, and a refusal the
+// client cannot read as its own.
 //
 // The named revert: verify a request object without holding login_hint to what the store takes,
 // and each row answers 500 server_error.

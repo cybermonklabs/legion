@@ -481,7 +481,7 @@ func logFields(line slog.Record) map[string]any {
 
 // requireNoErrorLine fails t for each of lines, what what logged, that is an error line: an
 // outcome the broker counts as ordinary, such as a refusal or a dependency that cannot answer,
-// writes none, since alerting reads error lines.
+// writes none, since a broker ERROR line reports a failure a person must read.
 func requireNoErrorLine(t *testing.T, what string, lines []slog.Record) {
 	t.Helper()
 	for _, line := range lines {
