@@ -244,6 +244,12 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 // It answers the address this returns.
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
+	return secondPodWith(t, r, false)
+}
+
+// secondPodWith is secondPod, with Options.NoKind set to noKind on the second pod alone.
+func secondPodWith(t *testing.T, r *rig, noKind bool) string {
+	t.Helper()
 	second := New(Options{
 		Grants:        r.grants,
 		CA:            r.authority,
@@ -253,6 +259,7 @@ func secondPod(t *testing.T, r *rig) string {
 		Resolve:       r.resolve,
 		UpstreamRoots: r.service.Authority().Pool(),
 		Ways:          way.New(way.Settings{AzureAuthority: boundHost}),
+		NoKind:        noKind,
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

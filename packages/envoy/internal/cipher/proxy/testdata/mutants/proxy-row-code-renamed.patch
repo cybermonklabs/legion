@@ -1,0 +1,19 @@
+# proxy-row-code-renamed: a code one row alone refuses with, the exchange row's
+# TOKEN_APPLICATION_REFUSED, is spelt another way, so a client or a log reader that branches on the
+# string main writes no longer matches it. Every other test compares a refusal with the constant, so
+# only the table of literals reads the string.
+# must fail: TestTheSharedCodesAreTheProxysWords
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/way/exchange.go
++++ b/packages/envoy/internal/cipher/proxy/way/exchange.go
+@@ -57,7 +57,8 @@
+ 	CodeTokenAssertion = "TOKEN_ASSERTION_REFUSED"
+ 	// Answer: a token request to a host that is not the token authority's, or made as another
+ 	// application or in another tenant than the name's own document names (azureBound).
+-	CodeTokenApplication = "TOKEN_APPLICATION_REFUSED"
++	// MUTANT: the code a client and a log reader branch on is spelt another way.
++	CodeTokenApplication = "TOKEN_APP_REFUSED"
+ 	// Answer: an exchange the token endpoint did not answer, or answered with nothing the proxy
+ 	// can hand on.
+ 	CodeExchangeFailed = "TOKEN_EXCHANGE_FAILED"

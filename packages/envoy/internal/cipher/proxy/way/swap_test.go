@@ -76,15 +76,25 @@ func TestALimitedPostToAListedChannelCarriesTheBytesItRead(t *testing.T) {
 	}
 }
 
-// TestTheSharedCodesAreTheProxysWords: the four codes a row and the proxy's shared code both refuse
-// with are the strings proxy/record.go held for them, and the refusal a Limited name gets reads as
-// proxy/slack.go wrote it.
+// TestTheSharedCodesAreTheProxysWords: every code a row refuses with is the string proxy/record.go
+// held for it at the series' base, byte for byte: the four a row and the proxy's shared code both
+// refuse with, and the seven only one row refuses with (the exchange row's five, the sign row's
+// and the dpop row's). The refusal a Limited name gets reads as proxy/slack.go wrote it. The other
+// tests compare a refusal with these constants, so this table is what holds the strings a log
+// reader and a client branch on.
 func TestTheSharedCodesAreTheProxysWords(t *testing.T) {
 	for _, row := range []struct{ got, want string }{
 		{CodeProtocolSwitch, "PROTOCOL_SWITCH_REFUSED"},
 		{CodeNoValue, "NO_VALUE_RELEASED"},
 		{CodeNotAllowed, "REQUEST_NOT_ALLOWED"},
 		{CodeChannelNotAllowed, "CHANNEL_NOT_ALLOWED"},
+		{CodeTokenRequest, "TOKEN_REQUEST_INVALID"},
+		{CodeTokenAssertion, "TOKEN_ASSERTION_REFUSED"},
+		{CodeTokenApplication, "TOKEN_APPLICATION_REFUSED"},
+		{CodeExchangeFailed, "TOKEN_EXCHANGE_FAILED"},
+		{CodeExchangeRefused, "TOKEN_EXCHANGE_REFUSED"},
+		{CodeAWSSignature, "AWS_SIGNATURE_REFUSED"},
+		{CodeNoPlaceholder, "NO_PLACEHOLDER"},
 		{ChannelNotAllowed, "a private project's grant of this secret posts only with POST /api/chat.postMessage, carrying channel, thread_ts and text, to a Slack channel its project's owner named"},
 	} {
 		if row.got != row.want {

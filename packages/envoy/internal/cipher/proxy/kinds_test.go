@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -194,6 +195,61 @@ func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 	}
 	if holdsText(t, r.logs.writtenLines(t), azureRealAccess) {
 		t.Error("a line the broker wrote holds the access token itself")
+	}
+}
+
+// TestASecondPodsExchangeLogsTheSHA256OfItsTokenWithTheWayExchange: a pod that serves an access
+// placeholder another pod minted exchanges for the token itself (the exchange row's Fill), and
+// writes the one requests.MintMessage line of the token it got, as the first pod did for its own:
+// the grant, its enrollment, the secret, the type, the access slot the token fills, its SHA-256,
+// and the way, the literal exchange, which is what main writes on this path. A second pod read
+// under NoKind, where the request's row is the swap row, writes the same line, way exchange, since
+// the way is the binding's (main's logExchanged wrote the literal on both). The control is the
+// first pod's own line, read before the second pod's call: exactly one, so the line counted after
+// it is the second pod's.
+//
+// The named revert: drop the mint line from the exchange row's Fill (c.Minted, in
+// internal/cipher/proxy/way's exchange.go), and the second pod writes no line.
+func TestASecondPodsExchangeLogsTheSHA256OfItsTokenWithTheWayExchange(t *testing.T) {
+	for _, noKind := range []bool{false, true} {
+		t.Run(fmt.Sprintf("NoKind=%t", noKind), func(t *testing.T) {
+			r, stand := newAzureRig(t, Options{})
+			_, body := tokenRequest(t, r, r.client(azureFederatedPlaceholder), azureFederatedPlaceholder)
+			access := placeholderTokenOf(t, body)
+			first := r.logs.lines(requests.MintMessage)
+			if len(first) != 1 {
+				t.Fatalf("the first pod wrote %d %q lines for its exchange; want one", len(first), requests.MintMessage)
+			}
+
+			second := secondPodWith(t, r, noKind)
+			if answer, body := r.get(r.clientAt(second, azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+access); answer.StatusCode != http.StatusOK {
+				t.Fatalf("the second pod's call answered %d %q; want 200", answer.StatusCode, body)
+			}
+			if exchanges := stand.Exchanges(); len(exchanges) != 2 {
+				t.Fatalf("the token endpoint saw %d exchanges; want one per pod", len(exchanges))
+			}
+
+			minted := r.logs.lines(requests.MintMessage)
+			if len(minted) != 2 {
+				t.Fatalf("the two pods wrote %d %q lines; want two, the second pod's for the token it exchanged for itself", len(minted), requests.MintMessage)
+			}
+			fields := minted[1].fields
+			want := map[string]any{
+				"enrollment": testEnrollID, "grant": testGrantID, "secret": azureName, "way": "exchange",
+				"type": "azure-login", "sha256": sha256Hex(azureRealAccess), "slot": first[0].fields["slot"],
+			}
+			for field, value := range want {
+				if fields[field] != value {
+					t.Errorf("the second pod's mint line's %s is %v; want %v", field, fields[field], value)
+				}
+			}
+			if slot, _ := fields["slot"].(string); !strings.HasPrefix(slot, airlockslot.AzureAccessPrefix) {
+				t.Errorf("the second pod's mint line's slot is %v; want the access slot the token fills", fields["slot"])
+			}
+			if holdsText(t, r.logs.writtenLines(t), azureRealAccess) {
+				t.Error("a line the broker wrote holds the access token itself")
+			}
+		})
 	}
 }
 

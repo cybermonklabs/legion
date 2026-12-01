@@ -1,6 +1,9 @@
-# proxy-exchange-logs-no-mint-line: an exchange writes no requests.MintMessage line of the access
-# token it got, so a scan that finds that token on a pod has no SHA-256 to compare it against.
+# proxy-exchange-logs-no-mint-line: neither the exchange a command's token request asks for (the
+# exchange row's Answer) nor the exchange a pod makes for itself to fill an access slot another pod
+# minted (the exchange row's Fill) writes the requests.MintMessage line of the access token it got,
+# so a scan that finds that token on a pod has no SHA-256 to compare it against.
 # must fail: TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken
+# must fail: TestASecondPodsExchangeLogsTheSHA256OfItsTokenWithTheWayExchange
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/way/exchange.go
@@ -15,3 +18,12 @@
  	// A read of this grant like any other, so the proxy answers it by its one rule for a grant
  	// read (Refusal.Read): a grant that ended while the exchange ran is the read's own answer,
  	// and a read that did not happen says nothing of the store it went to, which for Postgres
+@@ -443,7 +444,7 @@
+ 		return "", errors.New("the token endpoint's answer to this exchange " + err.Error())
+ 	}
+ 	token, expires := accessTokenOf(fields, c.Now())
+-	c.Minted(c.Slot, token)
++	// MUTANT: the second pod's exchange writes no mint line of the token it got either.
+ 	held.keep(token, expires)
+ 	return token, nil
+ }
