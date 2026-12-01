@@ -604,17 +604,16 @@ export default function legionExtension(pi: PiApi): void {
         { deadlineMs: REQUEST_LIST_DEADLINE_MS, retryNoRoute: false },
         () => sessionID
       );
-      if (client === undefined) throw new Error("the controller has no Dispatch configuration");
+      if (client === undefined) return "refused";
       const saved = await syncRequestList(
         client,
         project.toUpperCase(),
         { kind: "session", id: sessionID },
         [request]
       );
-      if (saved.kind === "failed" && !saved.written.includes(request.id)) {
-        throw new Error("Dispatch did not confirm the controller request list write");
-      }
-      return saved.written.includes(request.id);
+      if (saved.written.includes(request.id)) return "saved";
+      if (saved.kind === "failed" && saved.refused) return "refused";
+      throw new Error("Dispatch did not confirm the controller request list write");
     },
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,

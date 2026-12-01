@@ -129,8 +129,14 @@ export type LegionRoleClaimBridge = {
    */
   readControllerNotice: ControllerNoticeRead | undefined;
   /** Store a verified request under the controller's current registration before delivery. */
-  writeControllerRequest?: (sessionID: string, request: CapturedRequest) => Promise<boolean>;
+  writeControllerRequest?: (
+    sessionID: string,
+    request: CapturedRequest
+  ) => Promise<ControllerRequestWrite>;
 };
+
+/** A verified request is saved, the registration moved, or storage refused it. */
+export type ControllerRequestWrite = "saved" | "moved" | "refused";
 
 /** What the daemon answered for one controller notice's key (`readControllerNotice`). */
 export type ControllerNoticeReading =

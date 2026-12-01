@@ -2526,7 +2526,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             error.fromDispatch &&
             (error.status === 403 || error.status === 404)
           ) {
-            offWorker(() => refuse(delivery, CONTROLLER_REFUSAL));
+            offWorker(() => refuse(delivery, "The controller could not read your request in Dispatch."));
           } else {
             retryCapture(error);
           }
@@ -2568,9 +2568,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           at: request.at,
           text: stored.body,
         });
+        const notSaved = "The controller could not save your request in its Dispatch request list.";
+        if (write === undefined) {
+          offWorker(() => refuse(delivery, notSaved));
+          return;
+        }
         try {
-          if (write === undefined || !(await write(session, verified))) {
-            throw new Error("the controller could not store the Dispatch request");
+          const result = await write(session, verified);
+          if (result === "refused") {
+            offWorker(() => refuse(delivery, notSaved));
+            return;
+          }
+          if (result === "moved") {
+            handing = false;
+            goBack();
+            return;
           }
         } catch (error) {
           retryCapture(error);

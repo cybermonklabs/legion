@@ -116,7 +116,12 @@ export function openItems(markdown: string): string[] {
 /** What one request's sync of the list came to. */
 export type ListSync =
   | { readonly kind: "read"; readonly markdown: string; readonly written: readonly string[] }
-  | { readonly kind: "failed"; readonly reason: string; readonly written: readonly string[] };
+  | {
+      readonly kind: "failed";
+      readonly reason: string;
+      readonly refused?: boolean;
+      readonly written: readonly string[];
+    };
 
 /** One caller's `Idempotency-Key` for one intent, inside `IDEMPOTENCY_KEY_PATTERN` whatever a
  *  project key or a request id holds. */
@@ -198,7 +203,11 @@ export async function syncRequestList(
     }
     return { kind: "read", markdown, written };
   } catch (error) {
-    return { kind: "failed", reason: messageFor(error), written };
+    const refused =
+      error instanceof DispatchServiceError &&
+      error.fromDispatch &&
+      [400, 403, 404, 422].includes(error.status);
+    return { kind: "failed", reason: messageFor(error), refused, written };
   }
 }
 

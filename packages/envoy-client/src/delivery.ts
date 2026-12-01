@@ -1124,10 +1124,8 @@ function withWholeBody(event: DispatchEvent, body: string | undefined): Dispatch
   return { ...event, payload: { ...carried, body } };
 }
 
-/** The frame one Dispatch envelope's payload carries, read by readDispatchPayload, the reader the
- *  edge listener's verdict is held to. `wholeBody` is the body of the item the event named as
- *  cut, read from the server since (`renderInbound`'s `cutItem`); the event then reads as though
- *  it had carried that body whole. */
+/** Read the Dispatch frame. When the caller provides a canonical body read from Dispatch,
+ *  render it instead of the carried body. */
 function parseDispatchFrame(rawPayload: string, wholeBody?: string): DispatchFrame {
   let value: unknown;
   try {

@@ -2297,6 +2297,7 @@ const outageDirectories = {
   read: useDispatchCliDirectories(),
   write: useDispatchCliDirectories(),
 } as const;
+const deniedWriteDirectories = useDispatchCliDirectories();
 
 /** The project's key in Dispatch: the daemon's project, as pi-legion names the list's project. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
@@ -3367,6 +3368,59 @@ test.skipIf(skip || !dispatchStackEnabled).each(["read", "write"] as const)(
     const stored = await list(controller);
     expect(stored.open.filter((id) => id === requestItem("message", sent.id))).toHaveLength(1);
     expect(stored.text).toContain(words);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip || !dispatchStackEnabled)(
+  "a person sees a failed delivery when Dispatch forbids saving the controller request",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const { session, live, listener, controller, taken, list } =
+      await startRequestListController(deniedWriteDirectories, {
+        dispatchURL: async (upstream) => {
+          const proxy = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(request) {
+              const url = new URL(request.url);
+              const key = request.headers.get("idempotency-key");
+              if (
+                request.method === "POST" &&
+                url.pathname.endsWith("/edits") &&
+                key?.startsWith("ctlreq.")
+              ) {
+                return Response.json(
+                  { code: "FORBIDDEN", error: "The request list is read-only" },
+                  { status: 403, headers: { "idempotency-key": key } }
+                );
+              }
+              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
+            },
+          });
+          cleanup.push(() => proxy.stop(true));
+          return proxy.url.href;
+        },
+      });
+    listener.hold(controller);
+    const sent = await live.asPerson<{ readonly id: string }>(
+      "POST",
+      `/api/v1/agents/${controller}/messages`,
+      { body: "Please read the issue board.", delivery: "steer" }
+    );
+    const frame = await session.until("Dispatch's stored delivery", () =>
+      listener.held(controller)[0]
+    );
+    const delivery = listener.deliverUntilSettled(controller, frame, { deliveries: 4 });
+    const answered = await answerTurnsUntil(session, taken, "the request delivery to settle", () =>
+      delivery.settled ? delivery.answers : undefined
+    );
+    expect(answered.value).toEqual(["done"]);
+    const thread = await live.asPerson<{
+      readonly message: { readonly deliveries: readonly { readonly state: string }[] };
+    }>("GET", `/api/v1/messages/${sent.id}`);
+    expect(thread.message.deliveries.map((attempt) => attempt.state)).toEqual(["failed"]);
+    expect((await list(controller)).open).not.toContain(requestItem("message", sent.id));
   },
   COLD_PANE_GUARD_MS
 );

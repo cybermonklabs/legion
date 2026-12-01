@@ -19,6 +19,7 @@ import {
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
   claimEnvoyRole,
+  type ControllerRequestWrite,
   legionRoleClaimBridge,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
@@ -112,7 +113,7 @@ export function createControllerSession(
       project: string,
       sessionID: string,
       request: CapturedRequest
-    ) => Promise<boolean>;
+    ) => Promise<ControllerRequestWrite>;
   }
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
@@ -482,10 +483,9 @@ export function createControllerSession(
     const write = deps.writeRequest;
     if (write !== undefined) {
       legionRoleClaimBridge().writeControllerRequest = async (addressed, request) =>
-        addressed === sessionID &&
-        controllerSessionID === sessionID &&
-        !stopped.signal.aborted &&
-        (await write(project, addressed, request));
+        addressed === sessionID && controllerSessionID === sessionID && !stopped.signal.aborted
+          ? write(project, addressed, request)
+          : "moved";
     }
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
