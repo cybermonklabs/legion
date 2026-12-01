@@ -2068,9 +2068,9 @@ func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 // answer loop does not answer for it: a person's decision on its ask; every other Dispatch event
 // that reached it, asks it nothing and is no act of its own session (a message, comment or reply,
 // an edit or resolution of one, the answer to, a reply on, or the resolution or edit of an ask it
-// follows but did not open, a hand-back, a claim, an issue event or a delivery receipt: the answer
-// loop's verdict wakes the agent for each); a message of a source no agent answers; a question
-// whose reply the loop does not post; and the loop's own answer to it as an asker. Role is the
+// follows but did not open, a hand-back, a claim, an issue event or a delivery receipt); a message
+// of a source no agent answers; a question whose reply the loop does not post; and the loop's own
+// answer to it as an asker. Role is the
 // agent's role on the row's issue, and Session the session the message was handed off for. Text
 // is the whole of what the agent is told: the message as it would have read it, and, when the
 // loop already answered a question in that message, the sentence that says where. Decision is the
@@ -2106,9 +2106,7 @@ type AgentMessage struct {
 // as the daemon judged it once, where the answer loop gave the decision to a released agent's
 // wake: the relay acts when the person decides, so a row or a held question that passes the
 // decision on later passes it as that judgement says and does not judge the tree again, whose root
-// may have gone to the backlog since. A row a build before the field queued reads false and passes
-// its decision on as the agent-decision notice: at worst a notice beside the relay's, never a
-// decision nobody hears.
+// may have gone to the backlog since.
 type AgentMessageDecision struct {
 	ID       string `json:"id"`
 	Asker    string `json:"asker"`

@@ -17,7 +17,7 @@ type ConversationSource string
 const (
 	// ConversationRegistered is a conversation a claim's registration recorded.
 	ConversationRegistered ConversationSource = "register"
-	// ConversationScanned is a conversation the boot's backfill found by its title.
+	// ConversationScanned is a conversation the backfill found by its title.
 	ConversationScanned ConversationSource = "scan"
 )
 
