@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type agentResponse struct {
@@ -126,15 +128,11 @@ var agentSessionsSeenQuery = `
 		from unnest($1::text[]) as listed (id)
 		where ` + agentSessionSeen("listed.id")
 
-// agentSessionsSeen is the set of sessionIDs the request's viewer may see (agentSessionsSeenQuery),
-// read on the request store: the agents list of both versions (agentRows).
-func (s *server) agentSessionsSeen(ctx context.Context, sessionIDs []string) (map[string]bool, error) {
-	return sessionsSeenThrough(ctx, s.deps.Store.Pool, sessionIDs)
-}
-
-// sessionsSeenThrough is agentSessionsSeen read through q, which sends the request's viewer
-// (dispatch_viewer()): the request store's pool, or a write's own transaction, which a write that
-// judges a session's sight asks whether its writer sees that session (refusalOfSeenSession).
+// sessionsSeenThrough is the set of sessionIDs the request's viewer may see
+// (agentSessionsSeenQuery), read through q, which sends the request's viewer (dispatch_viewer()):
+// the request store's pool, for the agents list of both versions (agentRows), or a write's own
+// transaction, which a write that judges a session's sight asks whether its writer sees that
+// session (refusalOfSeenSession).
 func sessionsSeenThrough(ctx context.Context, q queryer, sessionIDs []string) (map[string]bool, error) {
 	rows, err := q.Query(ctx, agentSessionsSeenQuery, sessionIDs)
 	if err != nil {
@@ -222,21 +220,27 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		// list and return no rows.
 		return []agentResponse{}, true
 	}
-	listed := make([]string, len(roster.sessions))
-	for index, session := range roster.sessions {
-		listed[index] = session.SessionID
-	}
-	seen, err := s.agentSessionsSeen(r.Context(), listed)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
 	// The roster's list is every read's, so the sessions the viewer sees are copied out of it, and
-	// the sort orders the copy.
-	sessions := make([]envoy.Session, 0, len(seen))
-	for _, session := range roster.sessions {
-		if seen[session.SessionID] {
-			sessions = append(sessions, session)
+	// the sort orders the copy. A viewer that sees every project (model.Viewer.SeesEveryProject),
+	// whom the session rule passes every session, keeps the whole list, so nothing is asked.
+	var sessions []envoy.Session
+	if viewer, _ := store.ViewerFrom(r.Context()); viewer.SeesEveryProject() {
+		sessions = slices.Clone(roster.sessions)
+	} else {
+		listed := make([]string, len(roster.sessions))
+		for index, session := range roster.sessions {
+			listed[index] = session.SessionID
+		}
+		seen, err := sessionsSeenThrough(r.Context(), s.deps.Store.Pool, listed)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
+		}
+		sessions = make([]envoy.Session, 0, len(seen))
+		for _, session := range roster.sessions {
+			if seen[session.SessionID] {
+				sessions = append(sessions, session)
+			}
 		}
 	}
 	if len(sessions) == 0 {

@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -45,10 +44,10 @@ const (
 	actsPerson = "ses_acts_person"
 )
 
-// actsSessions is the stand-in listener's record of the sessions. Every session but
-// actsListedHush is listed with rlsOpen alone, a list the viewer sees: such a session with no pair
-// passes an open viewer once the pairs are filled, so only its pair in rlsHush keeps it from the
-// viewer, and a pair that is missing shows it.
+// actsSessions is the stand-in listener's record of the sessions (newBroadcastListener), its list
+// and its records. Every session but actsListedHush is listed with rlsOpen alone, a list the
+// viewer sees: such a session with no pair passes an open viewer once the pairs are filled, so only
+// its pair in rlsHush keeps it from the viewer, and a pair that is missing shows it.
 const actsSessions = `[` +
 	`{"session_id":"` + actsViewer + `","title":"Bob's agent","projects":["` + rlsOpen + `"]},` +
 	`{"session_id":"` + actsPublic + `","title":"Alice's open agent","projects":["` + rlsOpen + `"]},` +
@@ -57,23 +56,6 @@ const actsSessions = `[` +
 	`{"session_id":"` + actsNamed + `","title":"A named agent","projects":["` + rlsOpen + `"]},` +
 	`{"session_id":"` + actsListedHush + `","title":"An agent listing HUSH","projects":["` + rlsHush + `"]},` +
 	`{"session_id":"` + actsListedOpen + `","title":"An agent listing OPEN","projects":["` + rlsOpen + `"]}]`
-
-// newActsListener is a stand-in Envoy listener serving actsSessions as its list and its records.
-func newActsListener(t *testing.T) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, actsSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(actsSessions))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
-}
 
 // actsWorld is a row's world: rlsOwner and rlsMember, full members; rlsOpen, public, and rlsHush,
 // private unless the world is all public, owned by rlsOwner, each with its first issue; no
@@ -92,8 +74,9 @@ func newActsWorld(t *testing.T, private bool) *actsWorld {
 	database := storetest.Open(t)
 	seedPeople(t, database, rlsOwner, rlsMember)
 	broker := ciphertokentest.NewStubBroker(t)
+	listener, _ := newBroadcastListener(t, actsSessions)
 	w := &actsWorld{
-		rlsServer: newRLSServer(t, database, rlsServerConfig{broker: broker, envoyURL: newActsListener(t).URL}),
+		rlsServer: newRLSServer(t, database, rlsServerConfig{broker: broker, envoyURL: listener.URL}),
 		broker:    broker, caller: newBrokerCaller(t), issue: map[string]string{},
 	}
 	for _, project := range []string{rlsOpen, rlsHush} {

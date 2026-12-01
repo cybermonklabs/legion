@@ -844,7 +844,7 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // A last try that found no live session for the session the attempt names - the registry read's
 // answer or the send's own 404, so neither the listener's registry nor its known-session store
 // holds that session - is queued by Dispatch itself on that session's own subject
-// (queueForUnknownSession) while this sender still holds the attempt, so every sender of a
+// (retryQueueForUnknownSession) while this sender still holds the attempt, so every sender of a
 // targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
 // the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
 // immediately before it (holdMessageDeliveryClaim), as it does before every try. A last try the
@@ -930,14 +930,9 @@ func (s *server) deliverMessageWith(
 			)
 			return outcome.failure
 		},
-		func() (bool, error) {
-			renewed, stillHeld, err := s.renewMessageDeliveryClaim(ctx, message, pending)
-			if stillHeld {
-				pending = renewed
-			}
-			held = stillHeld
-			return stillHeld, err
-		},
+		renewStep(&pending, &held, func(current pendingMessageDelivery) (pendingMessageDelivery, bool, error) {
+			return s.renewMessageDeliveryClaim(ctx, message, current)
+		}),
 	)
 	if err != nil {
 		return model.MessageDelivery{}, err
@@ -952,46 +947,30 @@ func (s *server) deliverMessageWith(
 		}
 	}
 	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
-		// The last try was a listener call with nothing held, and a delete that committed during it
-		// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published
-		// now would store the deleted body for the session to read when it registers again. So the
-		// claim is re-checked first, in a statement scoped to it, as every try's renew is, and a
-		// claim no longer this sender's publishes nothing: the settle below reads the row as it
-		// stands and appends whatever receipt that row still owes.
-		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending)
+		pending, outcome, err = s.retryQueueForUnknownSession(ctx, message, pending, key, wanted, outcome)
 		if err != nil {
 			return model.MessageDelivery{}, err
 		}
-		if held {
-			// A queue whose session's sight could not be judged publishes nothing and is tried
-			// again, renewing the claim first as every try does. A queue that published, one that
-			// was withheld, and one whose publish failed (queueFailure, which keeps the last try's
-			// "no live session" in front) end the tries and settle as they stand.
-			unknown := outcome.failure
-			queue := s.newTakeoverRetry()
-			err = queue.retry(ctx,
-				func() string {
-					outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, unknown)
-					if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
-						return ""
-					}
-					return outcome.failure
-				},
-				func() (bool, error) {
-					renewed, stillHeld, err := s.holdMessageDeliveryClaim(ctx, message, pending, pending)
-					if stillHeld {
-						pending = renewed
-					}
-					held = stillHeld
-					return stillHeld, err
-				},
-			)
-			if err != nil {
-				return model.MessageDelivery{}, err
-			}
-		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
+}
+
+// renewStep is the renew step of a sender's tries (takeoverRetry.retry), the sends' and the
+// queued copy's alike: it renews the claim *pending holds through renew (renewMessageDeliveryClaim
+// before a send, holdMessageDeliveryClaim before a queue), keeps in *pending the attempt renew
+// answers while the claim is still this sender's, and records in *held whether it is.
+func renewStep(
+	pending *pendingMessageDelivery, held *bool,
+	renew func(pendingMessageDelivery) (pendingMessageDelivery, bool, error),
+) func() (bool, error) {
+	return func() (bool, error) {
+		renewed, stillHeld, err := renew(*pending)
+		if stillHeld {
+			*pending = renewed
+		}
+		*held = stillHeld
+		return stillHeld, err
+	}
 }
 
 // renewMessageDeliveryClaim prepares one more try of an attempt this sender holds, after a try a

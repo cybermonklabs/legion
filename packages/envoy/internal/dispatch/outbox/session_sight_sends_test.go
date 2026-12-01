@@ -1,9 +1,9 @@
 package outbox
 
 // session_sight_sends_test.go holds two sends the outbox makes after the write that judge a
-// session's sight (access.SessionSeesProjectClause), ported from S4 (legion/INFRA-5561 at
-// 46573611c64b): the handover of a kept copy to the role's holder, and a batch whose listener
-// record has expired, in which only the copies whose verdict depends on a list back off.
+// session's sight (access.SessionSeesProjectClause): the handover of a kept copy to the role's
+// holder, and a batch whose listener record has expired, in which only the copies whose verdict
+// depends on a list back off.
 
 import (
 	"context"

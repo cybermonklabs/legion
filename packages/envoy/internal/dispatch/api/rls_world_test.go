@@ -340,6 +340,16 @@ func (s *rlsServer) awaitWork(t *testing.T) {
 	testwait.Receive(t, "the server's background work to end", idle)
 }
 
+// text is the one text a statement answers, read on the server's database.
+func (s *rlsServer) text(t *testing.T, sql string, args ...any) string {
+	t.Helper()
+	var text string
+	if err := s.database.Pool.QueryRow(context.Background(), sql, args...).Scan(&text); err != nil {
+		t.Fatalf("read %q: %v", sql, err)
+	}
+	return text
+}
+
 // rlsWorld is the world TestDispatchRLSReadsWritesAndSearch reads: the system store, the server
 // on its request store, the stub broker and the caller whose key every broker token is bound to,
 // the fake embedder, and what each project holds.
@@ -364,8 +374,9 @@ func seedRLSPeople(t *testing.T, database *store.Store) {
 		on conflict (email) do update set member_kind = excluded.member_kind;
 		insert into access_groups (name, owner) values ('crew', 'alice');
 		insert into access_group_members (group_name, person) values ('crew', 'lena');
-		-- The session ties are filled, as the later slice's backfill leaves them: an open viewer
-		-- reads a session that wrote in no project it does not see (access.SessionClause).
+		-- The session ties are filled, as the backfill cmd/dispatch runs at start
+		-- (access.FillSessionProjects) leaves them: an open viewer reads a session that wrote in
+		-- no project it does not see (access.SessionClause).
 		insert into session_projects_filled default values;
 	`); err != nil {
 		t.Fatalf("seed the world's people: %v", err)

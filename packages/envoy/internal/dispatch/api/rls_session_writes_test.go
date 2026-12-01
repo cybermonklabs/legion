@@ -219,16 +219,6 @@ func (w *writesWorld) whoamiUnder(t *testing.T, caller *brokerCaller, token stri
 	}
 }
 
-// text is the one text a statement answers.
-func (w *writesWorld) text(t *testing.T, sql string, args ...any) string {
-	t.Helper()
-	var text string
-	if err := w.database.Pool.QueryRow(context.Background(), sql, args...).Scan(&text); err != nil {
-		t.Fatalf("read %q: %v", sql, err)
-	}
-	return text
-}
-
 // ask is a new ask of rlsOwner's on project's issue.
 func (w *writesWorld) ask(t *testing.T, project string) string {
 	t.Helper()

@@ -172,8 +172,10 @@ const ownerClosedAtJSON = `coalesce((
 // payload as stored - once the batch has read those statements' results, before any statement
 // queued after them is read. A statement queued right after these may name the event's id as
 // store.LatestEventID. An event whose actor, or the act of whose actor, names a session a
-// credential proved then records the project that session acted in, in one statement more
-// (queueSessionProject), which draws no id.
+// credential proved then records the project that session acted in (queueSessionProject), which
+// draws no id, in the same round trip: one statement more, or up to three with the switch to the
+// owner and back that store.QueueAsOwner queues around it where the transaction's policies do not
+// pass every row.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.

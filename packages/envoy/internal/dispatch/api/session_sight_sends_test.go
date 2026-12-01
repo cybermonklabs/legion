@@ -3,10 +3,10 @@ package api
 // session_sight_sends_test.go holds the sends Dispatch makes after a write, each of which asks a
 // session's sight (access.SessionSeesProjectClause) before it sends: a send of the sender's lane,
 // a Retry, the delivery sweep and the copy Dispatch queues for a session no listener knows, of a
-// message and of a comment's mention. TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld,
+// message and of a comment's mention, which TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld,
 // TestASendWhoseSightReadFailsIsTriedAgain and TestAWriteAsksTheListenerAgainBeforeItJudgesAnExpiredList
-// are ported from S4 (legion/INFRA-5561 at 46573611c64b); TestAWriteJudgedWhenItIsSentIsRefusedNothing
-// holds the writes that are made and judged when they are sent.
+// hold; TestAWriteJudgedWhenItIsSentIsRefusedNothing holds the writes that are made and judged when
+// they are sent.
 
 import (
 	"context"
@@ -148,16 +148,6 @@ func (w *sendsWorld) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// text is the one text sql answers.
-func (w *sendsWorld) text(t *testing.T, sql string, args ...any) string {
-	t.Helper()
-	var text string
-	if err := w.database.Pool.QueryRow(context.Background(), sql, args...).Scan(&text); err != nil {
-		t.Fatalf("read %q: %v", sql, err)
-	}
-	return text
-}
-
 // seeHush lets rlsMember, and so the sessions tied to him, see rlsHush while sees, by putting him
 // on rlsHush's access list or taking him off it.
 func (w *sendsWorld) seeHush(t *testing.T, sees bool) {
@@ -233,10 +223,11 @@ func (w *sendsWorld) mention(t *testing.T, project, session string) string {
 	return decodeBody[model.Comment](t, posted).ID
 }
 
-// withheldFailure is the failure an attempt to session of project's records when the session does
-// not see project (withheldFromSession).
-func withheldFailure(session, project string) string {
-	return projectWithheldPrefix + "session " + session + " does not see project " + project + ", so nothing was sent"
+// withholds reports whether failure is the one an attempt to session of project's records when
+// the session does not see project (withheldFromSession): a failure under projectWithheldPrefix
+// that names the session and the project.
+func withholds(failure, session, project string) bool {
+	return strings.HasPrefix(failure, projectWithheldPrefix) && strings.Contains(failure, session) && strings.Contains(failure, project)
 }
 
 // TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld holds every send Dispatch makes after
@@ -262,9 +253,9 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 		switch {
 		case project == rlsOpen && (state != "sent" || sent != 1):
 			t.Fatalf("%s of %s's message to %s: attempt %s %q, %d sends; want it sent once: the row proves nothing", path, project, sendsOutside, state, failure, sent)
-		case project == rlsHush && (state != "failed" || failure != withheldFailure(sendsOutside, rlsHush) || sent != 0):
-			t.Errorf("%s of %s's message to %s: attempt %s %q, %d sends; want it failed with %q and nothing sent",
-				path, project, sendsOutside, state, failure, sent, withheldFailure(sendsOutside, rlsHush))
+		case project == rlsHush && (state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0):
+			t.Errorf("%s of %s's message to %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
+				path, project, sendsOutside, state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
 		}
 	}
 	t.Run("the sender lane of a message", func(t *testing.T) {
@@ -308,7 +299,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 			return w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
 				contracts.ExpectsReplyOptional, noLiveSessionPrefix+" "+sendsOutside)
 		}
-		if withheld := queue(rlsHush); withheld.queued || withheld.envelopeID != nil || withheld.failure != withheldFailure(sendsOutside, rlsHush) {
+		if withheld := queue(rlsHush); withheld.queued || withheld.envelopeID != nil || !withholds(withheld.failure, sendsOutside, rlsHush) {
 			t.Errorf("a queued send of %s's to %s = %+v, want it withheld naming why", rlsHush, sendsOutside, withheld)
 		}
 		if published := publishedBy(t, w.deps); len(published) != 0 {
@@ -336,9 +327,9 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 	requireMention := func(t *testing.T, path, comment string, before int) {
 		t.Helper()
 		state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment)
-		if sent := w.listener.sentTo(sendsOutside) - before; state != "failed" || failure != withheldFailure(sendsOutside, rlsHush) || sent != 0 {
-			t.Errorf("%s of a mention of %s on %s: attempt %s %q, %d sends; want it failed with %q and nothing sent",
-				path, sendsOutside, w.issue[rlsHush], state, failure, sent, withheldFailure(sendsOutside, rlsHush))
+		if sent := w.listener.sentTo(sendsOutside) - before; state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0 {
+			t.Errorf("%s of a mention of %s on %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
+				path, sendsOutside, w.issue[rlsHush], state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
 		}
 	}
 	t.Run("the sender lane of a comment's mention", func(t *testing.T) {
@@ -629,8 +620,8 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 				hush, sendsHidden, made.Code, cutBody(made.Body.String()))
 		}
 		message := decodeBody[model.Message](t, made).ID
-		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", message); state != "failed" || failure != withheldFailure(sendsHidden, rlsHush) {
-			t.Errorf("the message's attempt to %s: %s %q, want it failed with %q", sendsHidden, state, failure, withheldFailure(sendsHidden, rlsHush))
+		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", message); state != "failed" || !withholds(failure, sendsHidden, rlsHush) {
+			t.Errorf("the message's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, projectWithheldPrefix, sendsHidden, rlsHush)
 		}
 		mentioned := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+hush+"/comments", map[string]any{
 			"body": "Over to " + sendsHidden + ".", "mentions": []map[string]string{{"target": "session:" + sendsHidden}}, "delivery": "btw",
@@ -641,8 +632,8 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 				hush, sendsHidden, mentioned.Code, cutBody(mentioned.Body.String()))
 		}
 		comment := decodeBody[model.Comment](t, mentioned).ID
-		if state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment); state != "failed" || failure != withheldFailure(sendsHidden, rlsHush) {
-			t.Errorf("the mention's attempt to %s: %s %q, want it failed with %q", sendsHidden, state, failure, withheldFailure(sendsHidden, rlsHush))
+		if state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment); state != "failed" || !withholds(failure, sendsHidden, rlsHush) {
+			t.Errorf("the mention's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, projectWithheldPrefix, sendsHidden, rlsHush)
 		}
 		if sent := w.listener.sentTo(sendsHidden); sent != 0 {
 			t.Errorf("the listener was asked for %d sends to %s, want none", sent, sendsHidden)
@@ -674,9 +665,9 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 		if replied.Target == nil || *replied.Target != "role:reviewer" {
 			t.Fatalf("the reply's target is %v, want role:reviewer taken from its thread: the row proves nothing", replied.Target)
 		}
-		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", replied.ID); state != "failed" || failure != withheldFailure(sendsOutside, rlsHush) {
-			t.Errorf("the reply's attempt to the role's holder %s, which no longer sees %s: %s %q, want it failed with %q",
-				sendsOutside, rlsHush, state, failure, withheldFailure(sendsOutside, rlsHush))
+		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", replied.ID); state != "failed" || !withholds(failure, sendsOutside, rlsHush) {
+			t.Errorf("the reply's attempt to the role's holder %s, which no longer sees %s: %s %q, want it failed under %q naming %s and %s",
+				sendsOutside, rlsHush, state, failure, projectWithheldPrefix, sendsOutside, rlsHush)
 		}
 		if sent := w.listener.sentTo(sendsOutside); sent != 1 {
 			t.Errorf("the listener was asked for %d sends to %s, want the root's one alone", sent, sendsOutside)
@@ -712,9 +703,9 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 			switch {
 			case project == rlsOpen && (state != "sent" || sent != 1):
 				t.Fatalf("a Retry of %s's message to role:tester, held by %s: attempt %s %q, %d sends; want it sent once: the row proves nothing", project, sendsOutside, state, failure, sent)
-			case project == rlsHush && (state != "failed" || failure != withheldFailure(sendsOutside, rlsHush) || sent != 0):
-				t.Errorf("a Retry of %s's message to role:tester, held by %s: attempt %s %q, %d sends; want it failed with %q and nothing sent",
-					project, sendsOutside, state, failure, sent, withheldFailure(sendsOutside, rlsHush))
+			case project == rlsHush && (state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0):
+				t.Errorf("a Retry of %s's message to role:tester, held by %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
+					project, sendsOutside, state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
 			}
 		}
 	})

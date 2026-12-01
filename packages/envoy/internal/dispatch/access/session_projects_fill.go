@@ -36,19 +36,17 @@ const sessionProjectsFillLockNamespace int32 = 0x53455350
 // whose actor is a session ("kind": "session") with a non-blank id, or whose actor's act names a
 // session with a non-blank id ("act": {"session"}, a person's act made through an agent's
 // credential, api's actingPerson), and whose owner's current project - its issue's, else its
-// document's, else the project the event names - is the project. The rule is the architect's
-// decision on R6 (dispatch://INFRA-6668/comment/12bbc378-fe86-4e13-9ba4-565521938c90): a session
-// actor that carries the proven mark (model.Actor.Proven), or an act that carries it
-// (model.ActorAct.SessionProven), both of which the server writes where a broker-issued token
-// proved the session, records its pair, as the live writer records each new act (events'
-// queueSessionProject). One without it is a session a request body or `?session=` named, an act
-// stored before the mark existed, or one a build that did not yet write it stored while its
-// release rolled out, which the row does not tell apart, so it records its pair wherever the fill
-// cannot rule out a proved act: an event stored before the line, the first stored event whose
-// actor carries the proven mark plus SessionActsMarkMargin. Both marks came with one release, so
-// one line serves both. An unmarked act after the line was stored by a build that writes the
-// mark, so a credential did not prove its session, and it records nothing. Where no event
-// carries the mark, every unmarked session act records its pair.
+// document's, else the project the event names - is the project. A session actor that carries the
+// proven mark (model.Actor.Proven), or an act that carries it (model.ActorAct.SessionProven), both
+// of which the server writes where a broker-issued token proved the session, records its pair, as
+// the live writer records each new act (events' queueSessionProject). One without it is a session
+// a request body or `?session=` named, an act stored before the mark existed, or one a build that
+// did not yet write it stored while its release rolled out, which the row does not tell apart, so
+// it records its pair wherever the fill cannot rule out a proved act: an event stored before the
+// line, the first stored event whose actor carries the proven mark plus SessionActsMarkMargin.
+// Both marks came with one release, so one line serves both. An unmarked act after the line was
+// stored by a build that writes the mark, so a credential did not prove its session, and it
+// records nothing. Where no event carries the mark, every unmarked session act records its pair.
 //
 // The marker is written after the pairs, in tx, and the reset, the pairs and the marker commit
 // together, so it is safe in a deployment that may already hold a private project: until tx
