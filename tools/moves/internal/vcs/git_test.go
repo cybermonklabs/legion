@@ -1,0 +1,207 @@
+package vcs_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+)
+
+// history is a repository whose main (U) and branch (H) both changed line 2 of f.txt from their
+// merge base, with a file of their own each, so a merge of the two conflicts on f.txt alone.
+type history struct {
+	dir, base, head, upstream string
+}
+
+func gitHistory(t *testing.T) history {
+	t.Helper()
+	dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	upstream := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nU\nl3\n", "u.txt": "u\n"}, nil, "upstream")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	head := testrepo.Commit(t, dir, map[string]string{"f.txt": "l1\nH\nl3\n", "h.txt": "h\n"}, nil, "branch")
+	return history{dir: dir, base: base, head: head, upstream: upstream}
+}
+
+func refusalOf(t *testing.T, err error, kind string) *refuse.Refusal {
+	t.Helper()
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != kind {
+		t.Fatalf("got %v, want a %s refusal", err, kind)
+	}
+	if refusal.Next == "" {
+		t.Fatalf("the %s refusal has no Next line: %+v", kind, refusal)
+	}
+	return refusal
+}
+
+func TestGitAdapter(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("detects git and starts from a clean tree", func(t *testing.T) {
+		h := gitHistory(t)
+		co, err := vcs.Detect(ctx, filepath.Join(h.dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, _ := filepath.EvalSymlinks(h.dir)
+		if co.Root() != root || co.DefaultTarget() != "origin/main" {
+			t.Fatalf("Root %s, DefaultTarget %s; want %s and origin/main", co.Root(), co.DefaultTarget(), root)
+		}
+		if err := co.Refuse(ctx); err != nil {
+			t.Fatalf("Refuse on a clean tree: %v", err)
+		}
+		head, upstream, err := co.Heads(ctx, "main")
+		if err != nil || head != h.head || upstream != h.upstream {
+			t.Fatalf("Heads(main) = %s, %s, %v; want %s and %s", head, upstream, err, h.head, h.upstream)
+		}
+		_, _, err = co.Heads(ctx, "origin/main")
+		refusalOf(t, err, "unknown-target")
+	})
+
+	t.Run("refuses a modified tracked file", func(t *testing.T) {
+		h := gitHistory(t)
+		testrepo.Write(t, h.dir, map[string]string{"g.txt": "changed\n"})
+		co, _ := vcs.Detect(ctx, h.dir)
+		refusal := refusalOf(t, co.Refuse(ctx), "dirty-tree")
+		if !strings.Contains(refusal.Reason, "g.txt") || !strings.Contains(refusal.Next, "stash -u") {
+			t.Fatalf("the refusal names no g.txt or no stash: %+v", refusal)
+		}
+	})
+
+	t.Run("refuses a merge in progress", func(t *testing.T) {
+		h := gitHistory(t)
+		testrepo.Git(t, h.dir, "update-ref", "MERGE_HEAD", h.upstream)
+		co, _ := vcs.Detect(ctx, h.dir)
+		refusal := refusalOf(t, co.Refuse(ctx), "merge-in-progress")
+		if !strings.Contains(refusal.Next, "merge --abort") {
+			t.Fatalf("Next names no merge --abort: %s", refusal.Next)
+		}
+	})
+
+	for _, state := range []string{"rebase-merge", "rebase-apply", "REBASE_HEAD"} {
+		t.Run("refuses a rebase in progress shown by "+state, func(t *testing.T) {
+			h := gitHistory(t)
+			if state == "REBASE_HEAD" {
+				testrepo.Git(t, h.dir, "update-ref", "REBASE_HEAD", h.head)
+			} else if err := os.Mkdir(filepath.Join(h.dir, ".git", state), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			co, _ := vcs.Detect(ctx, h.dir)
+			refusal := refusalOf(t, co.Refuse(ctx), "rebase-in-progress")
+			if !strings.Contains(refusal.Next, "rebase --abort") {
+				t.Fatalf("Next names no rebase --abort: %s", refusal.Next)
+			}
+		})
+	}
+
+	t.Run("a real rebase stopped on a clean tree is refused", func(t *testing.T) {
+		h := gitHistory(t)
+		if _, err := testrepo.Try(h.dir, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
+			t.Fatal("the rebase did not stop")
+		}
+		if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
+			t.Fatalf("the stopped rebase left changes, so this case is no rebase-only case: %s", status)
+		}
+		co, _ := vcs.Detect(ctx, h.dir)
+		refusalOf(t, co.Refuse(ctx), "rebase-in-progress")
+	})
+
+	t.Run("WriteClean commits the merge with parents H then U", func(t *testing.T) {
+		h := gitHistory(t)
+		co, _ := vcs.Detect(ctx, h.dir)
+		tree := mergedTree(t, h)
+		if err := co.WriteClean(ctx, tree, h.head, h.upstream, false); err != nil {
+			t.Fatal(err)
+		}
+		if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
+			t.Fatalf("parents %s %s, want %s %s", p1, p2, h.head, h.upstream)
+		}
+		if got := testrepo.Git(t, h.dir, "rev-parse", "HEAD^{tree}"); got != tree {
+			t.Fatalf("the merge's tree is %s, want %s", got, tree)
+		}
+		if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
+			t.Fatalf("the tree is not clean after the commit: %s", status)
+		}
+	})
+
+	t.Run("WriteClean with noCommit leaves the merge staged", func(t *testing.T) {
+		h := gitHistory(t)
+		co, _ := vcs.Detect(ctx, h.dir)
+		tree := mergedTree(t, h)
+		if err := co.WriteClean(ctx, tree, h.head, h.upstream, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := testrepo.Git(t, h.dir, "rev-parse", "HEAD"); got != h.head {
+			t.Fatalf("HEAD moved to %s", got)
+		}
+		if got := testrepo.Git(t, h.dir, "write-tree"); got != tree {
+			t.Fatalf("the index holds %s, want %s", got, tree)
+		}
+		if got := testrepo.Git(t, h.dir, "rev-parse", "MERGE_HEAD"); got != h.upstream {
+			t.Fatalf("MERGE_HEAD is %s, want %s", got, h.upstream)
+		}
+		testrepo.Git(t, h.dir, "commit", "-q", "--no-edit")
+		if p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p2 != h.upstream {
+			t.Fatalf("git commit made a merge whose second parent is %s, want %s", p2, h.upstream)
+		}
+	})
+
+	t.Run("WriteConflict stages exactly merge-tree's entries, the branch at stage 2", func(t *testing.T) {
+		h := gitHistory(t)
+		co, _ := vcs.Detect(ctx, h.dir)
+		c := conflictOf(t, co, h)
+		if err := co.WriteConflict(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		stages := testrepo.Git(t, h.dir, "ls-files", "-u")
+		want := strings.Join([]string{
+			"100644 " + testrepo.Git(t, h.dir, "rev-parse", h.base+":f.txt") + " 1\tf.txt",
+			"100644 " + testrepo.Git(t, h.dir, "rev-parse", h.head+":f.txt") + " 2\tf.txt",
+			"100644 " + testrepo.Git(t, h.dir, "rev-parse", h.upstream+":f.txt") + " 3\tf.txt",
+		}, "\n")
+		if stages != want {
+			t.Fatalf("git ls-files -u =\n%s\nwant\n%s", stages, want)
+		}
+		if content := testrepo.Read(t, h.dir, "f.txt"); !strings.Contains(content, "|||||||") {
+			t.Fatalf("f.txt holds no diff3 markers:\n%s", content)
+		}
+		if content := testrepo.Read(t, h.dir, "u.txt"); content != "u\n" {
+			t.Fatalf("u.txt, which merged clean, is %q", content)
+		}
+		if got := testrepo.Git(t, h.dir, "rev-parse", "MERGE_HEAD"); got != h.upstream {
+			t.Fatalf("MERGE_HEAD is %s, want %s", got, h.upstream)
+		}
+		if _, err := testrepo.Try(h.dir, "git", "commit", "-q", "--no-edit"); err == nil {
+			t.Fatal("git commit succeeded with the conflict unresolved")
+		}
+	})
+
+	t.Run("WriteTree puts a tree in the index and work tree, uncommitted", func(t *testing.T) {
+		h := gitHistory(t)
+		co, _ := vcs.Detect(ctx, h.dir)
+		tree := testrepo.Git(t, h.dir, "rev-parse", h.upstream+"^{tree}")
+		if err := co.WriteTree(ctx, tree); err != nil {
+			t.Fatal(err)
+		}
+		if got := testrepo.Git(t, h.dir, "rev-parse", "HEAD"); got != h.head {
+			t.Fatalf("HEAD moved to %s", got)
+		}
+		if got := testrepo.Git(t, h.dir, "write-tree"); got != tree {
+			t.Fatalf("the index holds %s, want %s", got, tree)
+		}
+		if _, err := os.Stat(filepath.Join(h.dir, "h.txt")); !os.IsNotExist(err) {
+			t.Fatalf("h.txt, which the tree does not hold, is still in the work tree: %v", err)
+		}
+		if content := testrepo.Read(t, h.dir, "u.txt"); content != "u\n" {
+			t.Fatalf("u.txt is %q", content)
+		}
+	})
+}

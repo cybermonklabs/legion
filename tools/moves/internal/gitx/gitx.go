@@ -156,6 +156,15 @@ func (r *Repo) Tree(ctx context.Context, rev string) (string, error) {
 	return r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
 }
 
+// Exists reports whether rev names an object, such as MERGE_HEAD in a merge in progress.
+func (r *Repo) Exists(ctx context.Context, rev string) (bool, error) {
+	_, err := r.Run(ctx, nil, "rev-parse", "-q", "--verify", "--end-of-options", rev)
+	if exitCode(err) == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // MergeBases lists every merge base of a and b (git merge-base --all), none for unrelated
 // histories.
 func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
