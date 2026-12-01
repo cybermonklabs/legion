@@ -81,7 +81,7 @@ jobs:
         run: .github/scripts/check-ci-images.sh package
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
-      - name: Fill the copy of every x86_64 tool asset the package does not hold (part 1 of 2)
+      - name: Fill the copy of every x86_64 tool asset the package does not hold (part 1 of 3)
         # 427 + 4 x 3633 = 14959 s -> 250 min.
         timeout-minutes: 250
         env:
@@ -89,15 +89,23 @@ jobs:
         run: .github/scripts/mirror-ci-tools.sh x86_64 1
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
-      - name: Fill the copy of every x86_64 tool asset the package does not hold (part 2 of 2)
-        # 427 + 3 x 3633 = 11326 s -> 189 min.
-        timeout-minutes: 189
+      - name: Fill the copy of every x86_64 tool asset the package does not hold (part 2 of 3)
+        # 427 + 4 x 3633 = 14959 s -> 250 min.
+        timeout-minutes: 250
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh x86_64 2
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
-      - name: Fill the copy of every aarch64 tool asset the package does not hold (part 1 of 2)
+      - name: Fill the copy of every x86_64 tool asset the package does not hold (part 3 of 3)
+        # 427 + 3 x 3633 = 11326 s -> 189 min.
+        timeout-minutes: 189
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/mirror-ci-tools.sh x86_64 3
+
+      # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
+      - name: Fill the copy of every aarch64 tool asset the package does not hold (part 1 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
         timeout-minutes: 189
         env:
@@ -105,12 +113,20 @@ jobs:
         run: .github/scripts/mirror-ci-tools.sh aarch64 1
 
       # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
-      - name: Fill the copy of every aarch64 tool asset the package does not hold (part 2 of 2)
+      - name: Fill the copy of every aarch64 tool asset the package does not hold (part 2 of 3)
         # 427 + 3 x 3633 = 11326 s -> 189 min.
         timeout-minutes: 189
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh aarch64 2
+
+      # why: .github/ci-budgets.md#the-ci-images-jobs-ceiling-and-the-tool-copy
+      - name: Fill the copy of every aarch64 tool asset the package does not hold (part 3 of 3)
+        # 427 + 3 x 3633 = 11326 s -> 189 min.
+        timeout-minutes: 189
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/scripts/mirror-ci-tools.sh aarch64 3
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

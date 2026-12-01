@@ -10,12 +10,14 @@
 #
 # The steps "Check the package holds the blob of every x86_64 mirrored row" and "Check the package
 # holds the blob of every aarch64 mirrored row" of .github/workflows/ci-job-tool-fallback.yaml's
-# tool-fallback job run it, one per machine, as the filler runs one per machine in the ci-images
-# job: the argument names the machine whose ghcr-mirror rows it reads, with ci_tools_mirror_rows,
-# the one reading of that split both sides make, which refuses a row built for neither machine by
-# name and a machine no row is built for, so every ghcr-mirror row is checked by exactly one of
-# the two steps or both fail (.github/ci-budgets.md, "The ci-images job's ceiling and the tool
-# copy", says why the reads are split).
+# tool-fallback job run it, one per machine, as the filler runs one machine at a time in the
+# ci-images job: the argument names the machine whose ghcr-mirror rows it reads, with
+# ci_tools_mirror_rows, the one reading of that split both sides make, which gives a
+# machine-neutral row (one whose asset names no machine) to x86_64 alone and refuses by name a
+# row whose name and asset disagree on its machine or that names a third machine, and a machine no
+# row is built for, so every ghcr-mirror row is checked by exactly one of the two steps or both
+# fail (.github/ci-budgets.md, "The ci-images job's ceiling and the tool copy", says why the reads
+# are split).
 # .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row says
 # why a cold row is a refusal here where the filler leaves one green. That job checks this
 # repository out in its first step, above every step below it, so this script is in the checkout

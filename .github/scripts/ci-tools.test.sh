@@ -1596,7 +1596,10 @@ for row in $real_rows; do
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
 
-echo "case: ci_tools_mirror_rows — whole machine list, 7 rows split 4 + 3, and refused parts"
+echo "case: ci_tools_mirror_rows — whole machine list, 8 rows split 3 + 3 + 2 with a machine-neutral row, and refused parts"
+# The `neutral` row's asset names no machine, as a Java archive both machines run does, so it is
+# x86_64's alone: in that machine's whole list and in the part its place falls in, and in no
+# list of aarch64's.
 parts_manifest="$work/mirror-parts.yaml"
 cat > "$parts_manifest" <<YAML
 registry: $REGISTRY
@@ -1614,6 +1617,9 @@ tools:
   - name: t4
     second_source: ghcr-mirror
     mirror_from: https://github.com/example/t4/releases/download/v1.0.0/t4_linux_amd64.tar.gz
+  - name: neutral
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/neutral/releases/download/v1.0.0/neutral.tgz
   - name: t5
     second_source: ghcr-mirror
     mirror_from: https://github.com/example/t5/releases/download/v1.0.0/t5_linux_amd64.tar.gz
@@ -1634,36 +1640,91 @@ manifest=$parts_manifest
 
 run ci_tools_mirror_rows x86_64
 check "no-part call exits 0" "$(is "$status" 0)"
-check "no-part call prints all seven x86_64 rows in manifest order" \
-  "$(is "$out" $'t1\nt2\nt3\nt4\nt5\nt6\nt7')"
+check "no-part call prints all eight x86_64 rows in manifest order, the machine-neutral row among them" \
+  "$(is "$out" $'t1\nt2\nt3\nt4\nneutral\nt5\nt6\nt7')"
 
 run ci_tools_mirror_rows x86_64 1
 check "part 1 exits 0" "$(is "$status" 0)"
-check "part 1 gets the first four rows" "$(is "$out" $'t1\nt2\nt3\nt4')"
+check "part 1 gets the first three rows" "$(is "$out" $'t1\nt2\nt3')"
 part1=$out
 
 run ci_tools_mirror_rows x86_64 2
 check "part 2 exits 0" "$(is "$status" 0)"
-check "part 2 gets the last three rows" "$(is "$out" $'t5\nt6\nt7')"
+check "part 2 gets the next three rows, the machine-neutral row among them" \
+  "$(is "$out" $'t4\nneutral\nt5')"
 part2=$out
-check "the two parts together cover every x86_64 row once" \
-  "$(is "$(printf '%s\n%s\n' "$part1" "$part2")" $'t1\nt2\nt3\nt4\nt5\nt6\nt7')"
 
-for bad in 0 3 nope ""; do
+run ci_tools_mirror_rows x86_64 3
+check "part 3 exits 0" "$(is "$status" 0)"
+check "part 3 gets the last two rows" "$(is "$out" $'t6\nt7')"
+part3=$out
+check "the three parts together cover every x86_64 row once" \
+  "$(is "$(printf '%s\n%s\n%s\n' "$part1" "$part2" "$part3")" $'t1\nt2\nt3\nt4\nneutral\nt5\nt6\nt7')"
+
+run ci_tools_mirror_rows aarch64
+check "the aarch64 no-part call exits 0" "$(is "$status" 0)"
+check "and prints its own row alone, without the machine-neutral row" "$(is "$out" 't1-aarch64')"
+run ci_tools_mirror_rows aarch64 1
+check "aarch64 part 1 exits 0" "$(is "$status" 0)"
+check "and holds its own row alone, without the machine-neutral row" "$(is "$out" 't1-aarch64')"
+
+for bad in 0 4 nope ""; do
   run ci_tools_mirror_rows x86_64 "$bad"
   check "part '$bad' fails" "$(is "$status" 1)"
   check "part '$bad' names the part and range" \
-    "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows takes a part in 1\.\.2, and this call asked for '$bad'\$")"
+    "$(contains "$out" "^::error::ci-tools: ci_tools_mirror_rows takes a part in 1\.\.3, and this call asked for '$bad'\$")"
 done
 
-run ci_tools_mirror_rows aarch64 2
-check "empty part 2 for one-row aarch64 fails" "$(is "$status" 1)"
-check "names part 2 and range" \
-  "$(contains "$out" "^::error::ci-tools: .* leaves part '2' of 1\.\.2 for aarch64 empty")"
+for empty in 2 3; do
+  run ci_tools_mirror_rows aarch64 "$empty"
+  check "empty part $empty for one-row aarch64 fails" "$(is "$status" 1)"
+  check "names part $empty and range" \
+    "$(contains "$out" "^::error::ci-tools: .* leaves part '$empty' of 1\.\.3 for aarch64 empty")"
+done
 
 manifest=$saved_manifest
 
-# Confirm the real repository manifest's whole list matches its two parts on both machines.
+echo "case: ci_tools_mirror_rows — a row the two machine readings disagree on, or that names a third machine"
+# Each is refused by name on both machines' calls, whichever machine is asked: an `-aarch64` row
+# whose asset names no machine, a row whose name carries a third machine's word over an asset that
+# names no machine, and one whose asset names a third machine beside an x86_64 word.
+refused_manifest="$work/mirror-refused.yaml"
+cat > "$refused_manifest" <<YAML
+registry: $REGISTRY
+
+tools:
+  - name: t1
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_amd64.tar.gz
+  - name: t1-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/t1/releases/download/v1.0.0/t1_linux_arm64.tar.gz
+  - name: neutral-aarch64
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/neutral/releases/download/v1.0.0/neutral.tgz
+  - name: tool-s390x
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/tool/releases/download/v1.0.0/tool.tgz
+  - name: mixed
+    second_source: ghcr-mirror
+    mirror_from: https://github.com/example/mixed/releases/download/v1.0.0/mixed_linux_amd64_i386.tar.gz
+YAML
+saved_manifest=$manifest
+manifest=$refused_manifest
+for arch in x86_64 aarch64; do
+  run ci_tools_mirror_rows "$arch"
+  check "the $arch call fails" "$(is "$status" 1)"
+  check "and prints no row" "$(is "$(contains "$out" '^t1')" false)"
+  check "refusing the -aarch64 row whose asset names no machine" \
+    "$(contains "$out" "^::error::ci-tools: neutral-aarch64: this ghcr-mirror row is filled and checked by no machine's step. Its name reads aarch64 .* and the asset its copy is filled from, 'neutral.tgz', names neither x86_64 nor aarch64\. ")"
+  check "refusing the row whose name names a third machine" \
+    "$(contains "$out" "^::error::ci-tools: tool-s390x: this ghcr-mirror row is filled and checked by no machine's step. Its name reads x86_64 .* 'tool.tgz', names neither x86_64 nor aarch64, and the row's name names s390x, a third machine\. ")"
+  check "refusing the row whose asset names a third machine beside x86_64" \
+    "$(contains "$out" "^::error::ci-tools: mixed: this ghcr-mirror row is filled and checked by no machine's step. Its name reads x86_64 .* 'mixed_linux_amd64_i386.tar.gz', names x86_64, and that asset names i386, a third machine\. ")"
+done
+manifest=$saved_manifest
+
+# Confirm the real repository manifest's whole list matches its three parts on both machines.
 for arch in x86_64 aarch64; do
   run_real ci_tools_mirror_rows "$arch"
   check "real $arch no-part call exits 0" "$(is "$status" 0)"
@@ -1674,8 +1735,11 @@ for arch in x86_64 aarch64; do
   run_real ci_tools_mirror_rows "$arch" 2
   check "real $arch part 2 exits 0" "$(is "$status" 0)"
   p2=$out
-  check "real $arch parts 1 and 2 together match the no-part list" \
-    "$(is "$(printf '%s\n%s\n' "$p1" "$p2")" "$whole_arch")"
+  run_real ci_tools_mirror_rows "$arch" 3
+  check "real $arch part 3 exits 0" "$(is "$status" 0)"
+  p3=$out
+  check "real $arch parts 1, 2 and 3 together match the no-part list" \
+    "$(is "$(printf '%s\n%s\n%s\n' "$p1" "$p2" "$p3")" "$whole_arch")"
 done
 
 summary "ci-tools.sh"

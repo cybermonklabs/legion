@@ -19,16 +19,18 @@
 # them itself.
 #
 # ONE PART OF ONE MACHINE'S ROWS A RUN, AND ITS TWO ARGUMENTS NAME THE MACHINE AND THE PART.
-# ci.yaml's ci-images job runs this script in two parts per machine (four steps), because a cold
+# ci.yaml's ci-images job runs this script in three parts per machine (six steps), because a cold
 # fill costs a ladder for every request a row makes and filling all of a machine's rows in one
 # step would put that job past the 360 minutes a GitHub-hosted job may run (.github/ci-budgets.md,
 # "The ci-images job's ceiling and the tool copy"). Which rows a run fills is read with
 # `.github/scripts/ci-tools.sh#ci_tools_mirror_rows`, which the tool-fallback job's two blob
 # checks read each machine's whole list with too, so the filler and the check split the manifest
-# one way. That reading refuses a ghcr-mirror row built for neither machine by name, a machine no
-# row is built for, and a part outside its range or whose chunk is empty, before this run asks the
-# package anything, so no row is left out and no step reads nothing in silence: every ghcr-mirror
-# row is filled by exactly one step, or the run refuses.
+# one way. That reading gives a machine-neutral row, whose asset names no machine, to x86_64
+# alone, so its one copy serves both machines. It refuses by name a ghcr-mirror row whose name and
+# asset disagree on its machine or that names a third machine, a machine no row is built for, and
+# a part outside its range or whose chunk is empty, before this run asks the package anything, so
+# no row is left out and no step reads nothing in silence: every ghcr-mirror row is filled by
+# exactly one step, or the run refuses.
 #
 # THIS SCRIPT IS THE ONLY JUDGE OF THAT COPY'S STATE.
 # It reads the package, it decides what each row needs, and it says what it did.
@@ -115,8 +117,8 @@
 # HTTP origin through those seams, so no case of it reaches the network.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh <x86_64|aarch64> <part>
-# CI runs it in ci.yaml's ci-images job, in two parts per machine after that job's image copy, under
-# the login that job already holds for the package. Its tests run in ci.yaml's test job.
+# CI runs it in ci.yaml's ci-images job, in three parts per machine after that job's image copy,
+# under the login that job already holds for the package. Its tests run in ci.yaml's test job.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -171,9 +173,10 @@ if [ -z "$rows" ]; then
 fi
 
 # The ghcr-mirror rows of this run's machine and part, from the helper's one reading of the
-# split. It reads every ghcr-mirror row of the manifest, and refuses one built for neither
-# machine, a machine no row is built for, or a part outside its range or empty, naming each, so a
-# failure here stops the run before it asks the package anything.
+# split. It reads every ghcr-mirror row of the manifest, and refuses one whose name and asset
+# disagree on its machine or that names a third machine, a machine no row is built for, or a
+# part outside its range or empty, naming each, so a failure here stops the run before it asks
+# the package anything.
 machine_rows=$(ci_tools_mirror_rows "$machine" "$part")
 machine_rows=$(printf '%s\n' "$machine_rows" | tr '\n' ' ')
 echo "$machine part $part: this run fills the copy of ${machine_rows% }"

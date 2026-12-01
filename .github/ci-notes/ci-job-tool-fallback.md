@@ -128,8 +128,8 @@ carries its own retry arithmetic rather than the eleven minutes above, which onl
 seven `base-*` installs keep: the rig's steps one `ci_tools_fetch`, 1708 s -> 29 min, install-jj
 3416 + 450 = 3866 s -> 65 min, setup-bun 2 x 1708 = 3416 s -> 57 min, every other install of the
 head's own actions, the three `install-helm` steps and the four `install-gotestsum` steps among
-them, 1708 s -> 29 min, the x86_64 blob check 5985 s -> 100 min and the aarch64 one 5191 s ->
-87 min (the section on what each costs), the control step 10 x 427 = 4270 s -> 72 min (its
+them, 1708 s -> 29 min, the x86_64 blob check 9161 s -> 153 min and the aarch64 one 7573 s ->
+127 min (the section on what each costs), the control step 10 x 427 = 4270 s -> 72 min (its
 section), and the staging step `stage`'s loop over its own STAGED_ROWS, eleven rows each
 fetched once - crane, changie, gotestsum, mise, elan and helm, each a primary of its own and a
 ghcr-mirror copy, at 1708 s each; the jj row, whose `primary` is empty, at 1281 s; bun-linux-x64's
@@ -609,7 +609,7 @@ wrote the proxy ones.
 ## What each blob check costs
 
 One blob check per machine, while the filler in the ci-images job splits each machine's rows into
-two parts: each step runs .github/scripts/tool-fallback-package-blobs.sh with its machine, which
+three parts: each step runs .github/scripts/tool-fallback-package-blobs.sh with its machine, which
 calls ci_tools_mirror_rows with no part to read all of that machine's ghcr-mirror rows, using the
 one reading of the machine split both sides share, so every ghcr-mirror row is checked by exactly
 one of the two steps or both fail (.github/ci-budgets.md, "The ci-images job's ceiling and the
@@ -618,15 +618,15 @@ ladder: the anonymous pull token, at the 60 s an attempt .github/scripts/ci-tool
 helper defaults to, 427 s; and one HEAD per ghcr-mirror row of its machine, through
 ci_tools_registry_head with `--follow`, whose two requests - the package's answer and the read
 of the store a redirect points at - each take 30 s an attempt, 2 x 397 = 794 s each. x86_64 has
-seven such rows (crane, changie, gotestsum, mise, jj, elan and helm), 7 x 794 = 5558 s, and
-aarch64 six (the `-aarch64` rows of the first six; helm has no arm64 row), 6 x 794 = 4764 s. Both
-per-ladder figures come from one place, .github/scripts/ci-tools.sh's own `--retry-max-time`
-block, which writes them as 427 s at 60 and 397 s at 30. 427 + 5558 = 5985 s -> 100 min for the
-x86_64 step and 427 + 4764 = 5191 s -> 87 min for the aarch64 one, each step's figure in place of
-the one `ci_tools_fetch`, 1708 s, since the step loops over its rows. Until the merge of main at
-b32d942f both steps were written at five rows, 427 + 5 x 794 = 4397 s -> 74 min, which left out
-helm, a ghcr-mirror row of x86_64 since main's #5152, as well as gotestsum and gotestsum-aarch64,
-which main's #5988 added.
+eleven such rows (crane, changie, gotestsum, mise, jj, elan, quint, quint-evaluator, apalache,
+temurin-jre and helm), 11 x 794 = 8734 s, and aarch64 nine (the `-aarch64` rows of crane,
+changie, gotestsum, mise, jj, elan, quint, quint-evaluator and temurin-jre; helm has no arm64 row,
+and apalache's asset names no machine, so its one machine-neutral copy is x86_64's to check),
+9 x 794 = 7146 s. Both per-ladder figures come from one place, .github/scripts/ci-tools.sh's own
+`--retry-max-time` block, which writes them as 427 s at 60 and 397 s at 30.
+427 + 8734 = 9161 s -> 153 min for the x86_64 step and 427 + 7146 = 7573 s -> 127 min for the
+aarch64 one, each step's figure in place of the one `ci_tools_fetch`, 1708 s, since the step
+loops over its rows.
 Each request rides the
 ladder an install's read of the same blob rides, so the script holds no attempts of its own
 (dispatch://INFRA-1545, R2).

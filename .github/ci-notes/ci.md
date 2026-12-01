@@ -1063,7 +1063,7 @@ ci.yaml, where both jobs keep their gate.
 ci.yaml's ci-images job: the image copy (.github/scripts/mirror-ci-images.sh, in
 three parts, through the crane .github/actions/install-crane installs), the package mode of
 .github/scripts/check-ci-images.sh, which reads ghcr.io, and the tool copy
-(.github/scripts/mirror-ci-tools.sh, in two parts per machine), which fills the second source of
+(.github/scripts/mirror-ci-tools.sh, in three parts per machine), which fills the second source of
 every tool install. These files are what decides what those steps do, the built row's
 whole build recipe among them: the package mode hashes the recipe - the browser
 Dockerfile's own path, every file of .github/docker and
@@ -2876,7 +2876,7 @@ other half reads the whole tree, and is a step of lint, which runs on every chan
 that names a third-party registry again can be any file, and this filter names few of them.
 This job is the one copy path: it runs on a pull request and on a merge group, which is every
 event that can bring a new row in, and a failed copy is re-run with `gh run rerun`.
-The copy of every tool asset is filled here too, in the four steps after the image half, two
+The copy of every tool asset is filled here too, in the six steps after the image half, three
 parts per machine's ghcr-mirror rows (.github/scripts/mirror-ci-tools.sh): it is the same package,
 under the same login, and the tool-fallback and tool-fallback-arm jobs read what those steps
 filled, so that copy must land before them. Why both copies split into parts, and what each waits

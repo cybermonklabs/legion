@@ -162,7 +162,7 @@ A step budget at or under that step's own arithmetic would cancel it in the midd
 ## The ci-images job's ceiling and the tool copy
 
 THE RULE, ONCE.
-A script in the ci-images job that loops over manifest rows takes a part, and one helper, the one reading of the split, gives each part its rows: `.github/scripts/ci_images.py#mirror_part_rows` (`.github/scripts/ci_images.py#IMAGE_COPY_PARTS` = 3) for the image copy, and `.github/scripts/ci-tools.sh#ci_tools_mirror_rows` (2 parts per machine) for the tool copy.
+A script in the ci-images job that loops over manifest rows takes a part, and one helper, the one reading of the split, gives each part its rows: `.github/scripts/ci_images.py#mirror_part_rows` (`.github/scripts/ci_images.py#IMAGE_COPY_PARTS` = 3) for the image copy, and `.github/scripts/ci-tools.sh#ci_tools_mirror_rows` (3 parts per machine) for the tool copy.
 Parts are contiguous chunks in the manifest's own order: with n rows and N parts, part p (1..N) takes rows `(p - 1) * ceil(n / N) .. p * ceil(n / N) - 1`, so no part holds more than `ceil(n / N)` rows and every row goes to exactly one part.
 Each helper refuses a part outside its range and a part whose chunk is empty, naming the part given and the range in a `::error::` line, so a step can never read nothing in silence.
 Each copy step is priced at a cold fill of its own part's rows at this head, and the job's ceiling is 1500 s plus its slowest step, under GitHub's 360-minute (21600 s) hosted-job limit.
@@ -189,19 +189,24 @@ A ghcr-mirror row a run fills costs nine requests, none of its HEADs following a
 — which is `2 x 427 + 7 x 397 = 3633 s`.
 Each step adds its one `pull,push` token request, 427 s.
 Which rows a step fills is read by `.github/scripts/ci-tools.sh#ci_tools_mirror_rows`, the one reading of both the machine split and the part split:
-an `-aarch64` row is aarch64's and any other x86_64's, as the install actions read it from `uname -m`, and the asset the row's copy is filled from must name that machine as release assets do.
-It refuses, by name and in every run, a ghcr-mirror row the two readings do not agree on, which is how a third machine's row would read, and a machine no row is built for.
+an `-aarch64` row is aarch64's and any other x86_64's, as the install actions read it from `uname -m`, and an asset the row's copy is filled from that names a machine must name that one, as release assets do.
+A row whose asset names no machine, where both machines run the same bytes, is machine-neutral when its name is no `-aarch64` row's: it is x86_64's alone, so one copy and one digest serve both machines, and no aarch64 step fills or checks it.
+It refuses, by name and in every run, a ghcr-mirror row the two readings do not agree on, a row whose name or asset names a third machine (riscv64, s390x, ppc64le, i386, armv7 and the other words its THIRD list holds), and a machine no row is built for.
 The tool-fallback job's two blob checks call it with no part to read each machine's whole list; `.github/scripts/mirror-ci-tools.sh` passes the part.
-At this head x86_64 holds 7 ghcr-mirror rows (crane, changie, gotestsum, mise, jj, elan and helm) and aarch64 holds 6 (the `-aarch64` rows of the first six; helm has no arm64 row).
-One step for x86_64 alone would wait, cold, for `427 + 7 x 3633 = 25858 s`, and one for aarch64 alone for `427 + 6 x 3633 = 22225 s`, both past the 360-minute (21600 s) hosted-job limit.
-In two parts per machine (four steps):
+At this head x86_64 holds 11 ghcr-mirror rows (crane, changie, gotestsum, mise, jj, elan, quint, quint-evaluator, apalache, temurin-jre and helm) and aarch64 holds 9 (the `-aarch64` rows of crane, changie, gotestsum, mise, jj, elan, quint, quint-evaluator and temurin-jre; helm has no arm64 row, and apalache's asset, `apalache.tgz`, names no machine, so its one row is machine-neutral).
+One step for x86_64 alone would wait, cold, for `427 + 11 x 3633 = 40390 s`, and one for aarch64 alone for `427 + 9 x 3633 = 33124 s`, both past the 360-minute (21600 s) hosted-job limit.
+Two parts would give x86_64 a part of `ceil(11 / 2) = 6` rows, `427 + 6 x 3633 = 22225 s`, which is past that limit on its own; three parts give no part more than `ceil(11 / 3) = 4` rows, and `1500 + 14959 = 16459 s` is under it.
+Both machines take the one count of parts.
+In three parts per machine (six steps):
 x86_64 part 1 takes 4 rows (crane, changie, gotestsum, mise), `427 + 4 x 3633 = 14959 s` -> 250 min;
-x86_64 part 2 takes 3 rows (jj, elan, helm), `427 + 3 x 3633 = 11326 s` -> 189 min;
+x86_64 part 2 takes 4 rows (jj, elan, quint, quint-evaluator), `427 + 4 x 3633 = 14959 s` -> 250 min;
+x86_64 part 3 takes 3 rows (apalache, temurin-jre, helm), `427 + 3 x 3633 = 11326 s` -> 189 min;
 aarch64 part 1 takes 3 rows (crane-aarch64, changie-aarch64, gotestsum-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min;
-aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min.
+aarch64 part 2 takes 3 rows (mise-aarch64, jj-aarch64, elan-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min;
+aarch64 part 3 takes 3 rows (quint-aarch64, quint-evaluator-aarch64, temurin-jre-aarch64), `427 + 3 x 3633 = 11326 s` -> 189 min.
 
 THE JOB CEILING AND THE PACKAGE READ.
-The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy part 1 (14959 s), image copy part 3 (12960 s), the three three-row tool copy parts (11326 s each), the package read step (7350 s), ci-ok-report (2460 s) and install-crane (1708 s).
+The slowest retried step of the job is image copy part 2 at 15570 s (260 min), above image copy part 1 (15120 s), x86_64 tool copy parts 1 and 2 (14959 s each), image copy part 3 (12960 s), the four three-row tool copy parts (11326 s each), the package read step (7350 s), ci-ok-report (2460 s) and install-crane (1708 s).
 The job's 1500 s are the 25 minutes it carried once the tool copy joined the image copy, above the 25 s measured maximum of its image half alone.
 The first sum in .github/ci-budgets.md#the-budgets-note is `1500 + 15570 = 17070 s`, which rounds to the job's 285 minutes (`JOB_TIMEOUT_MINUTES: 285`), above every step's retry arithmetic and rounded limit.
 Several copy steps in one job is the case that rule answers: a run in which more than one part meets a registry that answers nothing is an outage of that registry, where failing at the job's ceiling is the right end, and a part that meets a transient fault spends its own ladder and no more.
@@ -527,7 +532,7 @@ The tool-fallback job's key also clears the first sum in .github/ci-budgets.md#t
 the job's 28.7-minute run, job 129478173535, is 1722 s; with the helm row's seven steps added at the 5 s they took in job 137926467879 (`install-helm` 3 s, and cases 17 and 18 2 s in all, in the merge-group run of main's #5152), 1722 + 5 = 1727 s; with the gotestsum row's nine steps added at the 6 s they took in job 141072607605 (its mark and its install with nowhere to go 2 s, the head's `install-gotestsum` 2 s, and cases 19 and 20 2 s in all, in the merge-group run of main's #5988), 1727 + 6 = 1733 s; and 1733 s and the staging step's 14091 s come to 15824 s, 16 s under the 15840 s of the 264 minutes the key carries.
 It carried 114, the construction this section gave at the staging step's 86 minutes, until review round 29 of dispatch://INFRA-1545 read that 6 s under the sum, and the one minute over the construction that closed it is the minute the key has carried over its construction since, 264 over 263 now, at no cost to any run that finishes.
 What keeps the job's retried steps diagnosable is still their position, which the paragraph after this one gives.
-The slowest retried step there is the staging step, whose thirty-three ladders its own comment derives as 14091 s under the 235 minutes that step carries, above the x86_64 blob read's 5985 s and the aarch64 one's 5191 s (one step per machine's ghcr-mirror rows, seven of x86_64 and six of aarch64, as "The ci-images job's ceiling and the tool copy" says why), install-jj's 3416 + 450 = 3866 s, either setup-bun step's 3416 s and the ci-ok report's 2460 s.
+The slowest retried step there is the staging step, whose thirty-three ladders its own comment derives as 14091 s under the 235 minutes that step carries, above the x86_64 blob read's 9161 s and the aarch64 one's 7573 s (one step per machine's ghcr-mirror rows, eleven of x86_64 and nine of aarch64, as "The ci-images job's ceiling and the tool copy" says why), install-jj's 3416 + 450 = 3866 s, either setup-bun step's 3416 s and the ci-ok report's 2460 s.
 The three minutes of steps this section counts for the job are all that runs before it
 — measured at 0.3 minutes in job 129478173535, a 28.7-minute run of the job
 — so a staging step that spends its whole ladder ends on its own budget at about 235 minutes with the job's limit unspent, and that step names the fetch that failed rather than the job reporting GitHub's bare timeout line.

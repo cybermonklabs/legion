@@ -36,14 +36,14 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row
       - name: Check the package holds the blob of every x86_64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
-        # 427 + 7 x 794 = 5985 s -> 100 min.
-        timeout-minutes: 100
+        # 427 + 11 x 794 = 9161 s -> 153 min.
+        timeout-minutes: 153
         run: .github/scripts/tool-fallback-package-blobs.sh x86_64
 
       - name: Check the package holds the blob of every aarch64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
-        # 427 + 6 x 794 = 5191 s -> 87 min.
-        timeout-minutes: 87
+        # 427 + 9 x 794 = 7573 s -> 127 min.
+        timeout-minutes: 127
         run: .github/scripts/tool-fallback-package-blobs.sh aarch64
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest

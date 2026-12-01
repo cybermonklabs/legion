@@ -1,5 +1,5 @@
 # The ci-images job: the image copy (three parts), the package mode of the image gate, which reads
-# ghcr.io, and the tool copy (two parts per machine), which fills the second source of every tool
+# ghcr.io, and the tool copy (three parts per machine), which fills the second source of every tool
 # install. These are the files that decide what those steps do. The image gate's tree mode is a
 # step of lint, which runs on every change, and no filter gates it.
 IMAGE_COPIES = ", ".join(at("ci-images", step) for step in COPY_STEPS)

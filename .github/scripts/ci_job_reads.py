@@ -2856,7 +2856,7 @@ TC_LINKS_STEP = "Check no command or self-starting test binary links testcontain
 ACTIONLINT_STEP = "Check every workflow file with actionlint"
 GUIDES_STEP = "Check the guides' semantic line breaks"
 # Both copies split their rows into parts (.github/ci-budgets.md, "The ci-images job's ceiling
-# and the tool copy"): three parts for the image copy, and two parts per machine for the tool
+# and the tool copy"): three parts for the image copy, and three parts per machine for the tool
 # copy; the blob check below stays one step per machine.
 COPY_STEPS = tuple(
     f"Copy every image the package does not hold (part {part} of 3)"
@@ -2864,8 +2864,8 @@ COPY_STEPS = tuple(
 )
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEPS = (
-    *(f"Fill the copy of every x86_64 tool asset the package does not hold (part {part} of 2)" for part in (1, 2)),
-    *(f"Fill the copy of every aarch64 tool asset the package does not hold (part {part} of 2)" for part in (1, 2)),
+    *(f"Fill the copy of every x86_64 tool asset the package does not hold (part {part} of 3)" for part in (1, 2, 3)),
+    *(f"Fill the copy of every aarch64 tool asset the package does not hold (part {part} of 3)" for part in (1, 2, 3)),
 )
 # The steps of the tool-fallback job the reads below cite. The job is one long drive of
 # .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.

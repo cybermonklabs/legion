@@ -125,10 +125,14 @@
 #                                         machine, x86_64 or aarch64, in the manifest's own
 #                                         order: all of them with no part (the tool-fallback
 #                                         job's blob checks), or that part's contiguous chunk
-#                                         with a part (mirror-ci-tools.sh). It refuses a
-#                                         ghcr-mirror row built for neither by name, a machine
-#                                         no such row is built for, and a part outside its
-#                                         range or whose chunk is empty.
+#                                         with a part in 1..3 (mirror-ci-tools.sh). A row
+#                                         whose name is no `-aarch64` row's and whose asset
+#                                         names no machine is machine-neutral, and x86_64's
+#                                         alone: its one copy serves both. It refuses by name
+#                                         a ghcr-mirror row whose name and asset disagree or
+#                                         that names a third machine, a machine no such row
+#                                         is built for, and a part outside its range or whose
+#                                         chunk is empty.
 #   ci_tools_github_url <url>             that URL with the CI_TOOLS_GITHUB_BASE seam in place
 #                                         of its https://github.com prefix.
 #   ci_tools_curl <file> <max_time>
@@ -487,27 +491,35 @@ PY
 # that machine, in the manifest's own order — all of them when no part is given, or that part's
 # contiguous chunk when a part is given.
 # The tool-fallback job's two blob checks call it with no part, reading a machine's whole list.
-# ci.yaml's ci-images job fills each machine in parts (.github/scripts/mirror-ci-tools.sh),
-# because a cold fill of all of a machine's rows in one step would put that job past the
-# 360 minutes a GitHub-hosted job may run (.github/ci-budgets.md, "The ci-images job's ceiling
-# and the tool copy"). With n rows for a machine and N = PARTS parts, part p (1..N) takes rows
-# (p - 1) * ceil(n / N) .. p * ceil(n / N) - 1, so no part holds more than ceil(n / N) rows and
-# the parts together cover every row once. A part outside 1..N, or whose chunk is empty, is
-# refused by name, so no step reads nothing in silence. This is the one reading of both splits,
-# so the filler and the check cannot split the manifest two ways.
-# A row's machine is read twice, and the two readings must agree. Its name is the first:
-# `<tool>-aarch64` is the arm64 build of the `<tool>` row (.github/scripts/check-ci-tools.sh's
-# rule 2 holds the pair to one version), and every install action reads the one or the other
-# from `uname -m`, so an `-aarch64` row is aarch64's and any other row x86_64's. The file name of
-# its `mirror_from`, the asset its copy is filled from, is the second: it must name that machine
-# the way release assets do — x86_64, amd64 or x64, or aarch64 or arm64, as a word between `-`,
-# `_` or `.` — and not the other one. The name alone cannot see a third machine: a
-# `<tool>-riscv64` row reads as x86_64 by it. The asset can, since such a row's asset names no
-# word of x86_64, so a row the two readings do not agree on is filled and checked by no step of
-# either machine. Every call reads every ghcr-mirror row, and refuses each such row by name
-# whichever machine it asked for, so neither machine's step can pass while a row is read by
-# none; and a machine no row is built for is refused too, since a step that reads nothing proves
-# nothing about the copy.
+# ci.yaml's ci-images job fills each machine in PARTS = 3 parts
+# (.github/scripts/mirror-ci-tools.sh), because a cold fill of all of a machine's rows in one step
+# would put that job past the 360 minutes a GitHub-hosted job may run (.github/ci-budgets.md,
+# "The ci-images job's ceiling and the tool copy"). With n rows for a machine and N = PARTS
+# parts, part p (1..N) takes rows (p - 1) * ceil(n / N) .. p * ceil(n / N) - 1, so no part holds
+# more than ceil(n / N) rows and the parts together cover every row once. A part outside 1..N,
+# or whose chunk is empty, is refused by name, so no step reads nothing in silence. This is the
+# one reading of both splits, so the filler and the check cannot split the manifest two ways.
+# A row's machine is read twice. Its name is the first: `<tool>-aarch64` is the arm64 build of
+# the `<tool>` row (.github/scripts/check-ci-tools.sh's rule 2 holds the pair to one version),
+# and every install action reads the one or the other from `uname -m`, so an `-aarch64` row is
+# aarch64's and any other row x86_64's. The file name of its `mirror_from`, the asset its copy is
+# filled from, is the second: release assets name a machine with a word between `-`, `_` or `.`
+# — x86_64, amd64 or x64 for x86_64, aarch64 or arm64 for aarch64 — and an asset that names a
+# machine must name the one the row's name reads and not the other one.
+# An asset may name no machine at all, where both machines run the same bytes (a Java archive,
+# say). A row whose name is no `-aarch64` row's and whose asset names neither machine's words nor
+# a third machine's is machine-neutral: it goes to x86_64 alone, in the whole list and in a part,
+# so one copy and one digest serve both machines and an aarch64 call does not pick it. An
+# `-aarch64` row whose asset names no machine is refused, since its name reads aarch64 and its
+# asset does not.
+# The name alone cannot see a third machine: a `<tool>-riscv64` row reads as x86_64 by it, and
+# its asset names neither x86_64's words nor aarch64's, as a machine-neutral row's asset does. So
+# a third machine's word (THIRD below), read in the name and in the asset as the two machines'
+# words are read in the asset, refuses the row whatever else either names. A row these readings
+# refuse is filled and checked by no step of either machine. Every call reads every ghcr-mirror
+# row, and refuses each such row by name whichever machine it asked for, so neither machine's
+# step can pass while a row is read by none; and a machine no row is built for is refused too,
+# since a step that reads nothing proves nothing about the copy.
 ci_tools_mirror_rows() {
   if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     ci_tools__error "ci_tools_mirror_rows takes a machine, x86_64 or aarch64, and an optional part, and this call gave $#"
@@ -530,9 +542,17 @@ import yaml
 # The words a release asset names each machine with, and the suffix of a row built for it.
 WORDS = {"x86_64": ("x86_64", "amd64", "x64"), "aarch64": ("aarch64", "arm64")}
 ARM64_SUFFIX = "-aarch64"
+# The words of every other machine a row's name or its asset may name. No step reads such a
+# machine's rows, so a row that names one is refused whichever machine a call asks for.
+THIRD = (
+    "riscv64", "riscv64gc", "s390x", "ppc64le", "ppc64el", "ppc64", "powerpc64le",
+    "i386", "i586", "i686", "386", "armv5", "armv6", "armv7", "armhf", "armel", "arm",
+    "loong64", "loongarch64", "mips", "mipsle", "mips64", "mips64le", "mips64el",
+    "sparc64", "wasm",
+)
 # The one count of parts per machine for the tool copy (.github/ci-budgets.md, "The ci-images
 # job's ceiling and the tool copy").
-PARTS = 2
+PARTS = 3
 
 path = os.environ["CI_TOOLS_FILE"]
 want = os.environ["CI_TOOLS_MACHINE"]
@@ -561,9 +581,12 @@ except OSError as error:
     raise SystemExit(1)
 
 
+def word_in(text, word):
+    return re.search(rf"(?:^|[-_.]){re.escape(word)}(?:[-_.]|$)", text) is not None
+
+
 def named(asset, machine):
-    return any(re.search(rf"(?:^|[-_.]){re.escape(word)}(?:[-_.]|$)", asset)
-               for word in WORDS[machine])
+    return any(word_in(asset, word) for word in WORDS[machine])
 
 
 picked = []
@@ -572,23 +595,36 @@ for row in document.get("tools") or []:
     name = row.get("name")
     if not name or row.get("second_source") != "ghcr-mirror":
         continue
-    by_name = "aarch64" if str(name).endswith(ARM64_SUFFIX) else "x86_64"
+    name = str(name)
+    by_name = "aarch64" if name.endswith(ARM64_SUFFIX) else "x86_64"
     asset = str(row.get("mirror_from") or "").rsplit("/", 1)[-1]
     by_asset = [machine for machine in WORDS if named(asset, machine)]
-    if by_asset != [by_name]:
-        refused = True
-        read = " and ".join(by_asset) or "neither x86_64 nor aarch64"
-        sys.stderr.write(
-            f"::error::ci-tools: {name}: this ghcr-mirror row is filled and checked by no machine's "
-            f"step. Its name reads {by_name} (an `{ARM64_SUFFIX}` row is aarch64's and any other "
-            f"x86_64's, as the install actions read it from `uname -m`), and the asset its copy is "
-            f"filled from, '{asset}', names {read}. Name the row and its asset for one of the two "
-            f"machines, or give this reading and the ci-images and tool-fallback jobs a step for "
-            f"the machine it is built for\n"
-        )
+    in_name = [word for word in THIRD if word_in(name, word)]
+    in_asset = [word for word in THIRD if word_in(asset, word)]
+    third = list(dict.fromkeys(in_name + in_asset))
+    # The machine-neutral row: a name that reads x86_64, and an asset that names no machine.
+    neutral = by_name == "x86_64" and not by_asset and not third
+    if not third and (neutral or by_asset == [by_name]):
+        if by_name == want:
+            picked.append(name)
         continue
-    if by_name == want:
-        picked.append(name)
+    refused = True
+    read = " and ".join(by_asset) or "neither x86_64 nor aarch64"
+    if third:
+        where = " and ".join(
+            part for part, hit in (("the row's name", in_name), ("that asset", in_asset)) if hit
+        )
+        verb = "name" if in_name and in_asset else "names"
+        kind = "a third machine" if len(third) == 1 else "third machines"
+        read += f", and {where} {verb} {' and '.join(third)}, {kind}"
+    sys.stderr.write(
+        f"::error::ci-tools: {name}: this ghcr-mirror row is filled and checked by no machine's "
+        f"step. Its name reads {by_name} (an `{ARM64_SUFFIX}` row is aarch64's and any other "
+        f"x86_64's, as the install actions read it from `uname -m`), and the asset its copy is "
+        f"filled from, '{asset}', names {read}. Name the row and its asset for one of the two "
+        f"machines, or give this reading and the ci-images and tool-fallback jobs a step for "
+        f"the machine it is built for\n"
+    )
 if refused:
     raise SystemExit(1)
 if not picked:
