@@ -38,7 +38,7 @@ type sessionConsumerRig struct {
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -59,12 +59,12 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{deliveryURL},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger, deliveryOptions...)
+		client, harness.config.logger, append(heldClient(t), deliveryOptions...)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, observerOptions...)
+	observer, err := bus.ConnectSessionConsumers([]string{observerURL}, 0, nil, append(heldClient(t), observerOptions...)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}

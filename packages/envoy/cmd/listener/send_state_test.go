@@ -102,7 +102,7 @@ const backgroundReadsHeld = time.Hour
 func newQuietKnownSessionRig(t *testing.T) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(t, bus.WithReplicas(1),
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1),
 		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

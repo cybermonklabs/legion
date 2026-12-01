@@ -63,7 +63,7 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 // listener reads the stream's own time for each (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, answeredClient(rig.t, bus.WithReplicas(1))...)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}

@@ -796,7 +796,7 @@ func newRelayBench(b *testing.B) *relayBench {
 	})
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger)
+		client, logger, heldClient(b)...)
 	if err != nil {
 		b.Fatalf("open the session-consumer connection: %v", err)
 	}

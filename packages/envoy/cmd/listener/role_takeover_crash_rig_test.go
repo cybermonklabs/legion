@@ -170,14 +170,14 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, cfg.logger)
+		client, cfg.logger, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	// The takeover grant's answer is the session delivery's, as main.go wires it.
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
-	observer, err := bus.ConnectSessionConsumers([]string{sessionsURL}, 0, nil)
+	observer, err := bus.ConnectSessionConsumers([]string{sessionsURL}, 0, nil, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -266,7 +266,7 @@ func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.co
 // every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t, heldClient(rig.t)...)).config
+	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	cfg.keptScanMax = rig.harness.config.keptScanMax

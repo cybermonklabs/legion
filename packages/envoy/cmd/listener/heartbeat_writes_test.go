@@ -58,7 +58,7 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	// handover reads the empty lane and writes no bucket, and the heartbeats counted below, of
 	// sessions live already, start none. Its bounds hold on a clock nothing moves
 	// (holdDeliveryBounds), as the routes' do (holdRouteBounds).
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t, heldClient(t)...), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}))
 	holdDeliveryBounds(deps.delivery)
 	registerV1Routes(routes, deps, "test-machine", logging.NewWithWriter("test", io.Discard))
 
