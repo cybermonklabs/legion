@@ -27,17 +27,17 @@ import (
 // attribute. The guard reads no attribute and no config of its own: a file whose first 8000 bytes
 // hold a zero byte is binary or text as git's own diff decides (Guard.binaries), and every other
 // file is text. A binary file adds no line and holds none, passed over unkept, whatever its size.
-// git is asked once the listing has been read, at most twice a commit (Guard.heldLines): the
-// listing holds back each entry whose own file's head holds a zero byte, and each whose own file
-// has a line left to compare with a file whose head holds one. What is held is entries, never a
-// blob, and their records come after every other entry's, in the listing's order.
+// git is asked once the listing is read, for the commit's held files, then for the parent's files
+// of the entries still held, each in as many calls as numstatBound makes (Guard.heldLines): the
+// listing holds back each entry, never a blob, whose own file's head holds a zero byte, and each
+// whose own file has a line left to compare with a file whose head holds one. Their records come
+// last: those held on the commit's file, then on the parent's, each in the listing's order.
 //
 // A text file, the commit's own or the one it is compared with, is read only where it is at most
 // blobBound bytes, and one above that refuses the push: a file passed over, or read in part, would
 // pass lines unread. The commit's file is read whole, and the file it is compared with a line at a
-// time, passed over once it has shown every line of the commit's, and never asked of cat-file
-// where the commit's file has no line to take. A listing of a shape diff-tree does not write fails
-// the read (rawShape).
+// time, passed over once it has shown every line of the commit's, and never asked of cat-file where
+// the commit's file has no line to take. A listing of another shape fails the read (rawShape).
 func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
 	var batch *blobBatch
 	// entry is the listing's entry being read, and paths how many of its paths are still to come.
@@ -248,9 +248,9 @@ type heldEntry struct {
 	on hold
 }
 
-// heldLines hands emit the lines of held, in the listing's order (Guard.fileLines): those held on
-// the commit's file with git's answer for those files, then those held on the parent's file, some
-// of them by that read, with both answers.
+// heldLines hands emit the lines of held (Guard.fileLines): first those held on the commit's file,
+// in the listing's order, with git's answer for those files, then those held on the parent's file,
+// some of them by that read, in the listing's order, with both answers.
 func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, commit string, held []heldEntry, emit func(Record) error) error {
 	var ours map[string]bool
 	var paths []string
@@ -307,12 +307,21 @@ func emptyTree(commit string) string {
 // diff attribute and its driver's config, and reads no blob of another commit, which a partial
 // clone can lack:
 //
-//	git --literal-pathspecs diff-tree -r -z --numstat --no-renames <from> <to> -- <paths>
+//	GIT_GLOB_PATHSPECS=0 GIT_NOGLOB_PATHSPECS=0 GIT_ICASE_PATHSPECS=0 \
+//	git -c core.bigFileThreshold=<blobBound> --literal-pathspecs \
+//		diff-tree -r -z --numstat --no-renames <from> <to> -- <paths>
 //
 // Each field, "<added>\t<deleted>\t<path>\0", is cut at its first two tabs, a path can hold one,
 // and "-" for both counts is binary. A call takes at most numstatBound bytes of paths. A path git
 // calls text, or prints nothing for, is read as text. Another shape, or git's failure, fails.
 func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, paths []string) (map[string]bool, error) {
+	// The threshold goes on these calls alone: on any other, git would call a text file above the
+	// bound binary from its size, and the guard would skip it. Here each file's head holds a zero
+	// byte, so where no driver decides, its size gives the answer its content would, unloaded.
+	threshold := "core.bigFileThreshold=" + strconv.FormatInt(g.blobBound, 10)
+	// git refuses --literal-pathspecs beside a global glob or icase pathspec setting, which a hook
+	// inherits; no other git of the guard names a pathspec, so the settings change no answer.
+	env := []string{"GIT_GLOB_PATHSPECS=0", "GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0"}
 	binary := map[string]bool{}
 	for len(paths) > 0 {
 		n, size := 0, 0
@@ -321,7 +330,7 @@ func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, path
 			n++
 		}
 		var shape error
-		_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
+		_, err := g.gitFed(ctx, child{dir: dir, env: env}, func(out io.Reader) error {
 			return eachField(out, 0, func(field []byte) error {
 				added, rest, _ := bytes.Cut(field, []byte{'\t'})
 				deleted, path, ok := bytes.Cut(rest, []byte{'\t'})
@@ -337,7 +346,7 @@ func (g *Guard) binaries(ctx context.Context, dir, commit, from, to string, path
 				shape = fmt.Errorf("git diff-tree --numstat of commit %s wrote a field of a shape it does not write", short(commit))
 				return shape
 			})
-		}, append([]string{"--literal-pathspecs", "diff-tree", "-r", "-z", "--numstat", "--no-renames", from, to, "--"}, paths[:n]...)...)
+		}, append([]string{"-c", threshold, "--literal-pathspecs", "diff-tree", "-r", "-z", "--numstat", "--no-renames", from, to, "--"}, paths[:n]...)...)
 		switch {
 		case err == nil:
 		case shape != nil && errors.Is(err, shape):

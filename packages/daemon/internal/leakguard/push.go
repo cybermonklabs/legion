@@ -594,9 +594,23 @@ func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) erro
 		return "", procgroup.Said(err, gitSaid(stderr.String()))
 	}
 	if status != 0 {
-		return "", fmt.Errorf("git %s exited %d: %s", args[0], status, gitSaid(stderr.String()))
+		return "", fmt.Errorf("git %s exited %d: %s", gitCommand(args), status, gitSaid(stderr.String()))
 	}
 	return out, nil
+}
+
+// gitCommand is the command args give git: the first argument that is no option of git's own,
+// stepping over each -c and the setting after it.
+func gitCommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-c":
+			i++
+		case !strings.HasPrefix(args[i], "-"):
+			return args[i]
+		}
+	}
+	return ""
 }
 
 // gitErrorBytes is the most of git's standard error a failure of Guard.git quotes: git says why it
