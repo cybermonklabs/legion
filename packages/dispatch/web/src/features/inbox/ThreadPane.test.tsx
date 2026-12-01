@@ -16,8 +16,9 @@ import { ThreadPane } from "./ThreadPane";
 
 /**
  * The reading pane over a comment on document text whose anchor it cannot place
- * (the in-document pane, R3): it draws the thread with its quote and the document
- * page's sentence that the text changed, and reads no document.
+ * (the in-document pane, R3): it draws the thread with its quote and reads no
+ * document. Only an orphaned anchor gets the document page's changed-text sentence.
+ * A live anchor across top-level blocks names no block but still has its text.
  */
 
 // The thread's subject draws through the shared renderer, whose Markdown engine loads lazily,
@@ -47,17 +48,16 @@ afterEach(() => {
   listComments.mockRestore();
 });
 
-test("an anchor that names no block draws the quote and the changed-text sentence", async () => {
-  // On the fake clock from before the first render, so the settle the pane would wait out
-  // before a document read is a timer this row moves the clock past.
-  jest.useFakeTimers();
-  const thread: MyReplyThreadRow = {
-    // A comment on issue CORE-1's spec whose anchor names no block of it.
+const CHANGED_TEXT = "Text changed. The selected range no longer exists in this document.";
+
+/** A comment on issue CORE-1's spec whose anchor names no block of it. */
+function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
+  return {
     anchor: {
       artifact_id: "artifact-1",
       block_id: null,
       mark_id: "mark-1",
-      orphaned: false,
+      orphaned,
       quote: "three attempts",
       version: 1,
     },
@@ -80,6 +80,14 @@ test("an anchor that names no block draws the quote and the changed-text sentenc
     unread_count: 1,
     version: 1,
   };
+}
+
+async function checkFallback(
+  thread: MyReplyThreadRow,
+  checkSentence: (body: HTMLElement) => void
+): Promise<void> {
+  // Start the clock before rendering so a document read cannot sit behind the settle timer.
+  jest.useFakeTimers();
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -102,11 +110,9 @@ test("an anchor that names no block draws the quote and the changed-text sentenc
     const body = pane.querySelector<HTMLElement>('[data-inbox-pane-body="document"]');
     if (body === null) throw new Error("the pane drew no document body");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
-    // The quote, as a card draws it, and the document page's words for text that changed.
+    // The quote, as a card draws it, in both cases.
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
-    expect(body).toHaveTextContent(
-      "Text changed. The selected range no longer exists in this document."
-    );
+    checkSentence(body);
     // Nothing read the document, and nothing opened it.
     expect(getArtifact).not.toHaveBeenCalled();
     expect(fake.connections).toHaveLength(0);
@@ -114,4 +120,16 @@ test("an anchor that names no block draws the quote and the changed-text sentenc
     realClock();
     view.unmount();
   }
+}
+
+test("an orphaned anchor draws the quote and the changed-text sentence", async () => {
+  await checkFallback(threadNamingNoBlock(true), (body) => {
+    expect(body).toHaveTextContent(CHANGED_TEXT);
+  });
+});
+
+test("a cross-block anchor draws the quote without the changed-text sentence", async () => {
+  await checkFallback(threadNamingNoBlock(false), (body) => {
+    expect(body).not.toHaveTextContent(CHANGED_TEXT);
+  });
 });
