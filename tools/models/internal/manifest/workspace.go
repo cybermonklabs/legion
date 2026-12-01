@@ -54,6 +54,7 @@ type modVersion struct{ Path, Version string }
 type goReplacement struct {
 	path, version string     // the module replaced; an empty version replaces every version
 	directory     string     // the repository-relative directory a local replacement names
+	text          string     // a local replacement's path as the go.work writes it
 	module        modVersion // the module version it is replaced by, when not local
 }
 
@@ -605,7 +606,7 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 			if read, err := result.Resolve(declared); err == nil && replace.Old.Version == "" && added[read] == replace.Old.Path {
 				continue
 			}
-			entry = goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: declared}
+			entry = goReplacement{path: replace.Old.Path, version: replace.Old.Version, directory: declared, text: replace.New.Path}
 		}
 		result.workReplaces = append(result.workReplaces, entry)
 	}
@@ -654,12 +655,20 @@ func (w GoWorkspace) CopyLinks(tree string) error {
 // the root go.work's own, so Go itself applies them, and the replacements of
 // the members' go.mod files, which a scratch tree copies (see Mirror), by its
 // own rules: the go.work's over the go.mod files', and which member's applies
-// or whether two conflict by the order of the use lines. A directory inside
-// tree is written relative to it, so two scratch trees of one checkout write
-// the same text: Go puts a replacement's path as written into a test main's
-// build information, whose compile action ID hashes it, so an absolute path
-// would make each tree compile its own test main, and a cache filled in one
-// tree would not hold the other's.
+// or whether two conflict by the order of the use lines.
+//
+// In a scratch tree (base is tree) each replace line keeps the form the root
+// go.work writes: a relative path keeps its text, which names the same place
+// in the tree, and an absolute one becomes the tree's absolute path. Go
+// compares replacement paths as text (checkMultiplePathsUncached compares a
+// go.work path as written with a member's path made relative to the
+// workspace), so another form could make Go decide otherwise than in the
+// checkout. Go also puts a replacement's path as written into a test main's
+// build information, whose compile action ID hashes it, so a test that
+// imports a module through an absolute replacement compiles its test main
+// again in each tree; a relative one gives every tree the same text. The use
+// lines name directories inside the tree relative to it: Go reads a member's
+// directory as an absolute path whatever its form.
 func (w GoWorkspace) Write(tree, base string) error {
 	name := func(directory string) string {
 		full := filepath.Join(base, directory)
@@ -679,11 +688,14 @@ func (w GoWorkspace) Write(tree, base string) error {
 		if replace.version != "" {
 			fmt.Fprintf(&text, " %s", replace.version)
 		}
-		if replace.directory == "" {
+		switch {
+		case replace.directory == "":
 			fmt.Fprintf(&text, " => %s %s\n", strconv.Quote(replace.module.Path), replace.module.Version)
-			continue
+		case base == tree && !filepath.IsAbs(replace.text):
+			fmt.Fprintf(&text, " => %s\n", strconv.Quote(replace.text))
+		default:
+			fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
 		}
-		fmt.Fprintf(&text, " => %s\n", strconv.Quote(name(replace.directory)))
 	}
 	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
 }
@@ -700,11 +712,13 @@ func localPath(relative string) string {
 
 // Mirror points a scratch tree's copies of the members' go.mod files at the
 // tree. Go reads a relative replacement path from the member's directory,
-// which the tree holds where the checkout does, so the copy leads where the
-// checkout does. An absolute one names the checkout, so each such replacement
-// is rewritten in the copy to the same repository-relative directory, written
-// relative to the member's directory, so that, as in Write, two trees write
-// the same text; the walk refused any that leaves the repository. go mod edit
+// which the tree holds where the checkout does, so the copy keeps its text and
+// leads where the checkout does. An absolute one names the checkout, so each
+// such replacement is rewritten in the copy to the tree's absolute path of the
+// same directory, keeping the form the checkout writes, as Write does: Go
+// compares the raw paths two members give one exact version (replacementFrom
+// in cmd/go/internal/modload), so two members' equal absolute paths must stay
+// equal. The walk refused any that leaves the repository. go mod edit
 // -replace of a path without a version rewrites every line of that path,
 // exact versions too (addReplace in golang.org/x/mod/modfile), so for each
 // path it rewrites it drops every line of the path and writes each back by
@@ -724,11 +738,7 @@ func (w GoWorkspace) Mirror(ctx context.Context, tree string) error {
 		for _, edit := range edits {
 			to := edit.to
 			if to == "" {
-				relative, err := filepath.Rel(member, edit.directory)
-				if err != nil {
-					return err
-				}
-				to = localPath(relative)
+				to = filepath.Join(tree, edit.directory)
 			}
 			args = append(args, "-replace="+edit.old()+"="+to)
 		}

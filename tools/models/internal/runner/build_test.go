@@ -155,13 +155,15 @@ func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 
 // A build-go fill leaves run's go test nothing to compile: after it, the check's go test of the same
 // entry compiles no package, the test main included, and only links. The test imports a module the
-// root go.work replaces and one its module's go.mod replaces by an absolute path: Go puts each
-// replacement's path as written into the test main's build information, which the compile's action
-// ID hashes, so the fill's tree and the check's, two directories, must write the same text. The
-// control is run's go test on a cache that holds only the package's dependencies, which compiles
-// the package and its test main.
+// root go.work replaces with a relative path: Go puts each replacement's path as written into the
+// test main's build information, which the compile's action ID hashes, and the tree keeps the
+// checkout's relative text, so the fill's tree and the check's, two directories, write it the same.
+// The exception the README names: where the test also imports a module its go.mod replaces by an
+// absolute path, which each tree writes as its own absolute path, the check compiles the test main
+// again, and only it. The control is run's go test on a cache that holds only the package's
+// dependencies, which compiles the package and its test main.
 func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
-	compiled := func(t *testing.T, fill bool) []string {
+	compiled := func(t *testing.T, fill, absolute bool) []string {
 		t.Helper()
 		s, m, _ := fixture(t)
 		m.GoTests[0].Tags, m.GoTests[0].Run = nil, "^TestComp$"
@@ -173,12 +175,18 @@ func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 		// A package no earlier test built, so the cache holds none of its own entries.
 		unique := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + strconv.FormatInt(time.Now().UnixNano(), 10)
 		file(t, s.Root, "go.work", "go 1.21\n\nuse ./mod\n\nreplace example.com/"+unique+"/lib => ./lib\n")
-		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n\nrequire (\n\texample.com/"+unique+"/lib v0.0.0\n\texample.com/"+unique+"/dep v0.0.0\n)\n\nreplace example.com/"+unique+"/dep => "+filepath.Join(root, "dep")+"\n")
+		requires, replaces, imports, uses := "\texample.com/"+unique+"/lib v0.0.0\n", "", "\t\"example.com/"+unique+"/lib\"\n", "lib.V"
+		if absolute {
+			requires += "\texample.com/" + unique + "/dep v0.0.0\n"
+			replaces = "\nreplace example.com/" + unique + "/dep => " + filepath.Join(root, "dep") + "\n"
+			imports, uses = "\t\"example.com/"+unique+"/dep\"\n"+imports, uses+", dep.V"
+		}
+		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n\nrequire (\n"+requires+")\n"+replaces)
 		for _, name := range []string{"lib", "dep"} {
 			file(t, s.Root, name+"/go.mod", "module example.com/"+unique+"/"+name+"\n\ngo 1.21\n")
 			file(t, s.Root, name+"/"+name+".go", "package "+name+"\n\nconst V = \""+unique+"\"\n")
 		}
-		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"testing\"\n\n\t\"example.com/"+unique+"/dep\"\n\t\"example.com/"+unique+"/lib\"\n)\n\nfunc TestComp(t *testing.T) { _, _ = lib.V, dep.V }\n")
+		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"testing\"\n\n"+imports+")\n\nfunc TestComp(t *testing.T) { _ = []string{"+uses+"} }\n")
 		if fill {
 			if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
 				t.Fatal(err)
@@ -215,10 +223,13 @@ func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 		}
 		return packages
 	}
-	if got := compiled(t, true); len(got) != 0 {
+	if got := compiled(t, true, false); len(got) != 0 {
 		t.Errorf("after the fill, run's go test compiled %v, want nothing", got)
 	}
-	if got := compiled(t, false); len(got) == 0 {
+	if got := compiled(t, false, false); len(got) == 0 {
 		t.Error("control: without the fill, run's go test compiled nothing, so this test cannot see a compile")
+	}
+	if got := compiled(t, true, true); len(got) != 1 || !strings.HasSuffix(got[0], "/checks.test") {
+		t.Errorf("after the fill, with an absolute replacement, run's go test compiled %v, want the test main alone", got)
 	}
 }

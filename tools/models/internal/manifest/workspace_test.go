@@ -448,56 +448,99 @@ func TestTwoMembersReplacingOneModuleResolveAsGoDoes(t *testing.T) {
 	}
 }
 
-// A member's go.mod replaces modules with absolute paths in the repository.
-// The tree copies the go.mod as it is but for those paths, which go mod edit
-// -replace points at the tree's copies, written relative to the member's
-// directory, so the tree builds from its own copy of lib, not the checkout's.
-// The tree's go.work names its directories relative to the tree too, so two
-// trees of one checkout write the same text. An absolute path outside the
-// repository is refused (TestWorkspaceBoundaryAndClosureControls).
+// A member's go.mod replaces modules with absolute paths in the repository,
+// and the root go.work replaces one module with a relative path and one with
+// an absolute path. The tree keeps the form the checkout writes: each absolute
+// path becomes the tree's absolute path of the same directory, so the tree
+// builds from its own copy of lib, not the checkout's, and a relative path
+// keeps its text, so every tree writes it the same. An absolute path outside
+// the repository is refused (TestWorkspaceBoundaryAndClosureControls).
 func TestTreePointsAMembersAbsoluteReplacementsAtTheTree(t *testing.T) {
 	root := t.TempDir()
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, root, "go.work", "go 1.23\n\nuse ./app\n\nreplace example.com/fork => ./fork\n")
-	put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => "+filepath.Join(root, "lib")+"\nreplace example.com/unused => "+filepath.Join(root, "unused")+"\n")
+	put(t, root, "go.work", "go 1.23\n\nuse ./app\n\nreplace example.com/fork => ./fork\n\nreplace example.com/abs => "+filepath.Join(root, "abs")+"\n")
+	put(t, root, "app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => "+filepath.Join(root, "lib")+"\nreplace example.com/unused => "+filepath.Join(root, "unused")+"\nreplace example.com/near => ../near\n")
 	put(t, root, "app/app_test.go", libTest)
 	put(t, root, "lib/go.mod", "module example.com/lib\ngo 1.23\n")
 	put(t, root, "lib/lib.go", libSource("lib"))
-	put(t, root, "unused/go.mod", "module example.com/unused\ngo 1.23\n")
-	put(t, root, "fork/go.mod", "module example.com/fork\ngo 1.23\n")
+	for _, name := range []string{"unused", "fork", "abs", "near"} {
+		put(t, root, name+"/go.mod", "module example.com/"+name+"\ngo 1.23\n")
+	}
 	resolvesAsCheckout(t, root, "value lib")
 	w, err := Workspace(t.Context(), root, "app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var texts []string
-	for range 2 {
-		tree := treeOf(t, root, w)
-		mod, err := os.ReadFile(filepath.Join(tree, "app", "go.mod"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		work, err := os.ReadFile(filepath.Join(tree, "go.work"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range []string{"example.com/lib v1.2.3 => ../lib", "example.com/unused => ../unused"} {
-			if !strings.Contains(string(mod), want) {
-				t.Errorf("the tree's app/go.mod lacks %q:\n%s", want, mod)
-			}
-		}
-		for _, want := range []string{`"./app"`, `replace "example.com/fork" => "./fork"`} {
-			if !strings.Contains(string(work), want) {
-				t.Errorf("the tree's go.work lacks %s:\n%s", want, work)
-			}
-		}
-		texts = append(texts, string(mod)+string(work))
+	tree := treeOf(t, root, w)
+	mod, err := os.ReadFile(filepath.Join(tree, "app", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if texts[0] != texts[1] {
-		t.Errorf("two trees write different texts:\n%s\n%s", texts[0], texts[1])
+	work, err := os.ReadFile(filepath.Join(tree, "go.work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"example.com/lib v1.2.3 => " + filepath.Join(tree, "lib"), "example.com/unused => " + filepath.Join(tree, "unused"), "example.com/near => ../near"} {
+		if !strings.Contains(string(mod), want) {
+			t.Errorf("the tree's app/go.mod lacks %q:\n%s", want, mod)
+		}
+	}
+	for _, want := range []string{`"./app"`, `replace "example.com/fork" => "./fork"`, `replace "example.com/abs" => "` + filepath.Join(tree, "abs") + `"`} {
+		if !strings.Contains(string(work), want) {
+			t.Errorf("the tree's go.work lacks %s:\n%s", want, work)
+		}
+	}
+}
+
+// Go compares replacement paths as text. replacementFrom compares the raw
+// paths two members give one exact version, so two members' equal absolute
+// paths are one replacement; checkMultiplePathsUncached compares a go.work
+// path as written with a member's path made relative to the workspace, so an
+// absolute go.work path and a member's relative path to one directory are two
+// sources. Written in another form than the checkout's, either layout makes
+// Go decide otherwise in the tree (measured: ../lib and ../../lib give
+// "conflicting replacements found"; ./lib in the go.work, once the test
+// imports the module, gives "./lib@ used for two different module paths").
+// The tree keeps the checkout's form, and resolves as the checkout does.
+func TestTreeKeepsTheFormGoComparesReplacementsIn(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files func(root string) map[string]string
+		want  string
+	}{
+		{"two members replace one version with one absolute directory", func(root string) map[string]string {
+			return map[string]string{
+				"go.work":             "go 1.23\n\nuse (\n\t./app\n\t./nested/other\n)\n",
+				"app/go.mod":          "module example.com/app\ngo 1.23\nrequire example.com/lib v1.2.3\nreplace example.com/lib v1.2.3 => " + filepath.Join(root, "lib") + "\n",
+				"app/app_test.go":     libTest,
+				"nested/other/go.mod": "module example.com/other\ngo 1.23\nreplace example.com/lib v1.2.3 => " + filepath.Join(root, "lib") + "\n",
+				"lib/go.mod":          "module example.com/lib\ngo 1.23\n",
+				"lib/lib.go":          libSource("lib"),
+			}
+		}, "value lib"},
+		{"a go.work absolute replacement beside a member's relative one to the same directory", func(root string) map[string]string {
+			return map[string]string{
+				"go.work":         "go 1.23\n\nuse ./app\n\nreplace example.com/a => " + filepath.Join(root, "lib") + "\n",
+				"app/go.mod":      "module example.com/app\ngo 1.23\nrequire (\n\texample.com/a v0.0.0\n\texample.com/b v0.0.0\n)\nreplace example.com/b => ../lib\n",
+				"app/app_test.go": "package app\nimport (\"testing\"; _ \"example.com/a\")\nfunc TestLib(t *testing.T) { t.Log(\"value\", \"app\") }\n",
+				"lib/go.mod":      "module example.com/lib\ngo 1.23\n",
+				"lib/lib.go":      "package lib\n",
+			}
+		}, "value app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, text := range tc.files(root) {
+				put(t, root, name, text)
+			}
+			resolvesAsCheckout(t, root, tc.want)
+		})
 	}
 }
 
