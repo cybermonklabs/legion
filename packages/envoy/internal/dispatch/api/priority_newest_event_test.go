@@ -2,10 +2,11 @@
 // priorities read's one statement (priorityReadQuery) that reads it (priorityNewestEventCTE), to
 // what it reads and to what it answers. It reads the event of last_seq of each member issue
 // through the unique (issue_key, seq) of events, and no other event, and every read it makes is
-// through an index. The statement's walk, which is main's, reads issues once and no more shared
-// buffers than main's walk. Its time is main's (mainPriorityNewestEventQuery) where no two writes
-// of an issue overlap. Where a write of an issue began before another write of that issue
-// committed, its time can be earlier, but by less than the time from that start to that commit.
+// through an index. The statement's walk (priorityMemberWalk), main's with its step taken
+// through the children term, reads issues once and no more shared buffers than main's walk. Its
+// time is main's (mainPriorityNewestEventQuery) where no two writes of an issue overlap. Where a
+// write of an issue began before another write of that issue committed, its time can be earlier,
+// but by less than the time from that start to that commit.
 package api
 
 import (
@@ -54,10 +55,12 @@ const mainPriorityNewestEventQuery = `with recursive members_seed as (
 // newestEventWalkCTE names, frozen letter for letter as it stood at that commit. It is the walk
 // that mainPriorityNewestEventQuery is built from, so the buffers the plan test reads off the walk
 // of main's plans (requireWalkWithinMains) are this walk's. Each step joins issues on parent_key,
-// and the planner hashes issues for it from one read of the table. The plan test
-// (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus) requires it of priorityReadQuery, so the walk
-// holds read the walk the read runs; the walk keyed through issues_parent_key
-// (priorityNewestEventKeyedWalkQuery) is the control both walk holds must fail.
+// and the planner hashes issues for it from one read of the table where it sizes the walk from
+// the relations, which is what the bound on the read's walk is read against. The read's own walk
+// is priorityMemberWalk, this walk with its step taken through the children term, which the
+// statements themselves splice, so the walk holds read the walk the read runs. The walk keyed
+// through issues_parent_key (priorityNewestEventKeyedWalkQuery) is the control both walk holds
+// must fail.
 const mainNewestEventWalk = `members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
@@ -381,8 +384,8 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 //
 // The walk the statement holds is held on the corpus of production's counts
 // (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus), where it walks as a deployment's does; on
-// this corpus the planner sizes it from the few relations it holds and scans issues at each step.
-// The newest event alone with its walk keyed through issues_parent_key
+// this corpus the planner sizes it from the few relations it holds and reads the children term
+// at each step. The newest event alone with its walk keyed through issues_parent_key
 // (priorityNewestEventKeyedWalkQuery) is held to one event of each member issue
 // (requireOneEventOfEachMember) and to an index condition on every scan (requireEveryScanKeyed).
 //
@@ -745,17 +748,19 @@ func requireMemberIssueReadsIssuesOnce(t testing.TB, plan json.RawMessage, subje
 // priorityMemberIssueProbedQuery is the control of requireMemberIssueReadsIssuesOnce: a copy of
 // the priorities read's statement (priorityReadQuery) whose member_issue reads the issues row of
 // each member issue by a probe of its own, a lateral read keyed on issues_pkey that `offset 0`
-// keeps the planner from flattening into a join, in place of the join of members to issues. It
-// answers the statement's rows, and its member_issue runs its scan of issues once for each member
-// issue. It fails the test where the statement holds no such join to replace.
+// keeps the planner from flattening into a join, in place of the join of the distinct member keys
+// to issues. Its keys are left under the database's own collation, which is issues_pkey's, so the
+// probe reads that index; under `collate "C"` the comparison would match no index and the copy
+// would read issues some other way. It answers the statement's rows, and its member_issue runs
+// its scan of issues once for each member issue. It fails the test where the statement holds no
+// such join to replace.
 func priorityMemberIssueProbedQuery(t testing.TB) string {
 	t.Helper()
-	joined := `from members m
+	joined := `from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
-		group by i.key
 	), member_event`
-	probed := `from (select distinct key from members) m
+	probed := `from (select distinct key as key from members) m
 		cross join lateral (select * from issues i where i.key = m.key offset 0) i
 		where ` + priorityProjectFilter + `
 	), member_event`

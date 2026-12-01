@@ -1856,6 +1856,20 @@ test("an architecture event refreshes the source lists and the project's model",
   }
 });
 
+// No page reads a project's spec sources yet, so a write of one refreshes nothing.
+test("a spec-source event refreshes nothing", () => {
+  expect(
+    eventRefreshTargets(
+      event(
+        "settings.spec_source.updated",
+        { deleted: false, source: { project: "CORE", repo: "acme/app" } },
+        { issue_key: null }
+      ),
+      "alice"
+    )
+  ).toEqual([]);
+});
+
 // A recorded result moves two reads and no more: the results of the check's issue, where the
 // event sits, and the results of the issue that recorded it, which lists what it recorded. A
 // result recorded on the check's own issue names one. Each key is the one the Verification tab
@@ -2210,6 +2224,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null }
   ),
   "settings.repo_project.updated": event("settings.repo_project.updated", {}, { issue_key: null }),
+  "settings.spec_source.updated": event("settings.spec_source.updated", {}, { issue_key: null }),
   "subscription.remove_requested": event("subscription.remove_requested", { session_id: "s1" }),
   "subscription.removed": event("subscription.removed", { session_id: "s1" }),
   "suggestion.accepted": event("suggestion.accepted", { anchor: null, id: "comment-1" }),

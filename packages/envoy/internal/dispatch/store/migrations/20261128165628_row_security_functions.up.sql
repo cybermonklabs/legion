@@ -150,17 +150,19 @@ $$;
 
 -- dispatch_canonical_login is a login in its canonical form, model.CanonicalLogin's rule: every
 -- Unicode white space trimmed from both ends and the ASCII letters lowered, nothing else. Its body
--- is graphcensus.CanonicalLoginSQL over its argument, given as an escape string so the white space
--- it trims, characters a source file cannot show, is that same text
--- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it). user_threads_login and
--- Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to "k") and trim ASCII space
--- alone, so a login put through either can name a person other than the one graphstore names a
--- party and access.Resolve names the viewer's person. Each rule below that compares a stored login
--- with the viewer's person or the viewer's caller puts it through this one function. It is SQL,
--- immutable, neither security definer nor SET, so the statement that calls it inlines it.
+-- is graphcensus.CanonicalLoginSQL over its argument
+-- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it), which builds each white
+-- space character it trims with chr() from its code point: the body is ASCII, so this migration
+-- applies in a database of any encoding, even one that cannot hold those characters.
+-- user_threads_login and Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to
+-- "k") and trim ASCII space alone, so a login put through either can name a person other than the
+-- one graphstore names a party and access.Resolve names the viewer's person. Each rule below that
+-- compares a stored login with the viewer's person or the viewer's caller puts it through this one
+-- function. It is SQL, immutable, neither security definer nor SET, so the statement that calls it
+-- inlines it, and the planner folds the chr() calls, all immutable, to one constant.
 create function public.dispatch_canonical_login(login text) returns text
 language sql immutable parallel safe
-as E'select translate(btrim($1, ''\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000''), ''ABCDEFGHIJKLMNOPQRSTUVWXYZ'', ''abcdefghijklmnopqrstuvwxyz'')';
+as $$select translate(btrim($1, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32) || chr(133) || chr(160) || chr(5760) || chr(8192) || chr(8193) || chr(8194) || chr(8195) || chr(8196) || chr(8197) || chr(8198) || chr(8199) || chr(8200) || chr(8201) || chr(8202) || chr(8232) || chr(8233) || chr(8239) || chr(8287) || chr(12288)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')$$;
 
 -- dispatch_sees_project is the last arm of the project rule in every policy that asks it, after
 -- the fast path (dispatch_viewer_open and not dispatch_viewer_private) and the viewer's own list

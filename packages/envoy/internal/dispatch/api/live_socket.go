@@ -39,6 +39,9 @@ import (
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
 //     assertion (whileCallerResolves, errCredentialExpired), and the reopened socket's fresh one is
 //     judged again;
+//   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build
+//     (contracts.LiveSocketWebBuildParam) is retired (retiredBuild): the page stops reconnecting and
+//     offers Reload, which a socket refused before the upgrade could not tell it;
 //   - 1012 (service restart) when Dispatch shuts down (server.lifetime) or the disconnect test hook
 //     asks, and as it opens once the shutdown waits for the open sockets (closeUnserved);
 //   - 1008 (policy violation) once its caller no longer resolves (whileCallerResolves);
@@ -77,6 +80,8 @@ const (
 	// liveSocketCredentialExpiredReason is the reason a 4001 close carries when the credential the
 	// socket's upgrade carried has expired rather than the socket's own age (errCredentialExpired).
 	liveSocketCredentialExpiredReason = "credential expired"
+	// liveSocketBuildRetiredReason is the reason a 4002 close carries (retiredBuild).
+	liveSocketBuildRetiredReason = "build retired"
 )
 
 // liveSocket is one open GET /ws/live socket, the deliveryLiveConn the hub sends to.
@@ -296,16 +301,17 @@ func (socket *liveSocket) close(code int, reason string) {
 	socket.endReads(liveSocketCloseWait)
 }
 
-// closeUnserved ends a socket that opened once Dispatch's shutdown was already waiting for the
-// open ones (liveSocketSet.wait), which it does not serve: it closes with 1012, as every open
-// socket does at shutdown, so the page reconnects to a server that is not stopping. It reads off
+// closeUnserved ends a socket Dispatch accepted and does not serve, closing it with code and reason
+// as it opens: with 1012 once Dispatch's shutdown is already waiting for the open sockets
+// (liveSocketSet.wait), as every open socket closes at shutdown, so the page reconnects to a server
+// that is not stopping; and with 4002 for a page of a retired build (retiredBuild). It reads off
 // whatever the page sent until the page's close arrives or liveSocketCloseWait passes, so the
 // connection ends with a FIN behind the close frame rather than a reset that can overtake it.
-func (socket *liveSocket) closeUnserved() {
+func (socket *liveSocket) closeUnserved(code int, reason string) {
 	defer socket.cancel()
 	defer socket.conn.Close()
 	defer socket.stopReadDeadline()
-	socket.close(gws.CloseServiceRestart, "")
+	socket.close(code, reason)
 	for {
 		if _, _, err := socket.conn.NextReader(); err != nil {
 			return
@@ -429,6 +435,11 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))
+	if err != nil {
+		// A read that fails retires nothing: the socket is served as it was before pages named a build.
+		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -437,8 +448,14 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	age := s.liveSocketAge()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
 	socket.beforePick = s.liveWriterBeforePick
+	if retired {
+		// The request's own line names the page's build (web_build).
+		slog.Info("dispatch: live socket closed: its page's build is retired", "live_entry", live)
+		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
+		return
+	}
 	if !s.liveSockets.add(socket) {
-		socket.closeUnserved()
+		socket.closeUnserved(gws.CloseServiceRestart, "")
 		return
 	}
 	defer s.liveSockets.remove(socket)

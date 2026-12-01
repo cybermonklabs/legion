@@ -501,11 +501,11 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_person_words_destinations": {group: "A", readers: []indexReader{
 		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
 				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
 		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
 				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
 	}},
@@ -1139,11 +1139,29 @@ var (
 	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
 	// a session topic of its own, the first to groupATopic.
 	groupAEventRows = groupAPersonEventRows(groupAEvents)
+	// groupAEventsIndexesBuilt builds every index of events again after groupAEventRows, inside the
+	// EXPLAIN's own transaction, so the planner prices events_person_words_destinations on
+	// statistics of the fixture's rows alone. The planner prices a GIN index from the statistics its
+	// metapage holds (its pages, entry pages, data pages and entries), which only a vacuum and a
+	// build of the index write, never an analyze, and it trusts them, scaled by the index's growth,
+	// while the index has grown less than 4 times since they were written. The subtests before this
+	// one write events in rolled-back transactions, many of them of few keys (no destinations, one
+	// created_at a transaction), and an autovacuum of events after them records an index of many
+	// data pages and few entries: measured in this pod, 100,000 rolled-back ask.answered events of a
+	// person with no destinations, then a vacuum, record 43 pages, 39 of them data pages, and 4
+	// entries. groupAEventRows grows that index less than 4 times, so the planner trusts it, prices
+	// the window's range on created_at (a partial match of btree_gin, which it counts as 100
+	// entries) as a read of every data page, and plans the bodies of dispatch_person_words_to and
+	// dispatch_person_words_to_at_cut through events_person_words_with_declines (CI's job
+	// 142428047794 at 01dfa360: an Index Scan of cost 126.95; measured on that state in this pod,
+	// an Index Scan of cost 100.63 against a read through this index of 38.21 once built here). A
+	// build indexes the live rows alone, here the fixture's, since the earlier subtests' rows
+	// rolled back, and writes their statistics.
+	groupAEventsIndexesBuilt = `reindex table events`
 	// groupAEventsAnalyzed reads the events table's statistics again after groupAEventRows, inside
-	// the EXPLAIN's own transaction, so the planner prices the destinations index and the declines
-	// index on the fixture's rows, not on whatever an earlier subtest or an autovacuum left in the
-	// shared database's statistics (with them, the body of dispatch_person_words_to was once
-	// planned through events_person_words_with_declines).
+	// the EXPLAIN's own transaction, so the planner weighs the table's rows and columns on the
+	// fixture's, not on whatever an earlier subtest or an autovacuum left in the shared database's
+	// statistics. It writes no statistics a GIN index's price reads (groupAEventsIndexesBuilt).
 	groupAEventsAnalyzed = `analyze events`
 	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
 	// ask of its own, the first groupAAsk.
@@ -1273,10 +1291,10 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // `e.payload->>'id'` with the ask's id, reads events_ask_payload_id through an owner lookup (F2,
 // group D).
 var plainIndexConditions = map[string]plainIndexCondition{
-	"api/write_advice.go const yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
-		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
-	"api/write_advice.go const yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
+	"api/write_advice.go var yourOpenAsksStatement #2": {form: indexFormKept, explain: groupIYourOpenAsks,
+		why: "id::text <> all($3) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
@@ -1482,10 +1500,14 @@ func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
 	}{
 		{"refs.Edges into a comment, keyed at its uuid", groupCInComment},
 		{"refs.Edges out of a comment, keyed at its uuid", groupCOutComment},
+		{"refs.Edges into an ask, keyed at its uuid", groupCInAsk},
+		{"refs.Edges out of an ask, keyed at its uuid", groupCOutAsk},
 		{"refs.Edges into a component", groupCInComponent},
 		{"refs.Edges out of a component", groupCOutComponent},
 		{"refs.Edges into an issue, keyed at a text end", groupCInIssue},
 		{"refs.Edges out of an issue, keyed at a text end", groupCEdgesHolding("from graph_edges g", "out", "issue", groupCTextEnd)},
+		{"refs.Edges into a document, keyed at its ref_key", groupCEdgesHolding("from graph_edges g", "in", "artifact", fmt.Sprintf("%s-%d/sheet-%d", groupCProject, groupCRead, groupCRead))},
+		{"refs.Edges into a session, keyed at its id", groupCEdgesHolding("from graph_edges g", "in", "session", fmt.Sprintf("agent-%d", groupCRead))},
 		{"refs.Outgoing of a document, keyed at its uuid as text", groupCOutgoing},
 	} {
 		explain := *read.explain
@@ -1625,6 +1647,41 @@ var (
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		`update comments set issue_key = null, artifact_id = ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid,
 			replies_to_block = 'comment/' || id::text || '#b1'`,
+		// Half the asks and their followers carry their graph node (so asks_node_address and
+		// ask_followers_node_address have rows to weigh in the tuple arm's exists probes, and
+		// graph_tuples holds ask anchored_to, owned_by, followed_by and shaped tuples), while the
+		// other half keep node_kind null (so the legacy asks and ask_followers arms weigh their
+		// rows too). Odd asks belong to their document and even asks are anchored to theirs.
+		fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'ask', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'artifact', '%[1]s-' || n || '/sheet-' || n, 'artifact', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'session', 'agent-' || n, 'session', 'project', 'live', now(), '{}'::jsonb, 0, null
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
+		fmt.Sprintf(`update asks set
+			issue_key = case when right(id::text, 12)::int %% 2 = 1 then null else issue_key end,
+			artifact_id = case when right(id::text, 12)::int %% 2 = 1 then ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid end,
+			anchor = case when right(id::text, 12)::int %% 2 = 0 then jsonb_build_object('artifact_id', '00000000-0000-4000-b000-' || right(id::text, 12)) end,
+			node_kind = case when right(id::text, 12)::int <= %[1]d then 'ask' end,
+			node_address = case when right(id::text, 12)::int <= %[1]d then id::text end`, groupCRows/2),
+		fmt.Sprintf(`update ask_followers set node_kind = 'ask', node_address = ask_id::text
+			where right(ask_id::text, 12)::int <= %[1]d`, groupCRows/2),
+		fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'),
+			       case when n %% 2 = 1 then 'owned_by' else 'anchored_to' end,
+			       'artifact', '%[1]s-' || n || '/sheet-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'followed_by',
+			       'session', 'agent-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'shaped',
+			       'block', '%[1]s/doc/sheet-' || n || '#b1', now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
 		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
 		`analyze issues`,
 		privateGraphFixture[len(privateGraphFixture)-1])

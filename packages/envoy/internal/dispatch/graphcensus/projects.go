@@ -52,23 +52,33 @@ func authorParty(column string) string {
 // either would name a person other than the one the writer names. It is the one spelling of that
 // rule in SQL: row security's rules compare a stored login by it too, through the migration's
 // dispatch_canonical_login, whose body is this SQL over its argument
-// (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL).
+// (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL). The SQL is ASCII, the set it trims built
+// with chr() (whiteSpaceSQL), so that migration applies in a database of any encoding.
 func CanonicalLoginSQL(login string) string {
-	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+	return `translate(btrim(` + login + `, ` + whiteSpaceSQL + `), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
-// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as
-// the body of a SQL string literal. None of them is a quote.
+// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as a
+// SQL text expression: chr() of each one's code point, in unicode.White_Space's order, joined by
+// ||. The SQL is ASCII, so the same text compiles in a database of any encoding, even one that
+// cannot hold those characters, and chr() and || are immutable, so the planner folds the
+// expression to one constant.
 var whiteSpaceSQL = func() string {
 	var set strings.Builder
+	add := func(r rune) {
+		if set.Len() > 0 {
+			set.WriteString(" || ")
+		}
+		set.WriteString("chr(" + strconv.Itoa(int(r)) + ")")
+	}
 	for _, span := range unicode.White_Space.R16 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
+			add(r)
 		}
 	}
 	for _, span := range unicode.White_Space.R32 {
 		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
+			add(r)
 		}
 	}
 	return set.String()
@@ -291,7 +301,7 @@ var classedRows = `,
 // (partiesRefused), so the census names no command that writes it.
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
+		where party = '' or translate(party, ` + whiteSpaceSQL + `, '') <> party)`
 }
 
 // ProjectKindReport is what the project census read of one kind: how many rows it holds, and how

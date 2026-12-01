@@ -131,6 +131,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"issues":                         {RowSecurityProject, reasonOwnProject},
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
+	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},
 	"component_depends":              {RowSecurityProject, reasonOwnProject},

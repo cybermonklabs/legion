@@ -1326,8 +1326,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	return withMountedRoute(route, served)
 }
 
-// liveSocketPattern is the path of the live socket, which register mounts beside the table.
-const liveSocketPattern = "/ws/live"
+// liveSocketPattern is the path of the live socket, which register mounts beside the table: the
+// route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
+const liveSocketPattern = accesslog.LiveSocketRoute
 
 // liveSocketHandler is the chain register mounts GET /ws/live behind, around serve, which is
 // serveLiveSocket there and a stand-in in a test that walks every mount a limited token can
