@@ -1,0 +1,54 @@
+// Package transform applies a move's map to a git tree: one Transformer per map kind, each
+// registered by its own file's init, so a kind is added without editing this file.
+package transform
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+)
+
+// Transformer applies one map to tree and returns the transformed tree. It writes objects into
+// the store and nothing else, and returns a *refuse.Refusal for a tree it will not transform.
+type Transformer func(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error)
+
+var transformers = map[manifest.Kind]Transformer{}
+
+// Register makes t the transform of kind k. It panics when k already has one: two files claiming
+// one kind is a build defect, not a runtime choice.
+func Register(k manifest.Kind, t Transformer) {
+	if _, dup := transformers[k]; dup {
+		panic(fmt.Sprintf("transform: kind %s is registered twice", k))
+	}
+	transformers[k] = t
+}
+
+// Apply returns tree transformed by m, or an unsupported-kind refusal where no file has
+// registered m's kind in this build.
+func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
+	t, ok := transformers[m.Kind]
+	if !ok {
+		return "", &refuse.Refusal{
+			Kind:    "unsupported-kind",
+			Subject: m.ID,
+			Reason:  fmt.Sprintf("the move is a %s, and this legion-carry has no %s transform", m.Kind, m.Kind),
+			Next:    "build legion-carry from origin/main's tools/moves (`git fetch origin`, then build ./moves/cmd/legion-carry from a checkout of origin/main's tools/ module) and run it again",
+		}
+	}
+	return t(ctx, r, tree, m)
+}
+
+// Compose applies each map of ms to tree in order, the first map first, and returns the result.
+func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loaded) (string, error) {
+	for _, m := range ms {
+		next, err := Apply(ctx, r, tree, m.Manifest)
+		if err != nil {
+			return "", fmt.Errorf("map %s: %w", m.ID, err)
+		}
+		tree = next
+	}
+	return tree, nil
+}

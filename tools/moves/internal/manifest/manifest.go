@@ -116,17 +116,36 @@ func Parse(data []byte) (Manifest, error) {
 			}
 		}
 	}
+	for old, new := range m.Symbols {
+		if old == "" || new == "" || old == new {
+			return Manifest{}, fmt.Errorf("symbols: %q to %q is no rename: each name and its new name are non-empty and differ", old, new)
+		}
+	}
 	if m.Kind == FileRename {
 		if len(m.Sources) != len(m.Destinations) {
 			return Manifest{}, fmt.Errorf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(m.Sources), len(m.Destinations))
 		}
 		for i, source := range m.Sources {
-			if destination := m.Destinations[i]; destination == source || strings.HasPrefix(destination, source+"/") {
+			if destination := m.Destinations[i]; under(destination, source) {
 				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", destination, source)
+			}
+		}
+		for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
+			for i, a := range paths {
+				for _, b := range paths[i+1:] {
+					if under(a, b) || under(b, a) {
+						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, a, b)
+					}
+				}
 			}
 		}
 	}
 	return m, nil
+}
+
+// under reports whether p is dir or a path below it.
+func under(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 func checkPath(p string) error {

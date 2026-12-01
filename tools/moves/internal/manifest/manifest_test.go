@@ -65,6 +65,9 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		{"two sources and one destination", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "c"], "destinations": ["b"], "writes": ["a/**"]}`, "destinations"},
 		{"a path out of the tree", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["../a"], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"an unknown field", `{"id": "20261201120000-x", "kind": "file_rename", "generated": ["x"], ` + base + `}`, "generated"},
+		{"overlapping sources", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "a/b"], "destinations": ["c", "d"], "writes": ["a", "c", "d"]}`, "overlap"},
+		{"a destination under its source", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": ["a/b"], "writes": ["a"]}`, "under"},
+		{"an empty symbol", `{"id": "20261201120000-x", "kind": "file_rename", "symbols": {"": "x"}, ` + base + `}`, "symbols"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := manifest.Parse([]byte(tc.text))
