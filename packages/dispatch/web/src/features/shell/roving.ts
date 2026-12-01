@@ -17,8 +17,9 @@ export function focusOnDocument(): boolean {
  *  put it. The app focuses its main element at each page change but the first (`app.tsx`), so a
  *  page opened by a link starts with the focus there. And Safari's pointer press of a control
  *  inside `place`, which takes no focus there, focuses the first element above it that takes a
- *  mouse focus: the main element, or a closer one with a `tabindex`, and the page itself only
- *  where there is none (`watchFocusLeaving`). */
+ *  mouse focus: the nearest element above it with a `tabindex`, such as the main element, an
+ *  Agents row, the history's box or Details' phone sheet, and the page itself only where there is
+ *  none (`watchFocusLeaving`). */
 export function focusIsLoose(place: Element | null): boolean {
   return focusOnDocument() || (place !== null && document.activeElement?.contains(place) === true);
 }
