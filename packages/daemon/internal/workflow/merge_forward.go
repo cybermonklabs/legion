@@ -769,7 +769,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // handoff record names, and a record that holds no head that parses reports none
 // (packages/pi-shared/src/handoff-record.ts), so such a completion says nothing about which head
 // its work judged, as the completion route's entry fence holds of a completion behind its entry
-// (api's behindEntryClause), and the head it judged may be the one the merge replaced. That
+// (intake.BehindEntryClause), and the head it judged may be the one the merge replaced. That
 // refusal names the head the pull request stands at now and the head the newest merge forward
 // that landed left, whose merge the role can read, and tells the role to do the phase's work at
 // the head the pull request stands at and complete again at it.

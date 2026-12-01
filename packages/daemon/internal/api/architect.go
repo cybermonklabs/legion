@@ -1492,7 +1492,11 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // architect's on an issue it owns (architectOwns, as sign_off), named by the request, from
 // accepting. The workflow decides whether the requester runs the phase (BACKWARD_REFUSED), so a
 // move it applies ends the requester's own step — the worker's phase, or accepting, the owning
-// architect's — which apply waits for the requester's stream before.
+// architect's — which apply waits for the requester's stream before. A phase worker's move carries
+// the entry its claim serves (intake.BackwardMove.PhaseEntry), which the workflow holds to the
+// worker's phases row under the fact's lock, since the phase can be handed to the role again
+// between the turn's decision and the fact; an architect's carries the run of accepting its read
+// found (intake.BackwardMove.Entry), which the workflow holds to the run that stands.
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -1539,8 +1543,12 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "ISSUE_NOT_GRANTS", fmt.Sprintf("a phase worker moves only its own issue %s, not %s", grant.Issue, req.Issue))
 		return
 	}
+	var entry int64
+	if machine, running := s.supervisor.Machine(grant.Claim); running {
+		entry = machine.Claim().ServingEntry()
+	}
 	s.applyFact(w, r, requestFactID("phase/backward"),
-		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason}, PhaseBackwardResponse{})
+		intake.BackwardMove{Issue: grant.Issue, Requester: grant.Role, To: req.To, Reason: req.Reason, PhaseEntry: entry}, PhaseBackwardResponse{})
 }
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {

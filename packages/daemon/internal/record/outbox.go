@@ -1692,7 +1692,7 @@ type SuperviseRequest struct {
 	// Entry is the phase entry this start's task is of, as the transition raised it on the role's
 	// phases row in its own transaction (record.PhaseRow.Entry). It travels to the claim's
 	// delivery and, once a confirmed delivery is retired, onto the claim, so a completion can be
-	// held to the entry the turn reporting it was given (api/handoff.go) rather than to the run
+	// held to the entry the turn reporting it was given (intake.EntryFence) rather than to the run
 	// alone, whose value every phase entry of one run shares. Three starts raise the entry they
 	// carry: a transition's start of the phase the issue has moved into, the promotion's start of
 	// a mid-phase worker a re-admitted tree brings back (workflow's start and
