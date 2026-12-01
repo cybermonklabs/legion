@@ -122,10 +122,11 @@
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
 #      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
-#      'pr-title' }}`, since a job posts its own check under its display name, a skipped one posts
-#      a pass, and a dispatch of any ref but exactly refs/heads/main tests that ref's tree and
-#      lands its check runs on the branch's head, a pull request's head, beside the pull
-#      request's own, where a reader by name takes the newer; the ci-ok job's step "Set every
+#      github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}`, since a job
+#      posts its own check under its display name, a skipped one posts a pass, a dispatch of any
+#      ref but exactly refs/heads/main tests that ref's tree and lands its check runs on the
+#      branch's head, a pull request's head, beside the pull request's own, where a reader by name
+#      takes the newer, and a scheduled run's pr-title checks nothing; the ci-ok job's step "Set every
 #      other ci-ok on this head to this job's conclusion" carrying any `if:` but `${{ always() &&
 #      (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true')
 #      }}`, since on any other dispatch it would set a pull request's ci-ok check runs to that
@@ -136,12 +137,16 @@
 #      refs/heads/Main as main where the shell's `=` does not; a pr-title job that is missing, since nothing else
 #      reports that check on a pull request or a merge group, or whose `if:` is any but `${{
 #      !github.event.pull_request.draft }}`, since GitHub names a job it skips by its name
-#      expression's literal text, so a dispatch must run it to name it pr-title (dispatch); a
+#      expression's literal text, so a dispatch and a scheduled run must run it to name it
+#      pr-title (dispatch) and pr-title (schedule); a
 #      private-names job that is missing, since the merge queue gets that check from it alone,
-#      whose `if:` is any but `github.event_name == 'merge_group' && github.run_attempt == '1'`, or
-#      whose `name:` is any but `${{ <that if:> && 'private-names' || 'private-names (not run)' }}`,
-#      since a pull request's head gets the check from .github/workflows/private-names.yaml and
-#      nothing else may post it there; a
+#      whose `if:` is any but `(github.event_name == 'merge_group' && github.run_attempt == '1') ||
+#      github.event_name == 'schedule'`, or whose `name:` is any but `${{ github.event_name ==
+#      'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name ==
+#      'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}`, since a pull
+#      request's head gets the check from .github/workflows/private-names.yaml and nothing else
+#      may post it there, and a scheduled run, which no merge group started, must carry no check
+#      of that name; a
 #      ci-ok job — the verdict, whose own
 #      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
 #      does not name, or whose
@@ -170,23 +175,26 @@
 #  10. an if: condition of ci.yaml, a job's or a step's, that tests `github.event_name == 'push'` or
 #      `github.event_name != 'push'`, or that compares `github.ref` with a single-quoted
 #      `'refs/heads/...'` literal with `==` or `!=` (either operand first), naming the file, the
-#      job, the
-#      step and the expression: this workflow has no `push:` trigger, so such a condition gates
-#      its job or step on what no run of it ever is, and the dead code reads as live - a step
-#      behind `if: github.event_name == 'push'`, or a job behind `if: github.ref ==
-#      'refs/heads/main'`, runs in no run of this workflow while its text says it runs on main.
-#      A cache that must be filled on a push to main belongs in .github/workflows/ci-caches.yaml,
-#      and ci-caches-changes.yaml holds only the changes job's two entries, which must land once
-#      per commit; a job that must run at main's tip is reached by the workflow_dispatch the bypass check
-#      (.github/workflows/main-bypass-check.yaml) sends. It reads ci.yaml, and with it every
+#      job, the step and the expression. A push condition decides nothing, since this workflow
+#      has no `push:` trigger, and the code reads as live: a step behind `if: github.event_name ==
+#      'push'` runs in no run of this workflow while its text says it runs on main. A `github.ref`
+#      comparison with a branch ref decides nothing on a pull request or in the merge queue, whose
+#      ref is a merge ref or the queue's branch and never the ref the comparison names (`==` never
+#      holds there and `!=` always does), and on a dispatch or a scheduled run the changes job's
+#      ref step, whose shell test reads case where `==` does not, is what an `if:` reads to tell
+#      whether the run is of main. A cache that must be filled on a push to main belongs in
+#      .github/workflows/ci-caches.yaml, and ci-caches-changes.yaml holds only the changes job's
+#      two entries, which must land once per commit; a job that must run at main's tip runs in
+#      the workflow_dispatch the bypass check (.github/workflows/main-bypass-check.yaml) sends and
+#      in the daily scheduled run, which both select every job. It reads ci.yaml, and with it every
 #      workflow ci.yaml calls that is ci.yaml's alone: no other workflow of .github/workflows
 #      names it in a `uses: ./.github/workflows/...` and its `on:` declares workflow_call and
 #      nothing else. A reusable workflow runs inside its caller's run and under its caller's
 #      event, so the reason above carries to a called file only when ci.yaml is the only way
 #      into it: docs-site.yaml is called by docs-pages.yaml too, which runs on a push to main,
 #      and worker-image.yaml by release.yaml, so a push condition in either is live code there,
-#      while one in a file that holds the steps of a single ci.yaml job is as dead as it would
-#      be in ci.yaml itself. It refuses those two comparisons and
+#      while one in a file that holds the steps of a single ci.yaml job decides nothing, as in
+#      ci.yaml itself. It refuses those two comparisons and
 #      nothing else: `github.ref_name`, and `github.ref` outside such a comparison, are left
 #      alone, since a merge_group run's github.ref really is a branch ref
 #      (refs/heads/gh-readonly-queue/...) and a startsWith on it is live. As everywhere here, the
@@ -243,8 +251,8 @@
 #      hold neither: a skipped job's check run is a passing required check, so a term that held one
 #      of them back on such an attempt would hand the group that check concluded by nothing. Each
 #      of the two runs on every attempt and refuses one above the first in a step. `private-names`,
-#      named for a required check only on a merge group's first attempt (its name's condition is
-#      its `if:`), holds the attempt term, as a merge-group-only job does.
+#      named for a required check only on a merge group's first attempt, holds the attempt term,
+#      as a merge-group-only job does.
 #  13. a workspace of the root package.json that ci_job_reads.py's WORKSPACES does not name, or a
 #      WORKSPACES entry the root manifest does not list, naming the workspace. A frozen
 #      `bun install` reads every workspace manifest, so the table declares each of them a read of

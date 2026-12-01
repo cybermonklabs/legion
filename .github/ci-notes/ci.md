@@ -1272,7 +1272,8 @@ ci-ok condenses every job's result into one check: it fails when a job `changes`
 not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
-alone (#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
+alone, and runs that job on the daily run under the name `private-names (schedule)`
+(#the-private-names-job-on-a-merge-group). ci-ok is the `ci-ok` job
 at the end of this file, which needs every job of it but itself and those CI_OK_EXEMPT names,
 and fails when .github/scripts/ci-ok.sh's verdict over their results is failure, so the
 verdict rides on that job's own check run — a job's check run is in its run's own check suite,
@@ -1336,7 +1337,7 @@ A job split off another keeps its steps in that job's file instead: its caller p
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
-actions its jobs call can save one, and only in a dispatched run (setup-bun, and
+actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
 architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
@@ -1419,7 +1420,7 @@ repository builds, which carries Chromium, WebKit and Firefox at /ms-playwright,
 ~/.cache/ms-playwright restore would carry nothing they do not already have, and
 ci-caches.yaml's browsers job, the only writer of that entry, is gone with the restores
 (dispatch://INFRA-1443). setup-bun reads and writes its cache only on main
-(.github/actions/setup-bun), which of this workflow's events is the dispatched run alone, and
+(.github/actions/setup-bun), and
 not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
 job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
 stand in for the install each of their cases is a reading of. Two more families are the composite
@@ -1431,8 +1432,8 @@ or $RUNNER_TEMP/spec-check and not from the Go caches above, keyed on the Go ver
 setup-go installed and on the SHA-256 of packages/envoy/go.sum (a miss restores the newest entry
 of that Go version), and the ci-caches.yaml job of the action's name fills it on main. Each
 action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
-runs on no push and no schedule, only a dispatched run can save it (the bypass check dispatches
-one at main), only on a miss of the exact key, and into the scope of the ref it was dispatched
+runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
+one at main), only on a miss of the exact key, and into the scope of the ref it ran
 on. check-ci-filters.sh's cache-family rule reads a workflow's own actions/cache steps and not a
 composite action's, so this paragraph is the one record of the two actions' restores and saves.
 
@@ -1480,8 +1481,9 @@ no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft s
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
 by what the queued change touches against the queue base (the group's base_sha..head_sha), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
-`push`: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push instead.
+`push`: the queue tests every change on the tree it lands as, so a run on a push to main would
+only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
+instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
 selects every job there. A dispatch of any other branch (`gh workflow run ci.yaml --ref <branch>`)
@@ -1493,11 +1495,85 @@ and it reports under names of its own
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+`schedule` starts one run a day at main's tip that selects every job a merge group can run,
+whatever the paths say: the audit of the path selection
+(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 It passes no input, and the three inputs this file reads, `migration-base`, `every-job` and
 `two-builds-previous`, are a dispatch's.
+
+## The daily run: every job a merge group can run, at main's tip
+
+The `schedule` trigger starts this workflow once a day. GitHub starts a scheduled run on the
+latest commit of the default branch, main, with main's copy of this file: a schedule starts from
+the default branch alone (GitHub's "Events that trigger workflows", `schedule`), so a change to
+the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
+request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
+deployment reads the scheduled runs by workflow file and event.
+
+What it runs, and why. A merge group runs only the jobs its own changes reach, through the filters
+the changes job computes, so a test whose job's gate misses a file the test reads passes every
+merge group that changes that file, and fails later in a group that did not. The scheduled run
+selects every job a merge group can run, with no selection by paths, so a test no filter selects
+for the change that broke it still runs, at main's tip, within a day: it is the audit of the path
+selection, and a job it fails that the merge groups before it skipped points at a read missing
+from that job's gate under .github/ci-gates.
+
+What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
+while a scheduled run replaces none.
+
+Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
+one week before this trigger was added (`gh api
+repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=…`, one query
+per half day, since the API returns at most 1,000 runs for a query). Per UTC hour of creation:
+00 126, 01 76, 02 86, 03 60, 04 100, 05 124, 06 115, 07 140, 08 161, 09 162, 10 124, 11 136,
+12 171, 13 111, 14 83, 15 68, 16 61, 17 102, 18 111, 19 78, 20 98, 21 105, 22 94, 23 72. Hour 03
+has one run fewer, but lies between dispatch-browser-nightly.yaml's full lane and e2e.yaml's
+nightly; hour 16 is clear of every other schedule of the repository. A dispatched every-job run on
+main took 45 min (run 46386407029), 56 min (46239011106) and 117 min (44273912999), so a run
+started at 16:37 ends well before any other schedule starts. Minute 37 is off the hour: GitHub's
+documentation of `schedule` says "High load times include the start of every hour"
+(https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+
+Its group. The workflow's group of a scheduled run is `ci-schedule-<run id>`, and its
+cancel-in-progress is false, so no run cancels it and it cancels none
+(#what-a-newer-push-cancels-and-what-is-never-cancelled). Keyed on github.sha, a scheduled run
+would be the group of the bypass check's dispatch of main at the same commit, and GitHub cancels a
+pending run of a group when another is queued in it, whatever cancel-in-progress says (GitHub's
+"Control the concurrency of workflows and jobs": "When a new job or workflow run is queued, any
+existing pending job or workflow run in the same group is canceled"). It is keyed on the run id,
+not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
+run keeps that run's id, so no two scheduled runs share a group either. No run of another event
+can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
+a commit, and a dispatch of any other ref on that ref. browser-image.yaml's build job keys a
+scheduled run on its run id the same way (`browser-image-schedule-<run id>`), since a called
+workflow's `github` context is its caller's. ci-router-outputs.test.sh holds the group of a
+scheduled run, two scheduled runs at one commit, and a copy of this file whose group has no
+schedule arm, which keys a scheduled run on its commit.
+
+Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
+so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
+head to this job's conclusion" runs, exactly as on the bypass check's dispatch of main
+(#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion): the verdict stands on main's
+tip, which is no pull request's head. pr-title checks nothing on a scheduled run, which carries no
+pull request: find-pr-payload.sh, which reads one for a merge group alone, would hand
+check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
+`pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
+plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). check-ci-filters.sh
+holds that name (ci_filter_coverage.py's DISPATCH_NAMES), and ci-router-outputs.test.sh holds the
+scope step's schedule arm, with a copy of this file without it, which selects no job on a
+scheduled run whose filters all say no.
+
+private-names (#the-private-names-job-on-a-merge-group) runs on a scheduled run too, over main's
+tip, and is named `private-names (schedule)` there, which no ruleset reads: the plain name, a
+check main's ruleset requires, stays off every run a merge group did not start, as pr-title's
+`(schedule)` name keeps the plain pr-title off a scheduled run. What the job runs on that run is
+main's own: a schedule runs main's copy of this file over main's tip, so no pull request changes
+it, and the job holds no list (PRIVATE_NAME_PUBLIC_ONLY=yes) and `contents: read` alone.
+check-ci-filters.sh holds its name and its `if:` (workflow_paths.py's merge_group_check_name and
+MERGE_GROUP_CHECK_JOB_IF).
 
 ## What a dispatched run of a branch selects, and when to ask for every job
 
@@ -1525,11 +1601,13 @@ gets its result from the pull request's run and the merge group, and needs no di
 
 The changes job's step "Read whether this run selects every job" decides it, running
 .github/scripts/ci-scope.sh after the checkout, and writes
-every_job=true only on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
+every_job=true on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
 which paths-filter would read as its base and diff the commit with itself, so a tag dispatch
 keeps every job as before. It never does so on a dispatch that names `two-builds-previous`, which
 selects the two-build job alone (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+It writes every_job=true on every scheduled run too, by an arm of its own
+(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on no other event.
 On every other run it writes every_job empty, which an expression
 reads as false; it never writes `false`, a non-empty string an expression reads as true. Every
 output opens with `steps.scope.outputs.every_job && 'true' ||`, and the filter step runs on `${{
@@ -1542,7 +1620,7 @@ the check rather than selecting every job on every dispatch of a branch.
 workflow, so the scope step runs that tree's ci-scope.sh) and holds them to this: a dispatch of
 main, with every filter saying no, selects every job; a dispatch of a branch selects for each
 filter exactly what a merge group with the same verdict selects, and every job when every filter
-says yes; a tag dispatch and `every-job` select every job.
+says yes; a tag dispatch, `every-job` and a scheduled run select every job.
 
 The changes job's step "Find the commit this run's change is measured against"
 runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
@@ -1570,13 +1648,6 @@ of ci.yaml fail it: one whose generation step reads no `steps.base.outputs.sha`,
 generation step reads the pull request event's own `base.sha` first, one whose base step runs on
 no pull request, one whose base step runs on a dispatch of main, one whose base step hands the
 script no `MIGRATION_BASE`, and one whose base step comes after the generation step.
-
-.github/workflows/browser-image.yaml's header still says a workflow_dispatch run of ci.yaml forces
-the browser_image output; on a dispatch of a branch the filter decides it now. That file is an
-input of the browser image's recipe hash (.github/scripts/ci_images.py's recipe_sha256), so an
-edit of its text, a comment included, moves the hash off the pinned image's label and fails
-ci-images until the image is rebuilt: the header is corrected with the next change that rebuilds
-the image.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -1617,8 +1688,8 @@ ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty 
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
 legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. dispatch-two-builds-same
-runs only on a merge group and an approval, so the run skips it.
+one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
+dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 ## The commit a change is measured against
 
@@ -1695,6 +1766,9 @@ refs/heads/Main keys on its commit and is never cancelled either; it errs toward
 the selection reads the ref step's exact shell test, not this. GitHub compares concurrency group
 names without regard to case too, so two branches whose names differ only in case share one
 group, and a dispatch of one cancels the other's.
+A scheduled run is a group of its own, keyed on its run id (`ci-schedule-<run id>`), and is never
+cancelled; it cancels nothing either, since no run of another event can have that group
+(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 
 ## Why the router's permissions block holds those two scopes
 
@@ -1760,9 +1834,10 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
-`private-names` runs on a merge group alone, for the check of that name: its result is the
-group's `private-names` check run, so it carries no report step, and the verdict waits for
-nothing of it (the next section says why the job exists).
+`private-names` runs on a merge group's first attempt, for the check of that name: its result is
+the group's `private-names` check run, so it carries no report step, and the verdict waits for
+nothing of it (the next section says why the job exists). On the daily run it runs as
+`private-names (schedule)`, and a failure of it shows in the run's conclusion.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -1774,12 +1849,14 @@ CI_OK_SELECTED_BY, a JSON object, is.
 request's head, from a `pull_request_target` run that checks the head and its text with the
 deployment's own list (.github/ci-notes/private-names.md). No `pull_request_target` run comes on
 a merge group, so once main's ruleset requires `private-names`, the queue needs that check from
-this job: it runs on the group's first attempt alone, holds no secret, since a pull request's own
+this job: it runs on the group's first attempt, holds no secret, since a pull request's own
 workflow files run it, and runs the rules check-private-names.sh spells over the group's tree
-(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression whose condition is its `if:`, so on
-every other run GitHub skips it and its check run carries the expression's text, never
-`private-names`: a skipped job's check run is a pass, and a pull request's head must get
-`private-names` from the list's run and nothing else.
+(PRIVATE_NAME_PUBLIC_ONLY=yes). Its name is an expression that is `private-names` only where a
+group's first attempt runs it. On the daily run the job runs as `private-names (schedule)`
+(#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and on every other run GitHub
+skips it and its check run carries the expression's text, never `private-names`: a skipped job's
+check run is a pass, and a pull request's head must get `private-names` from the list's run and
+nothing else.
 
 ## The router's job notes
 
@@ -1878,7 +1955,8 @@ the two named for a required check — `ci-ok` and `pr-title`, each of which ref
 attempt in a step instead — carries:
 `(github.event_name != 'merge_group' || github.run_attempt == '1')` in
 a job that runs on more than one event, and `github.run_attempt == '1'` in
-`cancel-started`, which runs on merge_group alone. No job may lean on this one's skip
+`cancel-started`, which runs on merge_group alone, and in `private-names`, beside its
+`github.event_name == 'merge_group'`. No job may lean on this one's skip
 instead: `gh run rerun --failed` leaves out a `changes` that succeeded and hands the attempt
 that job's outputs again, so an `if:` testing only `needs.changes.outputs.<x> == 'true'`
 would run the job again in full, and its own report step would post a failing ci-ok on the
@@ -1968,8 +2046,7 @@ lists, since a step gate decides nothing in a job that was not selected.
 The steps read those filters out of one output of the changes job, `matched_filters`: the
 paths filter's own `changes` output, the JSON array of every filter that matched
 (`["release_push_test","test"]`, written by JSON.stringify), or `all` on a run that selects every
-job (a dispatch of main, a tag's, or one given `every-job`), whose filter step is skipped, and on
-a run whose filters fell open: the fallback file
+job, whose filter step is skipped, and on a run whose filters fell open: the fallback file
 (#the-changes-job-computes-its-filters-when-it-runs) is named from the changes job's outputs and
 holds none of these filters, and the generate step's `every_filter` output, which the script
 writes `true` with that file, turns the list to `all`. Without that term every step gated on the
@@ -2544,10 +2621,10 @@ beside them ci-ok's report tells the two apart and says which
 (`.github/scripts/ci-ok.jq#selection`). It gates no job and needs no plumbing of its
 own: `toJSON(needs.changes)` carries every output of this job, so the ci-ok job and
 ci-ok-report.sh both already have it. It is the one filter step's outputs as one object.
-On a run that selects every job (a dispatch of main, or one asking for every job) that step is
-skipped and this is `{}`, which is right - the label holds nothing back there, and the changes
-job's other outputs are all 'true', but for the list of matched filters, which is `all` there. On
-a dispatch of a branch the step runs and this is its verdicts, which no label term rewrites.
+On a run that selects every job, that step is skipped and this is `{}`, which is right - the label
+holds nothing back there, and the changes job's other outputs are all 'true', but for the list of
+matched filters, which is `all` there. On a dispatch of a branch the step runs and this is its
+verdicts, which no label term rewrites.
 
 A job a pull request held back did not run at this head, and ci-ok passes over its skip, so
 ci-ok.sh names it once more after its verdict, pass or fail, on a line of its own:
@@ -3616,7 +3693,7 @@ step runs in legs by area, beside a job of the other steps
 
 ## Why envoy-go leg 6 installs Quint
 
-Leg 6 runs `internal/modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+Leg 6 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
 The install step runs only in leg 6 and does not install Java.
 Leg 6 holds it, not leg 5 as on `main` before INFRA-5794's legs: legs 4 and 5 each run one group of `internal/dispatch/legion`'s tests, and go_legs.py gives such a group a leg of its own.
 If the package moves to another leg without the install step, the test fails when it cannot find Quint.
@@ -3804,8 +3881,8 @@ pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's
 and go-test-step-expansion.py, check-ci-filters.sh's TAG_RUNS rule and the test-reach search read
 the step through that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered
-hub runs, and render the vendored chart in gcp/testdata. The per-target compile runs in the notices
-step of lint's go-notices job.
+hub runs, and render the bundled chart from the path in the hub's registration. The per-target
+compile runs in the notices step of lint's go-notices job.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
@@ -4035,9 +4112,9 @@ needs no container runtime of its own. Then the browser half
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, then
 from the first-rollout build's, and each direction's page served by one build against the other
 build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
-get a database of their own, since they truncate it. In a merge-group run the called file's
-dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
-build, beside this job and not after it (that job's comment says why).
+get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
+job also runs the Go suite with this tree's own build as the previous build, beside this job and
+not after it, on the runs its own `if:` admits (that job's comment says why).
 
 ## Why the two-builds jobs restore go-envoy-test
 
@@ -4430,11 +4507,11 @@ check-pr-text.sh wants. pr-title.yaml runs on an edit alone, whose payload carri
 request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
-not carry. A dispatched run carries
-neither a pull request nor a group and has no text to check, so there the checkout and the check
-are skipped and the job does nothing: it runs on a dispatch only so that GitHub evaluates its
-name, `pr-title (dispatch)`, which no ruleset reads. Its `if:` is the draft term alone, since
-this workflow runs on no event but those three. A job GitHub skips still posts
+not carry. A dispatched run and a scheduled run carry
+neither a pull request nor a group and have no text to check, so there the checkout and the check
+are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
+`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. Its `if:` is the draft
+term alone, since the job runs on every event this workflow runs on. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
 so on a draft's run, which skips this one, the check run carries its `name:` expression's own
 text and not `pr-title`
@@ -4599,8 +4676,8 @@ away, while what both cases must get is a verdict, so the job runs on both and a
 concludes the failure: the two refusal steps, "Refuse a draft pull request" and "Refuse a re-run attempt of a merge-group run", one for a draft pull request and one for an
 attempt above the first. `pr-title`, another job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too;
-`private-names` runs on a merge group's first attempt alone, under a name whose condition is its
-`if:`, so a skipped run of it posts no check of that name
+`private-names` runs on a merge group's first attempt and on the daily run alone, under a name
+that is `private-names` on that attempt alone, so a skipped run of it posts no check of that name
 (#the-private-names-job-on-a-merge-group).
 
 On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
@@ -4746,11 +4823,12 @@ dispatched run's success as the head's ci-ok, and its skipped pr-title as the he
 So on such a run the `ci-ok` job is named `ci-ok (dispatch)`, and the reconcile step, "Set every
 other ci-ok on this head to this job's conclusion", is skipped, since every ci-ok that step could
 set is the pull request's or the queue's. GitHub evaluates a job's name only when the job runs.
-ci-ok runs on every event, so it is `ci-ok` on a pull request, a merge group and the bypass
-check's dispatch on main, and GitHub evaluates its name when the job is queued, after its needs:
-on scratch run 44872165102 the queued check run 136750697832 was already named ci-ok. pr-title
-runs on a pull request that is not a draft, on a merge group and on a dispatch, and is named
-pr-title on the first two and `pr-title (dispatch)` on the third, main's included. A draft's run
+ci-ok runs on every event, so it is `ci-ok` on every run but a dispatch off main, and GitHub
+evaluates its name when the job is queued, after its needs: on scratch run 44872165102 the queued
+check run 136750697832 was already named ci-ok. pr-title runs on every run but a draft's, and is
+named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
+run (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip) and pr-title on every other
+run. A draft's run
 skips it, leaves its name unevaluated, and its check run carries the text of the expression,
 `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the conclusion skipped:
 check run 136755360755 of draft scratch run 44874260916, whose own ci-ok, 136755360774,
@@ -4761,9 +4839,8 @@ and a check run named by an expression's literal text reads as a defect on the h
 pr-title, so a draft's head carries no pr-title from this file, and
 marking the pull request ready starts the run that checks it. (pr-title.yaml, which runs on an
 edit of a pull request, draft or not, still posts its own.) pr-title needs no job, so its name
-can read nothing but the event: `${{ github.event_name == 'workflow_dispatch' && 'pr-title
-(dispatch)' || 'pr-title' }}`, and what keeps a skipped pr-title from posting a pass under that
-name is that its name is an expression at all. check-ci-filters.sh holds the job to that one
+can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
+pr-title is that its name is an expression at all. check-ci-filters.sh holds the job to that one
 `if:` (ci_filter_coverage.py's PR_TITLE_IF).
 
 Which dispatch is of main is read by a shell test, not by an expression. GitHub's expression
@@ -4786,15 +4863,14 @@ shell form reads only exactly refs/heads/main as main.
 
 The dispatched run still reaches its verdict and shows it on the head under its own name, so a
 reader by name finds one ci-ok and one pr-title on a pull request's head, and they are the pull
-request's own. Only a pull_request run, a merge-group run and the bypass check's dispatch on
-main report ci-ok, and only the first two report pr-title: they are the runs the ruleset and the
-queue read, and the bypass check's run posts its verdict on main's tip, which is no pull
-request's head and where a person reading that commit looks for it. The name is chosen by the
-event and the ref of the run alone, so no run has to read whether another run exists, and
-nothing races. check-ci-filters.sh holds both jobs to their one `name:` (ci_filter_coverage.py's
-DISPATCH_NAMES), the reconcile step to its one `if:` (RECONCILE_IF), the changes job to the
-output and the exact step (REF_OUTPUT, REF_STEP_RUN), and every other job to a name that can
-evaluate to neither check.
+request's own. Only a pull request's run and a merge group's, which the ruleset and the queue
+read, and a run on main report ci-ok, and only the first two report pr-title: a run on main posts
+its verdict on main's tip, which is no pull request's head and where a person reading that commit
+looks for it. The name is chosen by the event and the ref of the run alone, so no run has to read
+whether another run exists, and nothing races. check-ci-filters.sh holds both jobs to their one
+`name:` (ci_filter_coverage.py's DISPATCH_NAMES), the reconcile step to its one `if:`
+(RECONCILE_IF), the changes job to the output and the exact step (REF_OUTPUT, REF_STEP_RUN), and
+every other job to a name that can evaluate to neither check.
 
 ## A cache restore comes before every step that can write a path it names
 

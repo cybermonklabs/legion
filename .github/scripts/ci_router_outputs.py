@@ -11,6 +11,8 @@ same verdicts selects and its filters are measured against its merge base with m
 migration-base it names, as a merge group's are against its base, and a newer dispatch of a
 branch cancels that branch's older one
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job);
+it holds a scheduled run to selecting every job, in a group keyed on its own run id
+(.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
 and it reads, with --steps, whether each step a called workflow gates on what the changes job
 hands it runs: the harness holds each test-job step gated on the one list of matched filters to
 running exactly when its own filter matched
@@ -31,17 +33,21 @@ falls open (--step-outputs gives what it wrote then). One reader, runs(), decide
 job and step runs, here and under --steps. It evaluates the subset of GitHub's expression
 language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.event.pull_request.number`, `github.event.pull_request.labels.*.name`,
-`github.event.pull_request.base.sha`, `github.event.merge_group.base_sha`, `runner.temp` (the
+`github.sha`, `github.run_id`, `github.event.pull_request.number`,
+`github.event.pull_request.labels.*.name`, `github.event.pull_request.base.sha`,
+`github.event.merge_group.base_sha`, `runner.temp` (the
 runner's temporary directory, /home/runner/work/_temp, which the generation step's env names the
 directory of its base's cached filters in), `inputs.<name>` (a
 workflow_dispatch input this workflow declares, and under --steps an input of the called
 workflow), `steps.<id>.outputs.<name>` and `steps.<id>.outputs`, and under --steps
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; and the functions `contains` and `toJSON`. `&&` and `||` yield an operand,
-as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare strings
-without regard to case, `contains` of an array asks whether an element equals the item, and
-`contains` of a string whether it holds the item, without regard to case. The paths-filter
+`||` and parentheses; and the functions `contains`, `toJSON` and `format`. `&&` and `||` yield
+an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
+strings without regard to case, `contains` of an array asks whether an element equals the item,
+and `contains` of a string whether it holds the item, without regard to case. `format` is
+GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
+after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
+arguments given, is refused. The paths-filter
 step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write is empty, as GitHub reads one. Anything else, an
@@ -49,7 +55,7 @@ unknown function or a context it does not model, is refused by name with exit 2,
 false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
-  [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
+  [--run-id <id>] [--base <sha>] [--pull-base <sha>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--filter-step | --generate-step | --concurrency | --step-env <step name>
    | --steps <job> [--changes-result <result>]]
@@ -59,7 +65,8 @@ the changes job's filters, which it computes when it runs (.github/scripts/ci-fi
 and no file of the repository holds; the filter names are its keys. --verdicts sets every filter's
 verdict (default true); --verdict overrides one. --ref defaults to a pull request's merge ref (on
 pull_request and pull_request_review, whose payload carries the pull request as well), the
-queue's branch, or refs/heads/main for any other event; --sha to forty 1s. --base is the commit
+queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's
+`github.run_id`, to eleven 1s. --base is the commit
 the run is measured against, forty 3s by default: a merge group's base, or the commit the `base`
 step finds - the first parent of a pull request's merge commit, the merge base with main on a
 dispatch that names no migration-base. --pull-base is the pull request event's own base.sha,
@@ -102,16 +109,17 @@ class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref and commit, the pull
-# request's number, label names and base commit, the merge group's base commit, the runner's
+# The contexts an expression may read, whole: the event's name, the run's ref, commit and id, the
+# pull request's number, label names and base commit, the merge group's base commit, the runner's
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused, so an output can read the labels only through that explicit
 # path, the one held_back looks for in its text.
-MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
-                      r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
-                      r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id"
+                      r"|github\.event\.pull_request\.number|github\.event\.pull_request\.labels\.\*\.name"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|runner\.temp|inputs\.[A-Za-z0-9_-]+"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?"
                       r"|needs\.changes(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
@@ -245,6 +253,8 @@ class Evaluator:
         # hold.
         if function == "cancelled" and not args:
             return False
+        if function == "format":
+            return formatted(args[0], args[1:])
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
     def lookup(self, path):
@@ -279,6 +289,27 @@ def text_of(value):
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+FORMAT_PART = re.compile(r"\{\{|\}\}|\{([0-9]+)\}|[{}]")
+
+
+def formatted(template, values):
+    """format() as GitHub defines it: in the template `{0}` is the first value written as text_of
+    writes it, `{1}` the second and so on, and `{{` and `}}` are a brace each. A brace that is
+    neither, or a `{N}` past the values given, is refused, as GitHub fails the call."""
+    template = text_of(template)
+
+    def part(match):
+        text = match.group(0)
+        if text in ("{{", "}}"):
+            return text[0]
+        if match.group(1) is None or int(match.group(1)) >= len(values):
+            raise Refused(f"format of {template!r} holds {text!r}, which is no doubled brace and names "
+                          f"none of the {len(values)} value(s) after it")
+        return text_of(values[int(match.group(1))])
+
+    return FORMAT_PART.sub(part, template)
 
 
 EMBEDDED = re.compile(r"\$\{\{(.*?)\}\}", re.S)
@@ -483,6 +514,7 @@ def main():
     parser.add_argument("--filters")
     parser.add_argument("--ref")
     parser.add_argument("--sha", default="1" * 40)
+    parser.add_argument("--run-id", default="1" * 11)
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--input", action="append", default=[])
@@ -544,7 +576,7 @@ def main():
     try:
         context = {
             "runner": {"temp": "/home/runner/work/_temp"},
-            "github": {"event_name": args.event, "ref": ref, "sha": args.sha,
+            "github": {"event_name": args.event, "ref": ref, "sha": args.sha, "run_id": args.run_id,
                        "workspace": str(Path(args.workflow).resolve().parents[2]),
                        "event": {"pull_request": {"number": 1 if pull_request else None,
                                                   "labels": [{"name": label} for label in args.label],
