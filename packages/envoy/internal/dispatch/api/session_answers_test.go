@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1757,7 +1758,9 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 // listInBoth is session's list as f.list reads it with no query, failing unless GET
 // /api/v2/agents/{session_id}/answers, with its own defaults, answers the same items and total:
 // both read sessionanswers.List, so each tells the session the same thing about whose ask an
-// item is on.
+// item is on. The items are compared as JSON values, member by member: the /api/v2 item is a type
+// of its own (sessionAnswerV2), which writes its ask after the members of the answer it embeds,
+// and a JSON object's members carry no order.
 func (f *answersFixture) listInBoth(t *testing.T, session string) model.SessionAnswersResponse {
 	t.Helper()
 	listed := f.list(t, session, "")
@@ -1774,7 +1777,14 @@ func (f *answersFixture) listInBoth(t *testing.T, session string) model.SessionA
 	if err != nil {
 		t.Fatalf("encode %s's /api/v2 items: %v", session, err)
 	}
-	if paged.Total != listed.Total || !bytes.Equal(v2Items, v1Items) {
+	var v1Value, v2Value any
+	if err := json.Unmarshal(v1Items, &v1Value); err != nil {
+		t.Fatalf("decode %s's /api/v1 items: %v", session, err)
+	}
+	if err := json.Unmarshal(v2Items, &v2Value); err != nil {
+		t.Fatalf("decode %s's /api/v2 items: %v", session, err)
+	}
+	if paged.Total != listed.Total || !reflect.DeepEqual(v2Value, v1Value) {
 		t.Fatalf("%s's /api/v2 answers = total %d, items %s; want the /api/v1 total %d and items %s",
 			session, paged.Total, v2Items, listed.Total, v1Items)
 	}
