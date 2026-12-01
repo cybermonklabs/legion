@@ -204,6 +204,8 @@ import {
   expectThreadsDrawn,
   isDaemon,
   NEW_REPLIES,
+  openedRecord,
+  recordEntry,
   threadRows,
   threadsView,
 } from "./issue-page-threads";
@@ -2788,6 +2790,53 @@ test("a wide table in a thread Dashboard lists scrolls inside itself, and the pa
         ).toBeVisible();
         await assertPageFits(page);
         await assertNoSidewaysScroll(dashboardView(page));
+      }
+    }
+  );
+});
+
+// Part N's R9 (spec v134): with Threads on, as with every control of the row, "at 320, 390, 768,
+// 1024, 1280, 1440 and 1920 px no part of the page scrolls in two dimensions". The row above
+// reads Dashboard; here the same thread is opened in Threads (`/issues/<key>/threads/<id>`), where
+// the record draws each comment's words (`threads/RecordEntry.tsx`, `li[data-thread-entry]`)
+// outside the node words' rule that scrolls a wide table inside itself (`styles.css`,
+// `[data-node-words]`), so the planner's table of sixteen columns runs past the record and the
+// page. Written by the tester of round 7, whose real-use agent saw the root issue's copy's
+// Threads at 390 px 948 px wide on a preview of the head.
+// SLOW(>=2s): the whole issue seeded with a thread, then a load of its record at two widths.
+test("a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  await phase(
+    browser,
+    async () => {
+      const seeded = await seedWholeIssue();
+      const root = await createComment(seeded.key, { body: "Which runs did the change pass?" });
+      const reply = await createComment(
+        seeded.key,
+        { body: `The runs, one column each:\n\n${WIDE_TABLE}`, reply_to: root.id },
+        asPlanner
+      );
+      return { ...seeded, replyId: reply.id, threadId: root.id };
+    },
+    async (page, seeded) => {
+      for (const width of [PHONE.width, 1440]) {
+        await page.setViewportSize({
+          height: width < 1024 ? PHONE.height : DESKTOP.height,
+          width,
+        });
+        await gotoIssue(page, `/issues/${seeded.key}/threads/${seeded.threadId}`);
+        await expect(
+          openedRecord(page),
+          `Threads opens no record for the reader's comment at ${width} px`
+        ).toBeVisible();
+        await expect(
+          recordEntry(page, seeded.replyId).locator("table"),
+          `the record draws no table in the planner's reply at ${width} px`
+        ).toBeVisible();
+        await assertPageFits(page);
+        await assertNoSidewaysScroll(threadsView(page));
       }
     }
   );
