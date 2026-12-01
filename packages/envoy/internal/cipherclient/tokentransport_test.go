@@ -205,7 +205,7 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 		t.Fatalf("the request was answered %d %q, want the server's 200", status, body)
 	}
 	if n := carried.Load(); n != 1 {
-		t.Fatalf("http.DefaultTransport carried %d requests, want 1: the request did not go out on http.DefaultTransport", n)
+		t.Fatalf("http.DefaultTransport carried %d requests, want 1: the presented request", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()
