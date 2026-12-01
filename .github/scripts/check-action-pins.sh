@@ -11,6 +11,14 @@
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
 #
+# One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
+# job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. The secrets
+# broker takes a result only from a run whose job_workflow_ref names that file at the default
+# branch, so a call pinned to a SHA writes nothing; rule 27 (p) of check-ci-filters.sh holds that
+# call exactly, and a person approved this one exemption. The same text in another file, as a
+# step's `uses:`, or at another ref, and every other `uses:` of that file, is held to the pin as
+# any other.
+#
 # It holds one more rule, about one action: every step that uses actions/setup-go carries
 # `go-download-base-url: https://go.dev/dl` and `token: ''` under `with:`. Without them, setup-go
 # reads its list of Go versions through the GitHub REST API (a tree and a blob of
@@ -101,6 +109,10 @@ setup_go_steps = 0
 # The action the second rule is about, and the two inputs it must carry, as the header says.
 SETUP_GO = "actions/setup-go"
 GO_DEV = "https://go.dev/dl"
+# The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
+# says: compared exactly, as rule 27 (p) compares it.
+MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
+MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
 
 
 def is_remote(uses: str) -> bool:
@@ -181,7 +193,7 @@ for path in targets:
     for job in jobs.values():
         if not isinstance(job, Mapping):
             continue
-        if "uses" in job:
+        if "uses" in job and not (path == MAIN_CALL_FILE and job["uses"] == MAIN_CALL):
             check_uses(path, job.lines.get("uses", 0), job["uses"])
         walk_steps(path, job.get("steps"))
 
