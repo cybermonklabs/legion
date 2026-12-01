@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // blocked_by is an issue-to-issue dependency: create and PATCH replace its complete target
@@ -1000,6 +1001,108 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 		}
 		if got := decodeBody[model.Issue](t, response).BlockedBy; !slices.Equal(got, []string{keys[1]}) {
 			t.Fatalf("dependency write lost its target: %v", got)
+		}
+	}
+}
+
+// TestAnAdvancesWriteTakesTheDeploymentDependencyLock holds the deployment lock while
+// an advances PATCH and create try to write. A title-only PATCH on the same issue
+// must finish before the lock is released.
+func TestAnAdvancesWriteTakesTheDeploymentDependencyLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	key := createListedIssues(t, handler, "CORE", 1)[0]
+	createTestProject(t, handler, "SIDE")
+	priority := createTestPriority(t, handler, map[string]any{
+		"id": "dependency-lock", "title": "Dependency lock", "description": "# Why\n\nOrder the writes.",
+	}, "alice").ID
+
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each request has one backend of its own, so its wait cannot be mistaken for another's.
+	type write struct {
+		name     string
+		pid      uint32
+		answered chan *httptest.ResponseRecorder
+		response *httptest.ResponseRecorder
+		status   int
+	}
+	start := func(name, method, target string, body map[string]any, status int) write {
+		callHandler, pid := oneConnectionHandler(t, deps)
+		request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			callHandler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		return write{name: name, pid: pid, answered: answered, status: status}
+	}
+	writes := []write{
+		start("PATCH with advances", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"advances": []string{priority}}, http.StatusOK),
+		start("create with advances", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "SIDE", "title": "A new issue advances the priority", "advances": []string{priority}, "force": true,
+		}, http.StatusCreated),
+	}
+	for i := range writes {
+		call := &writes[i]
+		response, early := storetest.WaitForQueuedBehind(t, gate, call.pid, call.answered)
+		if early {
+			call.response = response
+			t.Errorf("%s answered %d without waiting on the deployment dependency lock", call.name, response.Code)
+			continue
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (
+				select from pg_stat_activity
+				where datname = current_database() and pid = $1
+					and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("advisory")+`
+			)
+		`, int32(call.pid), int32(gate.Conn().PgConn().PID())).Scan(&waiting); err != nil {
+			t.Fatalf("read %s's deployment dependency wait: %v", call.name, err)
+		}
+		if !waiting {
+			t.Errorf("%s is not directly waiting on the deployment dependency lock", call.name)
+		}
+	}
+
+	const title = "The title changes without the dependency lock"
+	titleOnly := start("title-only PATCH", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": title}, http.StatusOK)
+	titleResponse, titleEarly := storetest.WaitForQueuedBehind(t, gate, titleOnly.pid, titleOnly.answered)
+	if !titleEarly {
+		t.Error("title-only PATCH waited on the deployment dependency lock")
+	} else if titleResponse.Code != titleOnly.status || decodeBody[model.Issue](t, titleResponse).Title != title {
+		t.Errorf("title-only PATCH under the deployment dependency lock: %d %s", titleResponse.Code, titleResponse.Body.String())
+	} else {
+		t.Log("title-only PATCH finished while the deployment dependency lock was held")
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !titleEarly {
+		awaitResponse(t, titleOnly.answered)
+	}
+	for _, call := range writes {
+		response := call.response
+		if response == nil {
+			response = awaitResponse(t, call.answered)
+		}
+		if response.Code != call.status {
+			t.Errorf("%s: status=%d body=%s, want %d", call.name, response.Code, response.Body.String(), call.status)
+			continue
+		}
+		key := decodeBody[model.Issue](t, response).Key
+		if got := readTestIssue(t, handler, key).Advances; !slices.Equal(got, []model.IssueAdvance{{ID: priority}}) {
+			t.Errorf("%s stored advances %v, want its own %q", call.name, got, priority)
 		}
 	}
 }
