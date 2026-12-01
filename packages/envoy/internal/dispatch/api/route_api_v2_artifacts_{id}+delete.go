@@ -21,8 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers " +
 			"it and changes nothing. The issue's primary document and a document that plays a role are 409 " +
 			"ARTIFACT_NOT_DELETABLE, saying which; a file, an image and a file of an agent's conversation 400 " +
-			"ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token of another project 403 " +
-			"PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private " +
+			"project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.removeArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

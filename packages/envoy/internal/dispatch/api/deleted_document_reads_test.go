@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -714,6 +715,20 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 		requireDeletedAnswer(t, "GET "+target+" by the deleted document's filename",
 			dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))
 	}
+
+	// Block references: a read of a deleted document's block, pinned or not, answers 410
+	// ARTIFACT_DELETED, as every other read of its text does, at both versions and for an issue's
+	// and a project's document alike.
+	for _, subject := range []deletedSubject{f.issueDoc, f.projDoc} {
+		blockRef := refs.BlockRef(subject.ref, subject.block)
+		for _, version := range []string{"v1", "v2"} {
+			for _, target := range []string{blockRef, fmt.Sprintf("%s@v%d", blockRef, subject.latest)} {
+				path := "/api/" + version + "/references?to=" + url.QueryEscape(target)
+				requireDeletedAnswer(t, "GET "+path+" for the deleted "+subject.name,
+					dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
+			}
+		}
+	}
 }
 
 // listedIDs is the ids of the artifacts the list read at target answers, at member ("" for an
@@ -815,7 +830,7 @@ func TestTheListsLeaveOutADeletedDocument(t *testing.T) {
 		issueOwner + "/artifacts", projectOwner + "/artifacts",
 		"/api/v2/issues/" + issue.Key + "/artifacts", "/api/v2/projects/DELL/artifacts",
 	} {
-		for _, value := range []string{"1", "yes", "TRUE"} {
+		for _, value := range []string{"", "1", "yes", "TRUE", "true&include_deleted=x", "true&include_deleted=true"} {
 			target := list + "?include_deleted=" + value
 			refused := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 			if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
@@ -1045,6 +1060,8 @@ func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
 	t.Parallel()
 	f := newDeletedFixture(t, "DELB")
 	document := f.issueDoc
+	blockRef := refs.BlockRef(document.ref, document.block)
+	pinnedBlockRef := fmt.Sprintf("%s@v%d", blockRef, document.latest)
 	reads := []string{
 		"/api/v2/artifacts/" + document.artifact.ID + "/versions",
 		"/api/v1/artifacts/" + document.artifact.ID + "/text",
@@ -1052,6 +1069,8 @@ func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
 		"/api/v1/issues/" + f.issue + "/comments",
 		"/api/v1/issues/" + f.issue + "/asks",
 		"/api/v1/references?to=" + url.QueryEscape(document.ref),
+		"/api/v1/references?to=" + url.QueryEscape(blockRef),
+		"/api/v1/references?to=" + url.QueryEscape(pinnedBlockRef),
 	}
 	before := make([]deletedReadAnswer, len(reads))
 	for index, target := range reads {

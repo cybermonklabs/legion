@@ -4,9 +4,9 @@ body: |-
   open or a closed issue, with `DELETE /api/v1/artifacts/{id}` or `DELETE /api/v2/artifacts/{id}`,
   and restores it with the new `POST /api/v1/artifacts/{id}/restores` or
   `POST /api/v2/artifacts/{id}/restores`. Each credential that may write the owner may do it: the
-  person scope is no longer needed, a read-only token is refused `READ_ONLY_TOKEN` and a token of
-  another project `PROJECT_SCOPE`. Dispatch keeps every row of a deleted document and marks it with
-  who deleted it and when (migration `20261130142332_artifacts_deleted`, and the index
+  person scope is no longer needed, a read-only token is refused `READ_ONLY_TOKEN` and a token that
+  does not cover a private project `PROJECT_SCOPE`. Dispatch keeps every row of a deleted document
+  and marks it with who deleted it and when (migration `20261130142332_artifacts_deleted`, and the index
   `events_artifact_deleted` of `20261130142333`). Every route keyed by a deleted document answers
   `410 ARTIFACT_DELETED` with `deleted_at` and `deleted_by`, except its events, comments, asks,
   reviews, results and references; the lists and both search arms leave it out, and

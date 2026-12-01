@@ -633,7 +633,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // (refs.RemovedBlockNode); a pin to a current block carries the current block's facts. A pin to
 // a version the document lacks, to one whose blocks are not on record (an older build wrote it and
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
-// who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+// of a document its delete marked answers 410 ARTIFACT_DELETED, pinned or not, as every other read
+// of its text does (artifactDeletedError), unless the reader may not see the block: a block who
+// may not see answers, pinned or not and deleted or not, what an address nobody holds answers
+// (refs/visibility.go).
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -643,6 +646,28 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
+	}
+	if document.DeletedAt != nil {
+		// Visibility first: a block reserved for another author answers what an address nobody
+		// holds answers, even on a deleted document (refs/visibility.go).
+		var hidden bool
+		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		}
+		if hidden {
+			if ref.Pin == 0 {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
+			}
+			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		}
+		artifact, err := loadArtifactRowByID(ctx, pool, document.ID)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			return model.GraphNode{}, refusal
+		}
 	}
 	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 	if err != nil {

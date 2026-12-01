@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers 200 with the document and appends artifact.restored to the issue's history, or to a project " +
 			"document's own events. A restore of a live document answers 200 with the document, changes nothing and " +
 			"appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a " +
-			"read-only token 403 READ_ONLY_TOKEN; a token of another project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.restoreArtifact,
 		Resource: "restores", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

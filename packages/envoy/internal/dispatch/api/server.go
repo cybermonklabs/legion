@@ -1477,15 +1477,15 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Four handlers read such a parameter, in two ways: search's
+// and message around it. Four handlers read such a parameter, in three ways: search's
 // ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
 // /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
-// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Both readings are carried
-// here rather than either being changed: trim cuts the value's surrounding whitespace before it is
-// read, which search does and the related, plans and document-list routes do not, and readFirst
-// reads the parameter as url.Values.Get does - the first value, however many were sent, and a
-// blank one as no value at all - which the related, plans and document-list routes do where search
-// refuses a repeated or a blank one.
+// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
+// here rather than one being changed to match another: trim cuts the value's surrounding
+// whitespace before it is read, which search does and the related, plans and document-list routes
+// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
+// were sent, and a blank one as no value at all - which the related and plans routes do where
+// search and the document-list routes refuse a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {

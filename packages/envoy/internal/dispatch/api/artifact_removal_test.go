@@ -811,3 +811,101 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 	}
 	return appends
 }
+
+// TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock: the four project
+// document creates (POST /api/v1 and /api/v2 /artifacts/{id}/asks and /comments) read the
+// document's deleted mark from the pool before taking its owner lock, and an unanchored create has
+// no anchor read under that lock. Holding the document's owner lock while the create runs lets its
+// pool read see the live document and queue behind the lock, where the delete marks the document
+// and commits; once the lock frees, the create's locked owner check must read the mark and refuse
+// 410 ARTIFACT_DELETED without inserting an ask, a comment or an event.
+func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock(t *testing.T) {
+	t.Parallel()
+	for _, create := range []struct {
+		name  string
+		path  string
+		body  map[string]any
+		table string
+	}{
+		{
+			name:  "v1 ask",
+			path:  "/api/v1/artifacts/%s/asks",
+			body:  map[string]any{"question": "Which store?", "options": []map[string]any{{"label": "Postgres"}, {"label": "Files"}}},
+			table: "asks",
+		},
+		{
+			name:  "v2 ask",
+			path:  "/api/v2/artifacts/%s/asks",
+			body:  map[string]any{"question": "Which store?", "options": []map[string]any{{"label": "Postgres"}, {"label": "Files"}}},
+			table: "asks",
+		},
+		{
+			name:  "v1 comment",
+			path:  "/api/v1/artifacts/%s/comments",
+			body:  map[string]any{"body": "A comment that races a delete."},
+			table: "comments",
+		},
+		{
+			name:  "v2 comment",
+			path:  "/api/v2/artifacts/%s/comments",
+			body:  map[string]any{"body": "A comment that races a delete."},
+			table: "comments",
+		},
+	} {
+		t.Run(create.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, deps := newTestServer(t, testServerOptions{})
+			createInteractionIssue(t, handler, "DELR", "Delete race project", "The spec.\n")
+			doc := createProjectDocument(t, handler, "DELR", "notes.md", "# Notes\n\nLive text.\n")
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := store.LockOwner(ctx, tx, store.ArtifactOwner(doc.ID)); err != nil {
+				t.Fatalf("hold the document's owner lock: %v", err)
+			}
+
+			callHandler, callPID := oneConnectionHandler(t, deps)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- dispatchRequest(t, callHandler, http.MethodPost, fmt.Sprintf(create.path, doc.ID), create.body, "alice")
+			}()
+			if response, early := storetest.WaitForQueuedBehind(t, tx, callPID, answered); early {
+				t.Fatalf("%s answered %d before it queued behind the document's owner lock: %s", create.name, response.Code, response.Body.String())
+			}
+
+			// Mark the document deleted under the held owner lock, as DELETE /artifacts/{id} does,
+			// and commit so the waiting create sees the committed mark the moment it acquires the lock.
+			if _, err := tx.Exec(ctx,
+				`update artifacts set deleted_at = now(), deleted_by = '{"kind": "user", "id": "alice"}' where id = $1`,
+				doc.ID); err != nil {
+				t.Fatalf("mark %s deleted under the lock: %v", doc.ID, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the delete mark: %v", err)
+			}
+
+			response := testwait.Receive(t, "the "+create.name+" create once the document's owner lock was free", answered)
+			requireDeletedAnswer(t, create.name+" racing a committed delete", response)
+
+			var rows int
+			if err := database.Pool.QueryRow(ctx,
+				`select count(*)::int from `+create.table+` where artifact_id = $1`, doc.ID).Scan(&rows); err != nil {
+				t.Fatalf("count %s rows of %s: %v", create.table, doc.ID, err)
+			}
+			if rows != 0 {
+				t.Errorf("%s inserted %d row(s) in %s on a deleted document, want 0", create.name, rows, create.table)
+			}
+			var events int
+			if err := database.Pool.QueryRow(ctx,
+				`select count(*)::int from events where artifact_id = $1 and type in ('ask.opened', 'comment.created')`, doc.ID).Scan(&events); err != nil {
+				t.Fatalf("count events of %s: %v", doc.ID, err)
+			}
+			if events != 0 {
+				t.Errorf("%s appended %d event(s) on a deleted document, want 0", create.name, events)
+			}
+		})
+	}
+}

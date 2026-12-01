@@ -7579,7 +7579,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}` (DELETE; cookie, trusted header, or bearer)
 
   Delete a document of an issue or of a project, on an open or a closed issue, written in or not, with an optional body `{actor?}`.
-  Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token of another project is `403 PROJECT_SCOPE`.
+  Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
   A session names itself in `actor` where its credential proves none, and a person's own credential (a browser cookie, or a personal token) is that person and names nothing.
   Dispatch keeps every row of the document: its versions, comments, asks, reviews, check results and links.
   It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.

@@ -9,11 +9,11 @@
 #   (none)  c-delete: who may delete and restore (any credential that may write the document's
 #           owner, recorded as the session the credential proves, the session a body's actor
 #           names, or the person whose own credential names no actor; not a read-only token, not
-#           a token of another project), what is refused (the issue's primary document and a role
-#           document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of the design's route
-#           table (410 ARTIFACT_DELETED naming who and when, or the route's live answer), the
-#           lists with and without include_deleted=true, the issue read, the keyword and the
-#           meaning search, a read at a past time, the reference targets, the events, an upload
+#           a token that does not cover a private project), what is refused (the issue's primary
+#           document and a role document, 409 ARTIFACT_NOT_DELETABLE), the answer of every route of
+#           the design's route table (410 ARTIFACT_DELETED naming who and when, or the route's live
+#           answer), the lists with and without include_deleted=true, the issue read, the keyword
+#           and the meaning search, a read at a past time, the reference targets, the events, an upload
 #           under the deleted name, a second delete and a second restore, and the restore by the
 #           API and by the command, which brings the document back whole.
 #   asks    c-asks: what the delete and the restore do to the asks: the delete withdraws the
@@ -790,10 +790,12 @@ walk() {
 # walk_reaching KEY ID SLUG BLOCK ASK SUGGESTION: the routes of section 3.5 of the design that are
 # keyed by something else and reach the document ID of issue KEY: a suggestion's accept and reject
 # (SUGGESTION, a suggestion comment on it), a comment anchored to it, the reword of its ask ASK
-# (of block BLOCK), and the reader's own marks of it.
+# (of block BLOCK), the reader's own marks of it, and the reference reads of its text and blocks.
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" ask="$5" suggestion="$6" w
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" w block_ref
   w="$(writer)"
+  # A block id's `_` is written %5F in a reference (block-graph.sh's block_ref).
+  block_ref="dispatch://$key/artifact/$slug#b-${block//_/%5F}"
   route "POST /api/v1/comments/{id}/accept" person POST "/api/v1/comments/$suggestion/accept" '{}'
   route "POST /api/v1/comments/{id}/reject" person POST "/api/v1/comments/$suggestion/reject" '{}'
   route "PUT /api/v2/comments/{id}/state accepted" person PUT "/api/v2/comments/$suggestion/state" \
@@ -813,6 +815,10 @@ walk_reaching() {
   route "PATCH /api/v2/me/marks naming it" person PATCH "/api/v2/me/marks" \
     "$(jq -cn --arg i "$id" '{items: [{kind: "document", id: $i, read_version: 1}]}')"
   route "GET /api/v1/references/questions?kind=artifact" agent GET "/api/v1/references/questions?kind=artifact&id=$id"
+  route "GET /api/v1/references?to={block}" agent GET "/api/v1/references?to=$(q "$block_ref")"
+  route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
+  route "GET /api/v2/references?to={block}" agent GET "/api/v2/references?to=$(q "$block_ref")"
+  route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
 }
 
 # suggest KEY SLUG: a suggestion comment on the words "second version" of issue KEY's document SLUG;
@@ -1165,13 +1171,13 @@ row_other_project() {
   pass "$row" "made $project private, as no route does"
   checks
   request broker:other DELETE "/api/v1/artifacts/$doc_id"
-  answers 403 PROJECT_SCOPE "DELETE /api/v1/artifacts/{id} with a token of $other is refused PROJECT_SCOPE"
+  answers 403 PROJECT_SCOPE "DELETE /api/v1/artifacts/{id} with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other DELETE "/api/v2/artifacts/$doc_id"
-  answers 403 PROJECT_SCOPE "DELETE /api/v2/artifacts/{id} with a token of $other is refused PROJECT_SCOPE"
+  answers 403 PROJECT_SCOPE "DELETE /api/v2/artifacts/{id} with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other POST "/api/v1/artifacts/$doc_id/restores"
-  answers 403 PROJECT_SCOPE "POST /api/v1/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE"
+  answers 403 PROJECT_SCOPE "POST /api/v1/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
   request broker:other POST "/api/v2/artifacts/$doc_id/restores"
-  answers 403 PROJECT_SCOPE "POST /api/v2/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE"
+  answers 403 PROJECT_SCOPE "POST /api/v2/artifacts/{id}/restores with a token of $other is refused PROJECT_SCOPE on a private project"
   query "$row" "read the mark of design.md" "select deleted_at is null from artifacts where id = '$doc_id'"
   [[ "$answer" == t ]] || fail "$row" "the refused deletes left design.md live" "deleted_at is null reads '$answer'"
   pass "$row" "the refused deletes left design.md live"
@@ -1180,9 +1186,9 @@ row_other_project() {
 
 # include-deleted: both include_deleted=true lists at /api/v1 and /api/v2 list the deleted document
 # with its metadata, who deleted it and when, and no text, while a live document of the same list
-# carries its text where the list is asked for text; include_deleted=1, no boolean, is refused 400
-# INVALID_QUERY on the issue's and the project's lists at both versions; the rows stay: both
-# versions are still stored.
+# carries its text where the list is asked for text; include_deleted=1, a blank value and a
+# repeated value are each refused 400 INVALID_QUERY on the issue's and the project's lists at both
+# versions; the rows stay: both versions are still stored.
 row_include_deleted() {
   tree
   written "issue:$key" kept.md
@@ -1201,10 +1207,12 @@ row_include_deleted() {
     --arg d "$doc_id" --arg l "$kept" \
     '[(.items[] | select(.id == $d) | [.deleted_by.kind, .deleted_by.id, (.deleted_at | type), has("markdown")]),
       (.items[] | select(.id == $l) | [.markdown | type == "string"])]'
-  local list
+  local list bad
   for list in "v1/issues/$key" "v1/projects/$project" "v2/issues/$key" "v2/projects/$project"; do
-    get "/api/$list/artifacts?include_deleted=1"
-    answers 400 INVALID_QUERY "GET /api/${list%/*}/{key}/artifacts?include_deleted=1 answers 400 INVALID_QUERY"
+    for bad in "include_deleted=1" "include_deleted=" "include_deleted=true&include_deleted=x"; do
+      get "/api/$list/artifacts?$bad"
+      answers 400 INVALID_QUERY "GET /api/${list%/*}/{key}/artifacts?$bad answers 400 INVALID_QUERY"
+    done
   done
   query "$row" "count design.md's stored versions" "select count(*) from artifact_versions where artifact_id = '$doc_id'"
   [[ "$answer" == 2 ]] || fail "$row" "the deleted document's rows stay: both versions" "read $answer version(s)"

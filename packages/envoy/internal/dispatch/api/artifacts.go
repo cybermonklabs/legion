@@ -82,12 +82,12 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 }
 
 // includeDeletedQuery reads the ?include_deleted= of an /api/v1 list of documents, the issue's
-// (listArtifacts) and the project's (listProjectArtifacts), as GET /api/v1/projects/{key}/related
-// reads ?keywords_only= (parseQueryBool): the first value as it stands, untrimmed, and no value or
-// a blank one leaves deleted documents out. Any value but true or false is refused 400
-// INVALID_QUERY, as /api/v2's decoder refuses it on the same lists, and ok is false.
+// (listArtifacts) and the project's (listProjectArtifacts), as search reads ?keywords_only=
+// (parseQueryBool), except untrimmed: a blank value, a repeated parameter or any value but true
+// or false is refused 400 INVALID_QUERY, as /api/v2's decoder refuses them on the same lists, and
+// ok is false.
 func includeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
-	includeDeleted, present, valid := parseQueryBool(r.URL.Query(), "include_deleted", false, true)
+	includeDeleted, present, valid := parseQueryBool(r.URL.Query(), "include_deleted", false, false)
 	if present && !valid {
 		writeError(w, r, apicode.InvalidQuery, "include_deleted must be true or false")
 		return false, false
@@ -3057,7 +3057,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	switch {
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
-		_, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx))
+		_, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx), readsDeleted)
 		if err == nil && !markWrite {
 			err = refuseClosed(open, refusedWhenClosed)
 		}
