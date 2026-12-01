@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"reflect"
 	"slices"
@@ -18,7 +19,9 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -339,6 +342,118 @@ func TestCodeFlowRefreshClassifiesItsFailure(t *testing.T) {
 		})
 	}
 }
+
+// Each request of a refresh has its own TokenTimeout on the flow's clock, as each had under
+// tokenClient's Timeout: under AuthStyleAutoDetect a refused HTTP Basic request is asked again in
+// the form, and two answers that each fit TokenTimeout but together pass it still renew the grant.
+func TestCodeFlowRefreshGivesEachAuthenticationAttemptItsOwnTimeout(t *testing.T) {
+	issuer, flow := newCodeFlowFor(t)
+	session := exchange(t, issuer, flow, personClaims("dispatch-members"))
+	// A fresh flow has not cached an authentication style. The issuer advertises none.
+	issuer.AdvertiseTokenAuthMethods()
+	fake := clocktest.New(time.Now())
+	restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
+	// Each answer takes less than TokenTimeout. Together the answers take longer.
+	const delay = 3 * TokenTimeout / 4
+	issuer.DelayTokenOn(fake, delay)
+	issuer.FailToken(http.StatusUnauthorized, "invalid_client")
+
+	start := fake.Now()
+	result := make(chan error, 1)
+	go func() {
+		_, err := restarted.Refresh(t.Context(), session.RefreshToken)
+		result <- err
+	}()
+	fake.AwaitArmedAt(t, "HTTP Basic request timeout", start.Add(TokenTimeout))
+	fake.AwaitArmedAt(t, "issuer's wait before refusing HTTP Basic", start.Add(delay))
+	fake.Advance(delay)
+
+	retryAnswer := start.Add(2 * delay)
+	armed := fake.AwaitArmedAt(t, "issuer's wait before answering the form retry", retryAnswer)
+	// The issuer has received the retry, so its timeout must already be armed.
+	want := []time.Time{retryAnswer, start.Add(delay + TokenTimeout)}
+	if !slices.EqualFunc(armed, want, time.Time.Equal) {
+		t.Fatalf("deadlines while the issuer holds the form retry = %v, want %v", armed, want)
+	}
+	issuer.FailToken(0, "")
+	fake.Advance(delay)
+	if err := testwait.Receive(t, "refresh result after the form retry", result); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if got := issuer.TokenRequests(); !slices.Equal(got, []string{"client_secret_basic", "client_secret_basic", "client_secret_post"}) {
+		t.Fatalf("token requests = %q, want Basic for sign-in and Basic then form for refresh", got)
+	}
+}
+
+// The token request's timeout still runs while Refresh reads the body. A body that arrives
+// within TokenTimeout renews the grant; one that takes longer reads as an issuer outage.
+func TestCodeFlowRefreshKeepsTimeoutWhileReadingBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{"body finishes before timeout", TokenTimeout / 2},
+		{"body outlasts timeout", 2 * TokenTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issuer, flow := newCodeFlowFor(t)
+			session := exchange(t, issuer, flow, personClaims("dispatch-members"))
+			issuer.AdvertiseTokenAuthMethods("client_secret_basic") // No authentication retry.
+			fake := clocktest.New(time.Now())
+			restarted := NewCodeFlowOn(issuer.URL(), flowClientID, flowClientSecret, "", fake)
+			issuer.SlowTokenBodyOn(fake, tc.delay)
+
+			// Let the issuer flush the headers, but keep RoundTrip from returning them
+			// until both timers are armed. Then observe its return before moving the clock.
+			releaseHeaders, headersReturned := make(chan struct{}), make(chan struct{})
+			gate := testwait.Context(t)
+			base := restarted.refreshClient.Transport
+			restarted.refreshClient.Transport = bodyHoldRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				trace := &httptrace.ClientTrace{GotFirstResponseByte: func() {
+					select {
+					case <-releaseHeaders:
+					case <-gate.Done():
+					}
+				}}
+				response, err := base.RoundTrip(r.WithContext(httptrace.WithClientTrace(r.Context(), trace)))
+				close(headersReturned)
+				return response, err
+			})
+
+			start := fake.Now()
+			deadline := start.Add(TokenTimeout)
+			result := make(chan error, 1)
+			go func() {
+				_, err := restarted.Refresh(t.Context(), session.RefreshToken)
+				result <- err
+			}()
+			fake.AwaitArmedAt(t, "refresh request timeout", deadline)
+			fake.AwaitArmedAt(t, "issuer holding the rest of the token response body", start.Add(tc.delay))
+			close(releaseHeaders)
+			testwait.Receive(t, "RoundTrip to return the response headers", headersReturned)
+			// If RoundTrip already cancelled the request, leave the body incomplete
+			// so the client reports the cancellation rather than racing the final bytes.
+			if slices.ContainsFunc(fake.Armed(), deadline.Equal) {
+				fake.Advance(min(tc.delay, TokenTimeout))
+			}
+			err := testwait.Receive(t, "refresh result after the response headers", result)
+			if tc.delay < TokenTimeout {
+				if err != nil {
+					t.Fatalf("Refresh: %v", err)
+				}
+			} else if !errors.Is(err, ErrIssuerUnavailable) || !strings.HasSuffix(err.Error(), context.DeadlineExceeded.Error()) {
+				// oauth2 formats a body read error with %v, so only its text survives.
+				t.Fatalf("Refresh: err = %v, want ErrIssuerUnavailable from the token request deadline", err)
+			}
+		})
+	}
+}
+
+type bodyHoldRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f bodyHoldRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The client authenticates at the token endpoint as the issuer's discovery document lists
 // (token_endpoint_auth_methods_supported): by HTTP Basic where the list names
