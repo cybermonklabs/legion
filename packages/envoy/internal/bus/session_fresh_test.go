@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -229,6 +231,76 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	pull = pullSessionNamed(t, consumers, session, back.Name)
 	if msg := next(t, pull); msg.StreamSeq != second {
 		t.Fatalf("the consumer after the delete first delivered %d, want %d", msg.StreamSeq, second)
+	}
+}
+
+// A fresh restart whose filter drops a subject with messages waiting on it reports them to the
+// narrowed hook (SetNarrowed) once its replacement is published, as the fixed mode's restart
+// reports them once its delete lands: the replacement filters without the subject, so it never
+// delivers them. The count is the stream's on that subject from the old consumer's ack floor on.
+// The consumer filters on the session's agent subject and on dropped, delivers both messages
+// stored on dropped and leaves them unacked, so the restart replaces it rather than keep it
+// (keepAtFloor), and the replacement filters on the agent subject alone. The hook hears it once,
+// with both messages, confirmed: the hook runs within the restart, so the row reads it as soon as
+// the restart returns. Its control is the same row before the fresh restart reported, where the
+// hook heard nothing.
+func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) {
+	owner, consumers, store := freshSessionConsumersOnStream(t)
+	type report struct {
+		sessionID  string
+		passedOver map[string]uint64
+		confirmed  bool
+	}
+	var mu sync.Mutex
+	var reports []report
+	consumers.SetNarrowed(func(sessionID string, passedOver map[string]uint64, confirmed bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		reports = append(reports, report{sessionID: sessionID, passedOver: maps.Clone(passedOver), confirmed: confirmed})
+	})
+	ctx := context.Background()
+	const (
+		session = "ses_fresh_narrowing_restart"
+		dropped = "notifications.team.fresh-narrowing-dropped"
+	)
+	agent := contracts.LegacyAgentSubject(session)
+	created, err := consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishStored(t, owner, dropped, "one")
+	publishStored(t, owner, dropped, "two")
+	pull := pullSessionNamed(t, consumers, session, created.Name)
+	next(t, pull)
+	next(t, pull)
+	pull.Stop()
+	waitForAckPending(t, consumers, session, 2)
+
+	restarted, err := consumers.RestartAtFloor(ctx, session, []string{agent})
+	if err != nil {
+		t.Fatalf("restart the consumer of %s: %v", session, err)
+	}
+	if !restarted.Created || restarted.Name == created.Name {
+		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s", restarted, created.Name)
+	}
+	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
+		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
+	}
+	info, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filters := append(slices.Clone(info.Config.FilterSubjects), info.Config.FilterSubject); slices.Contains(filters, dropped) {
+		t.Fatalf("the replacement %s filters on %v: the restart narrowed nothing", info.Name, filters)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reports) != 1 {
+		t.Fatalf("the narrowed hook heard %d reports (%+v), want one for the restart", len(reports), reports)
+	}
+	want := report{sessionID: session, passedOver: map[string]uint64{dropped: 2}, confirmed: true}
+	if got := reports[0]; got.sessionID != want.sessionID || !maps.Equal(got.passedOver, want.passedOver) || got.confirmed != want.confirmed {
+		t.Fatalf("the narrowed hook heard %+v, want %+v: both messages on %s from the old consumer's ack floor on", got, want, dropped)
 	}
 }
 

@@ -1220,15 +1220,17 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	return true, nil
 }
 
-// SetNarrowed sets the hook a change of a consumer's filter calls when it passes messages over: an
-// update, once the server took it, or a restart at the ack floor that deletes the consumer and
-// creates it again, once its delete landed and before its create, whose new filter drops a subject
-// no subject of it contains while the stream holds messages on that subject from the consumer's
-// position on. Those messages were counted for the session at their publish and are never
-// delivered to it. passedOver holds, for each such subject, how many messages the stream held on it
-// from that position on (passedOverBy): an observation read just before the change, so a message
-// stored on the subject, or delivered from it, between that read and the change makes the real
-// loss differ from it by one each. confirmed is false only for a restart whose delete went
+// SetNarrowed sets the hook a change of a consumer's filter calls when it passes messages over,
+// whose new filter drops a subject no subject of it contains while the stream holds messages on
+// that subject from the consumer's position on: an update, once the server took it; a restart at
+// the ack floor that deletes the consumer and creates it again, once its delete landed and before
+// its create; and the fresh mode's restart, which replaces the consumer with a fresh one at the
+// sequence after its floor, once the replacement is published (freshRestartAtFloor), whatever the
+// predecessor's delete did after. Those messages were counted for the session at their publish and
+// are never delivered to it. passedOver holds, for each such subject, how many messages the stream
+// held on it from that position on (passedOverBy): an observation read just before the change, so
+// a message stored on the subject, or delivered from it, between that read and the change makes
+// the real loss differ from it by one each. confirmed is false only for a restart whose delete went
 // unanswered and whose read back of the consumer failed too (reportUnansweredDelete): the loss is
 // then reported as the delete may have made it, unconfirmed. Call it before the handle is used.
 //
@@ -1240,7 +1242,13 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 // subjects the replaced consumer carried and its filter does not contain, from its start (the
 // resume floor plus one, the pending start, or the start its caller gave) to the stream's last
 // sequence at the create; for a restart's retry, only on the subjects its filter drops beyond those
-// the restart's own count read.
+// the restart's own count read. The replacement the fresh mode's Step 0 publishes for a restart
+// whose replace failed before its publish (consumernames.Names.Select) counts nothing either: that
+// restart reported nothing, and the call whose Step 0 publishes it reads no predecessor. So does a
+// replacement whose publish the store took with no answer: the replace returns the write's error,
+// the restart reports nothing, and the next call reads the replacement as the current. Either
+// passes over at most every message on the subjects the predecessor carried and its filter drops,
+// from the saved start, the predecessor's floor plus one.
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
 	s.narrowed = narrowed
 }
