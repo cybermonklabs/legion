@@ -244,13 +244,15 @@ func (w *writeWatch) beforeCommit() error {
 	}
 }
 
-// watchLockNamespace is the first key of the watch's lock, the transaction advisory lock
+// watchLockNamespace is the first key of the watch's lock ("YELD"), the transaction advisory lock
 // (watchLockNamespace, 0) that every transaction of a watched page or check run takes in share
 // mode as its first statement (joinWatch) and holds to its end, so the line a cancel logs can say
-// when Postgres ended the transaction the cancel rolled back (watchEnded). No other transaction
-// takes it, so it is in no step of the eval tables' lock order (defaults.go): a watched
-// transaction waits for it only behind the wait of watchEnded, which holds no other lock, and runs
-// only once the pass's watched work has answered, when the pass has no watched transaction open.
+// when Postgres ended the transaction the cancel rolled back (watchEnded). No other family of the
+// module's two-key locks takes this first key (duty.leaseNamespace lists them). No other
+// transaction takes the lock, so it is in no step of the eval tables' lock order (defaults.go): a
+// watched transaction waits for it only behind the wait of watchEnded, which holds no other lock,
+// and runs only once the pass's watched work has answered, when the pass has no watched
+// transaction open.
 const watchLockNamespace int32 = 0x59454C44
 
 // joinWatch takes, in tx, the watch's lock in share mode (watchLockNamespace), where ctx is the
