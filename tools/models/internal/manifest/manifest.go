@@ -89,7 +89,7 @@ func decode(d *json.Decoder) (any, error) {
 }
 
 func read(root string) (Manifest, error) {
-	data, err := readSource(filepath.Join(root, Path))
+	data, err := ReadSource(filepath.Join(root, Path))
 	if err != nil {
 		return Manifest{}, &Error{"manifest: " + err.Error()}
 	}
@@ -119,7 +119,7 @@ func read(root string) (Manifest, error) {
 	return Manifest{document, models}, nil
 }
 
-var rootMarkers = [...]string{"tools/go.mod", ".github/ci-tools.yaml"}
+var rootMarkers = [...]string{"tools/go.mod", ToolRows}
 
 // Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
@@ -297,9 +297,19 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+// OneLine collapses whitespace in a diagnostic.
+func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// RegularFile reports whether path resolves to a regular file.
+func RegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
 
 func fileKind(path, kind string) bool {
+	if kind == "file" {
+		return RegularFile(path)
+	}
 	info, err := os.Stat(path)
-	return err == nil && (kind == "path" || kind == "file" && info.Mode().IsRegular() || kind == "directory" && info.IsDir())
+	return err == nil && (kind == "path" || kind == "directory" && info.IsDir())
 }

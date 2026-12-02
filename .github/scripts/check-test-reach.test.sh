@@ -17,7 +17,9 @@
 # steps listed, unlisted, and reading nothing their job built; race-impossible tests, a module or
 # an excluded package no step runs, and constraints and file names no test step's platform meets;
 # a tool's runs lines, reached through a step's `exec timeout …` too, and a script its source
-# names; and the not-a-test line on a harness, a proof and a script that cancels runs.
+# names; the not-a-test line on a harness, a proof and a script that cancels runs; and a `cd`
+# inside a subshell, which moves no command after the subshell, and inside a group, which does,
+# for a unittest module, a `bun test` and the path of a script.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks into it the
 # real script and the modules it imports, the step reader go_test_steps.py, the readings it
@@ -390,6 +392,69 @@ GO
 run_check "$root"
 passes "an if that is itself an assertion about the environment is no gate"
 
+echo "case: 3 - a comparison of one read with a value the test holds asserts on that value, unless it joins another term or skips"
+root=$(fixture value-comparison)
+cat > "$root/packages/envoy/unit/path_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+type command struct {
+	Env map[string]string
+}
+
+func TestHandsOnThePath(t *testing.T) {
+	c := command{Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	if c.Env["PATH"] != os.Getenv("PATH") {
+		t.Fatal(c.Env["PATH"])
+	}
+}
+GO
+run_check "$root"
+passes "value-comparison: a comparison of one read with a value the test holds, whose branch only asserts, is no gate"
+cat > "$root/packages/envoy/unit/joined_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestDrainsInTimeWhereMeasured(t *testing.T) {
+	started := time.Now()
+	elapsed := time.Since(started)
+	if os.Getenv("FIXTURE_X") == "1" && elapsed > time.Second {
+		t.Errorf("drained in %s, want under a second", elapsed)
+	}
+}
+GO
+cat > "$root/packages/envoy/unit/skipped_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSkipsWhereUnlike(t *testing.T) {
+	want := "on"
+	if os.Getenv("FIXTURE_Y") != want {
+		t.Skip("FIXTURE_Y is not " + want)
+	}
+}
+GO
+run_check "$root"
+check "value-comparison: a read joined with another term by && and a comparison whose branch skips fail" "$(is "$status" 1)"
+check "value-comparison: names the comparison joined by && by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/joined_test.go:12: FIXTURE_X: TestDrainsInTimeWhereMeasured gates on it')"
+check "value-comparison: names the comparison whose branch skips by its file, line, variable and test" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/skipped_test.go:10: FIXTURE_Y: TestSkipsWhereUnlike gates on it')"
+check "value-comparison: and not the comparison whose branch only asserts" "$(is "$(contains "$out" 'path_test.go')" false)"
+
 echo "case: 3 - a read of a variable its package's TestMain sets for the whole test process"
 root=$(fixture test-main-setting)
 cat > "$root/packages/envoy/unit/own_test.go" <<'GO'
@@ -401,14 +466,9 @@ import (
 )
 
 func TestReadsWhatItsTestMainSet(t *testing.T) {
-	if os.Getenv("FIXTURE_OWN") != ownValue(t) {
-		t.Fatal("FIXTURE_OWN is not what TestMain set")
+	if os.Getenv("FIXTURE_OWN") == "" {
+		t.Skip("FIXTURE_OWN is unset, though its package's TestMain sets it")
 	}
-}
-
-func ownValue(t *testing.T) string {
-	t.Helper()
-	return "from-main"
 }
 GO
 run_check "$root"
@@ -2145,22 +2205,174 @@ check "go-skips-where-set: names the file, the gate's line and the variable" \
 echo "case: 4 - the modules a required step's python3 -m unittest names, and a sibling it does not"
 root=$(fixture unittest-modules)
 mkdir -p "$root/scripts/measure/lib"
-for module in pg_test lib/row_test; do
+for module in tally_reads_test lib/shelf_rows_test; do
   printf '"""Tests for the measure helpers."""\nimport unittest\n' > "$root/scripts/measure/$module.py"
 done
 required_job "$root" measure '    runs-on: ubuntu-24.04
     steps:
       - name: Test the measure helpers
-        run: python3 -m unittest -v pg_test lib.row_test
+        run: python3 -m unittest -v tally_reads_test lib.shelf_rows_test
         working-directory: scripts/measure'
 run_check "$root"
 passes "unittest-modules: each module the step names, by its name and by its dotted path, is run"
-cp "$root/scripts/measure/pg_test.py" "$root/scripts/measure/stream_test.py"
+cp "$root/scripts/measure/tally_reads_test.py" "$root/scripts/measure/stream_test.py"
 run_check "$root"
 check "unittest-modules: a sibling the step does not name fails" "$(is "$status" 1)"
 check "unittest-modules: and is named" \
   "$(contains "$out" '^check-test-reach: script: scripts/measure/stream_test.py:1: stream_test.py: ')"
-check "unittest-modules: and not the modules the step names" "$(is "$(contains "$out" 'pg_test.py\|row_test.py')" false)"
+check "unittest-modules: and not the modules the step names" "$(is "$(contains "$out" 'tally_reads_test.py\|shelf_rows_test.py')" false)"
+
+# measure_module <root> <path under scripts/measure, less .py>: a unittest module of that path.
+# Its file's name must be one the search's own text names nowhere: every fixture's lint step runs
+# the search, so a file that text names reads as reached whatever the case's step runs.
+measure_module() {
+  mkdir -p "$(dirname "$1/scripts/measure/$2")"
+  printf '"""Tests for the measure helpers."""\nimport unittest\n' > "$1/scripts/measure/$2.py"
+}
+
+# script_job <root> <job id> <working-directory>: one more job ci-ok needs, whose one step runs
+# the script on standard input in that directory. Each case gives the script as a here-document:
+# the search reads this harness as the script its own step runs, and a here-document's lines as
+# no command of it, where it would read the lines of a quoted script - a `cd`, a `bun test` - as
+# the harness's own.
+script_job() {
+  required_job "$1" "$2" "    runs-on: ubuntu-24.04
+    steps:
+      - name: The script
+        run: |
+$(sed 's/^/          /')
+        working-directory: $3"
+}
+
+# A `cd` inside a subshell moves that subshell alone, so a step that runs `(cd / && true)` and then
+# `python3 -m unittest <module>` runs the module's file in its own directory, as a step that runs
+# psql from `/` in a subshell before its helpers' modules does. Read as a `cd` of the whole step,
+# it names a file of `/`, and the module is a script no required step runs.
+echo "case: 4 - a module python3 -m unittest names after a subshell that moved"
+root=$(fixture unittest-after-subshell)
+measure_module "$root" tally_test
+script_job "$root" measure scripts/measure <<'SH'
+(cd / && true)
+python3 -m unittest -v tally_test
+SH
+run_check "$root"
+passes "unittest-after-subshell: the module is run in the step's directory, not in the subshell's"
+
+# A group `{ … }` runs in the step's own shell, so its `cd` stays in force after it: the module is
+# a file of the directory the group moved to from the step's own, the subshell before it having
+# moved nothing.
+echo "case: 4 - a module python3 -m unittest names after a group that moved"
+root=$(fixture unittest-after-group)
+measure_module "$root" lib/shelf_test
+script_job "$root" measure scripts/measure <<'SH'
+(cd / && true)
+{ cd lib; }
+python3 -m unittest -v shelf_test
+SH
+run_check "$root"
+passes "unittest-after-group: the module is run in the directory the group moved to"
+
+# A subshell inside a subshell: the inner one's `cd` ends at its own `)`, so the module after it is
+# a file of the directory the outer one moved to, and the module after both is one of the step's.
+echo "case: 4 - a module python3 -m unittest names inside a subshell, after a subshell of that one moved"
+root=$(fixture unittest-nested-subshell)
+measure_module "$root" lib/shelf_test
+measure_module "$root" tally_test
+script_job "$root" measure scripts/measure <<'SH'
+(cd lib && (cd deep && true) && python3 -m unittest -v shelf_test)
+python3 -m unittest -v tally_test
+SH
+run_check "$root"
+passes "unittest-nested-subshell: each module is run in the directory of the shell that names it"
+
+# What closes no subshell: the `)` of a `$(…)` it holds, though a `|` parts the two, and the `)`
+# that ends a pattern of a `case` it holds. Each module the subshell names after one is a file of
+# the directory the subshell moved to, and the module after the subshell is one of the step's.
+echo "case: 4 - modules python3 -m unittest names inside a subshell that holds a command substitution or a case"
+root=$(fixture unittest-subshell-holds)
+measure_module "$root" lib/shelf_test
+measure_module "$root" lib/arm_test
+measure_module "$root" tally_test
+script_job "$root" measure scripts/measure <<'SH'
+(cd lib && count=$(ls | wc -l) && python3 -m unittest -v shelf_test)
+(
+  cd lib
+  case "$RUNNER_OS" in
+    Linux)
+      python3 -m unittest -v arm_test
+      ;;
+  esac
+)
+python3 -m unittest -v tally_test
+SH
+run_check "$root"
+passes "unittest-subshell-holds: neither closes the subshell, and its own ) does"
+
+# The same for the directory of a step's `bun test`: the files it runs are those of the directory
+# the group moved to from the step's own, which holds another package's.
+echo "case: 6 - a Bun test a step's bun test runs after a subshell and a group that moved"
+root=$(fixture bun-after-group)
+mkdir -p "$root/packages/site"
+printf '{ "name": "site" }\n' > "$root/packages/site/package.json"
+cat > "$root/packages/site/page.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+test("runs", () => { expect(1).toBe(1); });
+TS
+script_job "$root" site packages/web <<'SH'
+(cd / && true)
+{ cd ../site; }
+bun test
+SH
+run_check "$root"
+passes "bun-after-group: bun test runs the files of the directory the group moved to"
+
+# seeded <root>: a Bun test of packages/web that skips without FIXTURE_SEED, the script beside it
+# that sets the variable and runs the test, and the `set` row that names the script and the job
+# `seeded`.
+seeded() {
+  cat > "$1/packages/web/seeded.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+
+test.skipIf(process.env.FIXTURE_SEED === undefined)("the seeded row", () => {
+  expect(1).toBe(1);
+});
+TS
+  cat > "$1/packages/web/seed-run.sh" <<'SH'
+#!/usr/bin/env bash
+# Runs the seeded row with a seed of its own.
+FIXTURE_SEED=/tmp/seed bun test seeded.test.ts
+SH
+  row "$1" FIXTURE_SEED 'class: set' 'jobs: [seeded]' 'set_by_script: packages/web/seed-run.sh' 'why: The seed seed-run.sh writes.'
+}
+
+# And for the path of a script a step runs: `./seed-run.sh` after a subshell and a group that moved
+# is the script of the directory the group moved to, so the job runs the script that sets its
+# row's variable, and the script's `bun test` runs there. A wrapper of .github/scripts that moves
+# the same way before it runs the script is read the same way.
+echo "case: 3 - a script a step runs by its path after a subshell and a group that moved"
+root=$(fixture script-after-group)
+seeded "$root"
+script_job "$root" seeded . <<'SH'
+(cd / && true)
+{ cd packages/web; }
+./seed-run.sh
+SH
+run_check "$root"
+passes "script-after-group: the step runs the script of the directory the group moved to"
+root=$(fixture script-after-group-in-wrapper)
+seeded "$root"
+cat > "$root/.github/scripts/seeded-suite.sh" <<'SH'
+#!/usr/bin/env bash
+# The seeded leg: its one run, from the package's directory.
+(cd / && true)
+{ cd packages/web; }
+./seed-run.sh
+SH
+script_job "$root" seeded . <<'SH'
+.github/scripts/seeded-suite.sh
+SH
+run_check "$root"
+passes "script-after-group-in-wrapper: the wrapper runs the script of the directory its group moved to"
 
 
 # A Bun test step wrapped in .github/scripts/bun_test_run.py (every Bun test step of ci.yaml's run,

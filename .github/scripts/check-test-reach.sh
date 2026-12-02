@@ -42,7 +42,9 @@
 #      A gate in a tool holds under any row. A variable a test only sets is no gate, and neither
 #      is one its package's own tests pass to a child process (`"NAME=value"`, `NAME + "="`) or a
 #      test that its package's tests start again as a child (`-test.run=^TestXHelper$`) reads:
-#      the value is the test's own;
+#      the value is the test's own. A comparison of one read with one value the test holds,
+#      whose branches only assert (`if c.Env["PATH"] != os.Getenv("PATH") { t.Fatal(…) }`), is
+#      an assertion on that value and no gate;
 #   4. script: a script (a `.sh`, `.bash` or `.py` file, or one that starts with `#!`) whose first
 #      15 lines use the words proof, smoke, check or test, or a `*.test.sh` harness whatever its
 #      words, that no required step runs - directly, through a script, an action or a
@@ -177,9 +179,11 @@
 # call of its own (benchtime.Open and benchtime.Timing skip where the value is empty): what the
 # function returns carries no variable, and an assertion it makes on what it is handed (`if err
 # := op(value); err != nil { t.Fatal(…) }`) is its own check of that value. Two shapes are no
-# gate: an `if` that is itself an assertion about the environment (its condition names nothing
-# but reads, their holders, an error and constants, and its branches only assert: `if _, set :=
-# os.LookupEnv(X); set { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
+# gate: an `if` that is itself an assertion about the environment or on a value the test holds
+# (its condition names nothing but reads, their holders, an error and constants, or is one
+# comparison, `==` or `!=`, of one read with one value that holds none, and its branches only
+# assert: `if _, set := os.LookupEnv(X); set { t.Fatal(…) }`, `if c.Env["PATH"] !=
+# os.Getenv("PATH") { t.Fatal(…) }`), and, inside a block a read guards, an `if err != nil` or
 # such a check of the value, which is the block's own reading or writing of what the variable
 # names. A read of a variable its package's TestMain sets for the whole test process
 # (`os.Setenv(NAME, …)`) is no gate either: the test binary hands itself that value, from what its
@@ -962,9 +966,11 @@ def tagged_tests(tree: GoTree, tag: str, directory: str) -> str:
 GREP = re.compile(r"^grep\s+(?P<flags>-[A-Za-z]+)\s+(?P<pattern>.+)$")
 
 
-def split_shell(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) -> list[str]:
-    """A line split at each operator outside quotes, each part stripped."""
-    parts, current, index, quote = [], "", 0, None
+def shell_parts(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) -> list[tuple[str, str]]:
+    """A line split at each operator outside quotes: each part, stripped, and the same part less
+    its quoted and escaped characters, so the parentheses and braces left in it are the shell's
+    own."""
+    parts, current, bare, index, quote = [], "", "", 0, None
     while index < len(text):
         char = text[index]
         if quote:
@@ -988,14 +994,20 @@ def split_shell(text: str, operators: tuple[str, ...] = ("&&", "||", ";", "|")) 
             continue
         operator = next((o for o in operators if text.startswith(o, index)), None)
         if operator:
-            parts.append(current.strip())
-            current = ""
+            parts.append((current.strip(), bare.strip()))
+            current = bare = ""
             index += len(operator)
             continue
         current += char
+        bare += char
         index += 1
-    parts.append(current.strip())
+    parts.append((current.strip(), bare.strip()))
     return parts
+
+
+def split_shell(text: str, operators: tuple[str, ...]) -> list[str]:
+    """A line split at each operator outside quotes, each part stripped."""
+    return [part for part, _ in shell_parts(text, operators)]
 
 
 def static_answer(tree: GoTree, goos: str, goarch: str):
@@ -1999,8 +2011,8 @@ class GoGates:
                     roles = ["skip" if branch_calls & (SKIP_CALLS | {"Require"}) or (ended and ends_before)
                              else "guard" if branch_calls & ASSERT_CALLS else None
                              for branch_calls, ended in zip(each, ends)]
-                    if (self.is_gate(calls, header, branches, tainted, packages, constants) or ends_before) and (
-                            not skips or "skip" in roles):
+                    if (self.is_gate(function, calls, header, branches, tainted, packages, constants)
+                            or ends_before) and (not skips or "skip" in roles):
                         found.append((variables, token.line, "Require" in calls, fails,
                                       self.where_set(function, header, roles, variables)))
             elif token.kind == "ident" and token.text == "switch":
@@ -2011,8 +2023,8 @@ class GoGates:
                 for case_header, case_body in switch_cases(tokens[open_at + 1:match_close(tokens, open_at)]):
                     variables = tag_variables | self.reads_in(function, case_header, tainted)
                     calls = self.branch_calls(function, case_body, packages, tainted)
-                    if variables and self.is_gate(calls, tokens[index + 1:open_at] + case_header, [case_body],
-                                                  tainted, packages, constants) and (
+                    if variables and self.is_gate(function, calls, tokens[index + 1:open_at] + case_header,
+                                                  [case_body], tainted, packages, constants) and (
                             not skips or calls & (SKIP_CALLS | {"Require"})):
                         found.append((variables, token.line, "Require" in calls, fails, frozenset()))
             elif (token.text == "testprereq" and index + 3 < len(tokens) and tokens[index + 1].text == "."
@@ -2183,23 +2195,44 @@ class GoGates:
         variable = next(iter(read[0]))
         return assumed.get(variable) if isinstance(variable, str) else None
 
-    def is_gate(self, calls: set[str], condition: list[Tok], branches: list[list[Tok]], tainted: dict,
-                packages: frozenset, constants: dict) -> bool:
+    def is_gate(self, function: GoFunc, calls: set[str], condition: list[Tok], branches: list[list[Tok]],
+                tainted: dict, packages: frozenset, constants: dict) -> bool:
         """Whether an `if` or a `case` whose condition holds a read gates, by the calls its branches
         make: one skips or calls testprereq.Require, or one asserts and the block is no assertion
-        about the environment (checks_the_environment)."""
+        about the environment or on a value the test holds (checks_the_environment)."""
         return bool(calls & (SKIP_CALLS | {"Require"})) or (
-            bool(calls & ASSERT_CALLS) and not self.checks_the_environment(condition, branches, tainted, packages, constants))
+            bool(calls & ASSERT_CALLS)
+            and not self.checks_the_environment(function, condition, branches, tainted, packages, constants))
 
-    def checks_the_environment(self, condition: list[Tok], branches: list[list[Tok]], tainted: dict,
-                               packages: frozenset, constants: dict) -> bool:
-        """Whether an `if` (or a `case`) is itself an assertion about the environment rather than a
-        gate on one: its condition names nothing but reads, the names that hold them, an error
-        and constants, and its branches do nothing but assert (and return). `if _, set :=
-        os.LookupEnv(X); set { t.Fatal(…) }` checks that X is unset in every run, and `if err !=
-        nil || n < 1 { t.Fatalf(…) }` after `n, err := strconv.Atoi(os.Getenv(X))` that its value
-        is a count; `if os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts on elapsed
-        only where X is set, which is a gate."""
+    def checks_the_environment(self, function: GoFunc, condition: list[Tok], branches: list[list[Tok]],
+                               tainted: dict, packages: frozenset, constants: dict) -> bool:
+        """Whether an `if` (or a `case`) is itself an assertion about the environment, or on a
+        value the test holds, rather than a gate on one: its condition names nothing but reads,
+        the names that hold them, an error and constants (names_only_reads), or is one comparison
+        of one read with one value the test holds (compares_one_read), and its branches do nothing
+        but assert (and return). `if _, set := os.LookupEnv(X); set { t.Fatal(…) }` checks that X
+        is unset in every run, `if err != nil || n < 1 { t.Fatalf(…) }` after `n, err :=
+        strconv.Atoi(os.Getenv(X))` that its value is a count, and `if c.Env["PATH"] !=
+        os.Getenv("PATH") { t.Fatal(…) }` that the environment c holds hands on PATH; `if
+        os.Getenv(X) == "1" && elapsed > bound { t.Errorf(…) }` asserts on elapsed only where X is
+        set, which is a gate, and a branch that skips gates whatever its condition (is_gate)."""
+        if not (self.names_only_reads(condition, tainted, packages, constants)
+                or self.compares_one_read(function, condition, tainted)):
+            return False
+        for branch in branches:
+            for statement in split_statements(branch):
+                if statement[0].text == "return":
+                    continue
+                if not (len(statement) >= 4 and statement[0].kind == "ident" and statement[1].text == "."
+                        and statement[2].text in ASSERT_CALLS and statement[3].text == "("
+                        and match_close(statement, 3) == len(statement) - 1):
+                    return False
+        return True
+
+    @staticmethod
+    def names_only_reads(condition: list[Tok], tainted: dict, packages: frozenset, constants: dict) -> bool:
+        """Whether a condition names nothing but reads, the names that hold them, an error and
+        constants (GO_NEUTRAL_WORDS, a package's qualifier, a constant of the package)."""
         tokens = [t for t in condition if t.kind != "nl"]
         index = 0
         while index < len(tokens):
@@ -2215,22 +2248,39 @@ class GoGates:
                 if token.text not in tainted and token.text not in GO_NEUTRAL_WORDS and token.text not in constants:
                     return False
             index += 1
-        for branch in branches:
-            for statement in split_statements(branch):
-                if statement[0].text == "return":
-                    continue
-                if not (len(statement) >= 4 and statement[0].kind == "ident" and statement[1].text == "."
-                        and statement[2].text in ASSERT_CALLS and statement[3].text == "("
-                        and match_close(statement, 3) == len(statement) - 1):
-                    return False
         return True
+
+    def compares_one_read(self, function: GoFunc, condition: list[Tok], tainted: dict) -> bool:
+        """Whether a condition, after its init statement, is one comparison (`==` or `!=`) of one
+        read, `os.Getenv(X)` whole or a name that holds one (taint), with one value that holds no
+        read (reads_in): a value the test holds, as `c.Env["PATH"]` in `c.Env["PATH"] !=
+        os.Getenv("PATH")`. A condition that joins the comparison with another term (`&&`, `||`,
+        a `case` list's `,`) is none."""
+        parts = split_tokens(condition, ";")
+        tokens = parts[-1] if parts else []
+        if any(len(split_tokens(tokens, joint)) > 1 for joint in ("&&", "||", ",")):
+            return False
+        compared = [sides for sides in (split_tokens(tokens, "=="), split_tokens(tokens, "!=")) if len(sides) > 1]
+        if len(compared) != 1 or len(compared[0]) != 2:
+            return False
+        left, right = compared[0]
+        return any(self.one_read(function, read, tainted) and value and not self.reads_in(function, value, tainted)
+                   for read, value in ((left, right), (right, left)))
+
+    def one_read(self, function: GoFunc, operand: list[Tok], tainted: dict) -> bool:
+        """Whether an operand is one read and nothing else: `os.Getenv(X)`, or a name that holds
+        a read."""
+        if len(operand) == 1:
+            return operand[0].kind == "ident" and operand[0].text in tainted
+        read = self.read(function, operand, 0) if operand else None
+        return read is not None and read[1] == len(operand) and operand[2].text == "Getenv"
 
     def branch_calls(self, function: GoFunc, branch: list[Tok], packages: frozenset, tainted: dict) -> set[str]:
         """The calls a guarded block makes (calls_in), less those of an `if` inside it that only
         checks an operation's error (`if err != nil`, `if err := os.WriteFile(out, …); err != nil`)
-        or checks the variable's own value (checks_the_environment): such a check is the block's own
-        reading or writing of what the variable names, and asserts nothing of what the test
-        proves."""
+        or checks the variable's own value, or a value the test holds against it
+        (checks_the_environment): such a check is the block's own reading or writing of what the
+        variable names, and asserts nothing of what the test proves."""
         constants = self.constants(function.file.directory)
         kept: list[Tok] = []
         index = 0
@@ -2244,7 +2294,7 @@ class GoGates:
                     last = last[len(last) - 1 - last[::-1].index(";") + 1:] if ";" in last else last
                     close = match_close(branch, header_end)
                     if last == ["err", "!=", "nil"] or self.checks_the_environment(
-                            header, [branch[header_end + 1:close]], tainted, packages, constants):
+                            function, header, [branch[header_end + 1:close]], tainted, packages, constants):
                         index = close + 1
                         continue
             kept.append(token)
@@ -3025,21 +3075,32 @@ PLAYWRIGHT_VALUE_FLAGS = {"--config", "-c", "--project", "--grep", "-g", "--grep
                           "--max-failures", "--tsconfig"}
 GH_EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 
-# Each script's commands and each command's words, split once: the readers of a step split the
-# same texts again and again. Each call returns a list of its own, which its caller may extend.
-_commands: dict[str, tuple[str, ...]] = {}
+# Each script's commands, each with the subshells it runs in, and each command's words, split
+# once: the readers of a step split the same texts again and again. Each call of commands and of
+# words_of returns a list of its own, which its caller may extend.
+_commands: dict[str, tuple[tuple[str, tuple[int, ...]], ...]] = {}
 _words: dict[str, tuple[str, ...]] = {}
 
 
 # A here-document a line opens (`cat > file <<'YAML'`, `<<-EOF`), and its delimiter: the lines up
 # to the delimiter's are the document's text, not commands.
 HEREDOC = re.compile(r"(?<!<)<<-?(?!<)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# A `case <word> in` command: up to its `esac`, a `)` with no `(` of its own ends a pattern.
+CASE = re.compile(r"case\s.*\sin(?:\s|$)")
 
 
-def commands(script: str) -> list[str]:
-    """The simple commands of a script's lines, split at `&&`, `||`, `;` and `|`, braces and
-    subshell parentheses dropped, continuation lines joined, and the text of each here-document
-    left out: a harness's fixture (`run: bun test` in the YAML it writes) is no command it runs."""
+def scoped_commands(script: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """The simple commands of a script's lines, split at `&&`, `||`, `;` and `|`, the braces and
+    parentheses at their ends dropped, continuation lines joined, and the text of each
+    here-document left out: a harness's fixture (`run: bun test` in the YAML it writes) is no
+    command it runs. Each command comes with the subshells it runs in, outermost first, each a
+    number no other subshell of the script has. A `(` that starts a command opens a subshell,
+    and the `)` that matches it closes it; a brace opens none, since a group `{ … }` runs in the
+    shell that holds it. Every other parenthesis outside quotes (a `$(…)`'s, which is read as no
+    subshell, a function's `()`) is matched too, so that its `)` closes no subshell, and the `)`
+    that ends a `case` pattern closes nothing. Quotes are read line by line, as the split reads
+    them, so a parenthesis of a quoted text that runs over several lines (a jq program) may read
+    as the shell's own."""
     if script not in _commands:
         lines, delimiter = [], None
         for line in script_lines(script):
@@ -3047,17 +3108,51 @@ def commands(script: str) -> list[str]:
                 delimiter = None if line == delimiter else delimiter
                 continue
             lines.append(line)
-            opened = HEREDOC.search(line)
-            delimiter = opened.group(2) if opened else None
+            heredoc = HEREDOC.search(line)
+            delimiter = heredoc.group(2) if heredoc else None
         text = GH_EXPRESSION.sub("GHEXPR", "\n".join(lines)).replace("\\\n", " ")
-        found = []
+        found: list[tuple[str, tuple[int, ...]]] = []
+        # What is open at the place the split has reached, innermost last: a subshell, by its
+        # number; any other parenthesis, 0; a `case`, None. And how many subshells opened so far.
+        inside: list[int | None] = []
+        opened = 0
+
+        def cross(parentheses: str, starts_command: bool) -> None:
+            nonlocal opened
+            for char in parentheses:
+                if char == "(" and starts_command:
+                    opened += 1
+                    inside.append(opened)
+                elif char == "(":
+                    inside.append(0)
+                elif char == ")" and inside and inside[-1] is not None:
+                    inside.pop()
+
         for line in text.split("\n"):
-            for part in split_shell(line):
-                part = part.strip().strip("{}()").strip()
-                if part:
-                    found.append(part)
+            for part, bare in shell_parts(line):
+                # The braces and parentheses a part starts with stand before its command, and
+                # every other one of its own after the command's first word.
+                lead = len(part) - len(part.lstrip("{}() \t"))
+                command = part.strip("{}()").strip()
+                cross(bare[:lead], True)
+                if command:
+                    found.append((command, tuple(number for number in inside if number)))
+                    if CASE.match(command):
+                        inside.append(None)
+                    elif command.split()[0] == "esac" and None in inside:
+                        # The `case` ends, and with it whatever the split read as open in it.
+                        while inside.pop() is not None:
+                            pass
+                cross(bare[lead:], False)
         _commands[script] = tuple(found)
-    return list(_commands[script])
+    return _commands[script]
+
+
+def commands(script: str) -> list[str]:
+    """The simple commands of a script's lines, as scoped_commands splits them, each without the
+    subshells it runs in: for a reader that follows no `cd`. One that does reads placed, which
+    gives each command the directory it runs in."""
+    return [command for command, _ in scoped_commands(script)]
 
 
 def words_of(command: str) -> list[str]:
@@ -3214,6 +3309,28 @@ def step_words(step: RunStep) -> list[list[str]]:
     return found
 
 
+def placed(cwd: str, script: str, words: list[list[str]] | None = None) -> Iterator[tuple[str, list[str]]]:
+    """Each command of a script that is no `cd <directory>`, as its words, with the directory it
+    runs in: `cwd`, as each `cd` before the command in the same shell moved it. A subshell starts
+    in the directory of the shell that opens it, and its `cd` moves it and the subshells inside
+    it alone: after its `)` the directory is the one before its `(`. A group `{ … }` is no
+    subshell (scoped_commands), so its `cd` stays in force after it. `words` is each command's
+    words where the caller read them itself (step_words), one list for each command of the
+    script in its order, and words_of gives them otherwise."""
+    scoped = scoped_commands(script)
+    if words is None:
+        words = [words_of(command) for command, _ in scoped]
+    # The directory of each shell: the script's own, and each subshell a command ran in.
+    directory: dict[tuple[int, ...], str] = {(): cwd}
+    for (_, subshells), each in zip(scoped, words, strict=True):
+        for depth in range(1, len(subshells) + 1):
+            directory.setdefault(subshells[:depth], directory[subshells[:depth - 1]])
+        if each[:1] == ["cd"] and len(each) == 2:
+            directory[subshells] = join(directory[subshells], each[1])
+        else:
+            yield directory[subshells], each
+
+
 class BunReader:
     def __init__(self, files: list[str]):
         self.files = files
@@ -3235,11 +3352,7 @@ class BunReader:
 
     def runs(self, step: RunStep) -> list[BunRun]:
         found = []
-        cwd = step.workdir
-        for words in step_words(step):
-            if words[:1] == ["cd"] and len(words) == 2:
-                cwd = join(cwd, words[1])
-                continue
+        for cwd, words in placed(step.workdir, step.script, step_words(step)):
             found += self.command(step, cwd, words, frozenset(), set())
         return found
 
@@ -3286,12 +3399,8 @@ class BunReader:
             # variables the script exports beside the step's own.
             text = read_text(path)
             inner_env = frozenset(env | exported(text))
-            found, inner_cwd = [], cwd
-            for part in commands(text):
-                inner = words_of(part)
-                if inner[:1] == ["cd"] and len(inner) == 2:
-                    inner_cwd = join(inner_cwd, inner[1])
-                    continue
+            found = []
+            for inner_cwd, inner in placed(cwd, text):
                 found += self.command(step, inner_cwd, inner, inner_env, seen | {("script", path)})
             return found
         return []
@@ -3423,21 +3532,17 @@ SCRIPT_ASSIGNS = r"(?:^|[\s\"'])(?:export\s+)?{name}="
 def script_runners(flows: Workflows, script: str) -> set[str]:
     """The required jobs a step of which runs `script`, by its path from the step's directory or
     from the checkout's root through $GITHUB_WORKSPACE (repository_script), or inside a repository
-    script the step runs that runs it in turn, from the step's directory as the wrapper leaves it:
+    script the step runs that runs it in turn, from the directory the wrapper runs it in (placed):
     dispatch-browser.yaml's visual step runs .github/scripts/dispatch-browser-visual-suite.sh,
     which runs e2e/visual-run.sh from packages/dispatch."""
     def runs(text: str, cwd: str, seen: frozenset) -> bool:
-        for command in commands(text):
-            words = words_of(command)
-            if words[:1] == ["cd"] and len(words) == 2:
-                cwd = join(cwd, words[1])
-                continue
+        for directory, words in placed(cwd, text):
             while words and INLINE.match(words[0]):
                 words = words[1:]
-            path = repository_script(cwd, words)
+            path = repository_script(directory, words)
             if path is None or path in seen:
                 continue
-            if path == script or runs(read_text(path), cwd, seen | {path}):
+            if path == script or runs(read_text(path), directory, seen | {path}):
                 return True
         return False
 
@@ -3769,17 +3874,14 @@ UNITTEST_VALUE_OPTIONS = frozenset({"-k", "--durations"})
 
 
 def unittest_modules(step: RunStep, file_set: set[str]) -> set[str]:
-    """The files each `python3 -m unittest [options] <module>…` command of a step runs, from the
-    step's directory (as a `cd` before it leaves it): a module's dotted name is its path, `pg_test`
-    pg_test.py and `lib.row_test` lib/row_test.py (the longest of its prefixes that is a file, so
-    `row_test.RowTest.test_one` is row_test.py), and a word that ends in .py is that file.
-    `unittest discover` names no module, and is not read."""
+    """The files each `python3 -m unittest [options] <module>…` command of a step runs, each from
+    the directory its command runs in (placed): the step's, as each `cd` before the command in the
+    same shell moved it, so a `cd` inside a subshell moves no command after that subshell. A
+    module's dotted name is its path, `pg_test` pg_test.py and `lib.row_test` lib/row_test.py (the
+    longest of its prefixes that is a file, so `row_test.RowTest.test_one` is row_test.py), and a
+    word that ends in .py is that file. `unittest discover` names no module, and is not read."""
     found = set()
-    cwd = step.workdir
-    for words in step_words(step):
-        if words[:1] == ["cd"] and len(words) == 2:
-            cwd = join(cwd, words[1])
-            continue
+    for cwd, words in placed(step.workdir, step.script, step_words(step)):
         words = unwrapped(words, set())
         if not words or Path(words[0]).name not in ("python", "python3") or words[1:3] != ["-m", "unittest"]:
             continue

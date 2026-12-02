@@ -153,7 +153,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="c27164fa5ee3128e2affcd3b2ec17fafbecd5db491a741eb4d5dd670b403a1f8",
+        sha256="c415c2eba8dd54f329e662c82c494e2c5d62d4db45c5fc6bc941f80af60ee477",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the
@@ -213,19 +213,25 @@ AUDITED_SCRIPTS = {
     # one), builds a hooked copy of nats-server, and runs one `go test -tags odatrace -race
     # -count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder'` of the packages after
     # its flags against that copy, under .github/scripts/go-test.sh; -server picks the hooked
-    # version and -drop cuts a hook point, and neither changes a flag of the command. Its `go test
-    # -list` first runs no test. daemon-go's leg 2 passes the first argument list below, from the
-    # root; envoy-go-race's leg 6, its last, the other two, from packages/envoy. The test-reach
-    # search alone reads it (search_only, the module's header says why).
+    # version (and, for 2.15.3 and 2.10.29, raises the modules that version requires at a later
+    # release) and -drop cuts a hook point, and none of them changes a flag of the command. Its `go
+    # test -list` first runs no test. daemon-go's leg 2 passes the first two argument lists below,
+    # from the root; envoy-go-race's leg 6, its last, the other three, from packages/envoy. The
+    # test-reach search alone reads it (search_only, the module's header says why).
     "packages/envoy/scripts/forced-order.sh": AuditedScript(
         module="packages/envoy",
         commands={
             "-C packages/daemon ./internal/testnats/": f"{FORCED_ORDER} ./internal/testnats/",
+            "-C packages/daemon -server 2.15.3 ./internal/testnats/": f"{FORCED_ORDER} ./internal/testnats/",
             "./internal/testnats/hooktest/ ./cmd/listener/": f"{FORCED_ORDER} ./internal/testnats/hooktest/ ./cmd/listener/",
+            "-server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/": f"{FORCED_ORDER} ./internal/testnats/hooktest/ ./cmd/listener/",
             "-server 2.10.29 ./internal/testnats/hooktest/": f"{FORCED_ORDER} ./internal/testnats/hooktest/",
         },
-        modules={"-C packages/daemon ./internal/testnats/": "packages/daemon"},
-        sha256="5e1fd0bdc43db530ae308a7c9e369e749e2d2730b73dbaa87204336430fe1270",
+        modules={
+            "-C packages/daemon ./internal/testnats/": "packages/daemon",
+            "-C packages/daemon -server 2.15.3 ./internal/testnats/": "packages/daemon",
+        },
+        sha256="3adad19626e9446e0d7d6aa70cf50edc101cc98b8ebc1ffe9fd437e99ca19032",
         search_only=True,
     ),
     # forced-order.sh's own test, which envoy-go-race's leg 6 runs from packages/envoy with no
