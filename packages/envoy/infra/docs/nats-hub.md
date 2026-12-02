@@ -951,9 +951,10 @@ bucket holds no write to lose. A first deployment of a hub is the same. A replac
 the disk (`recreate-instances`, a new template) keeps every bucket, and needs none of this.
 
 On a JetStream cluster, the run prints `created <bucket> (<n> copies)` only when the create's
-answer has `did_create`. If another client makes the same bucket after the run's read, the run
-leaves it as it is and prints `<bucket> present at <n> copies with its own configuration, made by
-another client after the read: left as it is`.
+answer has `did_create`. If another client makes the same bucket after the run's read and the run
+loses no create answer, it prints `<bucket> present at <n> copies with its own configuration, made
+by another client after the read: left as it is`. If the cluster answers without `did_create`
+after a lost create answer, the run reports the bucket as present without saying who made it.
 A standalone server cannot tell the two successful creates apart, so the run prints
 `created <bucket> (<n> copies), unless another client created it at the same moment`.
 

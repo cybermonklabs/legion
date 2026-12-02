@@ -166,7 +166,9 @@ const (
 	// not: EnsureKeyValue's for every other bucket, and CreateCopiedBucket's.
 	openOrCreate
 	// createOnly creates a bucket the server does not hold. It answers ErrBucketExists when
-	// the lookup finds the bucket or the create's answer shows that another client made it.
+	// the lookup or the create's answer finds the stream already there. A cluster's answer without
+	// did_create shows the stream was already there. Another client made it unless this call lost
+	// an earlier create answer (ErrStreamCreateSent). In that case, this call may have made it.
 	// It does not open, raise or update such a bucket.
 	//
 	// Its create is the normal path's up to the create itself (addBucketStream): nats.go's
@@ -270,7 +272,11 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			// member out for it nor opens it.
 			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
 		case err == nil && outcome == streamAlreadyPresent:
-			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
+			if unread.Load() {
+				err = namedRequest(create, fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", ErrBucketExists))
+			} else {
+				err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup", ErrBucketExists))
+			}
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			// The stream is there, and the member answering may not have applied its create:
 			// the create's answer came from the metadata group. So the bucket is looked up until

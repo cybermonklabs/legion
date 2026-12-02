@@ -32,8 +32,10 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 // wraps nats.ErrBucketNotFound, so a caller that reads that error reads this one too.
 var ErrBucketMissing = fmt.Errorf("bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: %w", nats.ErrBucketNotFound)
 
-// ErrBucketExists is a bucket a create-only open found at its lookup, or whose create answer
-// shows another client made it (CreateMissingCopiedBucket). The open leaves it as it is.
+// ErrBucketExists means a create-only open's lookup or create answer finds the stream already
+// there (CreateMissingCopiedBucket). A cluster's answer without did_create shows the stream was
+// already there. Another client made it unless the error carries ErrStreamCreateSent, in which
+// case this call's earlier create may have made it. The open leaves the bucket as it is.
 var ErrBucketExists = errors.New("bucket exists; a create-only open creates only a missing bucket, and leaves one that is there as it is")
 
 // CreateCopiedBucket creates bucket, one a listener copies, with its configuration at replicas
@@ -45,10 +47,12 @@ func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 }
 
 // CreateMissingCopiedBucket creates bucket, one a listener copies, with its configuration at
-// replicas copies (CopiedBucketConfig). A bucket its lookup finds or whose create answer shows
-// another client made it is ErrBucketExists: it is not opened, raised or updated. Where the
-// create succeeds, the handle reports whether the server confirms this client's creation
-// (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
+// replicas copies (CopiedBucketConfig). If the lookup or create answer finds the stream already
+// there, the call returns ErrBucketExists and does not open, raise or update the bucket. A
+// cluster's answer without did_create shows the stream was already there. Another client made it
+// unless the error carries ErrStreamCreateSent. In that case, this call may have made it before
+// losing an answer. On success, the handle reports whether the server confirms this client's
+// creation (KeyValue.CreateConfirmedByServer). The call sends no STREAM.UPDATE on any server.
 // Like CreateCopiedBucket, it sends a lookup or create again when the server leaves it
 // unanswered, waits for the member to apply the create, and opens the handle it returns.
 // Its waits end with ctx, and it sends no request once ctx has ended (addBucketStream).

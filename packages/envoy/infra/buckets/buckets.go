@@ -504,10 +504,12 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string
 // answers "stream name already in use" is answered so, with no read or update of that stream
 // after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
 // server version. announce is called before each create. When the lookup finds the bucket or the
-// create's answer shows that another client made it (bus.ErrBucketExists), the run reads the
-// stream again. It says the bucket is present when it matches, or stops and names each difference.
-// A clustered answer with did_create confirms this run made the bucket. A standalone server
-// answers equal creates the same, so the run qualifies the created line.
+// create finds the stream already there (bus.ErrBucketExists), the run reads the stream again.
+// A cluster's answer without did_create shows the stream was already there. Another client made
+// it unless this run lost an earlier create answer (bus.ErrStreamCreateSent). In that case, this
+// run's own create may have made it. The run says the bucket is present when it matches, or stops
+// and names each difference. A clustered answer with did_create confirms this run made the
+// bucket. A standalone server answers equal creates alike, so the run qualifies the created line.
 //
 // The server's version decides the stream a create makes (bus.CopiedBucketStreamConfig: its
 // discard policy, new from nats-server 2.7.2 on), so it is read once, before the first read, and a
@@ -599,22 +601,29 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			fmt.Fprintf(stderr, "envoy-infra buckets: create %s: %v\n", bucket, err)
 			return 1
 		}
+		// A cluster's answer without did_create shows only that the stream was there. Where this
+		// run sent an earlier create whose answer it never read (bus.ErrStreamCreateSent), that
+		// create may be the one that made it, so no line names another client as the maker.
+		maker, made := "was made by another client after the read", ", made by another client after the read"
+		if errors.Is(err, bus.ErrStreamCreateSent) {
+			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
+		}
 		missing, differences, readErr := judgeBucket(ctx, stderr, deadline, js, version, bucket, replicas)
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
 		case readErr != nil:
-			fmt.Fprintf(stderr, "envoy-infra buckets create: KV_%s was made by another client after the read (%v), and the read again failed: %v\n", bucket, err, readErr)
+			fmt.Fprintf(stderr, "envoy-infra buckets create: KV_%s %s (%v), and the read again failed: %v\n", bucket, maker, err, readErr)
 			return 1
 		case missing:
-			fmt.Fprintf(stderr, "envoy-infra buckets create: KV_%s was made by another client after the read (%v), and the read again reports it missing\n", bucket, err)
+			fmt.Fprintf(stderr, "envoy-infra buckets create: KV_%s %s (%v), and the read again reports it missing\n", bucket, maker, err)
 			return 1
 		case len(differences) > 0:
-			fmt.Fprintf(stderr, "envoy-infra buckets create: refused: KV_%s was made by another client after the read (%v), with other copies or another configuration than its own at %d copies, and is left as it is\n", bucket, err, replicas)
+			fmt.Fprintf(stderr, "envoy-infra buckets create: refused: KV_%s %s (%v), with other copies or another configuration than its own at %d copies, and is left as it is\n", bucket, maker, err, replicas)
 			fmt.Fprintf(stderr, "  differs: KV_%s: %s\n", bucket, strings.Join(differences, "; "))
 			return 1
 		}
-		fmt.Fprintf(stdout, "%s present at %d copies with its own configuration, made by another client after the read: left as it is\n", bucket, replicas)
+		fmt.Fprintf(stdout, "%s present at %d copies with its own configuration%s: left as it is\n", bucket, replicas, made)
 	}
 	return 0
 }
