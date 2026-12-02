@@ -512,7 +512,9 @@ const countedWindowMemoryLimit = 256 << 20
 // measureCountedOperation measures allocation and stage counters only around the operation.
 // A collection inside the window empties pools the operation reads, so the window starts
 // with empty pools and runs without collection up to countedWindowMemoryLimit.
+// The window runs on one P because a pool keeps a private object on the P that puts it.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	runtime.GC()
 	runtime.GC()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
