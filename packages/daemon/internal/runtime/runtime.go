@@ -1090,11 +1090,10 @@ const (
 // read neither carries the empty value, and an end of neither reading is charged exactly as it
 // was before this reading existed.
 //
-// It is one value with three states rather than a pair of bools because one charging policy takes
-// it as a row (INFRA-3136): an end is read in one place, and what the policy charges for it
-// is chosen by this value. Its members are named for the reading itself and never for what the
-// daemon does about it — a name like "uncharged" or "waived" would have to be renamed the first
-// time such an end is charged differently.
+// It is one value with three states rather than a pair of bools because an end is read in one
+// place, and each consumer of the reading chooses by this one value. Its members are named for
+// the reading itself and never for what the daemon does about it — a name like "uncharged" or
+// "waived" would have to be renamed the first time such an end is charged differently.
 type PodEndReading string
 
 const (

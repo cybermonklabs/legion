@@ -11,13 +11,20 @@ body: |-
   message names a container of the pod using more memory, or more ephemeral storage, than it
   requested, since that is the pod's own use; one whose message names no container of the pod
   over its request is a neighbour's and is continued, and so is one for disk use in the pod's
-  `emptyDir` volumes, which the message names no container for. An end the daemon started itself
-  continues no role, whatever the kubelet writes. Where the daemon could not record its own act
-  before it, or a daemon restart lost that record, the end reads as one from outside the pod and
-  its roles are relaunched uncharged. An end from outside the pod is told to the next process as
-  an end from outside the pod, not as the daemon's replacement of the pod. Its relaunch waits in
-  the wake pacing's second queue, as a displaced relaunch does, because it charges no death; the
-  first queue stays the relaunch of a role whose own process died.
+  `emptyDir` volumes, which the message names no container for. An end the daemon started itself,
+  and recorded before it made it, stays its own whatever the kubelet writes: a pod the daemon is
+  releasing that the kubelet then evicts continues no role. Where the daemon could not record its
+  own act before it, or a daemon restart lost that record, the end reads as one from outside the
+  pod. An end from outside the pod is told to the next process as an end from outside the pod,
+  not as the daemon's replacement of the pod. Its relaunch waits in the wake pacing's second
+  queue, as a displaced relaunch does, because it charges no death; the first queue stays the
+  relaunch of a role whose own process died.
+
+  A death that a later read of the process finds was no death tells the role nothing of it:
+  where its take-back had landed, the task is sent again with one sentence saying the daemon
+  wrongly read the process as ended. A report that finds the process running while the relaunch
+  of that death still waits drops the relaunch, and where the role's agent is already up it sets
+  the launch failures to 0, as the dropped launch's ready would have.
 
   A death charged for memory or for the pod's own disk is told in plain words, with its number and
   before the runtime's own detail, in the role's next task and in the claim's `lastDeathCause`: the

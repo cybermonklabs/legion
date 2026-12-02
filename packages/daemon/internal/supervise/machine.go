@@ -6570,16 +6570,18 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // because the claim the store took is the claim the repair would have written (settleOwedWrite)
 // — which is the whole of repair's success path, since the repair it makes is the one this call
 // settles. It marks nothing owed: the callers that owe their claim write say so themselves
-// (confirmCarrying, repair).
+// (confirmCarrying, repair, writeCleared).
 //
-// Its seven callers are the decisions that write both of memory's own rows: confirmCarrying,
+// Its eight callers are the decisions that write both of memory's own rows: confirmCarrying,
 // refused where the confirmation it takes back takes its telling back with it (moveTelling),
 // settle's write of a delivery an earlier write left unsaved, repair's branch for a claim that
 // holds a pending delivery, retirePending's write of a project pause's stop it owes before the
-// retirement, and putClaim and writeCarried while a take-back obliges a claim write to carry the
-// delivery (carriesPending). Each has a pending delivery by the time it calls, which is what this
-// reads. While a pause's stop is owed, the two rows go through that stop's transaction instead
-// (putStops, Deps.PauseStopped), the delivery carried on the claim it is handed.
+// retirement, writeCleared's write of what a verdict that found the process running cleared
+// where it changed the pending delivery's marks (reportedProcess), and putClaim and writeCarried
+// while a take-back obliges a claim write to carry the delivery (carriesPending). Each has a
+// pending delivery by the time it calls, which is what this reads. While a pause's stop is owed,
+// the two rows go through that stop's transaction instead (putStops, Deps.PauseStopped), the
+// delivery carried on the claim it is handed.
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees

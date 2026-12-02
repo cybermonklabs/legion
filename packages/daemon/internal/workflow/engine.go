@@ -1332,7 +1332,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // one. The row to the architect's own role carries no failure record, so its reason carries the
 // supervisor's sentence instead, with the pod end when the claim holds one, or else, for a claim
 // that failed because its process died, the first line of the runtime's account of that death
-// (deathReason). Neither row says the sentence or the account twice.
+// (deathReason). Where the daemon starts a failed root owner again, both rows' reasons end with
+// the sentence that says so (rootRestartSentence). Neither row says the sentence or the account
+// twice.
 //
 // A child's own architect works no phase but its child's acceptance (accepting), where no worker
 // runs: the daemon starts it with the child's first phase (StartFirstPhase). Its claim failing
