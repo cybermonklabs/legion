@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -137,6 +138,15 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
+	// afterIntentSend and afterIntentSettle are the relay's two kill points
+	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
+	// relaying (Deps.Intents): afterIntentSend once the listener has answered its send and before
+	// the settle that records the answer runs, and afterIntentSettle once that settle has
+	// committed and before the batch's record (recordBatch) runs. Nil in production; a test that
+	// starts a copy of its own binary has the copy send itself SIGKILL at one of them. Set them only
+	// before Run starts, so nothing races them.
+	afterIntentSend   func(intent model.DeliveryIntent)
+	afterIntentSettle func(intent model.DeliveryIntent)
 	// afterListening is called each time a LISTEN connection comes up, at the end of listen's
 	// OnConnected and after the wakes it sends. Nil in production; a test uses it to know the
 	// connection is up, so the catch-up wake that connection sends is accounted for rather than
