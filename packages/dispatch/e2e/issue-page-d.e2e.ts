@@ -894,6 +894,39 @@ test("below 1280 px a second press on the view chooser's control closes its menu
   });
 });
 
+// INFRA-3135's round-41 tester: Space on the view that is on, in the open view chooser's menu,
+// closes the menu with the focus on the control and changes nothing, as Enter does there and as
+// Space did on the old chooser's `menuitemradio` buttons. The choices are radios now, and a radio
+// that is already checked takes Space as no change: Firefox sends the press's click, which closes
+// the menu, while Chromium and WebKit send none, so the menu stays open in those two engines.
+test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      for (const close of ["Enter", " "] as const) {
+        const name = close === " " ? "Space" : close;
+        await gotoIssue(page, presetPath(key, "spec"));
+        await presetChooser(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(openMenu(page)).toHaveCount(1);
+        await expect(presetMenuItem(page, "spec")).toBeFocused();
+        await page.keyboard.press(close);
+        await expect(
+          openMenu(page),
+          `at ${width} px ${name} on the view that is on left the menu open`
+        ).toHaveCount(0);
+        await expect(
+          presetChooser(page),
+          `at ${width} px ${name} on the view that is on left the focus off the control`
+        ).toBeFocused();
+        await expect(page).toHaveURL(addressOf(key, "spec"));
+      }
+    }
+  });
+});
+
 // A focus that enters the view row while it stays at the top of the screen leaves a scrolled page
 // where it is (decision 113 of the parts, review 5930786767): each control in the row
 // takes a top scroll margin of minus the row's height. The row stands in the band the page's
