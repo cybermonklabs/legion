@@ -82,6 +82,33 @@ func MarkSearchItem(ctx context.Context, tx pgx.Tx, kind, id string) error {
 	return nil
 }
 
+// queueSearchItemMarksQuery is MarkSearchItem's mark of each item of kind $1 whose id is in $2.
+const queueSearchItemMarksQuery = `insert into public.search_upkeep_marks (source, kind, key) select 'keyword', $1::text, unnest($2::text[])`
+
+// QueueSearchItemMarks is MarkSearchItem for a write that queues its statements on a write
+// phase's batch rather than running them at once: one `keyword` mark of each item of kind whose
+// id is in ids, run where b runs, in the write's own transaction, after the statements queued
+// before it.
+func QueueSearchItemMarks(b *WriteBatch, kind string, ids []string) {
+	b.Queue("mark the "+kind+"s for the search table", queueSearchItemMarksQuery, kind, ids)
+}
+
+// SearchItemNodeMarksQuery is the statement that marks, as MarkSearchItem does, the item of each
+// node nodes answers, a select of a node's kind and id in that order: the node of an issue, a
+// document, a comment, an ask or a message, as searchItemSources names an item's node (an
+// issue's by its key, a document's as an artifact by its ref_key, a post's by its id). A node of
+// another kind, and an artifact node no artifacts row names, mark nothing. It is for a write of
+// graph_nodes that changes who may read an item and appends no event of the item's
+// (graphstore's queueNodes), which knows the node and not the item.
+func SearchItemNodeMarksQuery(nodes string) string {
+	return `insert into public.search_upkeep_marks (source, kind, key)
+	select 'keyword', case when node.kind = 'artifact' then 'document' else node.kind end,
+	       case when node.kind = 'artifact' then a.id::text else node.id end
+	  from (` + nodes + `) as node (kind, id)
+	  left join public.artifacts a on node.kind = 'artifact' and a.ref_key = node.id
+	 where node.kind in ('issue', 'comment', 'ask', 'message') or a.id is not null`
+}
+
 // searchItemsEvent is what a batch reads of one event (searchItemsEventsQuery): its id, its type,
 // its time, its own issue column, and the payload's members a rule reads its items by.
 type searchItemsEvent struct {

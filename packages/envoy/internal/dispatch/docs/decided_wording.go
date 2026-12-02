@@ -243,11 +243,13 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 // queued. They are indexed at the time this restoration writes them, the change they record, and
 // not at the time of the edit it undoes, which the restore leaves on the row (edited_at). No
 // event carries the change, as none does for refs.RebuildAll's, so nothing counts what the
-// restoration moved. Which asks it restores, their
-// references and their parts are read and planned where it is called (decidedWordingPlan); the
-// restoration, the references and the parts go through write, queued in that order, so an ask's
-// parts are written after the update whose wording they hold. The restoration names the planned
-// asks, with the answer each was read with, and refuses to have restored any other set
+// restoration moved, and the restoration marks each ask it restores for the search table's
+// worker instead, which would otherwise keep the rewording it searched
+// (store.QueueSearchItemMarks). Which asks it restores, their references and their parts are
+// read and planned where it is called (decidedWordingPlan); the restoration, its marks, the
+// references and the parts go through write, queued in that order, so an ask's parts are written
+// after the update whose wording they hold. The restoration names the planned asks, with the
+// answer each was read with, and refuses to have restored any other set
 // (errDecidedWordingsMoved).
 func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) ([]restoredWording, error) {
 	rows, err := tx.Query(ctx, decidedWordingPlan, ids)
@@ -342,6 +344,7 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 			}
 			return nil
 		})
+		store.QueueSearchItemMarks(b, "ask", planned)
 		for _, step := range steps {
 			if err := step(b); err != nil {
 				return err

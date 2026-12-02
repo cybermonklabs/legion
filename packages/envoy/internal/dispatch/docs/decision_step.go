@@ -769,6 +769,12 @@ func applyCaughtUpEvent(ctx context.Context, tx pgx.Tx, askID string, event caug
 	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
 		return false, err
 	}
+	// The row's answer is written here, after the event that records it, which the search
+	// table's worker may have read with the row as it stood: this write appends no event of its
+	// own, so it marks the ask for that worker in its transaction.
+	if err := store.MarkSearchItem(ctx, tx, "ask", askID); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 

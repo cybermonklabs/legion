@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // itemRowTables are the rows an item's owner lock serialises: a comment, a message and an ask,
@@ -55,9 +57,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 	"item_row_owner_lock_test.go). This census reads names; that test reads locks."
 
 // itemRowWriters is the census: every function of this module that writes an item row, or that
-// writes a table this scan cannot read, with the owner lock it takes before the write. A writer
-// the scan finds and this map does not name reds the test; an entry no writer answers reds it
-// too, since a census that keeps a function it no longer covers stops saying anything.
+// writes a table this scan cannot read, with the owner lock it takes before the write and how the
+// search table's worker learns of the write (itemRowWriter). A writer the scan finds and this map
+// does not name reds the test; an entry no writer answers reds it too, since a census that keeps
+// a function it no longer covers stops saying anything.
 //
 // The reason beside each entry is for the reader, not for the test: nothing here compares it
 // with the lock the function takes, or with any lock at all. It is how one writer of this module
@@ -75,161 +78,376 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
 // keeps every entry in one of the two. That any of them still takes or holds it is read off no
 // entry here.
-var itemRowWriters = map[string]map[string]string{
+var itemRowWriters = map[string]map[string]itemRowWriter{
 	"cmd/dispatch-seed/write_deliveries.go": {
-		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +
-			"takes the owner lock of every ask it answers or declines before any other statement " +
-			"(writeDeliveries, store.LockOwners, through seedRun.askOwner)",
+		"transitionAsk": {
+			lock: "the ask's owner lock, which its one caller holds: the delivery batch " +
+				"takes the owner lock of every ask it answers or declines before any other statement " +
+				"(writeDeliveries, store.LockOwners, through seedRun.askOwner)",
+			search: itemRowSearch{none: seedSearchFill},
+		},
 	},
 	"cmd/dispatch-seed/write_items.go": {
-		"writeAsks":     seedLoaderException,
-		"writeComments": seedLoaderException,
-		"writeMessages": seedLoaderException,
+		"writeAsks":     {lock: seedLoaderException, search: itemRowSearch{none: seedSearchFill}},
+		"writeComments": {lock: seedLoaderException, search: itemRowSearch{none: seedSearchFill}},
+		"writeMessages": {lock: seedLoaderException, search: itemRowSearch{none: seedSearchFill}},
 	},
 	"internal/cipher/natshold/store.go": {
-		"DeleteCohort": holdTableException,
-		"Move":         holdTableException,
-		"PutCutover":   holdTableException,
-		"PutRecord":    holdTableException,
-		"Restore":      holdTableException,
+		"DeleteCohort": {lock: holdTableException, search: itemRowSearch{none: holdTableUnsearched}},
+		"Move":         {lock: holdTableException, search: itemRowSearch{none: holdTableUnsearched}},
+		"PutCutover":   {lock: holdTableException, search: itemRowSearch{none: holdTableUnsearched}},
+		"PutRecord":    {lock: holdTableException, search: itemRowSearch{none: holdTableUnsearched}},
+		"Restore":      {lock: holdTableException, search: itemRowSearch{none: holdTableUnsearched}},
 	},
 	"internal/dispatch/api/ask_asked_of.go": {
-		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
-			"(requireOpenOwner, store.LockOwnerAndRead)",
+		"handAskOn": {
+			lock: "the ask's owner lock, taken with the read of the owner it guards " +
+				"(requireOpenOwner, store.LockOwnerAndRead)",
+			search: itemRowSearch{none: "it writes whom the ask is asked of (asked_of), which no row " +
+				"of search_items holds, so its ask.asked_of changes no item"},
+		},
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk":   "the owner's lock (requireOpenOwnerStatus)",
-		"rewordAsk": "the ask's owner lock, taken before the document's (requireOpenOwner)",
+		"openAsk": {lock: "the owner's lock (requireOpenOwnerStatus)", search: itemRowSearch{events: []string{"ask.opened"}}},
+		"rewordAsk": {
+			lock:   "the ask's owner lock, taken before the document's (requireOpenOwner)",
+			search: itemRowSearch{events: []string{"ask.edited"}},
+		},
 	},
 	"internal/dispatch/api/broadcasts.go": {
-		"writeBroadcast": "none, and none to take: each copy is a direct message, whose " +
-			"conversation is no owner (store.OwnerOf), and nothing rewrites a direct message's " +
-			"body: only an issue message is edited or deleted",
+		"writeBroadcast": {
+			lock: "none, and none to take: each copy is a direct message, whose " +
+				"conversation is no owner (store.OwnerOf), and nothing rewrites a direct message's " +
+				"body: only an issue message is edited or deleted",
+			search: itemRowSearch{none: "each copy is a direct message, of which search_items holds no " +
+				"row: the message source reads the messages on an issue alone, and the worker passes " +
+				"over a message.created that names none"},
+		},
 	},
 	"internal/dispatch/api/comment_actions.go": {
-		"commentActionAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
-		"editCommentAs":   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
-		"recordOrphanedCommentAnchor": "the comment's owner lock, which both its callers hold " +
-			"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
-		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+		"commentActionAs": {
+			lock: "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+			search: itemRowSearch{none: "it writes the comment's resolution and its suggestion's state, " +
+				"which no row of search_items holds (comment.resolved, suggestion.accepted and " +
+				"suggestion.rejected change no item); an accept's change of the document rides the " +
+				"document's own artifact.version"},
+		},
+		"editCommentAs": {
+			lock:   "the comment's owner lock (lockedCommentForCorrection, lockOwnerOfComment)",
+			search: itemRowSearch{events: []string{"comment.edited"}},
+		},
+		"recordOrphanedCommentAnchor": {
+			lock: "the comment's owner lock, which both its callers hold " +
+				"(commentActionAs's lockedComment, deleteCommentAs's lockedCommentForCorrection)",
+			search: itemRowSearch{none: itemRowAnchorUnsearched},
+		},
+		"reopenCommentAs": {
+			lock:   "the comment's owner lock (lockedComment, lockOwnerOfComment)",
+			search: itemRowSearch{none: "it writes the comment's resolution, which no row of search_items holds"},
+		},
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"writeComment": "the owner's lock, taken inside the comment's transaction " +
-			"(lockCommentOwner)",
-		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
-			"write's that leaves a comment (writeIssue, lockIssueOwners)",
+		"writeComment": {
+			lock: "the owner's lock, taken inside the comment's transaction " +
+				"(lockCommentOwner)",
+			search: itemRowSearch{events: []string{"comment.created"}},
+		},
+		"queueCommentRow": {
+			lock: "the owner's lock, which every caller holds: the comment route's, " +
+				"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
+				"write's that leaves a comment (writeIssue, lockIssueOwners)",
+			search: itemRowSearch{events: []string{"comment.created"}},
+		},
 	},
 	"internal/dispatch/api/comment_delivery.go": {
-		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
+		"answerCommentDelivery": {
+			lock:   "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
+			search: itemRowSearch{events: []string{"comment.answered"}},
+		},
 	},
 	"internal/dispatch/api/message_corrections.go": {
-		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
-			"direct message is refused before anything is written",
+		"editMessageAs": {
+			lock: "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
+				"direct message is refused before anything is written",
+			search: itemRowSearch{events: []string{"message.edited"}},
+		},
 	},
 	"internal/dispatch/api/message_delivery.go": {
-		"insertSessionReply": "the issue's owner lock where the conversation names an issue " +
-			"(replyMessage's lockIssue); a direct message has no owner and needs none",
+		"insertSessionReply": {
+			lock: "the issue's owner lock where the conversation names an issue " +
+				"(replyMessage's lockIssue); a direct message has no owner and needs none",
+			search: itemRowSearch{events: []string{"message.answered"}},
+		},
 	},
 	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
-			"(lockIssue); a direct message has no owner and needs none",
+		"createStoredMessage": {
+			lock: "the issue's owner lock where the message names an issue " +
+				"(lockIssue); a direct message has no owner and needs none",
+			search: itemRowSearch{events: []string{"message.created", "message.answered"}},
+		},
 	},
 	"internal/dispatch/api/post_history.go": {
-		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
-			"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
-			"lockedMessageForCorrection)",
-		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
-			"are comment_deliveries and message_deliveries, no item row",
+		"clearDeletedPostBody": {
+			lock: "the post's owner lock, which both deletes hold before they plan " +
+				"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
+				"lockedMessageForCorrection)",
+			search: itemRowSearch{events: []string{"comment.deleted", "message.deleted"}},
+		},
+		"queueDeletedPostSettlement": {
+			lock: "the post's owner lock, which both deletes hold; its tables " +
+				"are comment_deliveries and message_deliveries, no item row",
+			search: itemRowSearch{none: "its tables are comment_deliveries and message_deliveries, which no row of search_items reads"},
+		},
 	},
 	"internal/dispatch/api/reviews.go": {
-		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
-		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
+		"handBackApprovalAsk": {
+			lock:   "the document's owner lock (requireOpenOwner)",
+			search: itemRowSearch{events: []string{"ask.handed_back"}},
+		},
+		"openApprovalAsk": {
+			lock:   "the document's owner lock (requireOpenOwner)",
+			search: itemRowSearch{events: []string{"ask.opened"}},
+		},
 	},
 	"internal/dispatch/asks/settle.go": {
-		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
-			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
-			"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
-			"(docs.WriteRestoredAsks, under api's lockIssue), and the approval carry and " +
-			"settlement's restore of a retracted ask (lockArtifactOwner)",
+		"Queue": {
+			lock: "the ask's owner lock, which every caller holds before it plans the change " +
+				"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +
+				"requireOpenOwner), an ask's resolution (docs.WriteAskResolution), the reopen's restore " +
+				"(docs.WriteRestoredAsks, under api's lockIssue), and the approval carry and " +
+				"settlement's restore of a retracted ask (lockArtifactOwner)",
+			search: itemRowSearch{
+				events: []string{"ask.answered", "ask.resolved", "ask.opened"},
+				mark: "the decisions step's catch-up (docs' applyCaughtUpEvent), which writes an " +
+					"event's answer through asks.Settle and appends none of its own, marks the ask " +
+					"after it (store.MarkSearchItem)",
+			},
+		},
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
-		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
-			"the row is read (refs.LockItemOwner)",
+		"backfillAnchorBlock": {
+			lock: "the row's owner lock, taken in the row's own transaction before " +
+				"the row is read (refs.LockItemOwner)",
+			search: itemRowSearch{none: itemRowAnchorUnsearched},
+		},
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {
-		"refreshAnchors": "the document's owner lock, which the version write that calls it " +
-			"holds (lockArtifactOwner, writeVersionTx)",
+		"refreshAnchors": {
+			lock: "the document's owner lock, which the version write that calls it " +
+				"holds (lockArtifactOwner, writeVersionTx)",
+			search: itemRowSearch{none: itemRowAnchorUnsearched},
+		},
 	},
 	"internal/dispatch/docs/approval_ask.go": {
-		"rewriteApprovalAsk": "the document's owner lock, held by the version write that moves " +
-			"the request, by the reopen that follows a closed issue's versions or by the route " +
-			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
+		"rewriteApprovalAsk": {
+			lock: "the document's owner lock, held by the version write that moves " +
+				"the request, by the reopen that follows a closed issue's versions or by the route " +
+				"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
+			search: itemRowSearch{events: []string{"ask.edited"}},
+		},
 	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"createAskBlock": {
+			lock:   "the document's owner lock, which settlement holds (lockArtifactOwner)",
+			search: itemRowSearch{events: []string{"ask.opened"}},
+		},
+		"reconcileAskBlocks": {
+			lock:   "the document's owner lock, which settlement holds (lockArtifactOwner)",
+			search: itemRowSearch{events: []string{"ask.opened", "ask.answered", "ask.edited"}},
+		},
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": {
+			lock: "none at boot, which is the boot restoration's exception: " +
+				"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
+				"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
+				"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
+				"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+			search: itemRowSearch{mark: "it appends no event, at boot or in a settlement, and marks " +
+				"each ask it restores beside its update (store.QueueSearchItemMarks)"},
+		},
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
-		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
-			"opens (lockAskOwners, events.LockOwnerRows)",
+		"writeAskBatch": {
+			lock: "the owner locks of the batch's asks, taken first in the transaction it " +
+				"opens (lockAskOwners, events.LockOwnerRows)",
+			search: itemRowSearch{none: itemRowNodeColumnsUnsearched},
+		},
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
-		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
-			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
-			"writeCommentBatch) and the block-index tick's read of the events after its cursor " +
-			"(docs' readEventsAfterCursor)",
+		"Queue": {
+			lock: "the owner lock of every comment it names, which each of its callers takes before it " +
+				"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
+				"writeCommentBatch) and the block-index tick's read of the events after its cursor " +
+				"(docs' readEventsAfterCursor)",
+			search: itemRowSearch{none: itemRowNodeColumnsUnsearched},
+		},
 	},
 	"internal/dispatch/refs/item_blocks.go": {
-		"clearItemWindowsOwed": "the item's owner lock, which the window arm takes (LockItemOwner) " +
-			"and the post delete that queues TombstoneItem holds (api's clearDeletedPostBody)",
-		"markItemBlocksOwed": "the item's owner lock, which the window arm takes (LockItemOwner)",
-		"queueBlockRefs": "the item's owner lock, which the caller holds (LockItemOwner, " +
-			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
-			"and block-ref tables, no item row",
-		"queueBlocks": "the item's owner lock, which the caller holds (LockItemOwner, " +
-			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
-			"and block-text tables, no item row",
-		"queueRecordIndexed": "the item's owner lock, which the caller holds (LockItemOwner, " +
-			"readSourceUnderOwner, or the writing route's own)",
-		"queueStateLock": "the item's owner lock, which the caller holds (LockItemOwner, " +
-			"readSourceUnderOwner, or the writing route's own)",
-		"TombstoneItem": "the post's owner lock, which the delete that queues it holds " +
-			"(api's clearDeletedPostBody); its tables are the item's block and block-text " +
-			"tables, no item row, and the state row it stamps is clearItemWindowsOwed's",
+		"clearItemWindowsOwed": {
+			lock: "the item's owner lock, which the window arm takes (LockItemOwner) " +
+				"and the post delete that queues TombstoneItem holds (api's clearDeletedPostBody)",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"markItemBlocksOwed": {
+			lock:   "the item's owner lock, which the window arm takes (LockItemOwner)",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"queueBlockRefs": {
+			lock: "the item's owner lock, which the caller holds (LockItemOwner, " +
+				"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
+				"and block-ref tables, no item row",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"queueBlocks": {
+			lock: "the item's owner lock, which the caller holds (LockItemOwner, " +
+				"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
+				"and block-text tables, no item row",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"queueRecordIndexed": {
+			lock: "the item's owner lock, which the caller holds (LockItemOwner, " +
+				"readSourceUnderOwner, or the writing route's own)",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"queueStateLock": {
+			lock: "the item's owner lock, which the caller holds (LockItemOwner, " +
+				"readSourceUnderOwner, or the writing route's own)",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"TombstoneItem": {
+			lock: "the post's owner lock, which the delete that queues it holds " +
+				"(api's clearDeletedPostBody); its tables are the item's block and block-text " +
+				"tables, no item row, and the state row it stamps is clearItemWindowsOwed's",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched + "; it runs only inside a comment's or a " +
+				"message's delete, whose comment.deleted or message.deleted carries the cleared body"},
+		},
 	},
 	"internal/dispatch/refs/rebuild.go": {
-		"RebuildAll": "none, which is rebuild-refs' exception: it raises the owed markers " +
-			"of every comment, message and ask so the index re-derives them, and writes no item " +
-			"row and no other column of a state row. It is an operator's command over the whole " +
-			"table, which no owner lock covers",
-		"settleOwedStatement": "the source's owner lock, which the drain holds when it settles " +
-			"a row (stillOwed); its table is an owed queue, no item row",
+		"RebuildAll": {
+			lock: "none, which is rebuild-refs' exception: it raises the owed markers " +
+				"of every comment, message and ask so the index re-derives them, and writes no item " +
+				"row and no other column of a state row. It is an operator's command over the whole " +
+				"table, which no owner lock covers",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
+		"settleOwedStatement": {
+			lock: "the source's owner lock, which the drain holds when it settles " +
+				"a row (stillOwed); its table is an owed queue, no item row",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
 	},
 	"internal/dispatch/refs/refs.go": {
-		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
-			"its tables are refs and the item block-ref tables, no item row",
+		"queueStamp": {
+			lock: "the source's owner lock, which every caller holds before its write phase; " +
+				"its tables are refs and the item block-ref tables, no item row",
+			search: itemRowSearch{none: itemRowBlockTablesUnsearched},
+		},
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": repoRenamePassException,
-		"nameWrite":  repoRenamePassException,
-		"urlWrite":   repoRenamePassException,
+		"collisions": {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
+		"nameWrite":  {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
+		"urlWrite":   {lock: repoRenamePassException, search: itemRowSearch{none: repoRenamePassUnsearched}},
 	},
 	"internal/pgmigrate/identity.go": {
-		"Record":     versionTableException,
-		"writeFixes": versionTableException,
+		"Record":     {lock: versionTableException, search: itemRowSearch{none: versionTableUnsearched}},
+		"writeFixes": {lock: versionTableException, search: itemRowSearch{none: versionTableUnsearched}},
 	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
-		"CheckVersionsOfAnEarlierRunner": versionTableException,
-		"RunIdentityChecks":              versionTableException,
+		"CheckVersionsOfAnEarlierRunner": {lock: versionTableException, search: itemRowSearch{none: versionTableUnsearched}},
+		"RunIdentityChecks":              {lock: versionTableException, search: itemRowSearch{none: versionTableUnsearched}},
 	},
+}
+
+// itemRowWriter is one entry of the census: the owner lock its writer takes before the write, and
+// how the search table's worker learns of the write.
+type itemRowWriter struct {
+	lock   string
+	search itemRowSearch
+}
+
+// itemRowSearch is how the search table's worker (store.SearchItemsIndex) learns of one writer's
+// write, which, once the contract step drops search_items_queue's triggers, it reads from the
+// event log and from the `keyword` marks alone (store.MarkSearchItem). An entry names at least one
+// of these, which TestEveryItemWriterTellsTheSearchTableOfItsWrite holds:
+//
+//   - events, the types the write appends naming the item it wrote, each of which the worker maps
+//     to that item (store's searchItemsEventRules);
+//   - mark, where a write of it that appends no event marks the item for the worker, for a writer
+//     one of whose callers appends none;
+//   - none, why the worker need learn nothing of the write: it changes no text, name, owner or
+//     time a row of search_items holds, or it writes a database no worker serves until a fill has
+//     written the table from it.
+type itemRowSearch struct {
+	events []string
+	mark   string
+	none   string
+}
+
+// The reasons the worker need learn nothing of a write, each shared by the writers whose entries
+// name it.
+const (
+	// seedSearchFill is cmd/dispatch-seed's: it writes an empty database before any server, and
+	// so any worker, runs on it, then fills search_items from the rows it wrote, builds the term
+	// statistics and moves the worker's cursor past its events (settleSearchItemsStatistics).
+	seedSearchFill = "cmd/dispatch-seed writes a database no server serves yet, then fills search_items " +
+		"from its rows and moves the worker's cursor past its events (settleSearchItemsStatistics)"
+	holdTableUnsearched = "its tables are the broker's NATS writer hold's, in the broker's database, " +
+		"which no row of search_items reads"
+	// itemRowAnchorUnsearched is an anchor's: no source of search_items reads a comment's or an
+	// ask's anchor (store's searchItemSources).
+	itemRowAnchorUnsearched = "it writes the post's anchor, which no row of search_items holds"
+	// itemRowNodeColumnsUnsearched is the node a row names: an item's row of search_items names
+	// its node by the item's own kind and id, never by these columns.
+	itemRowNodeColumnsUnsearched = "it writes the node columns of the row (node_kind, node_address), which " +
+		"no row of search_items reads: an item's row names its node by the item's kind and id"
+	itemRowBlockTablesUnsearched = "it writes the item's block, reference or state tables and no item " +
+		"row's text, which is all search_items reads of the item"
+	repoRenamePassUnsearched = "the pass writes repository fields alone, never the text of a document, " +
+		"a comment, an ask or a message (store.RewriteRenamedRepositories)"
+	versionTableUnsearched = "its table is a migration runner's version table, which no row of " +
+		"search_items reads"
+)
+
+// TestEveryItemWriterTellsTheSearchTableOfItsWrite holds the search half of the census: each
+// writer of an item row names how the search table's worker learns of its write (itemRowSearch),
+// so a writer of a comment, a message or an ask that appends no event joins the census only by
+// saying where it marks its item, or why the worker need learn nothing of it. It reds an entry that
+// names none of the three, one that says the worker need learn nothing beside an event or a mark
+// the worker would then not need, and an event type Dispatch's log has none of
+// (contracts.DispatchEventTypes). Like the census it reads names alone: that each write appends
+// its event or leaves its mark is TestEveryWriteOfASearchableKindReachesTheSearchTable's to show,
+// through the writes' own routes.
+//
+// Negative control: an entry whose search names nothing (writeComment's emptied) reds it, naming
+// the entry; seen failing so.
+func TestEveryItemWriterTellsTheSearchTableOfItsWrite(t *testing.T) {
+	t.Parallel()
+	var problems []string
+	for file, functions := range itemRowWriters {
+		for function, writer := range functions {
+			search, named := writer.search, file+" "+function
+			switch {
+			case len(search.events) == 0 && search.mark == "" && search.none == "":
+				problems = append(problems, named+": names no event, no mark and no reason the worker needs neither")
+			case search.none != "" && (len(search.events) > 0 || search.mark != ""):
+				problems = append(problems, named+": says the worker need learn nothing of the write beside an event or a mark")
+			}
+			for _, typ := range search.events {
+				if !slices.Contains(contracts.DispatchEventTypes, typ) {
+					problems = append(problems, named+": names "+typ+", which is no type of Dispatch's event log")
+				}
+			}
+		}
+	}
+	slices.Sort(problems)
+	if len(problems) > 0 {
+		t.Errorf("a writer of an item row does not say how the search table's worker learns of its write "+
+			"(itemRowWriters, itemRowSearch):\n\t%s\n"+
+			"Name the event type it appends naming its item, or, where it appends none, mark the item in "+
+			"its transaction (store.MarkSearchItem, store.QueueSearchItemMarks) and say where, or say why "+
+			"no row of search_items changes.", strings.Join(problems, "\n\t"))
+	}
 }
 
 // seedLoaderException is why the seed's three loaders are on the census with no lock, written so

@@ -515,7 +515,53 @@ func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple
 		}
 		return append(compared, restates, mark, scopes[0], scopes[1], states), nil
 	})
+	queueVisibilityMarks(b, nodes, mark)
 }
+
+// queueVisibilityMarks queues, after the move of a node write, the `keyword` mark of each item
+// whose node the move gave another visibility and left at its state (visibilityMarksQuery): a
+// change of who may read an issue, a document, a comment, an ask or a message and of nothing else
+// of it, which no event of the item's records, so that the search table's worker, whose term
+// statistics count no item reserved for its author, reads the item again (store.MarkSearchItem).
+// A node the write made carries its state in its mark (markMade) and is marked by nothing here:
+// the write that makes an item appends the item's own event. A node the write restates keeps its
+// row's visibility, and a write that holds no node of those kinds otherwise, such as a version's
+// block index, queues nothing. No write of this build moves an item node's visibility alone; the
+// mark is there for the write that will.
+func queueVisibilityMarks(b *store.WriteBatch, nodes []Node, mark int64) {
+	var kinds, ids []string
+	for _, node := range nodes {
+		if node.Restates {
+			continue
+		}
+		switch node.Kind {
+		case KindIssue, KindArtifact, KindComment, KindAsk, KindMessage:
+			kinds = append(kinds, node.Kind)
+			ids = append(ids, node.ID)
+		}
+	}
+	if len(kinds) == 0 {
+		return
+	}
+	b.Queue("mark the items whose node's visibility moved", visibilityMarksQuery, kinds, ids, mark)
+}
+
+// visibilityMarksQuery marks the item of each node of $1 and $2 (kind, id) whose row carries the
+// mark $3 of the node write that has just run (markedBy) with the visibility among the attributes
+// it moved and the state not among them (markAttributes), as store.SearchItemNodeMarksQuery marks
+// the item of a node. Each node probes its own row through graph_nodes' primary key, behind an
+// offset 0, as the append's read of the marks does (queueAppendStatement).
+var visibilityMarksQuery = store.SearchItemNodeMarksQuery(`
+		select moved.kind, moved.id
+		from unnest($1::text[], $2::text[]) as moved(kind, id)
+		cross join lateral (
+			select g.source_event from graph_nodes g
+			where g.kind = moved.kind and g.id = moved.id
+			offset 0
+		) held
+		where ` + markedBy("held", "$3") + `
+		  and (` + markAttributes("held") + ` & ` + strconv.Itoa(markVisibility) + `) <> 0
+		  and (` + markAttributes("held") + ` & ` + strconv.Itoa(markState) + `) = 0`)
 
 // fillsProject and movesParties are whether the move gives a row the project it does not hold
 // yet, and the parties it holds otherwise or not at all, read as writtenVisibility is.
