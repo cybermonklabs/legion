@@ -7,8 +7,11 @@ import { asUser } from "./users";
 // Escape belongs to the layer the reader is in. Every popover in Dispatch hangs off one
 // `AnchoredPanel`, which listens for Escape at the document's capture phase: without a check on
 // where the press came from, a popover left open behind the command bar swallows the bar's own
-// Escape, and the second press lands focus on nothing.
-test("the command bar over an open popover takes the first Escape, the popover the second", async ({
+// Escape, and the second press lands focus on nothing. A popover's layer stands over every
+// dialog's, so the command bar that a key opens over an open popover closes the popover first,
+// as a press outside it does (`AnchoredPanel`'s `staysOpenUnder`): the bar's Escape then closes
+// the bar alone, and the focus goes back to the popover's trigger.
+test("the command bar's key over an open popover closes the popover first, and the bar's Escape then closes the bar alone with the focus on the popover's trigger", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -26,17 +29,14 @@ test("the command bar over an open popover takes the first Escape, the popover t
     await page.keyboard.press(`${await modKey(page)}+k`);
     const bar = page.getByRole("dialog", { name: "Search" });
     await expect(bar).toBeVisible();
+    await expect(options, "the bar opened and left the popover open under it").toHaveCount(0);
 
-    // The bar is the layer in front, so it is the one Escape closes; the popover behind it is
-    // untouched, which is what the bar's own focus return depends on.
+    // The bar is the one layer open, so Escape closes it, and the focus goes back to the
+    // trigger of the popover it closed as it opened, not to the body.
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
-    await expect(options).toBeVisible();
+    await expect(options, "the bar's Escape opened the popover again").toHaveCount(0);
     expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
-
-    // Now the popover is the layer in front, and the next Escape is its own.
-    await page.keyboard.press("Escape");
-    await expect(options).toHaveCount(0);
     await expect(trigger).toBeFocused();
   } finally {
     await context.close();
