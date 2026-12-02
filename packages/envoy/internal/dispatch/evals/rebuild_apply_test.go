@@ -134,28 +134,24 @@ func (r *refresherRig) foldOtherwise(t *testing.T, project string) {
 	r.exec(t, "put "+project+"'s stored days under another fold key", `update eval_day_figures set fold_key = fold_key + 1 where project_key = $1`, project)
 }
 
-// TestABatchedFlipKeepsAFirstPaintInOneState: over the settled delivery and Legion histories
-// (seedHistories), a day row of the main delivery project's deploy-frequency is moved and its
-// figures folded, as an earlier build whose rules differed leaves them, and every stored figure of
-// LEGION is put under another fold key, as an earlier build whose folds differed leaves them
-// (foldOtherwise); then a release rebuilds both. Every read of a first paint of every stored cut,
-// with and without a compare range, is the fold of its day rows throughout. Until the flip's first
-// transaction commits, each states what it stated before the release. That transaction writes no
-// stored figure, moves the main project's row back, and marks stale every cut whose figures the
-// rebuild staged, naming the evals it staged, each mark applying the staged figures
-// (stagedMarksHeld); the next pass's read of its change (figureChanges) folds none of the days it
-// names, which the marks leave to their apply. From its commit every read states one answer, each
-// eval a mark names folded from its day rows (builtCut.serves), through the first-paint batch of
-// each marked cut (FoldFirstPaint, applied), after which that cut's first paint is read from the
-// stored figures, and through every later batch of every cut (refoldStaleBatch), between two
-// projects' batches among them, each applying a few end days, until no mark is left, every stored
-// figure is the fold of the rows that stand (expectTruth), and the next pass deletes the staged
-// rows. Red where the first transaction marks no cut: from its commit the read of the main
-// project's deploy-frequency serves the stored figures folded from the moved row, which are not
-// the fold of its day rows.
-func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
-	t.Parallel()
-	r := newRefresherRig(t)
+// flipHistory is the history the checks of a release's batched flip rebuild (seedFlipHistory):
+// the main delivery project and the Legion project, how far the main project's figures are
+// folded, every cut the stored figures hold, and the first paints the eval list reads of the last
+// end day its windows end on and of the first: 84 days against the 84 before, and 28 days alone.
+type flipHistory struct {
+	main, legion string
+	through      time.Time
+	cuts         []staleCut
+	paint        []paintRead
+}
+
+// seedFlipHistory writes and settles the delivery and Legion histories (seedHistories), then moves
+// the newest all-repositories day row of the main delivery project's deploy-frequency and folds its
+// figures, as an earlier build whose rules differed leaves them, and puts every stored figure of
+// LEGION under another fold key (foldOtherwise): a release then rebuilds both, and stages the
+// figures of both.
+func (r *refresherRig) seedFlipHistory(t *testing.T) flipHistory {
+	t.Helper()
 	deliveries, legion := r.seedHistories(t)
 	r.settle(t)
 	main := deliveries.Project
@@ -178,17 +174,38 @@ func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
 	}
 	r.pass(t)
 	r.foldOtherwise(t, legion.Project)
-	through := r.figuresFolded(t)[main]
-	cuts := r.storedCuts(t)
-	// paint is the first paint the bench reads, of the last end day its windows end on and of the
-	// first: 84 days against the 84 before, and 28 days alone.
-	var paint []paintRead
-	for _, end := range []time.Time{through.AddDate(0, 0, -FigureLead), through} {
+	h := flipHistory{main: main, legion: legion.Project, through: r.figuresFolded(t)[main], cuts: r.storedCuts(t)}
+	for _, end := range []time.Time{h.through.AddDate(0, 0, -FigureLead), h.through} {
 		compare := rangeOf(84, end.AddDate(0, 0, -84))
-		paint = append(paint,
+		h.paint = append(h.paint,
 			paintRead{name: "84 days to " + end.Format(time.DateOnly) + " against " + daysText(compare), window: rangeOf(84, end), compare: &compare},
 			paintRead{name: "28 days to " + end.Format(time.DateOnly), window: rangeOf(28, end)})
 	}
+	return h
+}
+
+// TestABatchedFlipKeepsAFirstPaintInOneState: over the settled delivery and Legion histories, a
+// day row of the main delivery project's deploy-frequency moved and its figures folded, and every
+// stored figure of LEGION under another fold key (seedFlipHistory), a release rebuilds both. Every
+// read of a first paint of every stored cut, with and without a compare range, is the fold of its
+// day rows throughout. Until the flip's first transaction commits, each states what it stated
+// before the release. That transaction writes no stored figure, moves the main project's row
+// back, and marks stale every cut whose figures the rebuild staged, naming the evals it staged,
+// each mark applying the staged figures (stagedMarksHeld); the next pass's read of its change
+// (figureChanges) folds none of the days it names, which the marks leave to their apply. From its
+// commit every read states one answer, each eval a mark names folded from its day rows
+// (builtCut.serves), through the first-paint batch of each marked cut (FoldFirstPaint, applied),
+// after which that cut's first paint is read from the stored figures, and through every later
+// batch of every cut (refoldStaleBatch), between two projects' batches among them, each applying a
+// few end days, until no mark is left, every stored figure is the fold of the rows that stand
+// (expectTruth), and the next pass deletes the staged rows. Red where the first transaction marks
+// no cut: from its commit the read of the main project's deploy-frequency serves the stored
+// figures folded from the moved row, which are not the fold of its day rows.
+func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	h := r.seedFlipHistory(t)
+	main, through, cuts, paint := h.main, h.through, h.cuts, h.paint
 	before := r.readFlipPaints(t, "before the release", cuts, paint)
 
 	r.release("batched-flip-build")
@@ -226,7 +243,7 @@ func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
 			t.Errorf("the flip's first transaction left %s's cut of %q marked at %s, want generation 1 naming the evals it staged, its first paint owed", cut.project, cut.repo, mark)
 		}
 	}
-	for _, project := range []string{main, legion.Project} {
+	for _, project := range []string{main, h.legion} {
 		if !slices.ContainsFunc(slices.Collect(maps.Keys(marks)), func(cut staleCut) bool { return cut.project == project }) {
 			t.Fatalf("the flip's first transaction marked %v, and the check needs a cut of %s", slices.SortedFunc(maps.Keys(marks), compareStaleCuts), project)
 		}
@@ -298,10 +315,14 @@ func TestABatchedFlipKeepsAFirstPaintInOneState(t *testing.T) {
 // applyAllStaged applies every staged figure each mark of r names, as the passes after a flip's
 // first transaction apply them, and no other step of a pass: each marked cut's first paint
 // (FoldFirstPaint), then each cut's batches of three end days (refoldStaleBatch, folding one end
-// day where a batch falls back to the rows) until its mark is gone. It answers how many batches it
+// day where a batch falls back to the rows) until its mark is gone, calling after, where it is
+// set, once each batch has committed, with what names the batch. It answers how many batches it
 // ran, and how many of them fell back to a fold of the rows.
-func (r *refresherRig) applyAllStaged(t *testing.T) (int, int) {
+func (r *refresherRig) applyAllStaged(t *testing.T, after func(what string)) (int, int) {
 	t.Helper()
+	if after == nil {
+		after = func(string) {}
+	}
 	marked := markedEvals(r.staleMarks(t))
 	batches, fellBack := 0, 0
 	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
@@ -313,6 +334,7 @@ func (r *refresherRig) applyAllStaged(t *testing.T) (int, int) {
 		if paint.fellBack {
 			fellBack++
 		}
+		after(fmt.Sprintf("after the first-paint batch of %s's cut of %q", cut.project, cut.repo))
 	}
 	pass := r.registry.newRefresh(r.build, r.now, r.batch)
 	for _, cut := range slices.SortedFunc(maps.Keys(marked), compareStaleCuts) {
@@ -329,6 +351,7 @@ func (r *refresherRig) applyAllStaged(t *testing.T) (int, int) {
 			if batch.fellBack {
 				fellBack++
 			}
+			after(fmt.Sprintf("after batch %d of %s's cut of %q", n+1, cut.project, cut.repo))
 		}
 	}
 	return batches, fellBack
@@ -422,7 +445,7 @@ func TestABatchedFlipsApplyLeavesTheFiguresOfAWriteAfterItsFirstTransaction(t *t
 			t.Fatalf("the stored figure %s does not stand as it was staged against before the apply, and the check needs it to", one.line)
 		}
 	}
-	batches, fellBack := r.applyAllStaged(t)
+	batches, fellBack := r.applyAllStaged(t, nil)
 	stored = r.storedFigures(t)
 	overwritten := 0
 	for _, one := range against {
@@ -484,7 +507,7 @@ func TestABatchThatMeetsAMovedDayFoldsItsSpanFromTheRowsInEveryCut(t *testing.T)
 		r.project, latency, web, day); held != 0 {
 		t.Fatalf("the write left %d rows of review-latency in %s on %s, and the check needs none", held, web, day.Format(time.DateOnly))
 	}
-	batches, fellBack := r.applyAllStaged(t)
+	batches, fellBack := r.applyAllStaged(t, nil)
 	r.settle(t)
 	expectTruth(t, "once the passes after the apply read the write's change", r.storedFigures(t), r.truthFigures(t))
 	if fellBack == 0 {

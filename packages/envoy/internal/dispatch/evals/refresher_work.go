@@ -195,6 +195,11 @@ type refresh struct {
 	batched   *gapBatch
 	walkBuilt int
 	report    refreshed
+	// writes is the loop's signal of a person's write (RefresherDeps.Writes), which the flip's
+	// first transaction yields to (flip_yield.go), nil for none; flips is the loop's count of the
+	// flip's first transactions (flipAttempts), which load takes from the loop's seeding.
+	writes <-chan PersonWrite
+	flips  *flipAttempts
 }
 
 // load reads the projects and the delivery settings and seeds the projects the pass owes a seed
@@ -205,9 +210,10 @@ type refresh struct {
 // once that artifact is a document (seedRefusals). A project whose seed fails is logged and seeded
 // again by the next pass; its day rows are written all the same, since a day row needs no
 // definition. seeds is the loop's, which each pass reads and moves, and which holds the loop's
-// watch of the release rule too (releaseWatch).
+// watch of the release rule too (releaseWatch), and its count of the flip's first transactions
+// (flipAttempts).
 func (r *refresh) load(ctx context.Context, seeds *seeding) error {
-	r.release = &seeds.release
+	r.release, r.flips = &seeds.release, &seeds.flips
 	var err error
 	if r.projects, err = r.store.Projects(ctx); err != nil {
 		return err

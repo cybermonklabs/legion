@@ -1183,6 +1183,13 @@ func main() {
 	// (evals.Store.RunRefresher).
 	daysEventsWake := listenerHub.Wake(api.EventsChannel)
 	daysChangesWake := listenerHub.Wake(delivery.ChangesChannel)
+	// The flip of the refresher's rebuild yields to a person's write: a save of the delivery
+	// settings and a move of a project's default repository, each heard by a handler of its own,
+	// which records the channel, the project the payload names and when it came
+	// (evals.PersonWrites). Neither channel carries a write of the refresher's own.
+	daysWrites := evals.NewPersonWrites()
+	listenerHub.Handle(delivery.SettingsChannel, daysWrites.Note(delivery.SettingsChannel))
+	listenerHub.Handle(api.DefaultRepositoryChannel, daysWrites.Note(api.DefaultRepositoryChannel))
 	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
 	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
 	schemaWake := schemanodes.RegisterWake(listenerHub)
@@ -1673,6 +1680,7 @@ func main() {
 		Leases:     evalDaysLeases,
 		Events:     daysEventsWake,
 		Deliveries: daysChangesWake,
+		Writes:     daysWrites,
 	})
 	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
 	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a

@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // setDefaultRepository sets a project's default repository as a person does, through PUT
@@ -127,6 +131,64 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	if updates := projectUpdates(t, database, "BARE"); updates != 0 {
 		t.Fatalf("BARE holds %d project events, want none: no write named it", updates)
 	}
+}
+
+// Each write that moves a project's default repository, a set and a clear through PUT
+// /api/v1/projects/{key}/default-repository and a change through PATCH /api/v2/projects/{key},
+// notifies DefaultRepositoryChannel with the project's key at its commit, which the eval day-row
+// refresher's flip yields to; a write of the value the project holds already, in another spelling
+// of it, notifies nothing. After each write a mark is notified on the channel: Postgres delivers
+// the notifications of different transactions in the order they committed, so what reached the
+// listener before the mark is what the write notified. Red where a move notifies nothing.
+func TestAMoveOfAProjectsDefaultRepositoryNotifiesItsKey(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "CORE")
+	ctx := t.Context()
+	listener, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	if _, err := listener.Exec(ctx, "listen "+DefaultRepositoryChannel); err != nil {
+		t.Fatalf("listen on %s: %v", DefaultRepositoryChannel, err)
+	}
+	// notified notifies the mark what on the channel and answers the payloads the listener
+	// received before it.
+	notified := func(what string) []string {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, DefaultRepositoryChannel, what); err != nil {
+			t.Fatalf("notify the mark %q: %v", what, err)
+		}
+		var payloads []string
+		for {
+			notification, err := listener.WaitForNotification(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("wait for the mark %q on %s: %v", what, DefaultRepositoryChannel, err)
+			}
+			if notification.Payload == what {
+				return payloads
+			}
+			payloads = append(payloads, notification.Payload)
+		}
+	}
+	expect := func(what string, want ...string) {
+		t.Helper()
+		if got := notified("after " + what); !slices.Equal(got, want) {
+			t.Errorf("%s notified %q on %s, want %q", what, got, DefaultRepositoryChannel, want)
+		}
+	}
+
+	setDefaultRepository(t, handler, "CORE", "acme/widgets")
+	expect("the set", "CORE")
+	setDefaultRepository(t, handler, "CORE", "Acme/Widgets.git")
+	expect("a write of the value CORE holds already")
+	if response := patchDefaultRepositoryV2(t, handler, "CORE", "acme/gadgets"); response.Code != http.StatusOK {
+		t.Fatalf("patch CORE's default repository: status=%d body=%s", response.Code, response.Body.String())
+	}
+	expect("the patch", "CORE")
+	setDefaultRepository(t, handler, "CORE", nil)
+	expect("the clear", "CORE")
 }
 
 // A body that names no repository, or names something GitHub could hold no repository at, is

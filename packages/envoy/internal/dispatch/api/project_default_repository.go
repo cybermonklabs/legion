@@ -90,14 +90,22 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusOK, stored)
 }
 
+// DefaultRepositoryChannel is the Postgres notification channel a move of a project's default
+// repository announces itself on, the project's key its payload: writeProjectDefaultRepository
+// sends it in the transaction that moves the row, and Postgres delivers it at the commit. The eval
+// day-row refresher's flip yields to it, as it yields to a save of the delivery settings
+// (delivery.SettingsChannel), and no writer of the refresher sends either (evals.PersonWrites).
+const DefaultRepositoryChannel = "dispatch_default_repository"
+
 // writeProjectDefaultRepository stores repo, nil for none, as the default repository of the
 // project key names in tx, answering the project as tx holds it after the write and the
 // project.updated event for the caller to publish once tx commits. The update names
-// `default_repo is distinct from $2`: a value the row holds already changes no row and answers no
-// event. A change appends project.updated with the project row, as the gated steps' publish does.
-// The row is read in the transaction that wrote it, so the event carries the row as this write
-// left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
-// read, under the name renamedRepo gives it.
+// `default_repo is distinct from $2`: a value the row holds already changes no row, answers no
+// event and notifies nothing. A change notifies DefaultRepositoryChannel and appends
+// project.updated with the project row, as the gated steps' publish does. The row is read in the
+// transaction that wrote it, so the event carries the row as this write left it, and a key no
+// project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo read, under the name
+// renamedRepo gives it.
 func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at
@@ -122,6 +130,9 @@ func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, a
 	}
 	if written.RowsAffected() == 0 {
 		return project, nil, nil
+	}
+	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, DefaultRepositoryChannel, project.Key); err != nil {
+		return model.Project{}, nil, err
 	}
 	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, project))
 	if err != nil {

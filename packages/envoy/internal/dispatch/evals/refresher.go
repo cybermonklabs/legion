@@ -174,6 +174,12 @@ type RefresherDeps struct {
 	// Deliveries is signalled when a delivery change commits: the hub's wake on
 	// delivery.ChangesChannel.
 	Deliveries <-chan struct{}
+	// Writes is signalled when a person's write commits that a flip's first transaction yields to
+	// (flip_yield.go), a save of the delivery settings or a move of a project's default
+	// repository: in the server the hub's handlers of delivery.SettingsChannel and
+	// api.DefaultRepositoryChannel (PersonWrites.Note). nil is no signal, and the flip yields to
+	// none.
+	Writes <-chan PersonWrite
 }
 
 // refresherSchedule is the loop's pace and the clocks a pass builds and paces by, which a test
@@ -378,8 +384,9 @@ func (s *Store) RefreshThrough(ctx context.Context, deps RefresherDeps, now time
 // rows or a figures walk has days left after the pass's batch, the refold stopped for an owed
 // wake with a mark left (refoldStaleCuts), or the rebuild or its cleanup has work left
 // (finishRebuild), yielded whether its walks or its refold stopped for an owed wake with work left
-// (refresh.yields), heldBack whether its safe horizon held an event back (refresh), and parts how
-// long each part of it took (passParts).
+// (refresh.yields) or the flip's first transaction yielded to a person's write (flipRebuild),
+// heldBack whether its safe horizon held an event back (refresh), and parts how long each part of
+// it took (passParts).
 type refreshed struct {
 	days      map[builtDay]bool
 	seeded    []string
@@ -557,6 +564,11 @@ func (r refreshed) sorted() []string {
 func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch) (refreshed, time.Time, error) {
 	r := s.newRefresh(deps.Build, sched.now().UTC(), sched.batch)
 	r.clock, r.refoldBudget = sched.now, sched.refoldBudget
+	// A person's write that waits now is one this pass's pages serve, since they read every change
+	// committed before them, so the pass takes it, and the flip's first transaction yields only to
+	// a write that comes later (flip_yield.go).
+	r.writes = deps.Writes
+	r.takeWrite()
 	parts := &r.report.parts
 	parts.start()
 	if _, err := delivery.DrainPending(ctx, s.database.Pool); err != nil {
@@ -641,7 +653,7 @@ func (s *Store) newRefresh(build string, now time.Time, batch int) *refresh {
 		clock:  func() time.Time { return now },
 		report: refreshed{days: map[builtDay]bool{}},
 		first:  map[walkKey]map[evalKey]time.Time{}, since: map[string]LegionSince{},
-		batched: &gapBatch{},
+		batched: &gapBatch{}, flips: &flipAttempts{},
 	}
 }
 

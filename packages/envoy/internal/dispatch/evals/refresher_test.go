@@ -39,7 +39,8 @@ var refresherToday = measures.Midnight(refresherNow)
 
 // refresherRig is one test's refresher over a database of its own: the registry rig, the event
 // horizon a pass reads the log through, the moment and the build its passes run as, the days a
-// pass walks of each walk, and the seeds its passes keep, as the loop keeps them.
+// pass walks of each walk, the seeds its passes keep, as the loop keeps them, and the signal of a
+// person's write its passes' flips yield to (RefresherDeps.Writes), none where nil.
 type refresherRig struct {
 	rig
 	horizon *events.Horizon
@@ -47,6 +48,7 @@ type refresherRig struct {
 	build   string
 	batch   int
 	seeds   *seeding
+	writes  PersonWrites
 }
 
 func newRefresherRig(t *testing.T) *refresherRig {
@@ -71,7 +73,7 @@ func (r *refresherRig) refreshIn(ctx context.Context, t *testing.T, batch *gapBa
 	if _, err := r.horizon.Await(ctx); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
-	report, next, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build},
+	report, next, err := r.registry.refresh(ctx, RefresherDeps{Horizon: r.horizon, Build: r.build, Writes: r.writes},
 		refresherSchedule{gap: RefresherGap, page: refresherPage, batch: r.batch, now: func() time.Time { return r.now }}, r.seeds, batch)
 	if err != nil {
 		t.Fatalf("the refresher's pass failed: %v", err)

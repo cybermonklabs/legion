@@ -59,7 +59,9 @@ import (
 //     (rebuild_apply.go), and a read of a marked eval folds the day rows the flip wrote until the
 //     batch that applies the stored rows it reads has committed (builtCut.serves). A rebuild whose
 //     values do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
-//     The staged rows are then deleted in short chunks once no mark applies them (cleanRebuilds).
+//     The first transaction yields to a person's write, and a write that arrives while it runs
+//     rolls it back whole (flip_yield.go). The staged rows are then deleted in short chunks once
+//     no mark applies them (cleanRebuilds).
 //
 // At most one rebuild is building. A rewrite of a settings change and a page that finds a
 // repository's runs gone abandon it and begin it again
@@ -1020,10 +1022,11 @@ func touchRebuild(ctx context.Context, q executor, rb int64) error {
 // rebuild its own build runs has no day left to walk (rowsLeft), it folds what the pass's batch has
 // left of its figures over the stored rows overlaid with its staged ones; once those are done, it
 // builds again what the pass's batch has left of the days pages wrote while it ran (verifyQueued),
-// and flips it (flipRebuild) in the pass that leaves none of them. Then it deletes, in short chunks,
-// the staged rows of every rebuild that is not building and whose staged figures no mark applies.
-// It answers whether the rebuild, the apply of a flip's staged figures or its cleanup has work
-// left.
+// and flips it (flipRebuild) in the pass that leaves none of them, unless the flip's first
+// transaction yields to a person's write (flip_yield.go), which leaves the rebuild pending for a
+// later pass. Then it deletes, in short chunks, the staged rows of every rebuild that is not
+// building and whose staged figures no mark applies. It answers whether the rebuild, the apply of
+// a flip's staged figures or its cleanup has work left.
 func (r *refresh) finishRebuild(ctx context.Context, rowsLeft bool) (bool, error) {
 	pending := rowsLeft
 	if rb := r.rebuilding; rb != nil && rb.build == r.build && !rowsLeft {
@@ -1047,9 +1050,10 @@ func (r *refresh) finishRebuild(ctx context.Context, rowsLeft bool) (bool, error
 				return false, err
 			}
 			// A rebuild replaced since the pass read it (replaceRebuild, by a lost cursor of the
-			// figures this pass) flips nothing; the one in its place is the next pass's. One that
-			// flipped leaves its staged figures to the refold of the marks it made, which the next
-			// pass applies (refoldStaleCuts), and its staging to the cleanup after that.
+			// figures this pass) flips nothing; the one in its place is the next pass's. One whose
+			// first transaction yielded to a person's write flips in a later pass. One that flipped
+			// leaves its staged figures to the refold of the marks it made, which the next pass
+			// applies (refoldStaleCuts), and its staging to the cleanup after that.
 			pending = true
 			r.rebuilding = nil
 		}
@@ -1857,39 +1861,74 @@ var flipStatements = []struct{ what, sql string }{
 // change log's outbox into the log, logs how many rows each statement wrote, how many cuts it
 // marked and how long the transaction was open, and records in the process's watch of the release
 // rule that its own build serves the rows (releaseWatch's flipped).
+//
+// The transaction yields to a person's write (flip_yield.go). Where one waits on the pass's signal
+// once the cuts are read, flipRebuild takes it and begins no transaction. Every statement of the
+// transaction, markStagedCuts' among them, runs under a context of its own (watchWrites), which a
+// write that arrives while they run cancels, and its check before its commit
+// (flipWatch.beforeCommit) rolls it back for a write that came after its last statement. Either
+// way it answers false, the transaction rolled back whole, and the pass is yielded
+// (refreshed.yielded), so the next pass serves the write's page and begins the transaction again.
+// It logs each transaction it begins, each it holds back, each a write rolls back (flipYielded),
+// and, on the line of the one that flips, how many began, were rolled back and were held back.
 func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, error) {
 	read := time.Now()
 	staged, err := r.store.stagedMarks(ctx, rb.id)
 	if err != nil {
 		return false, err
 	}
+	flips := r.flips.of(rb.id)
+	if write, waits := r.takeWrite(); waits {
+		flips.held++
+		r.report.yielded = true
+		slog.Info("dispatch: the eval day-row refresher held a flip's first transaction back for a person's write",
+			"rebuild", rb.id, "reason", rb.reason, "attempts", flips.began, "held", flips.held, "channel", write.Channel,
+			"project", write.Project, "known_ms", msSince(write.At, time.Now()))
+		return false, nil
+	}
 	began := time.Now()
+	attempt := flips.begin(began)
+	slog.Info("dispatch: the eval day-row refresher began a flip's first transaction",
+		"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "since_first_attempt_ms", began.Sub(flips.first).Milliseconds())
+	t0, watch := r.watchWrites(ctx)
+	defer watch.stop()
 	written := make([]any, 0, 2*len(flipStatements)+4)
 	building := false
-	if err := r.store.inTx(ctx, "the flip of a rebuild", func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `select state = 'building' from eval_rebuilds where id = $1 for update`, rb.id).Scan(&building); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	err = r.store.inTx(ctx, "the flip of a rebuild", func(tx pgx.Tx) error {
+		watch.sending("the rebuild's row")
+		if err := tx.QueryRow(t0, `select state = 'building' from eval_rebuilds where id = $1 for update`, rb.id).Scan(&building); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the rebuild %d before its flip: %w", rb.id, err)
 		}
 		if !building {
 			return nil
 		}
-		if err := MarkRebuild(ctx, tx); err != nil {
+		watch.sending("the rebuild's mark")
+		if err := MarkRebuild(t0, tx); err != nil {
 			return err
 		}
 		for _, statement := range flipStatements {
-			tag, err := tx.Exec(ctx, statement.sql, rb.id)
+			watch.sending(statement.what)
+			tag, err := tx.Exec(t0, statement.sql, rb.id)
 			if err != nil {
 				return fmt.Errorf("flip the rebuild (%s): %w", statement.what, err)
 			}
 			written = append(written, strings.ReplaceAll(statement.what, " ", "_"), tag.RowsAffected())
 		}
-		marked, applying, err := markStagedCuts(ctx, tx, rb.id, staged)
+		watch.sending("cuts marked")
+		marked, applying, err := markStagedCuts(t0, tx, rb.id, staged)
 		if err != nil {
 			return err
 		}
 		written = append(written, "cuts_marked", marked, "cuts_applying_staged_figures", applying)
-		return nil
-	}); err != nil {
+		watch.sending("its check before the commit")
+		return watch.beforeCommit()
+	})
+	// A write that came once the transaction found the rebuild replaced rolled back nothing.
+	if yield := watch.stop(); yield != nil && err != nil {
+		r.flipYielded(ctx, rb, attempt, began, yield, err)
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	if !building {
@@ -1902,9 +1941,35 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 	r.serving = nil
 	r.release.flipped()
 	slog.Info("dispatch: the eval day-row refresher flipped a rebuild",
-		append([]any{"reason", rb.reason, "build", rb.build, "transaction_ms", open.Milliseconds(), "staged_read_ms", began.Sub(read).Milliseconds()},
-			written...)...)
+		append([]any{"reason", rb.reason, "build", rb.build, "rebuild", rb.id, "transaction_ms", open.Milliseconds(),
+			"staged_read_ms", began.Sub(read).Milliseconds(), "attempt", attempt, "attempts_cancelled", flips.cancelled, "held", flips.held,
+			"since_first_attempt_ms", time.Since(flips.first).Milliseconds()}, written...)...)
 	return true, nil
+}
+
+// flipYielded records a first transaction of rb that yield rolled back, the transaction's attempt
+// attempt, begun at began, cause its answer: the pass is yielded, and one line logs the write and
+// how long the rollback took from the moment the write was known (its notification reached the
+// process): to the moment the transaction was told to end (its context cancelled, or its check
+// before the commit taking the write), to its answer here (pgx's answer to the cancel, which sends
+// Postgres a CancelRequest and closes the connection, or the rollback's), and to the end of its
+// rollback on Postgres (flipEnded).
+func (r *refresh) flipYielded(ctx context.Context, rb *rebuildState, attempt int, began time.Time, yield *flipYield, cause error) {
+	returned := time.Now()
+	flips := r.flips.of(rb.id)
+	flips.cancelled++
+	r.report.yielded = true
+	known := yield.write.At
+	fields := []any{"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "attempts_cancelled", flips.cancelled,
+		"channel", yield.write.Channel, "project", yield.write.Project, "statement", yield.statement, "ran_ms", msSince(began, returned),
+		"known_to_cancel_ms", msSince(known, yield.cancelled), "known_to_return_ms", msSince(known, returned)}
+	if ended, err := r.store.flipEnded(ctx, rb.id); err != nil {
+		fields = append(fields, "known_to_rollback_ms", "unknown", "rollback_wait_error", err.Error())
+	} else {
+		fields = append(fields, "known_to_rollback_ms", msSince(known, ended))
+	}
+	slog.Info("dispatch: the eval day-row refresher rolled back a flip's first transaction for a person's write",
+		append(fields, "error", cause.Error())...)
 }
 
 // cleanRebuilds deletes the rows every rebuild that is not building holds, in each table that holds
