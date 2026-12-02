@@ -271,10 +271,8 @@ test("a decision block that takes several answers keeps the box for the reader's
     await expect
       .poll(() => getAsk(blockAsk.id))
       .toMatchObject({
-        ask: {
-          answer: { selected: ["Docs"], text: "And the release notes." },
-          state: "answered",
-        },
+        answer: { selected: ["Docs"], text: "And the release notes." },
+        state: "answered",
       });
   } finally {
     await alice.close();

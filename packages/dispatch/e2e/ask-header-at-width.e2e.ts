@@ -265,7 +265,7 @@ async function seedTurns() {
   await createComment(issue.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
   await expect
     .poll(() => getAsk(theirs.id), { intervals: [50, 50, 100, 200, 500] })
-    .toMatchObject({ ask: { waiting_on: "agent" } });
+    .toMatchObject({ waiting_on: "agent" });
   return {
     issue,
     turns: [

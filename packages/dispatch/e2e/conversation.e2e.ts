@@ -1369,7 +1369,9 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     // Alice has read nothing, so every card carries the mark. A dwell on the newest card writes
     // the issue's read mark a second in, and the marks clear once that write lands: holding it
     // is what makes the two measurements below a before and an after rather than a race.
-    const { held } = await holdFirstRequest(page, /\/api\/v1\/me\/issues\/[^/]+\/state$/);
+    const { held } = await holdFirstRequest(page, /\/api\/v2\/me\/marks\/issue\/[^/]+$/, {
+      method: "PATCH",
+    });
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const turns = page.getByRole("list", { name: "Conversation turns" });
