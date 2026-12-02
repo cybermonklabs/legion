@@ -1450,10 +1450,9 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // field.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		arrived := time.Now()
-		// The topic publish and the role publish's first resolution count from arrival on
-		// the route's clock. The role delivery window still bounds wall-clock forwards.
-		budgetArrived := d.clk().Now()
+		// The topic publish's budget, and the role publish's first resolution and its delivery
+		// window (publishDeliveryWindow), count from arrival on the route's clock.
+		arrived := d.clk().Now()
 		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -1612,13 +1611,19 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if roleWarning != "" {
 				warnings = []string{roleWarning}
 			}
-			ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+			// The send's window is armed on the route's clock and shown to nats.go as a deadline it
+			// can read (clock.WithShownDeadline), as the topic publish's budget below is: on the real
+			// clock it is the window itself, and on a test's fake it ends only where the test moves
+			// the fake (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+			window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+			defer cancelWindow()
+			ctx, cancel := clock.WithShownDeadline(window)
 			defer cancel()
 			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone
@@ -1630,7 +1635,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The sender stamp's read and the publish take this one deadline, derived from the
 		// caller's own context, so this route too answers a bus it cannot reach rather than
 		// spending the caller's attempt.
-		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(listenerSendRequestBudget))
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()

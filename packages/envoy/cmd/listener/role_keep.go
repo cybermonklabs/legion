@@ -137,7 +137,12 @@ const (
 // is left of its caller's, and that context is short: a bus that does not store the copy promptly
 // is a keep that failed, which its caller answers for. One link of the chain costs a publish and
 // two reads, a few milliseconds on the cluster's NATS, so the window holds hundreds of links, and
-// a chain that runs out of it is a keep that failed as well.
+// a chain that runs out of it is a keep that failed as well. It is armed on the delivery
+// configuration's clock (listenerDeliveryHandlerConfig.clk), on which the keep's pauses run too, and
+// shown to nats.go as a deadline it can read (clock.WithShownTimeout): on the real clock it is the
+// window itself, and on a test's fake it ends only where the test moves the fake
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). keepRoleMessage and the
+// session relay's copy of a frame (relayCopyFrame) take it.
 const roleKeepPublishWindow = 2 * time.Second
 
 // roleKeepDrainWindow bounds one walk of a role's kept lane, which runs off the claim route, the
@@ -519,7 +524,7 @@ type keptRolePublish func(ctx context.Context, subject string, item contracts.En
 // logged here, the one failure line both give-up paths write (the publish route's noHolder and the
 // role lane's keepRoleLaneMessage), so neither carries a copy of it.
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope) (keptRoleCopy, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), roleKeepPublishWindow)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish)
 	if err != nil {

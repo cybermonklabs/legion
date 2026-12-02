@@ -489,7 +489,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
 // each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). No deployment sets it, and no caller outside a test may.
+// kv_denied_test.go). A caller outside this package reads it through RequestWait. No deployment
+// sets it, and no caller outside a test may.
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -1408,6 +1409,18 @@ func (c *Client) jetStreamWait() time.Duration {
 		return RequestTimeout
 	}
 	return cmp.Or(c.requestWait, RequestTimeout)
+}
+
+// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
+// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
+// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
+// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
+// for one answer of the NATS server (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+func (c *Client) RequestWait() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.requestWait
 }
 
 // ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a

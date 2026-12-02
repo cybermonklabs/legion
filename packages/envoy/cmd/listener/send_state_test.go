@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -72,12 +73,13 @@ func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSe
 }
 
 // newKnownSessionRigWith is newKnownSessionRigOn with deliveryOptions on the rig's
-// session-consumer connection (newSessionConsumerRigWithConnections), such as the bound on an
+// session-consumer connection (newSessionConsumerRigOnHarness), such as the bound on an
 // acknowledgement of the resume record a stop's consumer delete writes over it
-// (bus.SessionConsumers.Delete).
-func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption) *knownSessionRig {
+// (bus.SessionConsumers.Delete), and stores on the Open of its interest and role claim registry
+// (newListenerDeliveryHarnessWith).
+func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption, stores ...store.OpenOption) *knownSessionRig {
 	t.Helper()
-	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigWithConnections(t, client, url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
+	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
 	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now, session.WithKnownSessionServeWait(untilGiveUp(t)))
 	// The routes read the deps they were built over at each request, so the store set here is the
 	// one every route below answers from. The confirmation record is the publish route's own, as

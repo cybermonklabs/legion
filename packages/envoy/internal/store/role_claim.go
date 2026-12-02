@@ -168,7 +168,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// The claim's own work runs under tries, which ends a reserve before ctx does, so the rollback
 	// of a claim that wrote nothing still has that reserve of ctx's budget (claimCleanupContext):
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
-	tries, cancelTries := claimTriesContext(ctx)
+	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
 	oldClaim, err := r.RoleClaim(tries, req.Role)
 	if err != nil {
@@ -388,15 +388,20 @@ const claimCleanupWindow = time.Second
 
 // claimTriesContext is the context a claim's own reads, merge, hooks and writes run under: ctx
 // ending claimCleanupWindow before ctx's deadline, or a third of the time left when that is less,
-// so the work after the tries (claimCleanupContext) still has ctx's budget left. A ctx with no
+// so the work after the tries (claimCleanupContext) still has ctx's budget left. The time left is
+// read, and the tries' deadline armed, on the registry's timer clock (WithTimerClock), which is the
+// clock that armed ctx's deadline: the real clock in the listener, whose routes arm their budgets on
+// it, and in a test that holds its routes on a fake, that fake, so the tries end only where the
+// test moves it (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). A ctx with no
 // deadline is used as it is.
-func claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
+func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return context.WithCancel(ctx)
 	}
-	reserve := min(claimCleanupWindow, time.Until(deadline)/3)
-	return context.WithDeadline(ctx, deadline.Add(-reserve))
+	clk := r.timerClock()
+	reserve := min(claimCleanupWindow, deadline.Sub(clk.Now())/3)
+	return clk.WithDeadline(ctx, deadline.Add(-reserve))
 }
 
 // claimCleanupContext is the context the work after a claim's tries runs under: ctx's own deadline,
