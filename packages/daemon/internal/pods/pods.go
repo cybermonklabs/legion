@@ -223,7 +223,7 @@ type IdleView struct {
 	LingerUntil *time.Time
 	// FixRunning is whether a fix runs beside the issue's step (record.Issue.RunningFix, read by
 	// the same expression, migrations.RunningFixSQL): its implementer works the issue's open phase
-	// beside the phase's own worker (workflow.OpenRolesOf), with a phase reminder of its own.
+	// beside the phase's own worker, with a phase reminder of its own.
 	FixRunning bool
 	Root       IdleRoot
 	Claims     []IdleClaim
