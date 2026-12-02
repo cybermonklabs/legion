@@ -296,29 +296,30 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 					requireFieldRefusal(t, postMessage(tc.mux, path, tc.token, body), http.StatusForbidden, "keep_for")
 				})
 			}
-			for _, value := range []string{"invalid", "0s", "-1s", "3h1m"} {
+			for _, value := range []string{"invalid", "0", "-1h", "90s", "3h1m"} {
 				t.Run(value, func(t *testing.T) {
 					request := fields()
 					request["keep_for"] = value
 					refused := requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
-					if !strings.Contains(refused.Error, "3h") {
-						t.Fatalf("duration refusal %q does not name the 3-hour bound", refused.Error)
+					if !strings.Contains(refused.Error, "1m") || !strings.Contains(refused.Error, "3h") {
+						t.Fatalf("duration refusal %q does not name the 1-minute and 3-hour bounds", refused.Error)
 					}
 				})
 			}
 			request := fields()
-			request["connected_only"] = true
-			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
-			request = fields()
+			request["keep_for"] = "invalid"
 			if path == "publish" {
-				request["keep"] = false
-				requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
-				request = fields()
 				request["topic"] = "notifications.team.keep-for-refused"
 			} else {
 				delete(request, "role")
 			}
-			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
+			// The caller is checked before the route, and the route before the duration.
+			body = mustJSON(t, request)
+			requireFieldRefusal(t, postMessage(mux, path, otherToken, body), http.StatusForbidden, "keep_for")
+			refused := requireFieldRefusal(t, postMessage(mux, path, dispatchToken, body), http.StatusBadRequest, "keep_for")
+			if !strings.Contains(refused.Error, "requires a role publish or a role-marked send") {
+				t.Fatalf("route refusal = %q, want the role requirement before the duration check", refused.Error)
+			}
 		})
 	}
 	assertNothingKept(t, client, role)

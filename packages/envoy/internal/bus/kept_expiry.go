@@ -27,14 +27,15 @@ const KeptRoleWindowMax = 3 * time.Hour
 // for. It lives on the kept copy alone, so a forwarded envelope needs no new field.
 const KeptKeepForHeader = "Envoy-Keep-For"
 
-// ParseKeepFor reads the same positive, bounded duration from a request or a kept copy's
-// header. It returns zero and false when the duration cannot be used.
+// ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
+// from either a request or a kept copy's header. It returns zero and false when the duration
+// cannot be used.
 func ParseKeepFor(raw string) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
 	duration, err := time.ParseDuration(raw)
-	if err != nil || duration <= 0 || duration > KeptRoleWindowMax {
+	if err != nil || duration < time.Minute || duration > KeptRoleWindowMax || duration%time.Minute != 0 {
 		return 0, false
 	}
 	return duration, true

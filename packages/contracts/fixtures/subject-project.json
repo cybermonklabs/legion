@@ -202,6 +202,48 @@
       "repo": "",
       "ok": true
     },
+    {
+      "subject": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.role._.lead-reviewer",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.cursor._.lead-reviewer",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.for.180.expired.PRIV.lead-reviewer",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
     {
       "subject": "notifications.envoy.takeover.legion-priv-priv-1-architect.ses_a.0123",
@@ -311,6 +353,36 @@
       "legacy": true
     },
     {
+      "topic": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect",
+      "canonical": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect",
+      "legacy": false
+    },
+    {
+      "topic": "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer",
+      "canonical": "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer",
+      "legacy": false
+    },
+    {
+      "topic": "notifications.envoy.kept.for.180.role._.lead-reviewer",
+      "canonical": "notifications.envoy.kept.for.180.role._.lead-reviewer",
+      "legacy": false
+    },
+    {
+      "topic": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect",
+      "canonical": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect",
+      "legacy": false
+    },
+    {
+      "topic": "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer",
+      "canonical": "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer",
+      "legacy": false
+    },
+    {
+      "topic": "notifications.envoy.kept.for.180.cursor._.lead-reviewer",
+      "canonical": "notifications.envoy.kept.for.180.cursor._.lead-reviewer",
+      "legacy": false
+    },
+    {
       "topic": "notifications.legion.wake",
       "canonical": "notifications.legion.wake",
       "legacy": false
@@ -369,6 +441,12 @@
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",
       "twin": "notifications.envoy.kept.role.lead-reviewer"
     },
+    { "canonical": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect", "twin": null },
+    { "canonical": "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer", "twin": null },
+    { "canonical": "notifications.envoy.kept.for.180.role._.lead-reviewer", "twin": null },
+    { "canonical": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect", "twin": null },
+    { "canonical": "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer", "twin": null },
+    { "canonical": "notifications.envoy.kept.for.180.cursor._.lead-reviewer", "twin": null },
     { "canonical": "notifications.legion.priv.wake", "twin": null },
     { "canonical": "notifications.team.deploy-squad", "twin": null }
   ],

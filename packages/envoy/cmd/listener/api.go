@@ -968,7 +968,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "", !request.ConnectedOnly)
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
 		if refused {
 			return
 		}
@@ -1475,7 +1475,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole, !request.ConnectedOnly && (request.Keep == nil || *request.Keep))
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
 		if refused {
 			return
 		}

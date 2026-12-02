@@ -122,11 +122,11 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 // keepForField names the request field that lets Dispatch set a kept role copy's window.
 const keepForField = "keep_for"
 
-// parseKeepFor reads a nonempty keep time from Dispatch's verified principal alone. It
-// refuses a request that cannot keep a role copy or asks for a nonpositive window or one
-// beyond maxRoleKeepWindow. It reports whether it refused the request; zero without a
-// refusal leaves the default window.
-func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole, canKeep bool) (time.Duration, bool) {
+// parseKeepFor reads a nonempty keep time from Dispatch's verified principal alone. It checks
+// the principal first, then that the request is a role publish or a role-marked send, then
+// that the duration is in whole minutes from one minute through maxRoleKeepWindow.
+// It reports whether it refused the request; zero without a refusal leaves the default window.
+func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw string, isRole bool) (time.Duration, bool) {
 	if raw == "" {
 		return 0, false
 	}
@@ -138,14 +138,10 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" requires a role publish or a role-marked send", keepForField)
 		return 0, true
 	}
-	if !canKeep {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" cannot be used with keep: false or connected_only: true", keepForField)
-		return 0, true
-	}
 	keepFor, ok := bus.ParseKeepFor(raw)
 	if !ok {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			fmt.Sprintf("%s must be a positive Go duration no longer than %s", keepForField, maxRoleKeepWindow), keepForField)
+			fmt.Sprintf("%s must be a Go duration in whole minutes from %s to %s", keepForField, time.Minute, maxRoleKeepWindow), keepForField)
 		return 0, true
 	}
 	return keepFor, false
