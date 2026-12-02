@@ -440,7 +440,8 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if err := r.checkLocator(*k.Locator); err != nil {
 		return nil, err
 	}
-	role, _ := k.Locator.Claim.Role()
+	slot, _ := k.Locator.Claim.Slot()
+	role := claim.Role(slot)
 	if !roundCovers(podKindFor(role)) {
 		return nil, nil
 	}

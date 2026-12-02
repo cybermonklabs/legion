@@ -1,6 +1,6 @@
 // Package measures is the delivery measures' pure computation (LEGION-567 slice 2): deploys a day,
 // lead time, change failure rate, time to restore, rework share, deploy-run success and their
-// per-UTC-day series, judged against Sami's KPI targets. It ports the prototype's
+// per-UTC-day series, judged against the default KPI targets. It ports the prototype's
 // web/src/lib/dora.ts formula by formula, and each function cites the prototype lines it ports. It
 // reads no settings, applies no facet and filters no window: the caller hands it the population
 // PRs that survived the facets and the deploy runs its store query selected, and Compute counts
@@ -156,8 +156,8 @@ type Result struct {
 	Daily             []DailyPoint      `json:"daily"`
 }
 
-// Targets are Sami's engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets",
-// set 2026-09-28): "under" is strictly below, "at least" is >=.
+// Targets are the engineering targets (the prototype's KPI_TARGETS, CONTRACT.md "KPI targets"):
+// "under" is strictly below, "at least" is >=.
 type Targets struct {
 	DeploysPerDay              float64 `json:"deploys_per_day"`                // at least
 	ChangeFailureRate          float64 `json:"change_failure_rate"`            // under, per deploy

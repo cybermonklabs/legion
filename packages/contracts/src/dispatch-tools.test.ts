@@ -406,7 +406,8 @@ describe("dispatchToolSpecs", () => {
 
     // The key's length limits, and anchors that hold at the ends of the whole value rather than
     // of a line, are what keep the search URL short (the URL budget in `SEARCH_QUERY_MAX`'s doc
-    // comment, src/dispatch-tools.ts), and this copy of the pattern changes without a migration.
+    // comment, src/dispatch-tools-constants.ts), and this copy of the pattern changes without a
+    // migration.
     for (const project of [undefined, "", "AB", "K8S", "LEGION", "LEGSMOKE", "ABCDEFGHIJ"]) {
       expect(schema.safeParse({ query: "ok", project }).success).toBe(true);
     }
@@ -712,6 +713,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
+    expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
     expect(refusal({})).toEqual([owner]);
@@ -724,9 +726,16 @@ describe("dispatchToolSpecs", () => {
     ).toEqual([
       "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
-    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1", json: true })).toEqual([
-      "With issue, the read takes at, brief and as_of alone, and this call also carries commit, check, json.",
-    ]);
+    expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
+    const issueWithProjectFields = { issue: "DSP-1", commit: project.commit, check: "p-1" };
+    const problems = refusal({ ...issueWithProjectFields, json: true });
+    expect(problems).toEqual(refusal(issueWithProjectFields));
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
+      expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
+    }
   });
 
   test("dispatch_send_to_agent takes a session, a body and one delivery mode, and nothing else", () => {
@@ -2188,8 +2197,8 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
 
   // Each row is the bounds a route holds a field to, one of each kind among them: a text's length,
   // a list's count of items and a number's value. An upper bound is a constant gen-go writes into
-  // Go for the handler that enforces it: one of dispatch-api-limits.ts, or SEARCH_QUERY_MAX of
-  // dispatch-tools.ts. A lower bound is the route's refusal of an empty value (1) or of a
+  // Go for the handler that enforces it: one of dispatch-api-constants.ts, or SEARCH_QUERY_MAX of
+  // dispatch-tools-constants.ts. A lower bound is the route's refusal of an empty value (1) or of a
   // one-character search (2). The field's generated Go states the same bounds, no looser and no
   // tighter.
   test.each([

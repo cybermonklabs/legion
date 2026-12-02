@@ -568,8 +568,11 @@ type WorkspaceWorkReader interface {
 }
 
 // PodWorkspaceReader asks the issue pod's launcher, which runs in the pod whether or not a role
-// process does, to make WorkspaceWorkReader's read of the issue workspace, with the same count
-// (R6 of #5285). The release of a pod no claim owns and the close of a left pod
+// process does, to read the issue workspace. Normally it makes WorkspaceWorkReader's read;
+// allHeads asks instead for the read of a disk a project's pause holds unused
+// (workspace.ReadAllWork, which says what it counts), and a reply that does not affirm that read is
+// an error.
+// The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
@@ -579,7 +582,7 @@ type WorkspaceWorkReader interface {
 // each an error, never an answer of no work. A runtime whose processes run in no pod implements
 // nothing here.
 type PodWorkspaceReader interface {
-	PodWorkspaceWork(ctx context.Context, issue string) (WorkspaceWork, error)
+	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
 }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,

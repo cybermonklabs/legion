@@ -23,8 +23,10 @@ import {
 } from "../conversation/send-request";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
+import { buildIssuePath } from "../refs/page-routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath, parseNodeReference, sessionOfAddress } from "../refs/routes";
+import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";

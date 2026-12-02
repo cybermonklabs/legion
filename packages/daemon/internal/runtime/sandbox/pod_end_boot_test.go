@@ -47,11 +47,11 @@ func TestAPodEndReadAtBootIsLoggedOnceItsClaimsAreAdopted(t *testing.T) {
 	}
 
 	lines := linesHolding(logs.String(), endReadingLine)
-	role, _ := workerToken.Role()
+	slot, _ := workerToken.Slot()
 	if len(lines) != 1 || !strings.Contains(lines[0], "uid="+uid) ||
-		!strings.Contains(lines[0], "reading="+string(runtime.PodEndNotOurs)) || !strings.Contains(lines[0], string(role)) {
+		!strings.Contains(lines[0], "reading="+string(runtime.PodEndNotOurs)) || !strings.Contains(lines[0], string(slot)) {
 		t.Fatalf("the boot's reconciliation logged the pod's end %q, want one line naming the pod, the reading %s and the %s:\n%s",
-			lines, runtime.PodEndNotOurs, role, logs.String())
+			lines, runtime.PodEndNotOurs, slot, logs.String())
 	}
 }
 

@@ -13,11 +13,12 @@ workflow file to.
 ## Why a workflow of its own fills the caches, on a push to main
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
-finds them warm. ci.yaml runs on a pull request, a merge group and a dispatch, and no longer on a
-push to main: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
+lands as, so a run on a push to main would only test that tree again
+(.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
-dispatched run, so the caches it restores need a filler of their own, and ci-caches.yaml is it.
+dispatched or a scheduled run, so the caches it restores need a filler of their own, and
+ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -
@@ -111,7 +112,9 @@ envoy-go-claim-model, the browser lane, the two-build jobs and the release build
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
-runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
+runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
+run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -400,6 +403,37 @@ fill's test binaries took 212 s and 199 s (x64, arm64; jobs 139585272567 and 139
 whole jobs 4.5 and 4.2 min), against 274 s and 214 s for the `-c` fill (jobs 139585274552 and
 139585275017). On main's entry this fill's jobs took 2.9 and 2.7 min, an 8 s save included (jobs
 139585272770 and 139585272357).
+
+## Why the go-envoy-test fill builds agent-secrets
+
+cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go build
+-buildvcs=false -o <binary> <flags> .` in the package's directory with the test's environment
+(packages/envoy/internal/cmdtest/cmdtest.go, runBuild).
+TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for windows/amd64, freebsd/amd64 and
+linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds it for linux with `CGO_ENABLED=0` and
+the runner's own GOARCH, untagged and then once with each store's tag, `cipher_no_<id>`. No test
+binary holds those objects. The first three are other targets. With `CGO_ENABLED=0`, net and
+os/user build other files, so every package above them has other keys than in the cgo build of the
+test binaries. A store's tag leaves that store's file out of the registry,
+internal/cipher/secretstore/backends, so the registry compiles again, and so does the command,
+whose action ID hashes its build info, which records the tags
+(cmd/go/internal/work/exec.go of go1.27.3: `modinfo`). So the fill makes each of those builds,
+in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` line that
+TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
+so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
+(cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
+no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
+ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
+x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
+
+Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
+fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
+builds, run as cmdtest runs it, compiled no package and linked once, where a tag the fill does not
+build (`-tags=cipher_no_aws,cipher_no_gcp`) compiled two, the registry and main. In CI before the
+fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged subtests 1.87 s
+(aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
+untagged build in the parent test compiled the closure, and each tagged build after it compiled
+the registry and main again.
 
 ## What the go-envoy-darwin-vet fill builds
 

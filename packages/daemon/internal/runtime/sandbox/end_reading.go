@@ -620,10 +620,11 @@ func podEnding(pod *corev1.Pod, gone bool) bool {
 // reading or a later event read again an end the events before it read neither way
 // (captureEndReading). A reading of neither kind decides nothing and gets no line. The line names
 // the pod, which reading was made, the words it was made from, the reason the cluster gave where it
-// gave one, and, as ended, the roles whose processes the end ended: every role of that pod the
-// runtime watches. The line names what ended and nothing of what any claim got for it. The
-// supervisor reads nothing of the reading but the words it adds to each claim's detail, and decides
-// each claim on its own, so each claim's own supervise line says what that claim got.
+// gave one, and, as ended, the agents whose processes the end ended: the slot (claim.Token.Slot)
+// of every claim of that pod the runtime watches, which is its role's name for a role's own claim.
+// The line names what ended and nothing of what any claim got for it. The supervisor reads nothing
+// of the reading but the words it adds to each claim's detail, and decides each claim on its own,
+// so each claim's own supervise line says what that claim got.
 // One line per pod end and not one per role: a pod's six roles end together, and the runtime knows
 // every watched claim whose locator names the pod. A restart an eviction from outside the pod
 // caused has this line, and one an out-of-memory kill caused has none, which is how a reader tells
@@ -658,8 +659,8 @@ func (r *Runtime) logEndReading(uid string, end endReading) bool {
 		if loc.Sandbox == nil || loc.Sandbox.PodUID != uid {
 			continue
 		}
-		if role, ok := token.Role(); ok {
-			ended = append(ended, string(role))
+		if slot, ok := token.Slot(); ok {
+			ended = append(ended, string(slot))
 		}
 	}
 	if len(ended) == 0 {
