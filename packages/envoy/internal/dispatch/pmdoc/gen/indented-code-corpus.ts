@@ -2,7 +2,7 @@
 // pmdoc differential (differential.sh), the committed evidence for sjawhar/legion#2481.
 //
 //   bun indented-code-corpus.ts <out.jsonl> [count]
-// Put `--` before a positional argument that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 4000) distinct documents as {"id", "md"} lines, each an indented code
 // block in a container: at top level after a paragraph or heading, in a quote, a bullet item with

@@ -1,7 +1,8 @@
 // differential.ts - the browser editor's reading for the pmdoc differential (differential.sh).
 //
 //   bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...
-// Put `--` before a path or field name that starts with `-`.
+// Use `./-name` for paths starting with `-`. Bun consumes `--` right after the script path.
+// Put `--` before the first field name that starts with `-`, after the paths.
 //
 // Each line of <in.jsonl> is a JSON object with an "id". For every named field holding a string,
 // the fork's headless engine parses that string as markdown, as the browser editor imports a

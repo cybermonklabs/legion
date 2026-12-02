@@ -1,7 +1,7 @@
 // url-corpus.ts - a corpus of bare-URL shapes for the pmdoc differential (differential.sh).
 //
 //   bun url-corpus.ts <out.jsonl> [count]
-// Put `--` before a positional argument that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 8000) distinct one-block documents as {"id", "md"} lines, each a URL
 // built from a scheme, a host, a path and trailing punctuation, with a character before it and

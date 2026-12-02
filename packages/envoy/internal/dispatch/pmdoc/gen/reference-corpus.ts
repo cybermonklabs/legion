@@ -2,7 +2,7 @@
 // differential (differential.sh).
 //
 //   bun reference-corpus.ts <out.jsonl> [count]
-// Put `--` before a positional argument that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 8000) distinct short documents as {"id", "md"} lines, each a text built
 // from a character before it, a backslash escape or character reference, a piece of text, a second

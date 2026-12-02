@@ -2,7 +2,7 @@
 // pmdoc test that every one reads in Go as it does in the engine.
 //
 //   bun entity-names.ts <out.txt>
-// Put `--` before an output path that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes one name per line, without its `&` and `;`, in the engine's order.
 import { writeFileSync } from "node:fs";

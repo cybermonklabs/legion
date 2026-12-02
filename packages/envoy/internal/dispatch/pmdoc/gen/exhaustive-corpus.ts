@@ -2,7 +2,8 @@
 // (differential.sh), the committed evidence for sjawhar/legion#2458.
 //
 //   bun exhaustive-corpus.ts <out.jsonl> <max length> <alphabet...>
-// Put `--` before an alphabet character or output path that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
+// Put `--` before the alphabet if it contains `-`, after the output path and maximum length.
 //
 // Writes one paragraph document `p <s> q` as an {"id", "md"} line for every string s of one to
 // max length characters over the alphabet, each alphabet argument one character: shorter strings

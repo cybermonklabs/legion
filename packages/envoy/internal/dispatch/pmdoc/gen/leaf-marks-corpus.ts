@@ -2,7 +2,7 @@
 // autolinks inside a link label, for the pmdoc differential (differential.sh).
 //
 //   bun leaf-marks-corpus.ts <out.jsonl>
-// Put `--` before an output path that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes a fixed, enumerated set of documents as {"id", "md"} lines, deduplicated by their
 // markdown and numbered leaf-0 upwards in output order. It takes no count and no seed and picks

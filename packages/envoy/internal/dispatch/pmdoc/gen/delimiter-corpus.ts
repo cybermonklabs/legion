@@ -2,7 +2,7 @@
 // the committed evidence for dispatch://INFRA-534.
 //
 //   bun delimiter-corpus.ts <out.jsonl> [count]
-// Put `--` before a positional argument that starts with `-`.
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 20000) distinct one-block documents as {"id", "md"} lines, each a run of
 // one to eight pieces - letters, a space, `.`, `<`, tilde runs, escaped tildes, a lone backslash,
