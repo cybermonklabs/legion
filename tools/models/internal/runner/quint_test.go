@@ -47,20 +47,22 @@ func TestSelectedSimulationAbsentAtDepthIsNoResult(t *testing.T) {
 
 func TestNotRunSearchHasNoTimeAndExitsThree(t *testing.T) {
 	s, m := quintFixture(t)
+	t.Setenv("MODELS_JAVA", "0")
 	m.Stages = []string{"exhaustive"}
+	m.Faults = []manifest.Fault{{Name: "planted", Violates: "mutex"}}
 	s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
 		if java {
 			t.Fatal("attempted to install Java")
 		}
-		return map[string]string{"QUINT": "/quint", "QUINT_VERSION": "0.35.0", "QUINT_EVALUATOR_VERSION": "0.8.0"}, nil
+		return map[string]string{"QUINT": "/quint", "QUINT_VERSION": "0.35.0", "QUINT_EVALUATOR_VERSION": "0.8.0", "APALACHE_VERSION": "0.62.4"}, nil
 	}
 	s.Capture = func(context.Context, checker.Command) checker.Output {
-		t.Fatal("started unported search")
+		t.Fatal("started TLC without Java")
 		return checker.Output{}
 	}
 	run(t, s.Runner, []selection.Model{m}, Options{Depth: "ci"}, 3)
 	out := s.Stdout.(fmt.Stringer).String()
-	if !strings.Contains(out, "NOTRUN fixture mutex exhaustive:") || !strings.Contains(out, "completed=no]") || strings.Contains(out, "time=") {
+	if !strings.Contains(out, "NOTRUN fixture mutex exhaustive:") || !strings.Contains(out, "NOTRUN fixture mutex fault planted exhaustive:") || strings.Count(out, "completed=no]") != 2 || strings.Contains(out, "time=") {
 		t.Fatal(out)
 	}
 }

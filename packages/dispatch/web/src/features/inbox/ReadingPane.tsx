@@ -21,14 +21,18 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
+import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
+import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
 import { DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
@@ -36,6 +40,7 @@ import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
+import { useAskThreadRead } from "./useAskThreadRead";
 
 /** What the selected question is, which is what the column shows. */
 type PaneSubject =
@@ -156,12 +161,51 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
+/** The replies on an approval request's own ask and the box a reply is written in, which the
+ *  column draws under the request's question through the inline thread every ask card draws
+ *  (`AskThread`), from the same read of the ask's thread (`useAskThreadRead`), in the reader's
+ *  own order. The read is the row's own, seeded as the card the column falls back to seeds it
+ *  (`QuestionCard`), so drawing it asks the server for nothing; once it reads the ask settled, it
+ *  is the ask the thread stands under, as a card's is. The reply box stands while the ask is
+ *  open too, since nothing else the column draws posts to the thread (`repliesWhileOpen`). No
+ *  reply is marked read here, as none is by the Inbox's other cards.
+ *
+ *  It stands above the version the reader reads. One box for each request, so the next
+ *  request's replies are a box of their own, and where the column stands is the placement's to
+ *  say. */
+export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
+  const thread = useAskThreadRead({
+    ask,
+    getAskThread,
+    initialThread: { ask, ...ask.thread },
+  });
+  const [order] = useThreadOrder();
+  const threadAsk = thread.data?.ask;
+  const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
+  return (
+    // `flow-root`, so a margin inside the box stays inside it rather than collapsing out through
+    // its top.
+    <div className={`mb-3 flow-root border-b pb-3 ${borderDefault}`}>
+      <AskThread
+        ask={current}
+        embedded
+        order={order}
+        owner={ask.document}
+        repliesWhileOpen
+        thread={thread}
+        uploadOwner={askUploadOwner(current, ask.document)}
+      />
+    </div>
+  );
+}
+
 /**
- * The box under an approval's question, held to the tallest it has drawn, so nothing above a
- * reader's place in the column moves while a read of what it draws is out (point 6 of "Layout",
- * `web/src/AGENTS.md`). The box draws its loading skeleton, then the document's own loading line,
- * then the document, and each is shorter than another on some document: a reader at the foot of
- * a long question was pulled up at every step.
+ * The box under an approval's question and the replies on its ask, held to the tallest it has
+ * drawn, so nothing above a reader's place in the column moves while a read of what it draws is
+ * out (point 6 of "Layout", `web/src/AGENTS.md`). The box draws its loading skeleton, then the
+ * document's own loading line, then the document, and each is shorter than another on some
+ * document: a reader at the foot of a long question was pulled up at every step. Its
+ * `data-approval-held` attribute names it: the unit and browser rows find it by that.
  *
  * The box holds one block, what it draws. The observer watches that block, whose height is what
  * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
@@ -225,14 +269,16 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
     [per]
   );
   return (
-    <div className="min-w-0" ref={hold}>
+    <div className="min-w-0" data-approval-held="" ref={hold}>
       <div>{children}</div>
     </div>
   );
 }
 
 /** An approval request: the document's latest version - the version Approve approves - with
- *  every word changed since the last approval marked, and "Next change" stepping the marks. */
+ *  every word changed since the last approval marked, and "Next change" stepping the marks;
+ *  above it the request's own question, and under the question the replies on its ask with the
+ *  box a reply is written in (`ApprovalExchange`). */
 function ApprovalBody({
   approval,
   artifactId,
@@ -370,8 +416,10 @@ function ApprovalBody({
     //
     // The start is written straight rather than through `scrollElementToTop`: that one measures
     // the move against the drawn rects, and where nothing is laid out every rect is zero and
-    // the move computes to nothing.
-    column.scrollTop = 0;
+    // the move computes to nothing. It goes through `putTheBoxAt` all the same, so the write is
+    // recorded as the page's own place-keeping and no landing correction watching this column
+    // reads it as the reader (`readers-place.ts`).
+    putTheBoxAt(column, 0);
     // Once for each request, and the hold is what says so: let go here, it answers no to every
     // later pass of this request - a new version of the document, or a read that failed and
     // recovered - and the next request the reader opens arms a hold of its own.
@@ -430,12 +478,14 @@ function ApprovalBody({
       latestVersion === undefined ||
       (approvedVersion !== undefined && baselineQuery.isPending);
     // The question stands while the skeleton does: it is the pane's alone to draw, and waits
-    // on none of the document's reads. On a phone the request's state comes with the document,
-    // under the question. Below the question stands one box, `FloorHeld`: what it draws changes
-    // as the reads land, and it never grows shorter for that while the reader is on the request.
+    // on none of the document's reads. So do the replies under it, which the row carries. On a
+    // phone the request's state comes with the document, under the replies. Below them stands
+    // one box, `FloorHeld`: what it draws changes as the reads land, and it never grows shorter
+    // for that while the reader is on the request.
     return (
       <>
         {question}
+        <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />

@@ -116,14 +116,8 @@ func runResultGrant(t *testing.T, broker *resultBroker, extra ...string) (string
 // does, with argv as COMMAND.
 func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, extra ...string) (string, string, int) {
 	t.Helper()
-	runner := runnerTokenEndpoint(t)
 	command := exec.Command(buildAgentSecrets(t), append([]string{"result-grant", "--"}, argv...)...)
-	command.Env = append([]string{
-		"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(),
-		"AGENT_SECRETS_URL=" + broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY=github-actions",
-		"AGENT_SECRETS_MACHINE_AUDIENCE=example-broker", "ACTIONS_ID_TOKEN_REQUEST_URL=" + runner.URL,
-		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
-	}, extra...)
+	command.Env = append(resultGrantEnviron(t, broker.URL), extra...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
@@ -136,6 +130,21 @@ func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, ex
 	default:
 		t.Fatalf("run agent-secrets result-grant: %v", err)
 		return "", "", 0
+	}
+}
+
+// resultGrantEnviron is the environment `agent-secrets result-grant` runs with as a GitHub job
+// runs it, at the broker brokerURL names: a machine identity of the job's workflow, whose runner's
+// token endpoint is a stand-in of the test's own (runnerTokenEndpoint), and DISPATCH_URL at
+// resultHost.
+func resultGrantEnviron(t *testing.T, brokerURL string) []string {
+	t.Helper()
+	runner := runnerTokenEndpoint(t)
+	return []string{
+		"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(),
+		"AGENT_SECRETS_URL=" + brokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=github-actions",
+		"AGENT_SECRETS_MACHINE_AUDIENCE=example-broker", "ACTIONS_ID_TOKEN_REQUEST_URL=" + runner.URL,
+		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
 	}
 }
 
@@ -189,6 +198,36 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	if _, ok := childVar(stdout, "AGENT_SECRETS_MACHINE_IDENTITY"); ok {
 		t.Errorf("the child holds AGENT_SECRETS_MACHINE_IDENTITY, so it could trade the run's identity itself")
 	}
+}
+
+// capturedResultsHost is the host the results name of result-grant-answer.json binds: the broker
+// of cmd/cipherd's results tests binds Dispatch there.
+const capturedResultsHost = "dispatch.ci-results.test"
+
+// TestResultGrantGivesGitTheRunsProxy: result-grant's command is a child of an airlock release as
+// the exec form's is, so git under it takes the run's proxy for the host the results name binds
+// (gitProxyPairs): one pair at index 0, whose value is the command's HTTPS_PROXY, a
+// GIT_CONFIG_COUNT of 1, and no credential pair, since the results name binds no GitHub host. The
+// stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
+// its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
+func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
+	var answer map[string]any
+	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
+		t.Fatalf("decode result-grant-answer.json: %v", err)
+	}
+	broker := startResultBroker(t, http.StatusOK, answer)
+	stdout, stderr, exit := runResultGrant(t, broker, "DISPATCH_URL=https://"+capturedResultsHost)
+	if exit != 0 {
+		t.Fatalf("result-grant exited %d: %s", exit, stderr)
+	}
+	if got, _ := childVar(stdout, oauthwire.AirlockResultsName); got != captureResultPlaceholder {
+		t.Fatalf("the child's %s = %q, want the captured answer's placeholder", oauthwire.AirlockResultsName, got)
+	}
+	proxy, _ := childVar(stdout, "HTTPS_PROXY")
+	if proxy == "" {
+		t.Fatal("the child has no HTTPS_PROXY")
+	}
+	requireGitPairs(t, envEntries(stdout), proxyPair(capturedResultsHost, proxy))
 }
 
 // TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the
@@ -249,7 +288,7 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 		cipherclient.ActionsIDTokenRequestURLVar + "=https://runner.example.test/idtoken?api-version=2.0",
 		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken,
 	}
-	got, err := buildChildEnv(request, map[string]string{"GRANT_ME": "released"}, nil, airlockFiles{})
+	got, err := buildChildEnv(request, releasedOf(t, request, map[string]string{"GRANT_ME": "released"}, nil), nil, airlockFiles{})
 	if err != nil {
 		t.Fatalf("buildChildEnv: %v", err)
 	}

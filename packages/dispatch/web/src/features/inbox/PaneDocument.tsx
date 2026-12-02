@@ -23,6 +23,7 @@ import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -88,8 +89,10 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * it can: a mark above the box comes to its top, a mark below it comes to its foot, and a mark
  * taller than the box comes to its top. A mark already in view moves nothing. The editor draws a
  * mark as one span for each run of its text, so a range across a link or an emphasis is several
- * spans, and the box measured is the box of all of them. Only the column's `scrollTop` is
- * written, so the focus stays where it was.
+ * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
+ * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
+ * which watches this same column, reads the move as the page's own rather than as the reader
+ * taking the column over (`features/doc/readers-place.ts`).
  */
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
@@ -107,9 +110,9 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   // In whole pixels, rounded toward the mark, since the column scrolls by whole pixels: a
   // fraction rounded away would leave that fraction of the mark outside the box.
   if (top < box.top) {
-    column.scrollTop -= Math.ceil(box.top - top);
+    moveTheBox(column, -Math.ceil(box.top - top));
   } else if (bottom > box.bottom) {
-    column.scrollTop += Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top));
+    moveTheBox(column, Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top)));
   }
 }
 
@@ -335,7 +338,7 @@ function useDocumentAtBlock({
         // offset the question before it left. A section whose own heading is not drawn is
         // written not at all, as it is not today: the start of the document is not where it is.
         if (heading === null) {
-          column.scrollTop = 0;
+          putTheBoxAt(column, 0);
         } else {
           scrollElementToTop(heading, column);
         }
@@ -379,8 +382,8 @@ function useDocumentAtBlock({
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
-      // "Skip to the answer" leaves a re-run that reads the reader on the window and lives up
-      // to three seconds. Dropped here, it cannot write the next item's column.
+      // "Skip to the answer" leaves a re-run that watches the column's drawn document until the
+      // landing watch's limit (`LIMIT_MS`). Dropped here, it cannot write the next item's column.
       cancelBlockScroll();
     };
   }, [item]);
@@ -389,8 +392,11 @@ function useDocumentAtBlock({
     const column = scroller.current;
     if (column !== null) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
+      // The drawn document is what the skip's re-run watches, so a card, a picture or a font
+      // drawing above the block puts the block back at the top rather than pushing it down the
+      // column (`scrollBlockToTop`).
       placement.current?.hold.release();
-      scrollBlockToTop(blockId, column);
+      scrollBlockToTop(blockId, column, content.current ?? undefined);
     }
   }, [blockId]);
 
