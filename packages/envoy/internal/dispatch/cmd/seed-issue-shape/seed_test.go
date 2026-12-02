@@ -667,21 +667,22 @@ func armFailures(counts map[string]int64, shape Shape) []string {
 // wantCounts is each count of readBacks that shape implies: the issue's documents, files and
 // pictures, and every version of them; its children, the issues it blocks and its open asks;
 // every tuple of the citing blocks, and a block_refs row for each current relation alone; the
-// mentions of the citing documents that mention the issue and of every citing item; and the
-// links of each citing item kind's current blocks.
+// mentions of the citing documents that mention the issue and of every citing item, none of them
+// owed an excerpt; and the links of each citing item kind's current blocks.
 func wantCounts(shape Shape) map[string]int64 {
 	return map[string]int64{
-		"issue_artifacts":     int64(shape.Docs + shape.Files + shape.Images),
-		"issue_versions":      int64(shape.Versions),
-		"children":            int64(shape.Children),
-		"blocked_issues":      int64(shape.BlockedIssues),
-		"open_asks":           int64(shape.OpenAsks),
-		"block_tuple_rows":    int64(shape.TupleRows),
-		"block_refs_carried":  int64(shape.CurrentRelations),
-		"mentions":            int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
-		"comment_block_links": int64(shape.Comments.Links),
-		"message_block_links": int64(shape.Messages.Links),
-		"ask_block_links":     int64(shape.Asks.Links),
+		"issue_artifacts":          int64(shape.Docs + shape.Files + shape.Images),
+		"issue_versions":           int64(shape.Versions),
+		"children":                 int64(shape.Children),
+		"blocked_issues":           int64(shape.BlockedIssues),
+		"open_asks":                int64(shape.OpenAsks),
+		"block_tuple_rows":         int64(shape.TupleRows),
+		"block_refs_carried":       int64(shape.CurrentRelations),
+		"mentions":                 int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
+		"mentions_owed_an_excerpt": 0,
+		"comment_block_links":      int64(shape.Comments.Links),
+		"message_block_links":      int64(shape.Messages.Links),
+		"ask_block_links":          int64(shape.Asks.Links),
 	}
 }
 
@@ -875,9 +876,15 @@ func steps(project string, shape Shape, cites citing) []step {
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'issue', $1, 'mentions', 1, 'block', node_id from shape_blocks where current`,
 			[]any{issue}},
-		{"mention the issue from the citing documents", `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select 'artifact', a.id::text, 'issue', $1 from artifacts a
+		// Each mention holds the excerpt version the reference-excerpt reconciliation records for a
+		// citing document with no version, 0 with no excerpt, so the corpus starts settled. A
+		// mention left owed one (excerpt_version null) is work the reconciliation does 20
+		// documents at a time every 2 s (docs' referenceExcerptBatch) for as long as the corpus's
+		// citing documents last, an update of refs every 0.1 s that production, whose every version
+		// write records its excerpts, never runs, under every timing a Job reads on the corpus.
+		{"mention the issue from the citing documents, their excerpts recorded", `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
+			select 'artifact', a.id::text, 'issue', $1, 0 from artifacts a
 			where a.issue_key = $2 and a.slug = any (select 'cite-' || n from generate_series(1, $3) n)`,
 			[]any{issue, host, shape.DocumentMentions}},
 	}
@@ -1064,6 +1071,7 @@ var readBacks = map[string]string{
 	"block_tuple_rows":         `select count(*) from graph_tuples where to_kind = 'issue' and to_id = $1 and from_kind = 'block'`,
 	"block_refs_carried":       `select count(*) from block_refs where to_kind = 'issue' and to_id = $1 and node_kind = 'block'`,
 	"mentions":                 `select count(*) from refs where to_kind = 'issue' and to_id = $1`,
+	"mentions_owed_an_excerpt": `select count(*) from refs where to_kind = 'issue' and to_id = $1 and from_kind = 'artifact' and excerpt_version is null`,
 	"comment_block_links":      `select count(*) from comment_block_refs where to_kind = 'issue' and to_id = $1`,
 	"message_block_links":      `select count(*) from message_block_refs where to_kind = 'issue' and to_id = $1`,
 	"ask_block_links":          `select count(*) from ask_block_refs where to_kind = 'issue' and to_id = $1`,
