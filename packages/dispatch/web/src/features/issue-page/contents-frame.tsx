@@ -70,8 +70,9 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
  * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
  * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
  * head down, `tools` - the controls the view row moves here on a phone, which a later part
- * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
- * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
+ * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen or
+ * Focus branch is pressed (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close
+ * close it, and so does a press on the page outside it, which goes on to what it pressed.
  *
  * The sheet is open at the place it was opened at, the address's path and fragment, and only
  * there: a move to another view, a document or another node closes it in the render that draws
@@ -96,6 +97,7 @@ export function OutlineSheet({
   const [openAt, setOpenAt] = useState<string | undefined>(undefined);
   const open = openAt === place;
   const closeButton = useRef<HTMLButtonElement>(null);
+  const control = useRef<HTMLButtonElement>(null);
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const close = useCallback((after?: () => void) => {
     afterClose.current = after;
@@ -117,6 +119,32 @@ export function OutlineSheet({
     afterClose.current = undefined;
     run();
   }, [open]);
+  // A press that starts on the page outside the sheet closes it first, and goes on to what it
+  // pressed. The sheet draws no backdrop and leaves the 56 px above it pressable, and every layer
+  // a control there opens stood under it: the view chooser's menu (`IssuePresets.tsx`, `z-30` in
+  // the view row's stacking context), Details (`slots/details.tsx`, `z-40`), the issue's actions
+  // menu (`IssueActionsMenu.tsx`, `z-30`), the phone navigation drawer (`shell-navigation.tsx`,
+  // `z-30`) and Edit title's field. A close and not a z-index: each layer keeps the order its own
+  // file gives it, and the sheet is a modal dialog (`useDialog`) whose Tab trap and scroll lock
+  // would hold the page under a layer drawn over it. Read on the document in the capture phase, so
+  // a control that stops its press on the way to it cannot keep the sheet open; React draws the
+  // close in the microtask after this listener, with the dialog's focus back on the Outline control
+  // there, before the press focuses its control and that control opens its layer, so the close
+  // takes no focus from the layer. A press in the sheet, on the Outline control itself, whose own
+  // press keeps the sheet open, or in a layer a control in the sheet opened (`inSheetOrItsLayer`)
+  // keeps the sheet open.
+  useEffect(() => {
+    if (!open) return;
+    const pressed = (event: PointerEvent) => {
+      const sheet = dialog.containerRef.current;
+      const target = event.target;
+      if (sheet === null || !(target instanceof Node)) return;
+      if (control.current?.contains(target) === true || inSheetOrItsLayer(sheet, target)) return;
+      close();
+    };
+    document.addEventListener("pointerdown", pressed, true);
+    return () => document.removeEventListener("pointerdown", pressed, true);
+  }, [close, dialog.containerRef, open]);
   return (
     <>
       {/* The prototype's `#viewbar .ob`: 34 px, beside the view control, inside the view row,
@@ -126,6 +154,7 @@ export function OutlineSheet({
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
         onClick={() => setOpenAt(place)}
+        ref={control}
         type="button"
         {...pageChrome}
       >
@@ -169,4 +198,23 @@ export function OutlineSheet({
         : null}
     </>
   );
+}
+
+/** Whether `target` is in the Outline sheet's element `sheet`, or in a layer a control in the
+ *  sheet opened and names (`aria-controls`) wherever the layer is drawn. Name version's dialog is
+ *  drawn in place, inside the sheet's tools (`NameVersionDialog.tsx`); the version control's list
+ *  is portalled to the body (`MultiSelect`'s `AnchoredPanel`), and its trigger in the sheet names
+ *  it while it is open. */
+function inSheetOrItsLayer(sheet: HTMLElement, target: Node): boolean {
+  for (
+    let at = target instanceof Element ? target : target.parentElement;
+    at !== null;
+    at = at.parentElement
+  ) {
+    if (at === sheet) return true;
+    if (at.id !== "" && sheet.querySelector(`[aria-controls~="${CSS.escape(at.id)}"]`) !== null) {
+      return true;
+    }
+  }
+  return false;
 }
