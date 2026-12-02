@@ -463,7 +463,7 @@ var bareURLReadings = map[string]linearReading{
 	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5721.184315032959, bytesPastMost: 5523.70810546875}},
 	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4198.7124703125, bytesPastMost: 5263.24925}},
 	"&amp;https://-a./ParseRendering+Render":                          {16, countedReading{past: 2896, most: 3475.625, scanMost: 28.3125, pastMost: 3211.7588265625, bytesPastMost: 726.3788714285714}},
-	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {16, countedReading{past: 6353, most: 6914, searchedMost: 65.625, scanMost: 45.6875, pastMost: 7325, bytesPastMost: 5155.285714285715}},
+	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6914, searchedMost: 65.625, scanMost: 45.6875, pastMost: 7325, bytesPastMost: 5155.285714285715}},
 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.4}},
 	"&lt;![CDATA[ a@b.cc …]]>/ParseRendering+Render":                  {24, countedReading{past: 14200.886904761905, most: 13471.75, searchedMost: 165.57291666666666, scanMost: 73.08333333333333, pastMost: 16144.886904761903, bytesPastMost: 23233}},
 	"&lt;?x;https://a.bc/ …?>/ParseRendering+Render":                  {6, countedReading{past: 4982, most: 6430, searchedMost: 41.416666666666664, scanMost: 41.5, pastMost: 5492.3, bytesPastMost: 4660.838095238096}},
@@ -489,7 +489,7 @@ var bareURLReadings = map[string]linearReading{
 	"www\\.a@/ParseRendering+Render":                                  {36, countedReading{past: 639, most: 790.3611111111111, scanMost: 7.083333333333333, pastMost: 707.6776111221315, bytesPastMost: 228.16987205171134}},
 	"www\\.a_/ParseRendering+Render":                                  {36, countedReading{past: 3313, most: 3580.0833333333335, scanMost: 20.25, pastMost: 3666.1632139953613, bytesPastMost: 1803.7960232499381}},
 	"x\"www.a_/ParseRendering+Render":                                 {32, countedReading{past: 2529, most: 2768.71875, scanMost: 16.1875, pastMost: 2803.15266328125, bytesPastMost: 1171.5008285714287}},
-	"x;www.a_/ParseRendering+Render":                                  {32, countedReading{past: 2529, most: 2768.71875, scanMost: 16.1875, pastMost: 2803.15266328125, bytesPastMost: 1171.5011285714286}},
+	"x;www.a_/ParseRendering+Render":                                  {256, countedReading{past: 2529, most: 2768.71875, scanMost: 16.1875, pastMost: 2803.15266328125, bytesPastMost: 1171.5011285714286}},
 	"é+a@b-/ParseRendering+Render":                                    {36, countedReading{past: 1515, most: 1735.388888888889, scanMost: 14.13888888888889, pastMost: 1677.13495814209, bytesPastMost: 137.35021178075397}},
 	"éhttps://-a./ParseRendering+Render":                              {32, countedReading{past: 2548, most: 2795.46875, scanMost: 26.15625, pastMost: 2997.6789340087894, bytesPastMost: 286.8156254464286}},
 }
