@@ -269,7 +269,7 @@ func displayBodyCommentShapes() []countedShape {
 	const small = 36
 	leaf.sizes = [2]int{small, small * growthStep}
 	// Go 1.27.3 reading.
-	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444, pastMost: 18.857142857142858, bytesPastMost: 3.8095238095238093}
+	leaf.reading = countedReading{past: 4.714285714285714, most: 5.527777777777778, scanMost: 0.9444444444444444, pastMost: 18.857142857142858, bytesPastMost: 3.8095238095238093, targetC: 0.5, bytesTargetC: 0.5}
 	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
 		body := commentsAgainstEachOther(size)
 		return size, len(body), func() countedResult {
