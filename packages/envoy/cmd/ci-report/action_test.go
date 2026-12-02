@@ -165,13 +165,13 @@ type actionRun struct {
 
 // TestTheActionRunsTheReporter reads .github/actions/dispatch-results and holds its step build to
 // the two go builds and its step report to ci-report under agent-secrets result-grant, and runs
-// both steps as a runner runs a `shell: bash` step, in a checkout of testdata/spec, with their
-// inputs resolved as the runner resolves them and the environment a calling job gives them. go,
-// agent-secrets and bun are fakes on PATH: go copies in the ci-report this test built and a fake
-// agent-secrets, which gives its command the placeholder as cmd/cipher's result-grant does, and
-// bun runs the stub dispatch command. So the steps' own scripts, their environment and the file
-// of lines are what the test holds, the reporter is the real one, and each dispatch call shows
-// the credential it held.
+// both steps as a runner runs a `shell: bash` step, in a checkout of the probe's spec files
+// (probeSpec), with their inputs resolved as the runner resolves them and the environment a
+// calling job gives them. go, agent-secrets and bun are fakes on PATH: go copies in the ci-report
+// this test built and a fake agent-secrets, which gives its command the placeholder as
+// cmd/cipher's result-grant does, and bun runs the stub dispatch command. So the steps' own
+// scripts, their environment and the file of lines are what the test holds, the reporter is the
+// real one, and each dispatch call shows the credential it held.
 func TestTheActionRunsTheReporter(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(actionPath)
@@ -246,7 +246,7 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 	// runAction runs both steps in a new checkout with the inputs given, and the stub in mode.
 	runAction := func(t *testing.T, mode string, inputs map[string]string) actionRun {
 		t.Helper()
-		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+		dir, commit := checkout(t, probeSpec)
 		stub := newStub(t)
 		run := actionRun{runnerTemp: t.TempDir(), commit: commit}
 		env := append(slices.Clone(jobEnv), "RUNNER_TEMP="+run.runnerTemp, "CI_REPORT_STUB="+stub.path)
