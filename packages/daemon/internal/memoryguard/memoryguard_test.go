@@ -627,6 +627,9 @@ type harness struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	stopped sync.Once
+	// scansHeld has nextWait not wait for the guard's scans after each reading: a test that holds a
+	// scan (scanHold) sets it while the scan is held, as the guard's loop never waits for one.
+	scansHeld bool
 }
 
 // harnessStart is what newHarness's guard starts at: an act share of 85, a floor of 10, a wait of
@@ -683,7 +686,9 @@ func (h *harness) nextWait() fakeWait {
 	h.t.Helper()
 	select {
 	case w := <-h.clock.waits:
-		h.g.scans.Wait()
+		if !h.scansHeld {
+			h.g.scans.Wait()
+		}
 		return w
 	case <-h.done:
 		h.t.Fatalf("Run returned before ctx ended; the log:\n%s", strings.Join(h.log.all(), "\n"))
@@ -925,7 +930,10 @@ func TestMemoryGuardSeesASharedAnonymousMapAndAMemfdAtTheirSize(t *testing.T) {
 // A process that writes a memfd it never maps holds that memfd's pages by its descriptor alone:
 // its smaps shows none of them, and its end frees them all. The guard counts the memfd at its
 // size in that process's size, so it ends that process before one with more Anonymous memory, and
-// its kill line, its report and the hourly line all give that size.
+// its kill line, its report and the hourly line all give that size. The kill's scan takes the slot
+// at the reading at the mark, the hour's high, whose band and hour starts find it busy (INFRA-7466
+// R2); the band's scan starts at the reading after it, and the hour's, at the hour's high still, at
+// the one after that, while the killed process has not exited.
 func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 	pod := newFakePod(t)
 	pool := pod.memfd("pool", gib)
@@ -947,6 +955,9 @@ func TestMemoryGuardEndsTheHolderOfAnUnmappedMemfdAtItsSize(t *testing.T) {
 		t.Fatalf("the kill lines are %q, want one with size=%d", h.log.with("ended"), size)
 	}
 
+	for range 3 {
+		h.tick()
+	}
 	pod.setAnon(2000 * mib)
 	h.tickAfter(time.Hour)
 	largest := fmt.Sprintf(" largest_pid=1100 largest_role=tester largest_size=%d ", size)
@@ -1375,10 +1386,11 @@ func TestMemoryGuardReadsNoSizeWhileARiseIsGivenUp(t *testing.T) {
 // reading reaches the mark, which a read there would rank first. The guard ends pid 301, at the
 // size the band read, and reads pid 300's growth only after the kill, where it counts as growth
 // since the kill. The reading at the mark is a new high of the hour 200 MiB above the high the last
-// scan started at, more than 1% of the limit, so a scan starts at that reading, and it reads every
-// process's smaps, the agent's among them, only after the kill. Where a scan runs as the guard opens
-// its target, the rig lets it finish first, as a pod whose CPU the host throttles may, so a scan
-// started before the kill shows all its reads before it.
+// hour scan started at, more than 1% of the limit, and the rise's first kill: a scan starts at that
+// reading, the kill's, which goes before the hour's (INFRA-7466 R2), and it reads every process's
+// smaps, the agent's among them, only after the kill. Where a scan runs as the guard opens its
+// target, the rig lets it finish first, as a pod whose CPU the host throttles may, so a scan started
+// before the kill shows all its reads before it.
 func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAnySmaps(t *testing.T) {
 	pod := newFakePod(t)
 	grower := fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 400 * mib}
@@ -1403,8 +1415,11 @@ func TestMemoryGuardEndsAtTheFirstReadingAtTheMarkOnTheBandsReadsBeforeItReadsAn
 	if got := h.log.with(ended); len(got) != 1 {
 		t.Fatalf("the ended lines are %q, want one starting %q", h.log.with("ended"), linePrefix+ended)
 	}
-	if high := h.g.window.scannedHigh; high != 3500*mib {
-		t.Fatalf("the last scan for the largest process started at the reading %d, want the one at the mark", high)
+	h.g.scanMu.Lock()
+	atMark := h.g.scanDone
+	h.g.scanMu.Unlock()
+	if atMark == nil || atMark.trigger != triggerKill || atMark.reading != 3500*mib {
+		t.Fatalf("the scan that started at the reading at the mark is %+v, want the kill's, of the reading %d", atMark, 3500*mib)
 	}
 	atTheMark := reads()[inTheBand:]
 	var loop []smapsReadAt
@@ -6070,15 +6085,14 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 }
 
 // A scan for the largest process that panics keeps its panic until the loop takes it (INFRA-3531
-// R1): a scan the loop starts at the reading where the panicked one finishes, after that reading
-// has taken the finished scans, does not replace it however soon it finishes, and the next reading
-// turns the guard off for good with the panic as its reason, as docs/kubernetes.md says a panic in
-// the scan does. The first reading, at 1000 MiB, starts a scan that the test holds at its first
-// smaps read. The next, at 1200 MiB, a new high of the hour, comes 5 seconds later, so it reads the
-// counter after it has taken the finished scans and before it starts the next: there the held
-// scan panics and finishes, and then the reading starts a second scan, which ends before the
-// reading after.
-func TestMemoryGuardKeepsAScanPanicThatTheNextScanFinishesAfter(t *testing.T) {
+// R1): no scan replaces it, and the next reading turns the guard off for good with the panic as its
+// reason, as docs/kubernetes.md says a panic in the scan does. The first reading, at 1000 MiB,
+// starts a scan that the test holds at its first smaps read. The next, at 1200 MiB, a new high of
+// the hour, comes 5 seconds later, so it reads the counter after it has taken the finished scans
+// and before it starts the next: there the held scan panics and finishes, and the hour's start
+// that follows finds the slot busy, since a scan that ended keeps it until the loop has taken it
+// (takeScan, INFRA-7466 R2), and starts no second scan to finish before the reading after.
+func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(fakeProcess{pid: 200, ppid: 1, args: []string{"python3", "grow.py"}, anon: 3000 * mib})
 	pod.setAnon(1000 * mib)
@@ -6124,8 +6138,8 @@ func TestMemoryGuardKeepsAScanPanicThatTheNextScanFinishesAfter(t *testing.T) {
 	first.fire <- h.clock.advance(first.d + counterEvery)
 	second := next()
 	h.g.scans.Wait()
-	if n := scanReads.Load(); n != 2 {
-		t.Fatalf("the scans read %d smaps by the second reading's end, want 2: the held scan's and the next scan's", n)
+	if n := scanReads.Load(); n != 1 {
+		t.Fatalf("the scans read %d smaps by the second reading's end, want 1: the held scan's alone, since its slot stays busy until the loop takes it", n)
 	}
 	second.fire <- h.clock.advance(second.d)
 	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool {

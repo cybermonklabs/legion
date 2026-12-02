@@ -705,43 +705,61 @@ type bandStay struct {
 }
 
 // window is one hour of readings, from the guard's start onward: each hour's line gives its own
-// highs and lows and nothing of the hour before. scannedHigh is the reading at which the window's
-// last scan for its largest process started.
+// highs and lows and nothing of the hour before. highLimit is the limit at the reading of the high.
+// scannedHigh is the reading at which the window's last hour scan started (hour), largest the first
+// process of the window's last hour scan that finished, and scanTaken whether one has (takeScan).
 type window struct {
 	start, end    time.Time
 	readings      bool
 	readingHigh   uint64
 	readingLow    uint64
 	readingHighAt time.Time
+	highLimit     uint64
 	counters      bool
 	counterHigh   uint64
 	counterLow    uint64
 	scanned       bool
 	scannedHigh   uint64
-	largest       largest
+	scanTaken     bool
+	largest       scannedProcess
 }
 
-// largest is the largest process one scan found.
-type largest struct {
-	pid        int
-	role       string
+// scannedProcess is one process a scan of every process read (scanLargest): the process by its pid
+// and start time, the classifier's class of it, its size as the scan counts it (sizeEvery), and its
+// name as every line gives it (processName), so the loop that writes the scan's line and takes its
+// result reads nothing of the table the scan read.
+type scannedProcess struct {
+	key        procKey
+	class      Class
 	size       uint64
 	executable string
 }
 
-// largestScan is a finished scan for the largest process, and the start of the window it was
-// started in, so a scan that finishes after its hour is over is not credited to the next one.
-// panicked is the off reason of a scan that panicked (scanLargest), which the loop turns into the
-// guard's end at its next reading (takeScan), and empty for every other scan. No scan that
-// finishes later replaces one that panicked.
-type largestScan struct {
-	window   time.Time
-	panicked string
-	largest
+// processScan is one scan of every process the pod shows, protected ones among them (scanLargest,
+// INFRA-7466 R2): what started it (trigger: triggerHour, triggerBand, triggerKill or
+// triggerStopped), the start of the hour window it started in, so a scan that finishes after its
+// hour is over is credited to no window, and the reading it started at, at by the guard's clock,
+// with the limit then. processes are every process it read, the largest first and of equal sizes
+// the lower pid first, so the first is the largest the hour line names (takeScan), and unread
+// counts those it could not read. panicked is the off reason of a scan that panicked, which the
+// loop turns into the guard's end at its next reading (takeScan), and empty for every other scan.
+type processScan struct {
+	trigger        string
+	window, at     time.Time
+	reading, limit uint64
+	processes      []scannedProcess
+	unread         int
+	panicked       string
 }
 
 // counterEvery is how often the guard reads the cgroup's counter for the hourly line.
 const counterEvery = 5 * time.Second
+
+// bandScanEvery is the least time between the starts of two band scans of one stay in the band
+// (startScans, INFRA-7466 R2): a stay that ended in a kill did so 4 seconds to more than 3 minutes
+// after its first unread line, so one line in each 10 seconds gives a line before most kills, and
+// an hour in the band writes at most 360.
+const bandScanEvery = 10 * time.Second
 
 // stoppedEvery is the least time between two stopped lines: a stop that repeats, as a reading
 // that holds near the mark crosses it again and again, writes one line in each stoppedEvery and
@@ -769,9 +787,9 @@ type Guard struct {
 	// before it reads it. The tests set it to count which processes the guard reads at which
 	// reading, in the band, after a kill and at a stop; production leaves it nil.
 	smapsRead func(pid int)
-	// scanSmapsRead, when set, is called with the pid of each smaps the scan for the largest
-	// process reads (scanLargest), on that scan's goroutine, before it reads it. The tests set it
-	// to order those reads against a kill; production leaves it nil.
+	// scanSmapsRead, when set, is called with the pid of each smaps the scan of every process
+	// reads (scanLargest), on that scan's goroutine, before it reads it. The tests set it to order
+	// those reads against a kill and to hold a scan; production leaves it nil.
 	scanSmapsRead func(pid int)
 	// identityRead, when set, is called with the pid of each process started since the band's
 	// last reading whose stat, exe, ns/pid and arguments the reading at the mark reads
@@ -885,14 +903,28 @@ type Guard struct {
 	lastRead  []candidate
 	lastTable *Table
 
+	// The scan of every process (scanLargest, INFRA-7466 R2) runs one at a time, on a goroutine of
+	// its own, and its slot is busy (scanBusy) from its start (startScan) until the loop has written
+	// its line (takeScan): a scan that ends keeps its result in scanDone and leaves scanBusy set, so
+	// no later scan replaces a finished one before its line is written. Run waits for scans before
+	// it takes the last one.
 	scans    sync.WaitGroup
 	scanMu   sync.Mutex
 	scanBusy bool
-	scanDone *largestScan
+	scanDone *processScan
 	// The rest is scanLargest's own, one scan at a time, since startScan starts none while one
 	// runs: its smaps buffer and the memfds its sizes have counted.
 	scanSmaps  []byte
 	scanMemfds map[memfdID]bool
+	// pendingScan, scanLeftOut and bandScanAt are the loop's own (startScans, hour). pendingScan is
+	// the trigger of the one kill or stopped scan that waits for the slot (wantScan), "" where none
+	// waits; scanLeftOut counts the hour and band scans not started since the last processes line
+	// because the slot was busy, which that line's left_out gives (writeProcesses); bandScanAt is
+	// when the last band scan of the stay in the band started, zero where the reading is in no
+	// stay or the stay has started none.
+	pendingScan string
+	scanLeftOut int
+	bandScanAt  time.Time
 	// cmdline is the buffer the reading at the mark reads a process's first classifierArgsBytes
 	// of arguments into (startedSince, reidentify), made at its first use and kept.
 	cmdline []byte
@@ -1019,9 +1051,14 @@ func (g *Guard) Apply(w *shimwire.LauncherMemoryGuard) {
 
 // Run reads and acts until ctx ends. It logs its start line once, with the first reading; a guard
 // that cannot read the pod, or cannot end a process on this system, logs one line instead and
-// waits for ctx without reading again, and so does a guard whose loop panicked (step).
+// waits for ctx without reading again, and so does a guard whose loop panicked (step). It returns
+// once its scans have ended, after the line of a scan that ended after the last reading, written
+// once (takeScan, INFRA-7466 R2), under step's recover as the loop's own work is.
 func (g *Guard) Run(ctx context.Context) {
-	defer g.scans.Wait()
+	defer func() {
+		g.scans.Wait()
+		g.step(g.takeScan)
+	}()
 	defer g.release()
 	if !g.step(g.begin) {
 		<-ctx.Done()
@@ -1079,13 +1116,15 @@ func (g *Guard) begin() bool {
 }
 
 // tick is one reading and what follows from it, and false once the guard has turned off for
-// good. Of the hourly line, only the window's rollover runs before the guard decides on the
-// reading (rollWindow), so that a kill's counter read counts for the window of its own hour; the
-// rest of the hour's work, the reading's high and low, the counter read every counterEvery and the
-// start of a scan for the largest process, runs after the decision (hour). Nothing of it so runs
-// between a reading at the mark and its kill: under gVisor a read of the counter costs about 18 ms,
-// and a scan started before the kill would read every process's smaps on its own goroutine while
-// the guard reads toward the kill, on a pod whose CPU the host throttles (decide).
+// good. Of the hourly line, only the window's rollover, with the line of a scan that has ended
+// (takeScan), runs before the guard decides on the reading (rollWindow), so that a kill's counter
+// read counts for the window of its own hour; the starts of the scans of every process, a kill's
+// or a stopped line's and the band's (startScans), and the rest of the hour's work, the reading's
+// high and low, the counter read every counterEvery and the hour's scan (hour), run after the
+// decision, in that order. Nothing of it so runs between a reading at the mark and its kill: under
+// gVisor a read of the counter costs about 18 ms, and a scan started before the kill would read
+// every process's smaps on its own goroutine while the guard reads toward the kill, on a pod whose
+// CPU the host throttles (decide).
 func (g *Guard) tick(first bool) bool {
 	now := g.clock.Now()
 	reading, limit, reason := g.sample()
@@ -1108,6 +1147,7 @@ func (g *Guard) tick(first bool) bool {
 	if g.isDead() {
 		return false
 	}
+	g.startScans(now, s, reading, limit)
 	g.hour(now, reading, limit)
 	return true
 }
@@ -1208,6 +1248,9 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 		sent := g.endHeld(now, s, reading, limit)
 		g.held, g.heldTable = nil, nil
 		if sent {
+			// The rise's first kill, its lines written: its scan of every process starts once
+			// this reading's decision is done (wantScan, INFRA-7466 R2).
+			g.wantScan(triggerKill)
 			// This reading's reads after the kill are the window's newest reads, and what the
 			// wait's first reading reads again first at or above the urgent share (endKnown), in
 			// the order of ends with the order's third tier (sinceStayKill), set before the sizes
@@ -1257,6 +1300,12 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 			rank(a.endable)
 		}
 		g.act(now, s, reading, limit, &a, 0, withHistory(a.endable))
+		if g.phase == waiting {
+			// act sent the rise's first kill and wrote its lines (wantScan, INFRA-7466 R2). A
+			// kill it did not send, of a process that ended or whose pid another took, starts no
+			// scan, and where it gave the rise up its stopped line asks for one (stopRise).
+			g.wantScan(triggerKill)
+		}
 	}
 }
 
@@ -3941,6 +3990,8 @@ func (g *Guard) logUnread(t *Table) {
 // alone needs, the smaps of every process the guard may not end and the list of those it could
 // not read, is read and built only for a line written. The scan a stop is decided on, with the
 // smaps of the processes the guard may end, is read at every rise, since it decides whether to act.
+// Each line written asks for a scan of every process, after the line's own reads (wantScan,
+// INFRA-7466 R2), so the stopped line does not change; a stop left out asks for none.
 func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a *assessment) {
 	defer g.releaseSmaps()
 	g.phase = stopped
@@ -3989,6 +4040,7 @@ func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a 
 	unheld := int64(reading) - int64(endable+protected+unread)
 	g.logf(stoppedLine, reason, reading, endable, protected, unread, unheld, limit, g.stoppedLeftOut, unreadProcesses)
 	g.stoppedAt, g.stoppedLeftOut = now, 0
+	g.wantScan(triggerStopped)
 }
 
 // endWait lets go of the processes a waiting guard holds, of the sizes as of their kill (atKill)
@@ -4008,11 +4060,12 @@ func (g *Guard) endWait() {
 	g.phase = armed
 }
 
-// rollWindow credits a finished scan for the largest process to the window it was started in
-// (takeScan), and closes the window whose hour has passed, with its line, for the one the reading
-// taken at now falls in. It is the one part of the hour's work that runs before the guard decides
-// on the reading (tick), so that a kill's counter read counts for the window of its own hour. It is
-// false where the scan panicked, which has turned the guard off for good (takeScan).
+// rollWindow writes the line of a scan that has ended and takes its result, an hour scan's largest
+// for the window it was started in (takeScan), and closes the window whose hour has passed, with its
+// line, for the one the reading taken at now falls in. It is the one part of the hour's work that
+// runs before the guard decides on the reading (tick), so that a kill's counter read counts for the
+// window of its own hour, and a scan's line comes before the hour line of its window. It is false
+// where the scan panicked, which has turned the guard off for good (takeScan).
 func (g *Guard) rollWindow(now time.Time) bool {
 	if !g.takeScan() {
 		return false
@@ -4026,16 +4079,19 @@ func (g *Guard) rollWindow(now time.Time) bool {
 }
 
 // hour takes the reading taken at now into the hour's window, once the guard has decided on it
-// (tick), so that none of it runs between a reading at the mark and its kill. It reads the counter
-// every counterEvery and at the window's first reading, unless a kill at this reading has read it
-// already (readCounter sets counterAt), and starts a scan for the largest process when the reading
-// is a new high of the hour at least 1% of the limit above the high the last scan started at. The
-// scan runs on its own goroutine and the reading never waits for it.
+// and the scans the reading asks for before the hour's have started (tick, startScans), so that
+// none of it runs between a reading at the mark and its kill. It reads the counter every
+// counterEvery and at the window's first reading, unless a kill at this reading has read it already
+// (readCounter sets counterAt), and starts the hour's scan of every process when the reading is a
+// new high of the hour at least 1% of the limit above the high the last hour scan started at. The
+// scan runs on its own goroutine and the reading never waits for it. A start that finds the slot
+// busy starts none, counts in the next processes line's left_out (INFRA-7466 R2), and is tried
+// again at the next reading at the hour's high.
 func (g *Guard) hour(now time.Time, reading, limit uint64) {
 	w := &g.window
 	first := !w.readings
 	if first || reading > w.readingHigh {
-		w.readingHigh, w.readingHighAt = reading, now
+		w.readingHigh, w.readingHighAt, w.highLimit = reading, now, limit
 	}
 	if first || reading < w.readingLow {
 		w.readingLow = reading
@@ -4045,8 +4101,10 @@ func (g *Guard) hour(now time.Time, reading, limit uint64) {
 		g.readCounter(now)
 	}
 	if reading == w.readingHigh && (!w.scanned || reading >= w.scannedHigh+limit/100) {
-		if g.startScan(w.start) {
+		if g.startScan(triggerHour, now, reading, limit) {
 			w.scanned, w.scannedHigh = true, reading
+		} else {
+			g.scanLeftOut++
 		}
 	}
 }
@@ -4059,14 +4117,23 @@ func nextWindow(end, now time.Time) (time.Time, time.Time) {
 	return start, start.Add(time.Hour)
 }
 
-// closeWindow logs the hourly line of the window that has passed, if it holds any reading.
+// closeWindow logs the hourly line of the window that has passed, if it holds any reading: its
+// largest process is the first that the window's last hour scan to finish read (takeScan), so the
+// processes line of that scan is the last one of trigger hour and of the window before this line.
+// Where no hour scan of the window finished, the hour line names no process, and one processes line
+// of trigger hour that names none either follows it, so that each hour line has its processes line
+// (INFRA-7466 R2): it gives the hour's high as its reading, at that reading's time and limit, and
+// counts in its left_out the scans left out since the processes line before it.
 func (g *Guard) closeWindow() {
 	w := g.window
 	if !w.readings {
 		return
 	}
 	g.logf(hourLine, stamp(w.start), stamp(w.end), w.readingHigh, stamp(w.readingHighAt), w.readingLow,
-		w.counterHigh, w.counterLow, w.largest.pid, roleName(w.largest.role), w.largest.size, w.largest.executable)
+		w.counterHigh, w.counterLow, w.largest.key.pid, roleName(w.largest.class.Role), w.largest.size, w.largest.executable)
+	if !w.scanTaken {
+		g.writeProcesses(&processScan{trigger: triggerHour, window: w.start, at: w.readingHighAt, reading: w.readingHigh, limit: w.highLimit})
+	}
 }
 
 // readCounter reads the cgroup's counter into the window, keeps now as when it last read it
@@ -4096,11 +4163,51 @@ func (g *Guard) readCounter(now time.Time) uint64 {
 	return n
 }
 
-// startScan starts a scan for the largest process in the window that starts at start, unless one
-// is running. It reads here, on the loop's goroutine, the Shmem of the reading that starts the
-// scan, by which the scan caps each memfd a descriptor holds, and hands the scan that value: the
-// loop replaces meminfoData at each reading while the scan runs.
-func (g *Guard) startScan(start time.Time) bool {
+// startScans starts, once the reading taken at now is decided on, the scans of every process that
+// the reading asks for before the hour's own (hour), one at a time (startScan), by INFRA-7466 R2:
+// first the one pending start, of the first kill of a rise or of a stopped line (wantScan), then the
+// band's. The band's is due at the first reading of each stay at or above the band's start
+// (bandStart), and then at a reading of the stay bandScanEvery or more after the stay's last band
+// scan started, by the guard's clock, whether the guard is on or off. This stay starts at its first
+// reading at or above the band's start and ends at its first reading below it, so neither a dip
+// below the mark inside the band nor a give-up (stopRise) ends it, though the second ends the stay
+// decide keeps (forgetSizes). A pending start that finds the slot busy stays pending and starts at
+// the first reading after the running scan's line is written (takeScan); a band start that finds it
+// busy starts none, counts in the next processes line's left_out, and is due again at the next
+// reading. tick calls it once decide has sent the reading's kills and written their lines, so no
+// scan starts between a reading at or above the mark and its kills.
+func (g *Guard) startScans(now time.Time, s Settings, reading, limit uint64) {
+	if g.pendingScan != "" && g.startScan(g.pendingScan, now, reading, limit) {
+		g.pendingScan = ""
+	}
+	if reading < bandStart(limit, s.ActPercent) {
+		g.bandScanAt = time.Time{}
+		return
+	}
+	if !g.bandScanAt.IsZero() && now.Sub(g.bandScanAt) < bandScanEvery {
+		return
+	}
+	if g.startScan(triggerBand, now, reading, limit) {
+		g.bandScanAt = now
+	} else {
+		g.scanLeftOut++
+	}
+}
+
+// wantScan asks for a scan of every process with trigger, triggerKill once the lines of a rise's
+// first kill are written (decide) or triggerStopped once a stopped line is (stopRise): startScans
+// starts it after the reading's decision, and where the slot is busy it waits there as the one
+// pending start. A newer one replaces it, and nothing counts the one replaced, since left_out counts
+// the hour's and the band's starts alone (INFRA-7466 R2).
+func (g *Guard) wantScan(trigger string) { g.pendingScan = trigger }
+
+// startScan starts a scan of every process with trigger (scanLargest), at the reading taken at now,
+// of reading and limit, in the window that reading falls in, unless the slot is busy: a scan runs,
+// or one has ended and the loop has not yet written its line (takeScan). It reads here, on the
+// loop's goroutine, the Shmem of the reading that starts the scan, by which the scan caps each memfd
+// a descriptor holds, and hands the scan that value: the loop replaces meminfoData at each reading
+// while the scan runs.
+func (g *Guard) startScan(trigger string, now time.Time, reading, limit uint64) bool {
 	g.scanMu.Lock()
 	defer g.scanMu.Unlock()
 	if g.scanBusy {
@@ -4109,55 +4216,77 @@ func (g *Guard) startScan(start time.Time) bool {
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
 	g.scanBusy = true
 	g.scans.Add(1)
-	go g.scanLargest(start, shmem)
+	go g.scanLargest(processScan{trigger: trigger, window: g.window.start, at: now, reading: reading, limit: limit}, shmem)
 	return true
 }
 
-// takeScan credits a finished scan to the window it was started in, and is false where the scan
-// panicked: it turns the guard off for good here, on the loop, with the scan's panic as its reason.
+// takeScan writes the processes line of a scan that has ended (writeProcesses) and takes its
+// result: an hour scan's first process becomes the window's largest, where the scan started in the
+// window that is still open, so a scan that ends after its hour is over is credited to no window.
+// Only then does it free the slot, so that no scan's result is replaced before its line is written
+// and the next scan, a pending one among them, can start after this reading's decision (startScans).
+// The loop calls it at each reading before it decides (rollWindow), and Run once more when its scans
+// have ended, so a scan that ended after the last reading has its line too, written once. It is
+// false where the scan panicked: it turns the guard off for good here, on the loop, with the scan's
+// panic as its reason, unless the guard is off for good already, and it frees no slot.
 func (g *Guard) takeScan() bool {
 	g.scanMu.Lock()
 	done := g.scanDone
-	g.scanDone = nil
 	g.scanMu.Unlock()
 	if done == nil {
 		return true
 	}
 	if done.panicked != "" {
-		g.diePanicked(done.panicked)
+		if !g.isDead() {
+			g.diePanicked(done.panicked)
+		}
 		return false
 	}
-	if done.window.Equal(g.window.start) {
-		g.window.largest = done.largest
+	g.writeProcesses(done)
+	if w := &g.window; done.trigger == triggerHour && done.window.Equal(w.start) {
+		w.largest, w.scanTaken = scannedProcess{}, true
+		if len(done.processes) > 0 {
+			w.largest = done.processes[0]
+		}
 	}
+	g.scanMu.Lock()
+	g.scanDone, g.scanBusy = nil, false
+	g.scanMu.Unlock()
 	return true
 }
 
-// scanLargest finds the largest process of every process the pod shows, protected ones among
-// them: the hourly line says what held the memory, whatever the guard may end. It ranks them by
-// the sizes and in the order an assessment ranks the processes the guard may end (addHeldMemfds),
-// every process whose smaps it read being a holder and a mapper of memfds here, and shmem the
-// Shmem of the reading that started it (startScan). A panic here would end the launcher as one on
-// the loop would (step), so the scan finishes with it as its off reason (largestScan.panicked),
-// and the loop turns the guard off at its next reading, since the loop's state is the loop's own.
-// A scan that finishes never replaces a finished scan that panicked: the loop can start the next
-// scan in the same reading as the panicked one finishes after its takeScan, and that scan can
-// finish before the next takeScan. However the scan ends, a panic included, it lets go of its
-// smaps buffer once that has grown past maxHeldFile (keepSmaps), before the next scan can start
-// (scanBusy) and take the buffer over.
-func (g *Guard) scanLargest(start time.Time, shmem uint64) {
+// writeProcesses writes the processes line of sc (processesLine, INFRA-7466 R2): what started it,
+// its window and the reading it started at, the fields its processes give (processesFieldsOf), how
+// many it could not read, and the hour and band scans not started since the last processes line
+// because the slot was busy, which it then counts from none again.
+func (g *Guard) writeProcesses(sc *processScan) {
+	f := processesFieldsOf(sc.processes)
+	g.logf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit, f.named, f.restCount, f.restBytes,
+		sc.unread, g.scanLeftOut, f.noRole, f.roles, f.list)
+	g.scanLeftOut = 0
+}
+
+// scanLargest reads every process the pod shows, protected ones among them, for the processes line
+// (INFRA-7466 R2) and the hourly line's largest: those lines say what holds the memory, whatever
+// the guard may end. found is the scan as startScan started it, and shmem the Shmem of the reading
+// that started it. It sizes the processes as sizeEvery does, on its own smaps buffer and memfds,
+// and keeps each it read with its class and its name, the largest first and of equal sizes the
+// lower pid first, and how many it could not read. A panic here would end the launcher as one on
+// the loop would (step), so the scan finishes with it as its off reason (processScan.panicked), and
+// the loop turns the guard off at its next reading, since the loop's state is the loop's own.
+// However the scan ends, a panic included, it lets go of its smaps buffer once that has grown past
+// maxHeldFile (keepSmaps), and leaves the slot busy (scanBusy) for takeScan to free once the line
+// is written, so no scan starts and takes the buffer over before then, and none replaces a
+// finished one, one that panicked among them.
+func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	defer g.scans.Done()
-	found := largestScan{window: start}
 	defer func() {
 		if p := recover(); p != nil {
-			found = largestScan{window: start, panicked: panicReason("panic in the scan for the largest process", p)}
+			found = processScan{panicked: panicReason("panic in the scan for the largest process", p)}
 		}
 		g.scanSmaps = keepSmaps(g.scanSmaps)
 		g.scanMu.Lock()
-		if g.scanDone == nil || g.scanDone.panicked == "" {
-			g.scanDone = &found
-		}
-		g.scanBusy = false
+		g.scanDone = &found
 		g.scanMu.Unlock()
 	}()
 	t, err := Scan(g.proc)
@@ -4165,25 +4294,53 @@ func (g *Guard) scanLargest(start time.Time, shmem uint64) {
 		return
 	}
 	classes := g.classes(t)
-	clear(g.scanMemfds)
-	read := make([]candidate, 0, len(t.byPID))
+	read, unread := g.sizeEvery(t, &g.scanSmaps, g.scanMemfds, shmem, g.scanSmapsRead)
+	found.unread = unread
+	found.processes = make([]scannedProcess, len(read))
+	for i, c := range read {
+		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process)}
+	}
+	slices.SortFunc(found.processes, func(x, y scannedProcess) int {
+		return cmp.Or(cmp.Compare(y.size, x.size), cmp.Compare(x.key.pid, y.key.pid))
+	})
+}
+
+// sizeEvery is the size of every process of t as a scan of every process counts it (INFRA-7466 R2):
+// the smaps size of each process whose smaps reads (smapsSize), read into *smaps, the buffer it grows
+// and keeps, with each memfd any of them maps shared collected in counted first, which it empties
+// at its start; then each memfd that one of them holds open by a descriptor and none of them maps,
+// once, for the largest of its holders, at shmem at most (addHeldMemfds). So every process it reads
+// is a holder and a mapper of memfds here, the protected ones among them. read is those processes, in
+// the order addHeldMemfds leaves them, with no role set; unread counts the processes of t whose
+// smaps did not read and that have not ended since t read their stat (endedSince), as assess counts
+// them, and the pids whose stat t could not read (Table.unread), which no smaps read reaches.
+// readHook, where set, is called with each pid before its smaps is read. The scan of every process
+// calls it on its goroutine with its own buffer and memfds (scanLargest), so the guard's loop can
+// call it with its own while a scan runs.
+func (g *Guard) sizeEvery(t *Table, smaps *[]byte, counted map[memfdID]bool, shmem uint64, readHook func(pid int)) (read []candidate, unread int) {
+	clear(counted)
+	read = make([]candidate, 0, len(t.byPID))
 	for _, p := range t.Processes() {
-		if g.scanSmapsRead != nil {
-			g.scanSmapsRead(p.PID)
+		if readHook != nil {
+			readHook(p.PID)
 		}
-		data, err := readAll(g.smapsPath(p.PID), g.scanSmaps)
-		g.scanSmaps = data
+		data, err := readAll(g.smapsPath(p.PID), *smaps)
+		*smaps = data
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+				unread++
+			}
 			continue
 		}
-		read = append(read, candidate{Process: p, role: classes[p.PID].Role, size: smapsSize(data, g.scanMemfds)})
+		read = append(read, candidate{Process: p, size: smapsSize(data, counted)})
 	}
-	addHeldMemfds(read, g.proc, g.memfdLink, g.scanMemfds, shmem)
-	if len(read) > 0 {
-		biggest := read[0]
-		found.pid, found.role, found.size = biggest.PID, biggest.role, biggest.size
-		found.executable = processName(biggest.Process)
+	for pid := range t.unread {
+		if _, listed := t.byPID[pid]; !listed {
+			unread++
+		}
 	}
+	addHeldMemfds(read, g.proc, g.memfdLink, counted, shmem)
+	return read, unread
 }
 
 // classes is the classifier's answer for t, or none.

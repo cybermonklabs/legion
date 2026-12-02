@@ -1,7 +1,9 @@
 package memoryguard
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -10,12 +12,13 @@ import (
 
 // The guard's log lines. Each starts with linePrefix and carries `key=value` fields: sizes in
 // bytes, times in RFC 3339 UTC, and a process's name (processName) last and quoted, so a reader
-// takes everything from `executable="` to the line's last quote whatever the name holds. No line
-// prints a process's arguments. A process the guard cannot read has its unreadLine once, settings
-// the launcher refuses their refusedLine, and a process the kill failed on its killFailedLine
-// once, so a kill that fails is never retried unseen at every reading. A stop that repeats has its
-// stoppedLine at most once in each stoppedEvery, and the line written counts in left_out the
-// stopped lines left out since the one before it (stopRise).
+// takes everything from `executable="` to the line's last quote whatever the name holds; the
+// processesLine alone names its processes in JSON instead (below). No line prints a process's
+// arguments. A process the guard cannot read has its unreadLine once, settings the launcher refuses
+// their refusedLine, and a process the kill failed on its killFailedLine once, so a kill that fails
+// is never retried unseen at every reading. A stop that repeats has its stoppedLine at most once in
+// each stoppedEvery, and the line written counts in left_out the stopped lines left out since the
+// one before it (stopRise).
 //
 // A process the guard cannot read is one whose stat, exe, ns/pid or smaps did not read (a scan's
 // unread; a missing exe or ns/pid of a process that has not ended among them), or one the kill
@@ -75,6 +78,33 @@ import (
 // band's held reads alone, one of them having grown by them, below the urgent share, every kill on
 // a reading's own assessment (act), every kill after a kill of the rise among them, and a process
 // the guest kernel killed.
+//
+// The processesLine (INFRA-7466 R2) is the line of one scan of every process the pod shows,
+// protected ones among them (scanLargest), written at the guard's reading after the scan ended
+// (takeScan), or when Run returns for a scan that ended after its last reading, and one line more
+// for each hour in which no hour scan finished, right after that hour's hourLine (closeWindow).
+// Its fields: trigger, what started the scan (triggerHour and the rest, below); window, the start
+// of the hour the scan started in; at, reading and limit, the reading it started at; named, how
+// many processes its list names; rest_count and rest_bytes, the count and the sum of every other
+// process the scan read, below processesFloor or past processesMost; unread, the processes whose
+// smaps it could not read and that had not ended, and the pids whose stat it could not read;
+// left_out, the hour and band scans not started since the processesLine before it because a scan
+// was running (startScans, hour), where a kill or a stopped scan that comes then waits for the slot
+// instead and counts in none (wantScan). Its last three fields are JSON (encoding/json, compact, no
+// HTML character escaped): no_role, the `{"count":…,"bytes":…}` of every process of no role the
+// scan read; roles, an object from each role to the same over every process of that role the scan
+// read, named or not; processes, an array of `{"pid":…,"role":…,"size":…,"executable":…}`, the
+// scan's largest process first whatever its size, then each other of processesFloor or more, the
+// largest first and of equal sizes the lower pid first, processesMost in all at most. role is the
+// classifier's, JSON null for no role and never in roles, so a role named `none`, a valid role name,
+// and no role never share a total; the present lines keep their own `none` (roleName). executable
+// is processName's, at most shimwire.MemoryKillExecutableBytes, so it takes at most twice that in
+// the array and 64 of them keep the line under 40,000 bytes. The list is the line's last field, and
+// a reader parses each of those three fields as one JSON value, the list running to the line's end,
+// so a name's quotes, backslashes, commas and spaces, which processName leaves as they are, read
+// back as they are. An hourLine's processesLine is the last processesLine before it with its window
+// and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
+// finished, it is the one after it, which names no process and gives the hour's high as its reading.
 const (
 	linePrefix     = "launcher: memory guard: "
 	startedLine    = linePrefix + "started act_percent=%d floor_percent=%d wait=%s interval=%s limit=%d reading=%d"
@@ -88,7 +118,106 @@ const (
 	offLine        = linePrefix + "off reason=%s"
 	unreadLine     = linePrefix + "unread pid=%d reason=%v"
 	killFailedLine = linePrefix + "kill failed pid=%d reason=%v"
+	processesLine  = linePrefix + "processes trigger=%s window=%s at=%s reading=%d limit=%d named=%d rest_count=%d rest_bytes=%d" +
+		" unread=%d left_out=%d no_role=%s roles=%s processes=%s"
 )
+
+// The processesLine's trigger, what started its scan (INFRA-7466 R2): triggerHour, a new high of
+// the hour 1% of the limit above the high its last hour scan started at (hour), and an hour in which
+// no hour scan finished (closeWindow); triggerBand, the first reading of a stay at or above the
+// band's start and then one in each bandScanEvery while the stay lasts (startScans); triggerKill,
+// the first kill of a rise that was sent, once its lines are written (decide); triggerStopped, a
+// stopped line the guard wrote, after its reads (stopRise).
+const (
+	triggerHour    = "hour"
+	triggerBand    = "band"
+	triggerKill    = "kill"
+	triggerStopped = "stopped"
+)
+
+// processesFloor is the least size of a process the processesLine names beside its scan's
+// largest, 16 MiB, and processesMost the most processes it names (INFRA-7466 R2): the processes
+// that hold a pod's resting level are of that size or more, an Oh My Pi daemon broker of about
+// 79 MB and the test Postgres and `legion` of 50 MB to 110 MB each among them, and a small process
+// of a fan-out counts in the rest; six roles of four such processes each are 24.
+const (
+	processesFloor = 16 << 20
+	processesMost  = 64
+)
+
+// processEntry is one process of the processesLine's list as its JSON gives it: Role nil for a
+// process of no role, which the JSON writes null.
+type processEntry struct {
+	PID        int     `json:"pid"`
+	Role       *string `json:"role"`
+	Size       uint64  `json:"size"`
+	Executable string  `json:"executable"`
+}
+
+// roleTotal is how many processes of a role, or of no role, a processesLine counts, and the sum of
+// their sizes.
+type roleTotal struct {
+	Count int    `json:"count"`
+	Bytes uint64 `json:"bytes"`
+}
+
+// processesFields are the fields of a processesLine that its scan's processes give: how many it
+// names, the count and the sum of the rest, and no_role, roles and processes, each as its JSON.
+type processesFields struct {
+	named, restCount    int
+	restBytes           uint64
+	noRole, roles, list string
+}
+
+// processesFieldsOf is the processesLine's fields of ps, the processes one scan read, the largest
+// first and of equal sizes the lower pid first (scanLargest): it names the first whatever its size,
+// then each other of processesFloor or more, processesMost in all at most, counts every other in
+// the rest, and sums each role over every process of ps, named or not, the processes of no role
+// apart. A scan that read none gives none named, an empty list and empty roles.
+func processesFieldsOf(ps []scannedProcess) processesFields {
+	var f processesFields
+	for f.named < len(ps) && f.named < processesMost && (f.named == 0 || ps[f.named].size >= processesFloor) {
+		f.named++
+	}
+	list := make([]processEntry, f.named)
+	for i := range list {
+		p := &ps[i]
+		list[i] = processEntry{PID: p.key.pid, Size: p.size, Executable: p.executable}
+		if p.class.Role != "" {
+			list[i].Role = &p.class.Role
+		}
+	}
+	var noRole roleTotal
+	roles := map[string]roleTotal{}
+	for i, p := range ps {
+		if i >= f.named {
+			f.restCount++
+			f.restBytes += p.size
+		}
+		if p.class.Role == "" {
+			noRole.Count++
+			noRole.Bytes += p.size
+			continue
+		}
+		total := roles[p.class.Role]
+		total.Count++
+		total.Bytes += p.size
+		roles[p.class.Role] = total
+	}
+	f.noRole, f.roles, f.list = jsonField(noRole), jsonField(roles), jsonField(list)
+	return f
+}
+
+// jsonField is v as one of a line's JSON fields: compact, with no HTML character escaped, so a `<`
+// in a name stays one byte, and no newline. encoding/json fails only on a value of a kind none of
+// processesFieldsOf's holds, a channel, a function or a NaN among them.
+func jsonField(v any) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(b.String(), "\n")
+}
 
 // The two reasons a rise is given up on. A rise is given up with reasonNothingToEnd where, at the
 // reading the guard would end a process at, the processes it may end hold less than the floor
