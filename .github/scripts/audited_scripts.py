@@ -26,6 +26,9 @@ read such a step from its run: alone, as they did before the search read it: for
 its test build their go test with -tags odatrace against the hooked nats-server the script builds
 first, which go-test-step-expansion.py cannot compile for its listing, and their -run is that
 tag's tests, which TAG_RUNS would hold to a job and filter of their own that nothing declares.
+scripts/e2e/live-rig-smoke.sh is the search's alone for that last reason, its -run joined to
+-tags e2e; its build is in a library it sources, which .github/ci-gates/agent-harness.py declares
+as a Run of that library's line.
 
 It imports nothing of this repository, so each reader can import it without the others.
 """
@@ -248,6 +251,19 @@ AUDITED_SCRIPTS = {
         module="packages/envoy",
         commands={"": f"{FORCED_ORDER} ./internal/testnats/hooktest/skiponly/"},
         sha256="83f1bae6609bbf1601639a07623bbb27e3dde91ab58dba1ebbe91352b70a41ff",
+        search_only=True,
+    ),
+    # It sources lib/live-rig.sh, whose live_rig_proof builds packages/daemon's -tags e2e test
+    # binary (lib/live-daemon-proof.sh's build_daemon_driver) and runs it with -test.count=1 and
+    # the -test.run this script hands it, '^TestTheRigBootsAndItsPartsWorkTogetherLive$', under the
+    # -test.timeout LIVE_RIG_TEST_TIMEOUT names, which selects no test. Its two `--leave-out`
+    # controls run the same test, and no step passes either: agent-harness's live-rig-smoke leg
+    # runs it with no argument, from the root. So the step runs that test of the package, under the
+    # tag. The test-reach search alone reads it, as it does forced-order.sh.
+    "scripts/e2e/live-rig-smoke.sh": AuditedScript(
+        module="packages/daemon",
+        commands={"": "go test -count=1 -tags e2e -run '^TestTheRigBootsAndItsPartsWorkTogetherLive$' ./internal/daemon/"},
+        sha256="1bbec37ae584c9f17e2ce1b7c712bdd12ac21b905a99646d7eb80a9eec5f4608",
         search_only=True,
     ),
 }

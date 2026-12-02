@@ -101,6 +101,11 @@ variables:
     class: selector
     jobs: [envoy-session-stall]
     why: Selects the envoy-client tests that start a Dispatch stack, which envoy-session-stall runs.
+  LEGION_E2E_ENVOY_LISTENER:
+    class: set
+    jobs: [agent-harness]
+    set_by_script: scripts/e2e/lib/live-rig.sh
+    why: The pinned Envoy listener testenvoy.PinnedBinary reads, which lib/live-rig.sh builds from testenvoy.PinnedRevision and hands the driver of live-rig-smoke.sh, the script agent-harness's live-rig-smoke leg runs.
   LEGION_E2E_ENVOY_STACK:
     class: selector
     jobs: [envoy-session-stall]

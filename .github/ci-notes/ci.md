@@ -3393,33 +3393,50 @@ it read, and a leg whose install failed runs none of them.
   channels on packages/envoy/scripts/dev-stack.sh --callout with their own broker tokens, and a
   probe run in one session's environment is refused another's channel. It needs tmux, psql, Oh My
   Pi, Claude Code, the Codex CLI at .codex-pin (.github/actions/install-codex) and Bun.
+- live-rig-smoke runs scripts/e2e/live-rig-smoke.sh (cybermonklabs/legion#6642): the rig the
+  daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) boots and its parts work
+  together, one step each of its driver, TestTheRigBootsAndItsPartsWorkTogetherLive, which the
+  script builds from internal/daemon with `-tags e2e`. The rig is the whole daemon over the leg's
+  Postgres, the Envoy listener release production pins, built from its own commit, a nats-server
+  with the grants production renders, an implementer and the project's controller in real worker
+  shims around real Oh My Pi sessions, and a scratch Dispatch. The step names no model key, so
+  every pane's turns go to the driver's own stand-in. The script installs nats-server at its pin
+  with `go install`, and fetches the two commits packages/daemon/internal/testenvoy/pinned.go pins
+  from the public repository with no credential, since the checkout is one commit deep. It needs
+  jj, Oh My Pi, Bun and the frozen install, and no apt package. On the old hosted runner its whole
+  job took 458 s (run 46823520122) and 386 s (run 46806803358).
 
 Each test and script refuses on GitHub Actions without a host it runs (testprereq.Require in the
 Go tests, each script's prerequisites check), and each host comes from its pin: .omp-pin,
 .claude-code-pin and .codex-pin. Every leg runs on its own Postgres, the pgvector image
-daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key or reaches
-GitHub; session-scripts' fetch of the base is a step of its own before the two forms that read it.
+daemon-go's legs run, at LEGION_TEST_PG_DSN. No test or script reads a model key, and none reaches
+GitHub but live-rig-smoke.sh's two fetches of public commits; session-scripts' fetch of the base
+is a step of its own before the two forms that read it.
 
-There are four legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
+There are five legs, not fewer. The source branch (cybermonklabs/legion#4397) measured the pane
 drivers' tests at 2.90, 1.83 and 2.38 minutes, envoy-session-delivery.sh at 4.03 minutes, which
 session-scripts runs three times, nats-callout-sessions.sh's leg at 4.62 minutes, and
 clean-session-stop-tmux.sh at 0.39 minutes (dispatch://INFRA-3411's test-value table). The
 clean stop would fit beside the Codex sessions under the 18 minutes that dispatch://INFRA-3411's
-R10 allows a leg at the 90th percentile of its runs (the legs' timeout-minutes, 40, 20, 30 and 25,
-are longer), but each of the three scripts names in its own header the leg that runs it, and a leg
-of its own keeps one script's failure off the other's check run.
+R10 allows a leg at the 90th percentile of its runs (those four legs' timeout-minutes, 40, 20, 30
+and 25, are longer), but each of the three scripts names in its own header the leg that runs it,
+and a leg of its own keeps one script's failure off the other's check run. live-rig-smoke.sh is a
+leg of its own too, as row 9.54 of the test-value list keeps it
+(dispatch://INFRA-5797/comment/9f0e6686-8b32-461f-aca0-55d215f0396c).
 
-Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, and
-what the legs read beyond it, declared on .github/ci-gates/agent-harness.py: the pane drivers'
-`legion` build and their two plugin packs, keyed on their names rather than //ci: lines of their
-files for the reason #daemon-live gives; each script, the files of scripts/e2e/lib it
-sources, runs or starts under bun, and the go builds it starts, dev-stack.sh's among them, with
-that script's libraries; the claude-envoy build; the frozen install;
-.agents/plugins/marketplace.json, which the Codex plugin is installed from; and the three pins with
-their install actions. So a change to packages/daemon, packages/envoy, a package the plugins are
-built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client, cipher-client,
-test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those scripts selects
-it, where the job reads the file changed.
+Its filter is internal/daemon's test closure with what its test files' //ci: lines declare, the
+same under `-tags e2e` for live-rig-smoke.sh's driver, and what the legs read beyond it, declared
+on .github/ci-gates/agent-harness.py: the `legion` build and the two plugin packs of the pane
+drivers and the rig's driver, keyed on their names rather than //ci: lines of their files for
+the reason #daemon-live gives; each script, the files of scripts/e2e/lib it sources, runs or
+starts under bun, and the go builds it starts from this checkout, dev-stack.sh's among them,
+with that script's libraries; what live-rig-smoke.sh reads of the builds it makes from no file
+of this checkout, testenvoy/pinned.go's pins and lib/live-rig-grants.go; the claude-envoy build;
+the frozen install; .agents/plugins/marketplace.json, which the Codex plugin is installed from;
+and the three pins with their install actions. So a change to packages/daemon, packages/envoy, a
+package the plugins are built from (pi-envoy, pi-legion, pi-shared, contracts, envoy-client,
+cipher-client, test-fixtures, claude-envoy), skills, patches, a pin, .bun-version or one of those
+scripts selects it, where the job reads the file changed.
 
 It is held to the merge queue as daemon-live is
 (#how-a-slow-suite-is-held-back-on-a-pull-request): `agent_harness` is true in a merge group
@@ -3435,8 +3452,14 @@ same expression, which check-workflow-files.sh compares as written. A step's wor
 longest green run plus its own `-timeout`, as daemon-live's says: pane-drivers' go test runs under
 `-timeout 20m`, and its tests' 7.1 minutes on the source branch with the leg's installs come to
 well under the other 20 of the leg's 40. tmux-scripts takes 20 for one 0.39-minute script and
-its builds; session-scripts' 30 and nats-callout-sessions' 25 are the source branch's. A failed
-or cancelled leg uploads $RUNNER_TEMP/agent-harness-logs as the artifact
+its builds; session-scripts' 30 and nats-callout-sessions' 25 are the source branch's.
+live-rig-smoke's 18, the R10 bound itself, is its driver's `-test.timeout` of 10 minutes
+(LIVE_RIG_TEST_TIMEOUT) and 8 minutes for the leg's installs, the script's fetches and builds
+before the driver and its teardown after it: more than the 7.6 minutes (458 s) its longest
+measured job took whole, setup and driver together. A driver that `-test.timeout` ends runs none
+of its cleanups, so those minutes let the script's teardown name and end what it left running
+before the runner cancels the leg. A failed or cancelled leg uploads
+$RUNNER_TEMP/agent-harness-logs as the artifact
 agent-harness-<leg>-logs: each script's evidence directory, and the pane drivers' daemon logs, a
 directory per test
 (LEGION_TEST_DAEMON_LOG_DIR). The pane-drivers leg keeps its go test events, the artifact every Go

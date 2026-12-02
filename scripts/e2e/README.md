@@ -273,7 +273,7 @@ Each item below names a script, then what it proves.
   the front refuses a session's registration and then lets it through;
   the controller runs in its own window and holds its role, and a tick reaches its transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and the `live-rig-smoke` leg of ci.yaml's `agent-harness` job runs it on the stand-in
 
 
 
@@ -3157,6 +3157,7 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
+The `live-rig-smoke` leg of ci.yaml's `agent-harness` job runs it on the stand-in, naming no key, with `LIVE_RIG_TEST_TIMEOUT=10m` inside the leg's 18 minutes ([`.github/ci-notes/ci.md`](../../.github/ci-notes/ci.md#the-agent-harness-job) says why).
 In an issue pod, on the stand-in, the driver took 217 s; its first run on a GitHub-hosted runner passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository.
 
 Its inputs:

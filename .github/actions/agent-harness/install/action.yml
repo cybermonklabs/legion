@@ -9,15 +9,18 @@ description: >-
   Every leg: Bun at .bun-version and the frozen workspace install, which the plugin packs, the
   claude-envoy build, the model stand-ins and the Claude Code and Codex installs run on; and Oh My
   Pi at .omp-pin (LEGION_TEST_OMP), which every leg's agents run and each test and script refuses
-  on GitHub Actions without. pane-drivers and tmux-scripts boot the daemon, which resolves jj at
-  boot and refuses to start without it, so they install the jj the worker image ships.
-  session-scripts and nats-callout-sessions run a Claude Code session, Claude Code at
+  on GitHub Actions without. pane-drivers, tmux-scripts and live-rig-smoke boot the daemon, which
+  resolves jj at boot and refuses to start without it, so they install the jj the worker image
+  ships. session-scripts and nats-callout-sessions run a Claude Code session, Claude Code at
   .claude-code-pin (LEGION_TEST_CLAUDE); nats-callout-sessions runs two Codex CLI sessions too, the
   Codex CLI at .codex-pin (LEGION_TEST_CODEX). The apt packages are each script's own
   prerequisites check, less what the runner image holds: tmux for the daemon's panes in
   clean-session-stop-tmux.sh and the Codex sessions of nats-callout-sessions.sh, socat for the NATS
   proxies of envoy-session-delivery.sh (which serve on a held socket with socat's ACCEPT-FD, which
   socat 1.8.0 added), and psql, with which each script makes and drops its databases.
+  live-rig-smoke takes none: its driver opens its database itself and runs its panes as child
+  process groups, with no tmux, and the git, awk and python3 its script checks for are the runner
+  image's.
 inputs:
   leg:
     description: The leg of ci.yaml's agent-harness job, the part of its check-run name after `agent-harness / `.
@@ -27,7 +30,7 @@ runs:
   using: composite
   steps:
     - name: Install the leg's apt packages
-      if: inputs.leg != 'pane-drivers'
+      if: inputs.leg != 'pane-drivers' && inputs.leg != 'live-rig-smoke'
       shell: bash
       env:
         LEG: ${{ inputs.leg }}
@@ -50,7 +53,7 @@ runs:
       shell: bash
       run: bun install --frozen-lockfile
 
-    - if: inputs.leg == 'pane-drivers' || inputs.leg == 'tmux-scripts'
+    - if: inputs.leg == 'pane-drivers' || inputs.leg == 'tmux-scripts' || inputs.leg == 'live-rig-smoke'
       uses: ./.github/actions/install-jj
 
     - uses: ./.github/actions/install-omp
