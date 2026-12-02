@@ -57,7 +57,7 @@ type rulesRig struct {
 func newRulesRig(t *testing.T) *rulesRig {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull)}
+	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]githubapp.IssueComment)}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 	key, err := fixtureKey()
 	must(t, err)
@@ -84,26 +84,39 @@ func (r *rulesRig) issue(project string, number int, parent *string, labels []st
 
 func (r *rulesRig) move(key, status string, at time.Time, recorded bool) {
 	r.t.Helper()
+	must(r.t, r.moveIssue(key, status, at, recorded))
+}
+
+// moveIssue can also be called from a fake GitHub handler.
+func (r *rulesRig) moveIssue(key, status string, at time.Time, recorded bool) error {
 	var closedAt *time.Time
 	kind := "issue.updated"
 	if status == "done" {
 		closedAt, kind = &at, "issue.closed"
 	}
 	tx, err := r.pool.Begin(r.ctx)
-	must(r.t, err)
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback(r.ctx)
-	must(r.t, store.LockOwner(r.ctx, tx, store.IssueOwner(key)))
-	_, err = tx.Exec(r.ctx, `update issues set status = $2, updated_at = $3, closed_at = $4 where key = $1`, key, status, at, closedAt)
-	must(r.t, err)
+	if err := store.LockOwner(r.ctx, tx, store.IssueOwner(key)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(r.ctx, `update issues set status = $2, updated_at = $3, closed_at = $4 where key = $1`, key, status, at, closedAt); err != nil {
+		return err
+	}
 	if recorded {
 		event, err := r.broker.Append(r.ctx, tx, model.Event{Type: kind, IssueKey: &key, Actor: fixtureActor,
 			Payload: model.NewIssueEventPayload(model.Issue{Key: key, Status: status}, model.ReferenceChanges{})})
-		must(r.t, err)
+		if err != nil {
+			return err
+		}
 		// Broker.Append uses the database clock; move its stamp to the fixture's clock.
-		_, err = tx.Exec(r.ctx, `update events set created_at = $2 where id = $1`, event.ID, at)
-		must(r.t, err)
+		if _, err := tx.Exec(r.ctx, `update events set created_at = $2 where id = $1`, event.ID, at); err != nil {
+			return err
+		}
 	}
-	must(r.t, tx.Commit(r.ctx))
+	return tx.Commit(r.ctx)
 }
 
 func (r *rulesRig) priority(key string, gone bool) {
@@ -161,8 +174,12 @@ func (r *rulesRig) pull(number int, key string, storedAt, updatedAt time.Time, h
 
 func (r *rulesRig) pass() {
 	r.t.Helper()
+	must(r.t, r.closePass())
+}
+
+func (r *rulesRig) closePass() error {
 	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(refs.Renames{}), r.envoy)
-	must(r.t, closer.ClosePass(r.ctx, r.now))
+	return closer.ClosePass(r.ctx, r.now)
 }
 
 func (r *rulesRig) assertPull(number int, key string, closes bool) {
@@ -249,17 +266,46 @@ type rulesRequest struct {
 }
 
 type rulesGitHub struct {
-	t        *testing.T
-	mu       sync.Mutex
-	pulls    map[int]rulesPull
-	comments map[int][]githubapp.IssueComment
-	log      []rulesRequest
+	t                 *testing.T
+	mu                sync.Mutex
+	pulls             map[int]rulesPull
+	comments          map[int][]githubapp.IssueComment
+	log               []rulesRequest
+	noWriteGrant      bool
+	beforePullRead    func(int) error
+	commentRefusal    int // Refuse the next POST without storing a comment.
+	patchRefusal      int // Refuse the next PATCH without closing the pull request.
+	loseCommentAnswer bool
 }
 
 func (f *rulesGitHub) requests() []rulesRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.log)
+}
+
+func (f *rulesGitHub) amendPull(number int, change func(*rulesPull)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pull := f.pulls[number]
+	change(&pull)
+	f.pulls[number] = pull
+}
+
+func (f *rulesGitHub) pullState(number int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pulls[number].state
+}
+
+func (f *rulesGitHub) pullRequests(number int) []rulesRequest {
+	var requests []rulesRequest
+	for _, req := range f.requests() {
+		if req.path == pullPath(number) || req.path == commentsPath(number) {
+			requests = append(requests, req)
+		}
+	}
+	return requests
 }
 
 func (f *rulesGitHub) patches() []int {
@@ -284,6 +330,9 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.log = append(f.log, rulesRequest{method: r.Method, path: r.URL.Path, body: string(body), bearer: r.Header.Get("Authorization")})
 	permissions := map[string]string{"pull_requests": "write", "contents": "read", "actions": "read"}
+	if f.noWriteGrant {
+		permissions["pull_requests"] = "read"
+	}
 	repo := map[string]any{"id": 37, "full_name": testRepo}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /repos/" + testRepo + "/installation", "GET /app/installations/7":
@@ -314,8 +363,19 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	for n, pull := range f.pulls {
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + pullPath(n):
-			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": pull.state,
-				"updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
+			if f.beforePullRead != nil {
+				if err := f.beforePullRead(n); err != nil {
+					f.t.Errorf("before reading pull %d: %v", n, err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+			}
+			state, merged := pull.state, pull.state == "merged"
+			if merged {
+				state = "closed" // GitHub reports a merged pull as closed with merged=true.
+			}
+			encodeFixture(f.t, w, map[string]any{"number": n, "title": pull.title(), "html_url": pull.url(), "state": state,
+				"merged": merged, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
 				"base": map[string]string{"ref": "main"}})
 			return
 		case "GET " + commentsPath(n):
@@ -326,18 +386,34 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			encodeFixture(f.t, w, comments)
 			return
 		case "POST " + commentsPath(n):
+			if f.commentRefusal != 0 {
+				w.WriteHeader(f.commentRefusal)
+				f.commentRefusal = 0
+				return
+			}
 			var comment githubapp.IssueComment
 			if err := json.Unmarshal(body, &comment); err != nil || comment.Body == "" {
 				f.t.Errorf("invalid comment POST body %q: %v", body, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			comment.ID, comment.CreatedAt = int64(n)+900, time.Now().UTC()
+			comment.ID, comment.CreatedAt = int64(n)+900+1000*int64(len(f.comments[n])), time.Now().UTC()
 			comment.HTMLURL = fmt.Sprintf("%s#issuecomment-%d", pull.url(), comment.ID)
+			f.comments[n] = append(f.comments[n], comment)
+			if f.loseCommentAnswer {
+				f.loseCommentAnswer = false
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			encodeFixture(f.t, w, comment)
 			return
 		case "PATCH " + pullPath(n):
+			if f.patchRefusal != 0 {
+				w.WriteHeader(f.patchRefusal)
+				f.patchRefusal = 0
+				return
+			}
 			pull.state = "closed"
 			f.pulls[n] = pull
 			encodeFixture(f.t, w, map[string]string{"state": "closed"})

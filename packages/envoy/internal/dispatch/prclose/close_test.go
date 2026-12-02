@@ -1,12 +1,17 @@
 package prclose
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -300,5 +305,374 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 					attempts, recovered, closed, closeEvents, wantAttempt, wantAttempt, wantClosed, wantClosed)
 			}
 		})
+	}
+}
+
+func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
+	t.Parallel()
+	done := func(t *testing.T) (*rulesRig, string) {
+		t.Helper()
+		r := newRulesRig(t)
+		return r, r.seedClose(1, "done", r.now)
+	}
+
+	for _, state := range []string{"closed", "merged"} {
+		t.Run("GitHub reads it "+state+": nothing is written", func(t *testing.T) {
+			t.Parallel()
+			r, key := done(t)
+			r.github.amendPull(1, func(p *rulesPull) {
+				p.state, p.updated = state, p.updated.Add(time.Minute)
+			})
+			r.pass()
+			r.assertPullMethods(1, http.MethodGet)
+			r.assertCloseCounts(1, key, 0, 0, 0)
+			var stored string
+			must(t, r.pool.QueryRow(r.ctx, `select state from pull_request_heads where repo = $1 and number = 1`, testRepo).Scan(&stored))
+			if stored != state {
+				t.Errorf("fresh head state = %q, want %q", stored, state)
+			}
+		})
+	}
+
+	t.Run("issue left backlog between the list and the close", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		key := r.seedClose(1, "backlog", r.now.Add(-2*time.Hour))
+		r.github.mu.Lock()
+		r.github.beforePullRead = func(int) error { return r.moveIssue(key, "todo", r.now, true) }
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		var status string
+		must(t, r.pool.QueryRow(r.ctx, `select status from issues where key = $1`, key).Scan(&status))
+		if status != "todo" {
+			t.Errorf("issue status after GitHub's GET = %q, want todo", status)
+		}
+	})
+
+	t.Run("fresh read attributes it to another issue: nothing is written", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		other := r.issue("ACME", 2, nil, nil)
+		r.github.amendPull(1, func(p *rulesPull) { p.key, p.updated = other, p.updated.Add(time.Minute) })
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		r.assertCloseCounts(1, other, 0, 0, 0)
+		var attributed string
+		must(t, r.pool.QueryRow(r.ctx, `select issue_key from pull_request_heads where repo = $1 and number = 1`, testRepo).Scan(&attributed))
+		if attributed != other {
+			t.Errorf("fresh head attributed to %q, want %q", attributed, other)
+		}
+	})
+
+	t.Run("reopened after the close stays at later passes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.now = r.now.Add(time.Minute)
+		r.pull(1, key, r.now, r.now, testRepo)
+		for range 2 {
+			r.now = r.now.Add(5 * time.Minute)
+			r.pass()
+			r.assertGitHubState(1, "open")
+			r.assertPull(1, key, true)
+		}
+	})
+
+	t.Run("issue enters done again: closes once more", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.now = r.now.Add(time.Minute)
+		r.pull(1, key, r.now, r.now, testRepo)
+		r.move(key, "todo", r.now, true)
+		r.move(key, "done", r.now.Add(time.Minute), true)
+		r.now = r.now.Add(5 * time.Minute)
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.pass() // No second close for the new entry either.
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch,
+			http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertCloseCounts(1, key, 2, 2, 2)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"403 closes nothing and records nothing", http.StatusForbidden},
+		{"429 stops the batch, fails the pass and records nothing", http.StatusTooManyRequests},
+		{"500 closes nothing, and the next pass closes it", http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, key := done(t)
+			r.github.mu.Lock()
+			r.github.commentRefusal = tc.status
+			r.github.mu.Unlock()
+			var later string
+			if tc.status == http.StatusTooManyRequests {
+				later = r.seedClose(2, "done", r.now.Add(-time.Minute))
+			}
+
+			err := r.closePass()
+			if later != "" {
+				if _, limited := githubapp.AsRateLimit(err); !limited {
+					t.Fatalf("pass error = %v, want a rate limit", err)
+				}
+				r.assertPullMethods(2)
+				r.assertGitHubState(2, "open")
+				r.assertCloseCounts(2, later, 0, 0, 0)
+			} else {
+				must(t, err)
+			}
+			r.assertGitHubState(1, "open")
+			r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost)
+			r.assertCloseCounts(1, key, 1, 0, 0)
+
+			if tc.status == http.StatusInternalServerError {
+				r.pass()
+				r.assertGitHubState(1, "closed")
+				r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost,
+					http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+				r.assertCloseCounts(1, key, 1, 1, 1)
+			}
+		})
+	}
+
+	t.Run("grant without pull_requests write: no mint, no write, the pass does not fail", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r.github.mu.Lock()
+		r.github.noWriteGrant = true
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertPullMethods(1, http.MethodGet)
+		r.assertPullMethods(2)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		r.assertCloseCounts(2, later, 0, 0, 0)
+		for _, req := range r.github.requests() {
+			if req.method != http.MethodPost || req.path != "/app/installations/7/access_tokens" {
+				continue
+			}
+			var body struct{ Permissions map[string]string }
+			must(t, json.Unmarshal([]byte(req.body), &body))
+			if body.Permissions["pull_requests"] == "write" {
+				t.Errorf("minted with pull_requests: write despite the missing grant: %s", req.body)
+			}
+		}
+	})
+
+	t.Run("close refused after the comment: the next pass posts no second comment and closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("comment answer lost: the marker is found and no second comment is posted", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.loseCommentAnswer = true
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost)
+		r.assertCloseCounts(1, key, 1, 0, 0)
+
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+		var commentID int64
+		must(t, r.pool.QueryRow(r.ctx, `select comment_id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&commentID))
+		if commentID != 901 {
+			t.Errorf("recorded comment = %d, want the original GitHub comment 901", commentID)
+		}
+	})
+
+	t.Run("crash after the close: the next pass records the close and its event", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		// Only saving the close fails: the comment and PATCH have both succeeded when this
+		// constraint rejects the write. The next pass sees the same store and GitHub.
+		r.exec(`alter table pull_request_closes add constraint refuse_close_record check (closed_at is null)`)
+		err := r.closePass()
+		var rejected *pgconn.PgError
+		if !errors.As(err, &rejected) || rejected.Code != "23514" || rejected.ConstraintName != "refuse_close_record" {
+			t.Fatalf("pass error = %v, want the close record refused", err)
+		}
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 0)
+		r.exec(`alter table pull_request_closes drop constraint refuse_close_record`)
+
+		r.now = r.now.Add(time.Minute)
+		r.github.amendPull(1, func(p *rulesPull) { p.updated = r.now })
+		r.pass()
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("the comment is posted before the close", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.assertGitHubState(1, "closed")
+	})
+
+	for _, tc := range []struct {
+		name, status, body string
+	}{
+		{
+			"done form", "done",
+			"Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
+				"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
+				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
+				"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->",
+		},
+		{
+			"backlog form", "backlog",
+			"Dispatch closed this pull request: its issue dispatch://ACME-1 has been in backlog since 2026-01-02T03:04:05Z, and nobody works a backlog issue. " +
+				"To keep it: move ACME-1 out of backlog, or link this pull request to the issue that carries its work " +
+				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
+				"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->",
+		},
+		{
+			"idle form", "in_progress",
+			"Dispatch closed this pull request: its issue dispatch://ACME-1 advances a priority, no Legion tree runs it, no running session claims it, " +
+				"and nobody changed this pull request for 7 days (last change 2026-01-02T03:04:05Z). To keep it: reopen it, which counts as a change, " +
+				"so Dispatch waits 7 more days with no change before it closes it again; give ACME-1 to Legion or claim it from a running session; " +
+				"or link this pull request to the issue that carries its work " +
+				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it.\n\n<!-- dispatch-close: %d -->",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
+			r.now = since.Add(8 * 24 * time.Hour)
+			key := r.seedClose(1, tc.status, since)
+			if tc.status == "in_progress" {
+				r.priority(key, false)
+			}
+			r.pass()
+			r.assertPull(1, key, true)
+			var id int64
+			must(t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&id))
+			for _, req := range r.github.pullRequests(1) {
+				if req.method != http.MethodPost {
+					continue
+				}
+				var comment struct{ Body string }
+				must(t, json.Unmarshal([]byte(req.body), &comment))
+				if want := fmt.Sprintf(tc.body, id); comment.Body != want {
+					t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
+				}
+			}
+		})
+	}
+
+	t.Run("one issue.pull_request_closed event naming the repository, the number, the rule and the comment", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		r.now = time.Date(2026, time.January, 2, 5, 4, 5, 0, time.UTC)
+		key := r.seedClose(1, "backlog", r.now.Add(-2*time.Hour))
+		r.pass()
+		r.assertCloseCounts(1, key, 1, 1, 1)
+		var raw []byte
+		var actor model.Actor
+		must(t, r.pool.QueryRow(r.ctx, `select payload, actor from events where issue_key = $1 and type = 'issue.pull_request_closed'`, key).Scan(&raw, &actor))
+		if actor.Kind != "system" || actor.ID != "pull-request-close" {
+			t.Errorf("event actor = %+v, want system pull-request-close", actor)
+		}
+		var payload map[string]any
+		must(t, json.Unmarshal(raw, &payload))
+		want := map[string]any{
+			"repo": testRepo, "number": float64(1), "url": "https://github.com/acme/widgets/pull/1",
+			"rule": "backlog", "status": "backlog", "since": "2026-01-02T03:04:05Z",
+			"comment_id": float64(901), "comment_url": "https://github.com/acme/widgets/pull/1#issuecomment-901",
+		}
+		if !maps.Equal(payload, want) {
+			t.Errorf("event payload = %s\nwant fields   = %v", raw, want)
+		}
+	})
+
+	t.Run("the GET of the pull request and of its comments carry the read token, the POST and the PATCH the write token", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.pass()
+		r.assertCloseCounts(1, key, 1, 1, 1)
+		want := []rulesRequest{
+			{method: http.MethodGet, path: pullPath(1), bearer: "Bearer read-token"},
+			{method: http.MethodGet, path: commentsPath(1), bearer: "Bearer read-token"},
+			{method: http.MethodPost, path: commentsPath(1), bearer: "Bearer close-token"},
+			{method: http.MethodPatch, path: pullPath(1), bearer: "Bearer close-token"},
+		}
+		got := r.github.pullRequests(1)
+		if !slices.EqualFunc(got, want, func(a, b rulesRequest) bool {
+			return a.method == b.method && a.path == b.path && a.bearer == b.bearer
+		}) {
+			t.Errorf("requests = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func (r *rulesRig) seedClose(number int, status string, at time.Time) string {
+	r.t.Helper()
+	key := r.issue("ACME", number, nil, nil)
+	r.move(key, status, at, true)
+	r.pull(number, key, at, at, testRepo)
+	return key
+}
+
+func (r *rulesRig) assertGitHubState(number int, want string) {
+	r.t.Helper()
+	if got := r.github.pullState(number); got != want {
+		r.t.Errorf("GitHub pull %d state = %q, want %q", number, got, want)
+	}
+}
+
+func (r *rulesRig) assertPullMethods(number int, want ...string) {
+	r.t.Helper()
+	var got []string
+	for _, req := range r.github.pullRequests(number) {
+		got = append(got, req.method)
+	}
+	if !slices.Equal(got, want) {
+		r.t.Errorf("pull %d request methods = %v, want %v", number, got, want)
+	}
+}
+
+func (r *rulesRig) assertCloseCounts(number int, key string, wantAttempts, wantComments, wantClosed int) {
+	r.t.Helper()
+	var attempts, comments, closed, events int
+	must(r.t, r.pool.QueryRow(r.ctx, `
+		select count(*), count(comment_id), count(closed_at)
+		from pull_request_closes where repo = $1 and number = $2`, testRepo, number).Scan(&attempts, &comments, &closed))
+	must(r.t, r.pool.QueryRow(r.ctx, `
+		select count(*) from events where issue_key = $1 and type = 'issue.pull_request_closed'`, key).Scan(&events))
+	if attempts != wantAttempts || comments != wantComments || closed != wantClosed || events != wantClosed {
+		r.t.Errorf("pull %d: attempts, recorded comments, closes, events = %d, %d, %d, %d; want %d, %d, %d, %d",
+			number, attempts, comments, closed, events, wantAttempts, wantComments, wantClosed, wantClosed)
 	}
 }

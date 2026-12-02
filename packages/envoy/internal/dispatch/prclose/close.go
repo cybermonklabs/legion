@@ -80,6 +80,12 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	if err != nil || !ok {
 		return err
 	}
+	// A repository an earlier candidate of this pass found without the grant gets no fresh read:
+	// nothing can close there until a person grants pull_requests: write (R5).
+	if token, known := p.tokens[strings.ToLower(row.repo)]; known && token == "" {
+		p.missing++
+		return nil
+	}
 	p.reads++
 	head, answered, err := p.attributor.FreshPullRequestHead(ctx, p.pool, p.github, p.broker, row.repo, row.number, p.now)
 	if err != nil {
