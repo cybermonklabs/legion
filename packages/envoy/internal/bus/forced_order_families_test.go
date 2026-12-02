@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -324,13 +325,18 @@ func aReplacementLostRightAfterItsPublish(t *testing.T, topo forcedTopology) {
 // and answers it with no leader; the holds are released only once a whole read window
 // (forcedWindow) has passed since. A read whose window starts at the answer closes on nothing,
 // which the replacement-lost row's R3 topology did once at a load of 1,176 ("delivered []"). The
-// control in the row: the consumer has no leader when the registration answers.
+// control in the row: the consumer has no leader when the registration answers. A server whose
+// info answers a consumer no member has applied "not found" (forcedorder.InfoFindsAnUnappliedConsumer)
+// never lets the registration find the held candidate, so the row skips there.
 func TestForcedOrderARegistrationAnsweredBeforeItsConsumerIsLedIsReadOnceItIs(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
 	// hooking the server at once, and holds the new consumer's assignment at that hook's hold points
 	// (Hooks.Hold at MetaApply).
 	skipOnARefusedServer(t)
+	if !forcedorder.InfoFindsAnUnappliedConsumer() {
+		t.Skipf("nats-server %s answers the info of a consumer no member has applied \"consumer not found\", so no registration settles its held create with the candidate unled", natsserver.VERSION)
+	}
 	r := newForcedRig(t, forcedorder.Topologies[2])
 	ctx := context.Background()
 	s := r.pendingSession(t, "ses_forced_answered_unled")

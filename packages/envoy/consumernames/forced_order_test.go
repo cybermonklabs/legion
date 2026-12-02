@@ -298,8 +298,13 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 // Ensure answered, plus a second. A first fetch that starts at the answer closes on nothing, as
 // TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage's R3 topology
 // did once on 2.10.29 at a load of 861 ("delivered 0 of 30"). The control in the row: the consumer
-// has no leader when Ensure answers.
+// has no leader when Ensure answers. A server whose info answers a consumer no member has applied
+// "not found" (forcedorder.InfoFindsAnUnappliedConsumer) never lets Ensure find the held candidate,
+// so the row skips there.
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
+	if !forcedorder.InfoFindsAnUnappliedConsumer() {
+		t.Skipf("nats-server %s answers the info of a consumer no member has applied \"consumer not found\", so no Ensure settles its held create with the candidate unled", natsserver.VERSION)
+	}
 	r := newProtocolRig(t, forcedorder.Topologies[2])
 	ctx := context.Background()
 	seqs := r.publish(t, "names.unled")

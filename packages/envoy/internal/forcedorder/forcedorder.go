@@ -78,6 +78,20 @@ var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 // start sequence to their own last stream sequence plus one (clampsStartToReplicaLast).
 func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
 
+// findsNoUnappliedConsumer are the hooked nats-server versions whose JetStream API answers a
+// consumer's info "consumer not found" while the meta layer has assigned the consumer and no
+// member has applied that assignment: v2.15.3's jsConsumerInfoRequest, where a member that has
+// not created the consumer's Raft node answers not found (server/jetstream_api.go:5715-5719).
+// v2.15.1 answers it with the assignment's config and no cluster information
+// (jetstream_api.go:5686-5701), and so does v2.10.29 (:4375-4387).
+var findsNoUnappliedConsumer = map[string]bool{"2.15.3": true}
+
+// InfoFindsAnUnappliedConsumer reports whether the linked nats-server answers the info of a
+// consumer whose assignment no member has applied (findsNoUnappliedConsumer). Only there can a
+// row that holds every member's apply of a new consumer (testnats.MetaApply) past its create's
+// wait see the create settled by an info that finds the candidate, unled.
+func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[natsserver.VERSION] }
+
 // AwaitEveryCopyStored is the wait a row makes before each create by start sequence on a server
 // whose replicas clamp such a start (ClampsStartToReplicaLast): it reads stream's last sequence on
 // conn, from the stream's leader, and waits until every copy of stream stores it
