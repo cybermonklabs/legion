@@ -16,10 +16,9 @@
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
-// that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
-// runs another earlier build instead, the first-rollout build named by
-// DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
-// than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
+// that lacks a part fails the suite, naming the parts it lacks. The owner lock refusal rows
+// use the protocol-0 build named by DISPATCH_FIRST_ROLLOUT_BUILD and held to firstRolloutRelease.
+// The current side is this tree: its server from cmdtest.Build, its CLI
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
@@ -36,7 +35,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -52,19 +50,12 @@ import (
 // previousBuildVariable names the directory build-dispatch-build.sh wrote for the previous build.
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 
-// firstRolloutBuildVariable names the directory build-dispatch-build.sh wrote for the first-rollout
-// build, firstRolloutRelease, which TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet
-// runs as its earlier build.
+// firstRolloutBuildVariable names the directory of the protocol-0 build the refusal rows run.
 const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 
-// firstRolloutRelease is the commit of the first-rollout build, the release tagged
-// legion-envoy-v30.20.2. It is the newest release before the fleet columns (migration
-// 20261101030537_server_processes_schema), which legion-envoy-v30.21.0 is the first to carry and
-// to register its schema numbers in (cybermonklabs/legion#2461): a process of it reads as version
-// 0 in the fleet, which is the first rollout of those numbers. The tag is lightweight, and a
-// lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
-// FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
-// which that job gives the browser run against the first-rollout build.
+// firstRolloutRelease is the protocol-0 build used by the publish, registration and migration
+// refusal rows. The tag legion-envoy-v30.20.2 is lightweight and can move, so the pin is the
+// commit. FIRST_ROLLOUT_COMMIT in ci-job-dispatch-two-builds.yaml holds the same commit.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as
@@ -163,15 +154,9 @@ type twoBuilds struct {
 }
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
@@ -200,24 +185,12 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // text refuses wherever the later one edits a migration it holds: the lane would be red for every
 // pull request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+// this function with such a pair).
 func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateInOrder(t, url, earlier, later)
-		ctx := context.Background()
-		config, err := store.ConnConfig(url)
-		if err != nil {
-			return err
-		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer conn.Close(ctx)
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
-		return err
+		return nil
 	})
 }
 
@@ -403,48 +376,4 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-}
-
-// probedOwnerLockProtocols is the owner lock protocol each previous build registered when
-// previousBuildOwnerLockProtocol booted it, by the build's directory. It lasts as long as the test
-// binary, so the rows that ask boot one probe between them.
-var probedOwnerLockProtocols = struct {
-	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
-
-// previousBuildOwnerLockProtocol answers the owner lock protocol build registers, for a row that
-// must know it before build boots on the row's own database. A probe there would be the very thing
-// such a row tests: a build before the owner lock that boots on a database is an arrival there,
-// which stamps the database's mark of an earlier build (owner_lock_legacy_mark) for an hour
-// (store.OwnerLockMarkWindow) and puts every process of this tree on it in the mode beside an
-// earlier build. So the probe boots build once alone, on a database of its own (laneDatabaseAfter, a
-// clone the row's database is not, at this tree's schema in production's order, which build boots
-// on) and a NATS server of its own, reads the protocol its process registers
-// (registeredOwnerLockProtocol), and kills the process. The answer is kept by the build's directory
-// for the rest of the test binary, and a later row reads it without a boot.
-func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
-	t.Helper()
-	probed := &probedOwnerLockProtocols
-	probed.Lock()
-	defer probed.Unlock()
-	if protocol, known := probed.byDir[build.dir]; known {
-		return protocol
-	}
-	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
-	_, nats := multiprocessNATS(t)
-	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	protocol := registeredOwnerLockProtocol(t, database, probe, name, 60*time.Second)
-	if err := probe.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the %s: %v", name, err)
-	}
-	select {
-	case <-probe.Exited:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("the %s was still running 30s after it was killed:\n%s", name, probe.Output.String())
-	}
-	probed.byDir[build.dir] = protocol
-	return protocol
 }

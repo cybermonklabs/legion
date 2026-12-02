@@ -3778,10 +3778,9 @@ out its own commit alone and then fetches main and the release tags with their h
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
 the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
 2-minute budget in three merge groups that day (the workflow's comment has the numbers).
-The first-rollout row runs the first-rollout build instead, the newest release before the first
-that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
-resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
-it the same way.
+The Go refusal rows use the protocol-0 build: the job pins the first-rollout build by its commit
+(FIRST_ROLLOUT_COMMIT), the resolve step fails when its tag, legion-envoy-v30.20.2, names another
+commit, and the job builds it the same way.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -3799,13 +3798,12 @@ request's by that pull request alone: on 2026-11-23 25 such entries held 12.2 GB
 repository's 25 GB cache and main held none, and on 2026-11-22 308 of 351 successful jobs built
 the previous release again (107 s at the median, against 11 s to restore it). A run that resolves
 a release main holds no entry of (one tagged minutes ago, or an older one a pull request's merge
-base still names) builds it. Each row's NATS runs in its own test process (internal/testnats), so the job
-needs no container runtime of its own. Then the browser half
-(packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
-two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, then
-from the first-rollout build's, and each direction's page served by one build against the other
-build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
-get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
+base still names) builds it. The Go rows run NATS in their own test process (internal/testnats)
+and use the job's Postgres service. The browser step (packages/dispatch/e2e/cross-build.multiprocess.e2e.ts)
+runs with Dispatch B from the previous build's envoy-dispatch and web dist, and serves each
+direction's page from one build against the other's server. Playwright installs as it does for
+dispatch-browser-multiprocess, and the browser rows get a database of their own, since they
+truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
 
