@@ -239,13 +239,15 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 // task, and so is a branch of another issue: an adoption for such a branch would author that task's
 // or that issue's commits in the issue's working copy, and a start at it would put the issue's
 // working copy on that branch. A task's branch is adopted from a later release on. The issue's key
-// is read from dir, which workspace.Location names for the key lower-cased. verb is what the request
-// would do to the branch ("adopt", "start the working copy at"), which the refusal names.
+// is read from dir, which workspace.Location names for the key lower-cased. claim.BranchIssue reads
+// a task's branch as its issue's too, so the branch must also be that issue's own
+// (claim.IssueBranch). verb is what the request would do to the branch ("adopt", "start the working
+// copy at"), which the refusal names.
 func adoptsBranch(verb, dir, branch string) error {
 	if branch == "" {
 		return nil
 	}
-	if issue, ok := claim.BranchIssue(branch); ok && strings.ToLower(issue) == filepath.Base(dir) {
+	if issue, ok := claim.BranchIssue(branch); ok && branch == claim.IssueBranch(issue) && strings.ToLower(issue) == filepath.Base(dir) {
 		return nil
 	}
 	return fmt.Errorf("worker-shim: refusing to %s branch %s: this shim adopts only its issue's own branch, in the working copy %s; a task's branch is adopted from a later release on", verb, branch, dir)

@@ -1104,6 +1104,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
+	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+		codes = append(codes, apicode.BrowserSignInRequired)
+	}
 	// The limited-token gate answers a results token on every route that does not state
 	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
 	if !route.ResultsScope {
