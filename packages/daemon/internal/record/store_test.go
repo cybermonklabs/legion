@@ -85,11 +85,31 @@ func issueFixture(key string) Issue {
 	}
 }
 
-// written is got with the movement taken off, after holding it to what PutIssue promises of that
-// column: moved_at is not null and no write of the record names it (PutIssue's own carve-out,
-// which keeps a stale copy from writing a movement away), so a row read back always carries the
-// moment it was written, which no fixture can name. Every comparison below is of the fields
-// PutIssue writes, so the movement is checked here, once, and left out of them.
+// readIssue reads the record of key through records, failing where none stands: the read that both
+// branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
+func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
+	t.Helper()
+	var got *Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		got, err = records.Issue(context.Background(), tx, key)
+		must(t, err)
+	})
+	if got == nil {
+		t.Fatalf("issue %s has no record", key)
+	}
+	return got
+}
+
+// written is got with the movement and the stored wait taken off, after holding it to what
+// PutIssue promises of that column and of the merge: moved_at is not null and no write of the
+// record names it (PutIssue's own carve-out, which keeps a stale copy from writing a movement
+// away), so a row read back always carries the moment it was written, which no fixture can name;
+// and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
+// close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
+// written: it is compared on its own, decoded, where a test writes one. So written checks moved_at
+// and the merge here, once, and takes off only moved_at and close_wait: every comparison below is
+// of the fields PutIssue writes.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
@@ -98,8 +118,12 @@ func written(t *testing.T, got *Issue) *Issue {
 	if got.MovedAt.IsZero() {
 		t.Fatalf("issue %s reads back carrying no movement: moved_at is not null and every row is stamped when it is written", got.Key)
 	}
+	if got.Merge.Merged() {
+		t.Fatalf("issue %s reads back with the merge %+v, want none: PutIssue writes none", got.Key, got.Merge)
+	}
 	bare := *got
 	bare.MovedAt = time.Time{}
+	bare.CloseWait = nil
 	return &bare
 }
 
@@ -534,6 +558,25 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree = "LEGION-200"
 	updatedAt := time.Date(2026, 9, 22, 14, 12, 13, 456000000, time.UTC)
+	// The close's new columns: close_wait_since and closed_on_checks_at are two neighbouring
+	// timestamps, next_change_follows and next_changes two neighbouring integers, so each pair is
+	// given values apart from the other's, and the wait (close_wait) its own stored object. A swap
+	// of either pair in issueColumns or scanIssue reads this record back wrong.
+	waitSince := updatedAt.Add(-time.Hour)
+	closedOnChecks := updatedAt.Add(-30 * time.Minute)
+	standingTold := updatedAt.Add(-15 * time.Minute)
+	wait := StoredWait{Entered: updatedAt.Add(-2 * time.Hour),
+		Withdrawn: []WaitWithdrawal{{ID: 7, Text: "a withdrawn defect", Reason: "the architect withdrew it", At: updatedAt.Add(-45 * time.Minute)}}}
+	encodedWait, err := json.Marshal(wait)
+	must(t, err)
+	issue.CloseWaitSince = &waitSince
+	issue.CloseWait = encodedWait
+	issue.ClosedOnChecksAt = &closedOnChecks
+	issue.NextChange = 5
+	issue.NextChangeFollows = 11
+	issue.NextChanges = 13
+	issue.MergerCompletionOwed = true
+	issue.StandingToldAt = &standingTold
 	approved := 7
 	pushes := []ClassifiedPush{
 		{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true},
@@ -626,9 +669,20 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
+	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
+	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
+	issue.CloseWait = nil
+
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
 		must(t, err)
+		var gotWait StoredWait
+		must(t, json.Unmarshal(gotIssue.CloseWait, &gotWait))
+		if !gotWait.Entered.Equal(wait.Entered) || len(gotWait.Withdrawn) != len(wait.Withdrawn) ||
+			gotWait.Withdrawn[0].ID != wait.Withdrawn[0].ID || gotWait.Withdrawn[0].Text != wait.Withdrawn[0].Text ||
+			gotWait.Withdrawn[0].Reason != wait.Withdrawn[0].Reason || !gotWait.Withdrawn[0].At.Equal(wait.Withdrawn[0].At) {
+			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutIssue wrote", gotWait, wait)
+		}
 		if !reflect.DeepEqual(written(t, gotIssue), &issue) {
 			t.Fatalf("issue = %#v, want %#v", gotIssue, issue)
 		}
@@ -693,6 +747,28 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, err)
 		if len(slots) != 0 {
 			t.Fatalf("slots after release = %#v, want no rows", slots)
+		}
+	})
+
+	// PutIssue names none of the merge_* columns, so a merge snapshot written onto the row by hand
+	// survives a whole new record of the issue and reads back through scanIssue. Write the six
+	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
+	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
+	// would read it back wrong.
+	merged := updatedAt.Add(-3 * time.Hour)
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = $3, merge_sha = $4,
+			merge_base = $5, merge_repo = $6, merged_at = $7 where key = $1`,
+			issue.Key, 1243, "headcommit", "mergecommit", "basebranch", "acme/widgets", merged)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		want := Merge{Number: 1243, Head: "headcommit", SHA: "mergecommit", Base: "basebranch", Repo: "acme/widgets", MergedAt: merged}
+		if got.Merge.Number != want.Number || got.Merge.Head != want.Head || got.Merge.SHA != want.SHA ||
+			got.Merge.Base != want.Base || got.Merge.Repo != want.Repo || !got.Merge.MergedAt.Equal(want.MergedAt) {
+			t.Fatalf("the merge snapshot = %+v, want %+v: each merge_* column reads into its own field", got.Merge, want)
 		}
 	})
 }
@@ -1150,6 +1226,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
+		// relook_seq and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
+		// two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, Generation: 7,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1213,7 +1293,7 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -2744,13 +2824,16 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
 			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left", "observed_step_role"},
+			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
+			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
+			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
+			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
 		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation"},
 		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
 		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",
