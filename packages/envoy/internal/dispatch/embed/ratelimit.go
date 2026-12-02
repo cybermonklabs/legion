@@ -6,19 +6,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"golang.org/x/time/rate"
 )
 
 const (
 	// rateLimitFloor is the fastest RateLimitedEmbedder ever paces calls: the steady-state ceiling
-	// it climbs back to after a run of successful batches. Chosen to leave headroom below the
-	// sustainable rate of the model service for a live search's own query embedding, which never
-	// goes through this limiter at all (cmd/dispatch wires the unwrapped client there). The slowest
-	// this limiter ever paces calls to, reached only after several consecutive throttled batches
-	// in a row, is retry.MaxDelay (not a duplicate constant of its own): the same ceiling
-	// embedqueue's own batchBackoff already uses, so the two mechanisms agree on how bad
-	// "sustained throttling" gets before both are maxed out.
+	// it climbs back to after a run of successful batches, and the interval it starts at. Chosen to
+	// leave headroom below the sustainable rate of the model service for a live search's own query
+	// embedding, which never goes through this limiter at all (cmd/dispatch wires the unwrapped
+	// client there). The slowest this limiter ever paces calls to, reached only after several
+	// consecutive throttled batches in a row, is retry.MaxDelay (not a duplicate constant of its
+	// own): the same ceiling embedqueue's own batchBackoff already uses, so the two mechanisms agree
+	// on how bad "sustained throttling" gets before both are maxed out. It is also the base of
+	// rateLimitBackoff, and the change that moved that doubling onto retry.Backoff keeps its value.
 	rateLimitFloor = 750 * time.Millisecond
 	// rateLimitRecoveryStep is how much one untroubled call (neither a throttle nor an outage) adds
 	// to the pace, in calls per second - additive increase on the rate, the slow half of AIMD. The
@@ -31,14 +33,18 @@ const (
 	// 50 ms instead took (300 - 0.75) / 0.05 = 5,985 calls from the ceiling, about 10 days of
 	// waits, so one short incident slowed every background embedding for days.
 	rateLimitRecoveryStep = 1.0 / 24
-	// rateLimitBackoffFactor is how much one throttled call divides the pace by, lengthening the
-	// interval by as much - multiplicative decrease, the fast half of AIMD: back off hard and
-	// immediately on the first sign the model service's shared quota is exceeded, the same shape
-	// TCP congestion control uses for the same reason (a shared resource signalled "too much", not
-	// a per-caller limit). A sustained run of throttles halves the pace on each until the interval
-	// reaches retry.MaxDelay, and holds it there.
-	rateLimitBackoffFactor = 2
 )
+
+// rateLimitBackoff is how one throttled call, or BackOff, lengthens the interval: Next doubles it,
+// halving the pace, never past retry.MaxDelay - multiplicative decrease, the fast half of AIMD:
+// back off hard and immediately on the first sign the model service's shared quota is exceeded,
+// the same shape TCP congestion control uses for the same reason (a shared resource signalled "too
+// much", not a per-caller limit). A sustained run of throttles halves the pace on each until the
+// interval reaches retry.MaxDelay, and holds it there: nine throttles from rateLimitFloor reach it
+// (0.75 s x 2^9 > 300 s). Its base, rateLimitFloor, is what Next answers for an interval of zero
+// or less, which the limiter never holds; the cap bounds how long one background call waits on the
+// pace. The change that moved this doubling onto retry.Backoff keeps both values.
+var rateLimitBackoff = retry.Backoff{Base: rateLimitFloor, Cap: retry.MaxDelay}
 
 // RateLimitedEmbedder paces calls to an inner Embedder so Dispatch's background embedding work -
 // internal/dispatch/embedqueue, its only caller - never saturates the model service's quota to
@@ -49,8 +55,8 @@ const (
 // bounded instead only by its own ordinary searchEmbedTimeout.
 //
 // The pacing is AIMD (additive increase, multiplicative decrease) on the rate of calls, as TCP's
-// is on its window: it starts at rateLimitFloor, halves the rate (doubles the interval, by
-// rateLimitBackoffFactor) the moment a call comes back throttled, or when embedqueue calls
+// is on its window: it starts at rateLimitFloor, halves the rate (doubles the interval, through
+// rateLimitBackoff) the moment a call comes back throttled, or when embedqueue calls
 // BackOff because its canary met an outage (fast, immediate backoff on the first sign of
 // shared-resource pressure or of a failing service), and adds rateLimitRecoveryStep to the rate
 // on every call that was neither a throttle nor an outage (slow, incremental recovery, so a
@@ -64,19 +70,28 @@ const (
 // "leaves headroom" means in practice: background work's own steady-state ceiling stops short of
 // the full quota, leaving room for a live query's call - never gated by this limiter at all - to
 // get through even while background work is actively pacing itself near that ceiling.
+//
+// Every reading of time it makes is its clock's: each reservation, its delay, its cancellation and
+// each change of rate read the clock's Now, and Embed waits out a reservation's delay on the
+// clock's Sleep, so the token bucket, a change of rate and the wait move on one clock.
 type RateLimitedEmbedder struct {
 	inner Embedder
+	// clock is what the limiter reads and the pace's wait runs on: clock.Real() in a deployment,
+	// the queue's own clock (embedqueue's Deps.Clock) as embedqueue.Deps.Paced passes it.
+	clock clock.Clock
 
 	mu       sync.Mutex
 	interval time.Duration
 	limiter  *rate.Limiter
 }
 
-// NewRateLimitedEmbedder wraps inner for background callers; see RateLimitedEmbedder's own
-// doc comment for who should (embedqueue) and should not (search.go's live query path) hold one.
-func NewRateLimitedEmbedder(inner Embedder) *RateLimitedEmbedder {
+// NewRateLimitedEmbedder wraps inner for background callers, on c: the clock its limiter reads and
+// its pace waits on (RateLimitedEmbedder.clock). See RateLimitedEmbedder's own doc comment for who
+// should (embedqueue) and should not (search.go's live query path) hold one.
+func NewRateLimitedEmbedder(inner Embedder, c clock.Clock) *RateLimitedEmbedder {
 	return &RateLimitedEmbedder{
 		inner:    inner,
+		clock:    c,
 		interval: rateLimitFloor,
 		limiter:  rate.NewLimiter(rate.Every(rateLimitFloor), 1),
 	}
@@ -90,43 +105,35 @@ func NewRateLimitedEmbedder(inner Embedder) *RateLimitedEmbedder {
 // only BackOff acts on), and shorter (the rate raised by rateLimitRecoveryStep, the interval
 // floored at rateLimitFloor) on anything else - an ordinary success or any other failure both
 // count as "the model service was not signalling capacity pressure or failing this time." It
-// reserves with Reserve rather than calling the package's own ctx-aware Wait, because Wait fails
+// reserves with ReserveN rather than calling the package's own ctx-aware Wait, because Wait fails
 // fast with its own error the moment it can tell the reservation's delay would outlast ctx's
 // deadline, without ever waiting for ctx to actually end - and embedqueue's callers depend on
 // ctx.Err() being set by the time this call returns (handleGroupFailure's own ctx.Err() check,
 // which every embedRows loop iteration relies on), to tell a cancelled wait apart from every
-// other failure. Reserve, by contrast, hands back a delay to wait out ourselves, so the wait
-// (sleep) only ever gives up once ctx.Done() has genuinely fired.
+// other failure. ReserveN, by contrast, hands back a delay to wait out ourselves, on the
+// embedder's clock (its Sleep), which gives up only once ctx has genuinely ended.
 func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
-	return r.EmbedAfter(ctx, texts, inputType, sleep)
+	return r.EmbedAfter(ctx, texts, inputType, r.clock.Sleep)
 }
 
-// EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and returns
-// whether ctx is still live once it has: on false EmbedAfter gives its reservation back and returns
-// ctx.Err(), so a wait returns false only once ctx has ended. embedqueue's wait renews the claim on
-// the rows the call carries, since at the pace's slowest (retry.MaxDelay, 5 minutes) the wait
-// outlasts that claim (2 minutes).
-func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) bool) ([][]float32, error) {
-	reservation := r.limiter.Reserve()
-	if delay := reservation.Delay(); delay > 0 && !wait(ctx, delay) {
-		reservation.Cancel()
-		return nil, ctx.Err()
+// EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and answers
+// nil once it has, or ctx's error once ctx ends first, as clock.Clock's Sleep does: on an error
+// EmbedAfter gives its reservation back and returns that error, so a wait answers one only once
+// ctx has ended. The reservation, its delay and its cancellation read the embedder's clock.
+// embedqueue's wait renews the claim on the rows the call carries, since at the pace's slowest
+// (retry.MaxDelay, 5 minutes) the wait outlasts that claim (2 minutes).
+func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) error) ([][]float32, error) {
+	now := r.clock.Now()
+	reservation := r.limiter.ReserveN(now, 1)
+	if delay := reservation.DelayFrom(now); delay > 0 {
+		if err := wait(ctx, delay); err != nil {
+			reservation.CancelAt(r.clock.Now())
+			return nil, err
+		}
 	}
 	vectors, err := r.inner.Embed(ctx, texts, inputType)
 	r.adjust(err)
 	return vectors, err
-}
-
-// sleep waits d, and returns false without waiting the rest of it once ctx ends first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 // Identity is the inner Embedder's: pacing calls changes nothing about which model embeds them.
@@ -149,7 +156,7 @@ func (r *RateLimitedEmbedder) BackOff() {
 // rate.Limiter that Embed actually waits on; interval itself stays the authoritative, exact state
 // (Interval and the tests read it directly) rather than being derived back out of the limiter's
 // floating-point Limit, and each recovery step derives the rate from it, adds the step and takes
-// the interval back, to the nanosecond. SetLimit takes the limiter's own internal mutex and
+// the interval back, to the nanosecond. SetLimitAt takes the limiter's own internal mutex and
 // re-derives its token-bucket state even when the value is identical, so adjust skips it at the
 // floor and ceiling - the two steady states a run of consecutive successes or throttles settles
 // into and stays at call after call.
@@ -167,16 +174,17 @@ func (r *RateLimitedEmbedder) adjust(err error) {
 	}
 }
 
-// backOff doubles interval, capped at retry.MaxDelay; the caller holds mu.
+// backOff doubles interval, capped at retry.MaxDelay (rateLimitBackoff); the caller holds mu.
 func (r *RateLimitedEmbedder) backOff() {
-	r.setLimit(min(r.interval*rateLimitBackoffFactor, retry.MaxDelay))
+	r.setLimit(rateLimitBackoff.Next(r.interval))
 }
 
-// setLimit makes interval d and pushes a changed one onto the rate.Limiter; the caller holds mu.
+// setLimit makes interval d and pushes a changed one onto the rate.Limiter, at the moment the
+// embedder's clock reads; the caller holds mu.
 func (r *RateLimitedEmbedder) setLimit(d time.Duration) {
 	if d != r.interval {
 		r.interval = d
-		r.limiter.SetLimit(rate.Every(d))
+		r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 	}
 }
 
@@ -194,7 +202,7 @@ func (r *RateLimitedEmbedder) setInterval(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.interval = d
-	r.limiter.SetLimit(rate.Every(d))
+	r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 }
 
 // Clock is the clock Bounded ends a call's context on: a narrowing of clock.Clock

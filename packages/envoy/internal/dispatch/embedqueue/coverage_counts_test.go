@@ -1151,10 +1151,11 @@ type countsEvent struct {
 }
 
 // countsLoop is RunCounts on a goroutine of its own, on a clocktest.Fake that only the test moves.
-// The loop reports each wait it is about to make once its timer is armed (CountsDeps.waiting) and
-// stays parked there until the test lets it on (release), so what the test does at a wait it does
-// while the loop does nothing. Every wait of the test on it goes through testwait, bounded by the
-// test binary's deadline alone.
+// The loop reports each wait it is about to make before it arms the wait's timer
+// (CountsDeps.waiting) and stays parked there until the test lets it on (armed, release), so what
+// the test does at a wait it does while the loop does nothing. Let on, the loop arms the timer
+// (Sleep), and the test reads it armed on the fake before it moves the fake or stops the loop.
+// Every wait of the test on it goes through testwait, bounded by the test binary's deadline alone.
 type countsLoop struct {
 	fake   *clocktest.Fake
 	ctx    context.Context
@@ -1204,29 +1205,39 @@ func (l *countsLoop) report(event countsEvent) {
 	}
 }
 
-// next takes what the loop reports next. A wait for a moment ahead of the fake is read armed on
-// it first; a wait for a moment the fake has reached fired as it was armed, is never pending, and
-// waits 0.
+// next takes what the loop reports next. A wait is reported before its timer is armed, with how
+// long it waits from the fake's present, 0 for a moment the fake has reached; armed reads it armed.
 func (l *countsLoop) next(t *testing.T) countsEvent {
 	t.Helper()
 	event := testwait.Receive(t, "the counts loop's next wait or recount", l.events)
 	if !event.recount {
-		now := l.fake.Now()
-		if event.at.After(now) {
-			l.fake.AwaitArmedAt(t, "the counts loop's wait", event.at)
-		}
-		event.wait = max(event.at.Sub(now), 0)
+		event.wait = max(event.at.Sub(l.fake.Now()), 0)
 	}
 	return event
 }
 
-// release moves the fake to until, the moment of the wait the loop is parked at, when it lies
-// ahead, and lets the loop on.
-func (l *countsLoop) release(until time.Time) {
-	if until.After(l.fake.Now()) {
+// armed lets the loop on from the wait it is parked at, for the moment until, and, when until lies
+// ahead of the fake, waits until the loop's timer is armed at it on the fake (its Sleep). It
+// reports whether until lay ahead: a moment the fake has already reached fires as Sleep arms it,
+// so armed waits on nothing for it.
+func (l *countsLoop) armed(t *testing.T, until time.Time) (ahead bool) {
+	t.Helper()
+	ahead = until.After(l.fake.Now())
+	l.resume <- struct{}{}
+	if ahead {
+		l.fake.AwaitArmedAt(t, "the counts loop's wait", until)
+	}
+	return ahead
+}
+
+// release lets the loop on from the wait it is parked at and reads its timer armed (armed), then
+// moves the fake to until, that wait's moment, when it lies ahead; a moment the fake has reached
+// it moves nothing for.
+func (l *countsLoop) release(t *testing.T, until time.Time) {
+	t.Helper()
+	if l.armed(t, until) {
 		l.fake.Set(until)
 	}
-	l.resume <- struct{}{}
 }
 
 // stop ends the loop's context and waits for RunCounts to return.
@@ -1237,10 +1248,12 @@ func (l *countsLoop) stop(t *testing.T) {
 }
 
 // runCountsUntilStopped runs RunCounts with deps on fake (countsLoop) and drives it one wait at a
-// time: at each wait, while the loop is parked at it, it calls next with the wait's index, then
-// moves the fake to the wait's moment and lets the loop on, until next answers true, when it stops
-// the loop. It answers every wait the loop made, each from the fake's present to the moment it was
-// for.
+// time: at each wait, while the loop is parked at it before arming its timer, it calls next with
+// the wait's index, then lets the loop arm the wait and reads it armed (armed). Until next answers
+// true, it then moves the fake to the wait's moment (release), letting the loop on to the next;
+// where next answers true, it stops the loop without moving the fake, so the last wait is read
+// armed as every earlier one is and the cancelled wait starts nothing more. It answers every wait
+// the loop made, each from the fake's present to the moment it was for.
 func runCountsUntilStopped(t *testing.T, deps CountsDeps, fake *clocktest.Fake, next func(index int) (stop bool)) []time.Duration {
 	t.Helper()
 	loop := newCountsLoop(fake)
@@ -1253,10 +1266,11 @@ func runCountsUntilStopped(t *testing.T, deps CountsDeps, fake *clocktest.Fake, 
 		}
 		waits = append(waits, event.wait)
 		if next(index) {
+			loop.armed(t, event.at)
 			loop.stop(t)
 			return waits
 		}
-		loop.release(event.at)
+		loop.release(t, event.at)
 	}
 }
 
@@ -1703,10 +1717,19 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	requireMainsAnswer(t, database, "after the fold that caught up")
 }
 
-// requireBackoffWaits fails the test unless each of waits is the injected fraction (drawn, in turn)
-// of its bound: the first bound 10 s, each later one twice the one before, none past 10 minutes.
+// backoffWaitsThroughTheCapTwice is how many waits after failures in a row the backoff makes
+// before its 10 minute bound has come twice: bounds of 10, 20, 40, 80, 160, 320, 600 and 600 s.
+const backoffWaitsThroughTheCapTwice = 8
+
+// requireBackoffWaits fails the test unless waits run through the 10 minute bound twice
+// (backoffWaitsThroughTheCapTwice) and each is the injected fraction (drawn, in turn) of its bound:
+// the first bound 10 s, each later one twice the one before, none past 10 minutes. So a wrong first
+// bound, doubling or cap at the loop fails it.
 func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 	t.Helper()
+	if len(waits) < backoffWaitsThroughTheCapTwice {
+		t.Fatalf("%d waits to read, want at least %d: through the 10 minute bound twice", len(waits), backoffWaitsThroughTheCapTwice)
+	}
 	bound := 10 * time.Second
 	for k, wait := range waits {
 		if bound > 10*time.Minute {
@@ -1758,14 +1781,15 @@ func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 }
 
 // TestAFailedRecountBacksOffAsTheFillDoes holds R7x: with the backoff's random source injected and
-// the recount made to fail three times in a row, each failure is logged at ERROR, and the waits
-// from each failure to the recount that tries again, read in the loop's own time, are the
-// injected fractions of 10 s, 20 s and 40 s; the folds go on meanwhile. The recount that then ends
-// puts the next one back on its interval, 11 minutes less T after it started. Each failed recount
-// ends at its own bound, T (coverageRecountTimeout) on the loop's clock, in the middle of its first
+// the recount made to fail eight times in a row (backoffWaitsThroughTheCapTwice), each failure is
+// logged at ERROR, and the waits from each failure to the recount that tries again, read in the
+// loop's own time, are the injected fractions of 10 s, 20 s, 40 s, 80 s, 160 s, 320 s, 600 s and
+// 600 s, through the cap twice; the folds go on meanwhile. The recount that then ends puts the
+// next one back on its interval, 11 minutes less T after it started. Each failed recount ends at
+// its own bound, T (coverageRecountTimeout) on the loop's clock, in the middle of its first
 // statement: the test holds search_coverage_issues, which that statement (staleIssueKeys) reads
 // and no fold does, and once the statement waits on the hold it moves the loop's clock to the
-// recount's deadline. It ends the hold after the third failure.
+// recount's deadline. It ends the hold after the eighth failure.
 func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1773,6 +1797,7 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	seedIssue(t, database, "BACK", "BACK-1", "An issue the recounts count")
 	fillCounts(t, database)
 	drawn := []float64{0.5, 0.25, 0.75}
+	const failures = backoffWaitsThroughTheCapTwice
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
@@ -1796,26 +1821,27 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 			}
 			continue
 		}
-		if held && len(log.logged(recountFailedLine)) == 3 {
+		if held && len(log.logged(recountFailedLine)) == failures {
 			if err := hold.Rollback(ctx); err != nil {
 				t.Fatalf("end the hold: %v", err)
 			}
 			held = false
 		}
-		if len(log.logged(recountStartedLine)) == 5 {
+		if len(log.logged(recountStartedLine)) == failures+2 {
+			loop.armed(t, event.at)
 			loop.stop(t)
 			break
 		}
-		loop.release(event.at)
+		loop.release(t, event.at)
 	}
 
 	started, failed := log.logged(recountStartedLine), log.logged(recountFailedLine)
-	if len(started) != 5 || len(failed) != 3 || len(log.logged(recountedLine)) < 1 {
-		t.Fatalf("the loop started %d recounts, %d of them failed and %d ended, want 5 of which the first 3 failed",
-			len(started), len(failed), len(log.logged(recountedLine)))
+	if len(started) != failures+2 || len(failed) != failures || len(log.logged(recountedLine)) < 1 {
+		t.Fatalf("the loop started %d recounts, %d of them failed and %d ended, want %d of which the first %d failed",
+			len(started), len(failed), len(log.logged(recountedLine)), failures+2, failures)
 	}
 	var waits []time.Duration
-	for k := range 3 {
+	for k := range failures {
 		if failed[k].level != slog.LevelError {
 			t.Errorf("failure %d is logged at %v, want ERROR", k+1, failed[k].level)
 		}
@@ -1825,9 +1851,9 @@ func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 		waits = append(waits, started[k+1].at.Sub(failed[k].at))
 	}
 	requireBackoffWaits(t, waits, drawn)
-	if interval, jitter := recountSchedule(coverageRecountTimeout); jitter != 0 || started[4].at.Sub(started[3].at) != interval {
+	if interval, jitter := recountSchedule(coverageRecountTimeout); jitter != 0 || started[failures+1].at.Sub(started[failures].at) != interval {
 		t.Errorf("the recount after the one that ended started %v after it, want its interval, %v (jitter %v)",
-			started[4].at.Sub(started[3].at), interval, jitter)
+			started[failures+1].at.Sub(started[failures].at), interval, jitter)
 	}
 	if folds := statements.of(foldDeltas); len(folds) == 0 {
 		t.Error("the loop folded nothing while the recount backed off")

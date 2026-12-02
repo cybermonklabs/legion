@@ -3,14 +3,19 @@ package embed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingEmbedder answers errs in order (one per call, the last repeats once exhausted) and
@@ -38,32 +43,96 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 	return make([][]float32, len(texts)), nil
 }
 
+// paceStart is where the fake clock of a pacing test stands until the test moves it.
+var paceStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
+
+// embedOnGoroutine calls limiter.Embed with ctx on a goroutine of its own and answers the channel
+// its error comes on, so the test can read the pace's wait armed on the embedder's clock.
+func embedOnGoroutine(ctx context.Context, limiter *RateLimitedEmbedder) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := limiter.Embed(ctx, []string{"x"}, InputDocument)
+		done <- err
+	}()
+	return done
+}
+
+// TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart: on a fake clock that only the
+// test moves, the first call goes out at once, on the bucket's one token, and each later one
+// arms on the embedder's clock a wait of exactly the interval, rateLimitFloor, after the call
+// before it, and goes out only once the test moves the clock to that wait's end.
 func TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart(t *testing.T) {
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner)
-	limiter.setInterval(20 * time.Millisecond) // scaled down from rateLimitFloor for a fast test
+	fake := clocktest.New(paceStart)
+	limiter := NewRateLimitedEmbedder(inner, fake)
 
 	ctx := context.Background()
-	for range 3 {
-		if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); err != nil {
-			t.Fatalf("Embed: %v", err)
+	if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); err != nil {
+		t.Fatalf("first Embed: %v", err)
+	}
+	for call := 2; call <= 3; call++ {
+		done := embedOnGoroutine(ctx, limiter)
+		armed := fake.AwaitArmed(t, fmt.Sprintf("call %d's pace", call), 1)
+		if gap := armed[0].Sub(fake.Now()); gap != rateLimitFloor {
+			t.Fatalf("call %d waits %v after the call before it, want the interval %v", call, gap, rateLimitFloor)
+		}
+		if len(inner.calls) != call-1 {
+			t.Fatalf("%d calls went out while call %d waited out its pace, want %d", len(inner.calls), call, call-1)
+		}
+		fake.Set(armed[0])
+		if err := testwait.Receive(t, fmt.Sprintf("call %d to return once the clock reached its wait's end", call), done); err != nil {
+			t.Fatalf("call %d: Embed: %v", call, err)
 		}
 	}
 	if len(inner.calls) != 3 {
 		t.Fatalf("calls = %d, want 3", len(inner.calls))
 	}
-	for i := 1; i < len(inner.calls); i++ {
-		gap := inner.calls[i].Sub(inner.calls[i-1])
-		if gap < 20*time.Millisecond {
-			t.Errorf("gap between call %d and %d = %v, want at least 20ms", i-1, i, gap)
-		}
+}
+
+// TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock: with the embedder's clock held, a call
+// that comes back throttled doubles the interval (rateLimitBackoff), and the next call's
+// reservation, read on that same clock, arms on it a wait of the doubled interval: no token
+// arrives while the clock stands, nor a nanosecond short of the wait's end, and the call goes out
+// once the test moves the clock there. Were the change of rate read on another clock than the
+// reservation, the bucket would count the time between the two readings as passed and hand the
+// next call a token at once.
+func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
+	t.Parallel()
+	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
+	inner := &countingEmbedder{errs: []error{throttle}}
+	fake := clocktest.New(paceStart)
+	limiter := NewRateLimitedEmbedder(inner, fake)
+
+	if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); !errors.Is(err, throttle) {
+		t.Fatalf("first Embed error = %v, want the throttle error passed through unchanged", err)
+	}
+	doubled := 2 * rateLimitFloor
+	if got := limiter.Interval(); got != doubled {
+		t.Fatalf("Interval() after one throttle = %v, want %v (doubled from the floor)", got, doubled)
+	}
+	next := embedOnGoroutine(context.Background(), limiter)
+	armed := fake.AwaitArmed(t, "the next call's pace after the throttle", 1)
+	if gap := armed[0].Sub(fake.Now()); gap != doubled {
+		t.Fatalf("the call after the throttle waits %v on the embedder's clock, want the doubled interval %v", gap, doubled)
+	}
+	fake.Set(armed[0].Add(-time.Nanosecond))
+	if got := fake.Armed(); !slices.Equal(got, armed) || len(inner.calls) != 1 {
+		t.Fatalf("with the clock a nanosecond short of the wait's end: armed %v and %d calls made, want the wait still armed at %v and one call",
+			got, len(inner.calls), armed[0])
+	}
+	fake.Set(armed[0])
+	if err := testwait.Receive(t, "the call after the throttle to go out once the clock reached its wait's end", next); err != nil {
+		t.Fatalf("the call after the throttle: Embed: %v", err)
+	}
+	if len(inner.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(inner.calls))
 	}
 }
 
 func TestRateLimitedEmbedderBacksOffImmediatelyOnThrottle(t *testing.T) {
 	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	inner := &countingEmbedder{errs: []error{throttleErr}}
-	limiter := NewRateLimitedEmbedder(inner)
+	limiter := NewRateLimitedEmbedder(inner, clock.Real())
 	limiter.setInterval(10 * time.Millisecond)
 
 	ctx := context.Background()
@@ -80,7 +149,7 @@ func TestRateLimitedEmbedderBacksOffImmediatelyOnThrottle(t *testing.T) {
 // interval), so the interval shortens but stays above the floor.
 func TestRateLimitedEmbedderRecoversGraduallyAfterSuccess(t *testing.T) {
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner)
+	limiter := NewRateLimitedEmbedder(inner, clock.Real())
 	start := rateLimitFloor + time.Second // above rateLimitFloor, as if recovering from backoff
 	limiter.setInterval(start)
 
@@ -106,7 +175,7 @@ func TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls(t *testing.
 		maxCalls = 32
 		maxWaits = 400 * time.Second
 	)
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
+	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	for i := range 9 {
 		if got := limiter.Interval(); got == retry.MaxDelay {
@@ -136,7 +205,7 @@ func TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls(t *testing.
 // rate on each until the interval reaches retry.MaxDelay, then holds it there however long the
 // storm lasts.
 func TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle(t *testing.T) {
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
+	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	for i := range 100 {
 		limiter.adjust(throttle)
@@ -172,7 +241,7 @@ func TestRateLimitedEmbedderReadsAzuresThrottleOutageAndAnswer(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"code":"Simulated","message":"simulated"}}`))
 			}))
 			defer server.Close()
-			limiter := NewRateLimitedEmbedder(testAzureClient(t, server, AzureConfig{}))
+			limiter := NewRateLimitedEmbedder(testAzureClient(t, server, AzureConfig{}), clock.Real())
 			limiter.setInterval(start)
 			if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); err == nil {
 				t.Fatal("Embed: want Azure's error, got nil")
@@ -191,7 +260,7 @@ func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T
 	const start = 2 * time.Second
 	server := hangingServer(t)
 	server.Client().Timeout = 100 * time.Millisecond
-	limiter := NewRateLimitedEmbedder(testAzureClient(t, server, AzureConfig{}))
+	limiter := NewRateLimitedEmbedder(testAzureClient(t, server, AzureConfig{}), clock.Real())
 	limiter.setInterval(start)
 	if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); err == nil {
 		t.Fatal("Embed: want the call's timeout, got nil")
@@ -204,7 +273,7 @@ func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T
 // TestRateLimitedEmbedderBackOffHalvesTheRate: BackOff doubles the interval as a throttle does,
 // capped at the ceiling.
 func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
+	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	limiter.BackOff()
 	if got := limiter.Interval(); got != 2*rateLimitFloor {
 		t.Fatalf("Interval() after one BackOff = %v, want %v", got, 2*rateLimitFloor)
@@ -218,7 +287,7 @@ func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
 
 func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner) // starts at rateLimitFloor already
+	limiter := NewRateLimitedEmbedder(inner, clock.Real()) // starts at rateLimitFloor already
 
 	ctx := context.Background()
 	for range 5 {
@@ -234,7 +303,7 @@ func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 func TestRateLimitedEmbedderNeverBacksOffPastTheCeiling(t *testing.T) {
 	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner)
+	limiter := NewRateLimitedEmbedder(inner, clock.Real())
 	limiter.setInterval(retry.MaxDelay / 2)
 
 	ctx := context.Background()
@@ -255,7 +324,7 @@ func TestRateLimitedEmbedderNeverBacksOffPastTheCeiling(t *testing.T) {
 // RateLimitedEmbedder itself has to coordinate.
 func TestRateLimitedEmbedderNeverGatesAnUnwrappedSiblingCall(t *testing.T) {
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner)
+	limiter := NewRateLimitedEmbedder(inner, clock.Real())
 	limiter.setInterval(time.Hour) // as deep into backoff as this limiter can ever go, exaggerated
 
 	ctx := context.Background()
@@ -275,7 +344,7 @@ func TestRateLimitedEmbedderNeverGatesAnUnwrappedSiblingCall(t *testing.T) {
 // TestRateLimitedEmbedderForwardsIdentityAndLimits proves pacing never hides which embedder
 // actually embeds: the wrapper reports the inner one's identity and numbers, not its own.
 func TestRateLimitedEmbedderForwardsIdentityAndLimits(t *testing.T) {
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{})
+	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	if got := limiter.Identity(); got != "counting" {
 		t.Errorf("Identity() = %q, want the inner embedder's %q", got, "counting")
 	}
@@ -284,23 +353,45 @@ func TestRateLimitedEmbedderForwardsIdentityAndLimits(t *testing.T) {
 	}
 }
 
+// TestRateLimitedEmbedderStopsWaitingWhenContextEnds: a call whose context ends while it waits out
+// its pace on the embedder's clock, which the test never moves, returns the context's error and
+// calls nothing, and gives its reservation back: the call after it waits the one interval from the
+// call before the cancelled one, not a second interval behind the cancelled one's.
 func TestRateLimitedEmbedderStopsWaitingWhenContextEnds(t *testing.T) {
 	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner)
-	limiter.setInterval(time.Hour)
-	_ = limiter.limiter.Wait(context.Background()) // consume the burst token, as if a previous call had just happened, so the next wait is forced to the full interval
+	fake := clocktest.New(paceStart)
+	limiter := NewRateLimitedEmbedder(inner, fake)
+	// The first call takes the bucket's one token, as if a previous call had just happened, so the
+	// next wait is forced to the full interval.
+	if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); err != nil {
+		t.Fatalf("first Embed: %v", err)
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := time.Now()
-	_, err := limiter.Embed(ctx, []string{"x"}, InputDocument)
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Errorf("Embed with a cancelled context took %v, want it to return promptly", elapsed)
+	cancelled := embedOnGoroutine(ctx, limiter)
+	armed := fake.AwaitArmed(t, "the pace of the call whose context ends", 1)
+	if gap := armed[0].Sub(fake.Now()); gap != rateLimitFloor {
+		t.Fatalf("the call waits %v, want the interval %v", gap, rateLimitFloor)
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Embed error = %v, want context.DeadlineExceeded", err)
+	cancel()
+	if err := testwait.Receive(t, "the call to return once its context ended during its pace", cancelled); !errors.Is(err, context.Canceled) {
+		t.Errorf("Embed error = %v, want context.Canceled", err)
 	}
-	if len(inner.calls) != 0 {
+	if len(inner.calls) != 1 {
 		t.Error("the inner Embedder was called despite the context ending during pacing")
+	}
+
+	next := embedOnGoroutine(context.Background(), limiter)
+	armed = fake.AwaitArmed(t, "the pace of the call after the cancelled one", 1)
+	if gap := armed[0].Sub(fake.Now()); gap != rateLimitFloor {
+		t.Fatalf("the call after the cancelled one waits %v, want the interval %v: the cancelled call gives its reservation back", gap, rateLimitFloor)
+	}
+	fake.Set(armed[0])
+	if err := testwait.Receive(t, "the call after the cancelled one to go out once the clock reached its wait's end", next); err != nil {
+		t.Fatalf("the call after the cancelled one: Embed: %v", err)
+	}
+	if len(inner.calls) != 2 {
+		t.Fatalf("calls = %d, want 2: the first and the one after the cancelled one", len(inner.calls))
 	}
 }

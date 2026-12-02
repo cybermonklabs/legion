@@ -212,18 +212,18 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{2 * sec, 4 * sec, 8 * sec, 16 * sec, 32 * sec, 60 * sec, 60 * sec},
 		},
 		{
-			caller:  "B5 embedqueue backoffBound, its ceilings",
+			caller:  "B5 embedqueue CountsDeps.backoff, its ceilings",
 			backoff: Backoff{Base: 10 * sec, Cap: 10 * minute, Jitter: DrawBelowCeiling(randomTop)},
 			waits:   []time.Duration{10 * sec, 20 * sec, 40 * sec, 80 * sec, 160 * sec, 320 * sec, 600 * sec, 600 * sec},
 		},
 		{
-			caller:  "B5 embedqueue backoffWait, its draw at 0",
+			caller:  "B5 embedqueue CountsDeps.backoff, its draw at 0",
 			backoff: Backoff{Base: 10 * sec, Cap: 10 * minute, Jitter: DrawBelowCeiling(randomBottom)},
 			reading: byAttemptJittered,
 			waits:   []time.Duration{0, 0, 0, 0, 0, 0, 0, 0},
 		},
 		{
-			caller:  "B5 embedqueue backoffWait, its draw just below 1",
+			caller:  "B5 embedqueue CountsDeps.backoff, its draw just below 1",
 			backoff: Backoff{Base: 10 * sec, Cap: 10 * minute, Jitter: DrawBelowCeiling(randomTop)},
 			reading: byAttemptJittered,
 			waits: []time.Duration{

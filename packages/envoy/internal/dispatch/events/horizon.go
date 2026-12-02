@@ -119,6 +119,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
@@ -130,8 +133,14 @@ const (
 	// evenly over D rather than starve the newest, so H trails by at most about
 	// 4D/horizonPendingLimit more.
 	horizonPendingLimit = 1024
-	// Await's re-observation backoff while an older observation is held (GapHeld): 10 ms doubling
-	// to 250 ms. An unproven newest observation alone (GapUnproven) is observed again at once.
+	// Await's re-observation backoff (horizonBackoff) while an older observation is held (GapHeld),
+	// or while observations fail: 10 ms doubling to 250 ms. An unproven newest observation alone
+	// (GapUnproven) is observed again at once. horizonBackoffMin, the base, is how soon a reader
+	// held by a transaction that ends at once observes again, so such a hold costs it about 10 ms.
+	// horizonBackoffMax, the cap, bounds both what a held reader costs the database, one short
+	// observation every 250 ms for as long as the transaction stays open, and how late, past that
+	// transaction's end, the reader observes the horizon move. The change that moved the doubling
+	// onto retry.Backoff keeps both values.
 	horizonBackoffMin = 10 * time.Millisecond
 	horizonBackoffMax = 250 * time.Millisecond
 	// horizonAwaitFailFor is how long Await keeps re-observing while every observation fails
@@ -161,6 +170,10 @@ const (
 	// horizonPersistTimeout bounds one such write.
 	horizonPersistTimeout = 2 * time.Second
 )
+
+// horizonBackoff is Await's re-observation backoff, read by the wait it last used (Next):
+// horizonBackoffMin doubling to horizonBackoffMax.
+var horizonBackoff = retry.Backoff{Base: horizonBackoffMin, Cap: horizonBackoffMax}
 
 // persistHorizonSQL writes H ($1) to event_horizon with $2, the created_at of the event at H as the
 // observation that saw it read it, keeping the higher value, unless the row holds a value of a log
@@ -238,17 +251,16 @@ type HorizonDB interface {
 type Horizon struct {
 	db HorizonDB
 
-	// now, stallAfter, warnEvery and logger are the stall and failure warnings' clock, thresholds
-	// and sink, and now is also the clock Await measures horizonAwaitFailFor by; NewHorizon sets
-	// the production values and a test replaces them. A nil logger is slog.Default at the time of
-	// the warning.
-	now        func() time.Time
+	// clock is what Await waits on between observations (its backoff, horizonBackoff) and measures
+	// horizonAwaitFailFor by, and what each recorded observation's moment, the stall and failure
+	// warnings and the persist interval read; stallAfter, warnEvery and logger are the warnings'
+	// thresholds and sink. NewHorizon sets the production values, clock.Real() among them, and a
+	// test replaces them: a clocktest.Fake as clock shows the test each wait Await arms and moves
+	// only where the test moves it. A nil logger is slog.Default at the time of the warning.
+	clock      clock.Clock
 	stallAfter time.Duration
 	warnEvery  time.Duration
 	logger     *slog.Logger
-	// pause is Await's backoff wait, which returns once d has passed or ctx has ended; NewHorizon
-	// sets pauseFor and a test replaces it to see the waits Await takes.
-	pause func(ctx context.Context, d time.Duration)
 	// afterObservationParked runs, outside the lock, each time a caller finds an observation
 	// already in flight and parks on it rather than running one of its own, before it waits on
 	// it. Nothing in production sets it; the package's tests wait on it instead of sleeping for
@@ -327,24 +339,13 @@ type horizonObservation struct {
 	at         time.Time
 }
 
-// NewHorizon returns a Horizon observing the event log through db, with H at 0.
+// NewHorizon returns a Horizon observing the event log through db, with H at 0, on the wall clock.
 func NewHorizon(db HorizonDB) *Horizon {
 	return &Horizon{
 		db:         db,
-		now:        time.Now,
+		clock:      clock.Real(),
 		stallAfter: horizonStallAfter,
 		warnEvery:  horizonWarnEvery,
-		pause:      pauseFor,
-	}
-}
-
-// pauseFor waits for d, or until ctx ends.
-func pauseFor(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
 	}
 }
 
@@ -444,10 +445,10 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 // proved itself is proven as it is recorded, and the call returns on it. The cadence observes
 // again at once while the newest observation is the only one unproven (GapUnproven), which the
 // next one proves unless an event writer older than its observer is still open, and otherwise
-// after a backoff of 10 ms doubling to 250 ms, which runs only while the caller waits. An
-// immediate observation either proves the one before it, which this call took or followed, and so
-// returns, or finds an older event writer open and backs off: two never follow each other without
-// a proof.
+// after a backoff of 10 ms doubling to 250 ms (horizonBackoff) on the Horizon's clock, which runs
+// only while the caller waits. An immediate observation either proves the one before it, which
+// this call took or followed, and so returns, or finds an older event writer open and backs off:
+// two never follow each other without a proof.
 //
 // The observation has to start after the call: one already in flight took its snapshot before
 // the call and can miss an id committed just before it, so Await waits that one out rather than
@@ -461,7 +462,7 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	after := h.observationBoundary()
 	taken := after
-	wait := horizonBackoffMin
+	var wait time.Duration
 	var failed error
 	var failingSince time.Time
 	for {
@@ -481,7 +482,7 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			}
 			again = gap == GapUnproven
 		} else if ctx.Err() == nil {
-			now := h.now()
+			now := h.clock.Now()
 			if failed == nil {
 				failingSince = now
 			}
@@ -491,8 +492,9 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			}
 		}
 		if !again && ctx.Err() == nil {
-			h.pause(ctx, wait)
-			wait = min(2*wait, horizonBackoffMax)
+			wait = horizonBackoff.Next(wait)
+			// A wait ctx ended ends the call below, with ctx's error.
+			_ = h.clock.Sleep(ctx, wait)
 		}
 		if ctx.Err() != nil {
 			if failed != nil {
@@ -782,7 +784,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	var toPersistAt time.Time
 	var generation uint64
 	if err == nil && current {
-		observation.number, observation.at = flight.number, h.now()
+		observation.number, observation.at = flight.number, h.clock.Now()
 		h.record(observation, oldest)
 		stalled, safe = h.stalled(observation.at), h.safe
 		if h.persist && !h.persisting && h.safe > h.persistedSafe && observation.at.Sub(h.persistedAt) >= horizonPersistEvery {
@@ -791,7 +793,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	warnFailure := false
 	if err != nil && ctx.Err() == nil {
-		now := h.now()
+		now := h.clock.Now()
 		if h.failWarnedAt.IsZero() || now.Sub(h.failWarnedAt) >= h.warnEvery {
 			h.failWarnedAt, warnFailure = now, true
 		}
@@ -835,7 +837,7 @@ func (h *Horizon) writePersisted(safe int64, safeAt time.Time, generation uint64
 		err = closeErr
 	}
 	h.mu.Lock()
-	now := h.now()
+	now := h.clock.Now()
 	h.persisting, h.persistedAt = false, now
 	warn := false
 	if err == nil && generation == h.generation {
