@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -21,10 +22,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A stored text is a text whose write stores its display tree (texttrees.StoreFor,
@@ -382,10 +387,17 @@ func sortedMembers(values map[string]any) []string {
 // drive sends no stored text.
 
 // storedTextRead is how this test calls one route: the target, with every wildcard filled from the
-// seeded records and the query the route requires, and the body of a read served over POST.
+// seeded records and the query the route requires, the more targets of the same route it reads
+// beside it, and the body of a read served over POST.
 type storedTextRead struct {
+	// target is the read's own target, and "" the read drive's for that route.
 	target string
-	body   any
+	// also are more targets of the same route, each read in every variant as target is: one
+	// record cannot always hold every text a route answers - an ask is answered or resolved and
+	// never both (ask_transitions.go, transitionAskTx, which refuses a resolution of an answered
+	// ask), and a thread's root answers no reply_block - so such a route names the record of each.
+	also []string
+	body any
 	// why says what this entry answers that the read drive's own target does not.
 	why string
 }
@@ -396,19 +408,57 @@ const (
 	relatedSearchesRead = "POST /api/v2/projects/{key}/related-searches"
 )
 
+// relatedAsked is the title and text every related read of this walk asks about: the words of the
+// two questions seedStoredTexts writes on issues of their own (seedRelatedQuestions), so the
+// check's three places, one to an owner, hold both - an answered question and a resolved one -
+// and no issue of the seed holds a word of it but through them.
+var relatedAsked = map[string]any{
+	"title": "The ledger and the rows of its page",
+	"text":  "Which ledger posts each row, and which ledger does the page draw its rows from?",
+}
+
 // storedTextReads is the target of each read this test sends that the read drive does not drive,
 // and of each read whose drive answers no stored text.
 var storedTextReads = map[string]storedTextRead{
 	relatedRead: {
 		target: "/api/v1/projects/$project/related",
-		body:   map[string]any{"title": "The issue page lists every open ask", "text": "A related read over POST."},
+		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
 	relatedSearchesRead: {
 		target: "/api/v2/projects/$project/related-searches",
-		body:   map[string]any{"title": "The issue page lists every open ask", "text": "A related read over POST."},
+		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
+	// The drive asks the related check of a project holding no work, which answers no item; this
+	// walk asks it of the project the seed writes, so the check has items to offer.
+	"GET /api/v1/projects/{key}/related": {
+		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
+			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
+		why: "the drive reads the related check of a project with no work at all, which offers no item",
+	},
+	// A read of one post answers the block its post replies to, and the drive names a thread's
+	// root, which replies to none; the reply beside it is the post that names a block. The two
+	// reads of a message by its id alone are not here: each answers the thread's root whatever
+	// message its path names (readableThreadAs), so no target of them answers a reply.
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply"}, why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v2/comments/{id}": {also: []string{"/api/v2/comments/$blockReply?include=blocks"}, why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
+		why: "the drive names a thread root, which answers no reply_block"},
+	// An ask is answered or resolved and never both, so the read of one ask reads each.
+	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+}
+
+// routeNamed is the route of the table that name spells ("<METHOD> <pattern>", as this file keys
+// its tables), and false for a name the table mounts no route of.
+func routeNamed(name string) (apiRoute, bool) {
+	for _, route := range (&server{}).routes() {
+		if route.Method+" "+route.Pattern == name {
+			return route, true
+		}
+	}
+	return apiRoute{}, false
 }
 
 // --- the variants ------------------------------------------------------------------------
@@ -421,11 +471,22 @@ var storedTextReads = map[string]storedTextRead{
 // Every other query key is sent by no variant, because it only narrows or pages the rows an
 // answer already holds and changes no field of a row: limit, offset, cursor, before, after,
 // state, kind, author, person, project, q, since, until, ids, ref, to, from, versions, download,
-// direction and the rest of the filters. A row this test never reads is a row of the same shape
-// as the rows it reads.
+// direction and the rest of the filters - but for the one key that changes the shape of an
+// answer on one route alone (shapeVariants): `limit` on GET /api/v1/issues, whose answer is the
+// bare list to a request naming neither limit nor offset and the page wrapper to one that names
+// either (issue_page.go, and the route's own Also answer).
+// A row this test never reads is a row of the same shape as the rows it reads.
 
 // variantKeys are the query keys whose values change which fields an answer holds.
 var variantKeys = []string{"include", "order", "thread", "blocks"}
+
+// shapeVariants is, for one route, the reading of a query key that changes the shape of its
+// answer rather than the rows the answer holds. `limit` is such a key on GET /api/v1/issues
+// alone, where it asks for the page wrapper (model.IssueSummaryPage) in place of the bare list,
+// and it narrows or pages the rows of every other route, which send it in no variant.
+var shapeVariants = map[string][]readVariant{
+	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
+}
 
 // readVariant is one reading of a route: the query it adds to the route's target, and its name.
 type readVariant struct {
@@ -465,6 +526,7 @@ func variantsOf(route apiRoute, cut string) []readVariant {
 			}
 		}
 	}
+	variants = append(variants, shapeVariants[route.Method+" "+route.Pattern]...)
 	if route.Method == http.MethodGet && route.Read.AsOf == asOfAnswers {
 		variants = append(variants, readVariant{name: "as_of=" + cut, query: "as_of=" + url.QueryEscape(cut)})
 	}
@@ -519,19 +581,22 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			continue
 		}
 		routes++
-		read, driven := storedTextReads[name]
-		if !driven {
+		read := storedTextReads[name]
+		if read.target == "" {
 			drive, held := readRowDrives[name]
 			if !held {
 				t.Errorf("%s answers stored text at %d paths and no table gives it a target: add one to storedTextReads",
 					name, len(paths))
 				continue
 			}
-			read = storedTextRead{target: drive.target}
+			read.target = drive.target
 		}
-		target := world.fill(t, read.target)
+		targets := make([]string, 0, 1+len(read.also))
+		for _, at := range append([]string{read.target}, read.also...) {
+			targets = append(targets, world.fill(t, at))
+		}
 		t.Run(name, func(t *testing.T) {
-			reads += world.driveStoredText(t, route, target, read.body, paths, documents[route.Version], cut)
+			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
 	}
 	for _, name := range []string{relatedRead, relatedSearchesRead} {
@@ -541,12 +606,29 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			t.Errorf("the table mounts no %s, which this test reads as a read served over POST", name)
 		}
 	}
+	for name, exempted := range noTextAtPath {
+		route, found := routeNamed(name)
+		if !found {
+			t.Errorf("noTextAtPath names %s, which the table mounts no route of", name)
+			continue
+		}
+		at := map[string]bool{}
+		for _, path := range storedTextPathsOf(route, index) {
+			at[path.at()] = true
+		}
+		for path := range exempted {
+			if !at[path] {
+				t.Errorf("noTextAtPath names %s at %s, where that route's answer shape holds no stored text", name, path)
+			}
+		}
+	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }
 
-// driveStoredText reads one route in every variant and holds each stored text of its answer to the
-// rule. It answers how many readings it made.
-func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, target string, body any, paths []storedTextPath, document map[string]any, cut string) int {
+// driveStoredText reads one route at each of its targets, in every variant of each, and holds each
+// stored text of its answers to the rule. It answers how many readings it made, and a path holds
+// where any target's answer held a text there.
+func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	for _, path := range paths {
@@ -556,39 +638,49 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, target string
 	}
 	held := map[string]bool{}
 	readings := 0
-	for _, variant := range variantsOf(route, cut) {
-		at := withQuery(target, variant.query)
-		bare := w.storedTextAnswer(t, route, at, body, false)
-		if bare.Code != http.StatusOK {
-			t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
-			continue
-		}
-		carried := w.storedTextAnswer(t, route, at, body, true)
-		if carried.Code != http.StatusOK {
-			t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
-				route.Method, at, variant.name, carried.Code, bare.Code, cutBody(carried.Body.String()))
-			continue
-		}
-		readings++
-		for _, path := range paths {
-			texts := readStoredTexts(t, carried, path)
-			if len(texts) > 0 {
-				held[path.at()] = true
+	for _, target := range targets {
+		for _, variant := range variantsOf(route, cut) {
+			at := withQuery(target, variant.query)
+			bare := w.storedTextAnswer(t, route, at, body, false)
+			if bare.Code != http.StatusOK {
+				t.Logf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
+				continue
 			}
-			t.Logf("%s (%s) %s: %d stored texts", name, variant.name, path.at(), len(texts))
-			for _, text := range texts {
-				text.check(t, name+" ("+variant.name+")", path)
+			carried := w.storedTextAnswer(t, route, at, body, true)
+			if carried.Code != http.StatusOK {
+				t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
+					route.Method, at, variant.name, carried.Code, bare.Code, cutBody(carried.Body.String()))
+				continue
 			}
-			for _, bareText := range readStoredTexts(t, bare, path) {
-				if bareText.tree != nil {
-					t.Errorf("%s (%s) carries %s of %s without the header: %s",
-						name, variant.name, path.treeMember(), path.at(), bareText.tree)
+			readings++
+			for _, path := range paths {
+				texts := readStoredTexts(t, carried, path)
+				if len(texts) > 0 {
+					held[path.at()] = true
+				}
+				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.name, path.at(), len(texts))
+				for _, text := range texts {
+					text.check(t, name+" ("+variant.name+")", path)
+				}
+				for _, bareText := range readStoredTexts(t, bare, path) {
+					if bareText.tree != nil {
+						t.Errorf("%s (%s) carries %s of %s without the header: %s",
+							name, variant.name, path.treeMember(), path.at(), bareText.tree)
+					}
 				}
 			}
 		}
 	}
 	for _, path := range paths {
-		if !held[path.at()] && !slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field) {
+		why, exempt := noTextAtPath[name][path.at()]
+		switch {
+		case held[path.at()] && exempt:
+			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
+				name, path.at(), path.entry.reads, why)
+		case held[path.at()], slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field):
+		case exempt:
+			t.Logf("%s answers %s (%s), which no record of the seed fills: %s", name, path.at(), path.entry.reads, why)
+		default:
 			t.Errorf("%s answers %s (%s) and no variant's answer held a text there: the seed holds no such record",
 				name, path.at(), path.entry.reads)
 		}
@@ -649,6 +741,159 @@ type storedTextPlace struct {
 var textsNoReadFills = map[reflect.Type][]string{
 	reflect.TypeOf(model.GraphNode{}): {"Text"},
 	reflect.TypeOf(model.BlockPin{}):  {"Text"},
+}
+
+// The reasons a route fills a path with no record of this seed, each naming the code that shows
+// it. They are shared because several routes answer one list under one rule.
+const (
+	// A conversation's artifacts are files and images; a markdown, an approval and an ask block
+	// are a document's.
+	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
+		"(agent_artifacts.go's agentOwnsFilesOnly, and artifacts.go: \"it holds no document\"), " +
+		"and a markdown, an approval and an ask block are a document's"
+	// A list whose rows are thread roots.
+	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
+		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
+	// A list of open asks.
+	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
+		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
+	// An ask row read without its thread.
+	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
+		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+	// A document row of a reference read.
+	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
+		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
+	// The cross-project leg of the related-item check.
+	noMeaningSearchHere = "the answered questions of the other projects are read by meaning alone " +
+		"(relatedOtherProjects), a leg the check drops where the deployment configures no embedding model " +
+		"(suggestions.go, relatedReasonNoEmbedder), and this world's server configures none (newDriveRig)"
+	// A document row of the issue read.
+	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
+		"(v2_issues.go, artifactRowsV2 with artifactV2Include{}), and a markdown and its asks are include=text's"
+	// A broadcast's copy.
+	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +
+		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
+	// A read of a message by its id alone.
+	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
+		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
+)
+
+// noTextAtPath is every path of a route that no record of this seed fills, with the reason that
+// route can fill it from none, and it exempts those paths from that rule alone: wherever such a
+// path does hold a text, the tree beside it is held to the same rule as every other, and a path
+// held here that an answer does fill fails, so a read that starts filling one is met at once.
+var noTextAtPath = map[string]map[string]string{
+	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
+	"GET /api/v2/agents/{session_id}/artifacts": {
+		"items.[].approval.reason":  noDocumentInAConversation,
+		"items.[].markdown":         noDocumentInAConversation,
+		"items.[].asks.[].answer":   noDocumentInAConversation,
+		"items.[].asks.[].selected": noDocumentInAConversation,
+	},
+	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/issues/{key}/messages": {
+		"[].message.reply_block.text":         noBlockAboveARoot,
+		"threads.[].message.reply_block.text": noBlockAboveARoot,
+	},
+	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v1/inbox": {
+		"[].answer.selected":            noAnswerOnAnOpenAsk,
+		"[].answer.text":                noAnswerOnAnOpenAsk,
+		"[].resolution.reason":          noAnswerOnAnOpenAsk,
+		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v2/asks": {
+		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
+		"items.[].answer.text":                noAnswerOnAnOpenAsk,
+		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v1/issues/{key}": {
+		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
+		"open_asks.[].answer.text":       noAnswerOnAnOpenAsk,
+		"open_asks.[].resolution.reason": noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v2/issues/{key}": {
+		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
+	},
+	"GET /api/v1/issues/{key}/decisions": {
+		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+	},
+	"GET /api/v2/issues/{key}/decisions": {
+		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+	},
+	"GET /api/v1/issues/{key}/references": {"members.[].artifact.approval.reason": noTextOnACitedDocument},
+	"GET /api/v2/issues/{key}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
+	"GET /api/v2/artifacts/{id}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v1/projects/{key}/related": {
+		"other_projects.[].snippet":               noMeaningSearchHere,
+		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
+		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
+		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+	},
+	relatedRead: {
+		"other_projects.[].snippet":               noMeaningSearchHere,
+		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
+		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
+		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+	},
+	relatedSearchesRead: {
+		"other_projects.[].snippet":               noMeaningSearchHere,
+		"other_projects.[].ask.answer.selected":   noMeaningSearchHere,
+		"other_projects.[].ask.answer.text":       noMeaningSearchHere,
+		"other_projects.[].ask.resolution.reason": noMeaningSearchHere,
+	},
 }
 
 // snippetFields are the two registry fields whose tree is the snippet's own reading rather than
@@ -1102,12 +1347,15 @@ func (w *driveWorld) cut(t *testing.T) string {
 	return now
 }
 
-// seedStoredTexts writes the stored texts the read drive's own seed does not hold: the reasons a
-// review and an approval give, an ask with two options answered with a text, an ask declined with
-// a reason, the reason an issue's components give for touching none, a priority description
-// edited once, a handoff body holding strings and a proof list, and a check result with an
-// observed text. Each write names its answer, so a seed that no longer writes what it wrote fails
-// here rather than leaving a path with no text.
+// seedStoredTexts writes the stored texts the read drive's own seed does not hold: the ask blocks
+// a document's text read answers and the one the decisions read answers as an open question, the
+// reasons a review and an approval give, an ask with two options answered with a text, an ask
+// declined with a note, an ask resolved with a reason, the reason an issue's components give for
+// touching none, a priority description edited once, a handoff body holding strings and a proof
+// list, a check result with an observed text, the replies that answer a block, the mentions the
+// reference reads answer, the two questions the related reads find, and the publication that
+// carries a person's answer to a session. Each write names its answer, so a seed that no longer
+// writes what it wrote fails here rather than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	t.Helper()
 	issue, notes := w.values["issue"], w.values["notes"]
@@ -1120,6 +1368,24 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
+	// The ask blocks, written before the reviews below so that each review's approval stands on
+	// its document's newest version: one in the notes and one in the guide, each answered with a
+	// text and a chosen label, which every text read of a document answers (model.TextAsk); and
+	// one in the issue's spec, left open, which the decisions reads answer as an open question
+	// (specOpenQuestions, the issue's open asks whose block is in its spec).
+	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "notes.md", notesWithAnAskBlock)
+	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
+	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",
+		map[string]any{"selected": []string{"The first"}, "text": "The **first** note, as it was written.", "expected_edited_at": nil},
+		http.StatusOK)
+	uploadDocument(t, w.rig.handler, "/api/v1/projects/"+driveProject, "guide.md", guideWithAnAskBlock)
+	guideBlockAsk := w.askBlock(t, "/api/v1/artifacts/"+w.values["guide"]+"/asks", "guide-ask")
+	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
+		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
+		http.StatusOK)
+	editSpec(t, w.rig.handler, issue, []map[string]any{{"op": "insert", "after": "end", "markdown": specAskBlock}})
+	w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
+
 	// A document review that asks for changes, with its reason, and the approval that follows it
 	// with a reason of its own.
 	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
@@ -1127,11 +1393,19 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("the approval that follows it, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "approved", "reason": "The rollback step is *written* now."}, http.StatusCreated)
 
-	// The anchored ask, reworded to carry two options with descriptions - which records the texts
-	// the edit replaced - and answered with a text and a chosen label.
+	// The anchored ask, reworded twice - first to carry two options with descriptions, then over
+	// those options, so the content the second edit replaced holds options with their own
+	// descriptions - and answered with a text and a chosen label.
 	ask := w.values["ask"]
 	write("the ask reworded to carry two options", http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
 		"question": "Is the **cut** in the right place?",
+		"options": []map[string]string{
+			{"label": "Yes, `keep it`", "description": "The cut stands where the *plan* put it."},
+			{"label": "No, move it", "description": "The cut moves to the **next** block."},
+		},
+	}, http.StatusOK)
+	write("the ask reworded again, over its described options", http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+		"question": "Is the **cut** in the place the plan put it?",
 		"options": []map[string]string{
 			{"label": "Yes, `keep it`", "description": "The cut stands where the *plan* put it."},
 			{"label": "No, move it", "description": "The cut moves to the **next** block."},
@@ -1154,8 +1428,8 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		}, http.StatusCreated))
 	declined := decodeBody[model.Ask](t, write("an ask to decline", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Shall the drive **stop** here?"}, http.StatusCreated))
-	write("the decline with its reason", http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
-		map[string]any{"reason": "The drive **goes on**; nobody need answer."}, http.StatusOK)
+	write("the decline with its note, which is the resolution's reason", http.MethodPost, "/api/v1/asks/"+declined.ID+"/decline",
+		map[string]any{"note": "The drive **goes on**; nobody need answer."}, http.StatusOK)
 
 	// The reason the issue's components give for touching none.
 	write("the reason the issue's components give", http.MethodPatch, "/api/v1/issues/"+issue,
@@ -1176,23 +1450,34 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		t.Errorf("seed a check result with an observed text: status=%d body=%s", recorded.Code, cutBody(recorded.Body.String()))
 	}
 
-	// A project document of the project the related reads name, so a related read answers a
-	// snippet of a stored text.
-	write("a comment whose head a reference excerpts", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/comments",
-		map[string]any{"body": "The guide names the **open ask** the issue page lists."}, http.StatusCreated)
+	// A comment on the project document the related reads name, and a reply answering the one
+	// block it holds, so a document's comment list answers a reply and the text of the block it
+	// names.
+	guideComment := decodeBody[model.Comment](t, write("a comment whose head a reference excerpts", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["guide"]+"/comments",
+		map[string]any{"body": "The guide names the **open ask** the issue page lists."}, http.StatusCreated))
+	write("a reply answering the guide comment's block", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/comments",
+		map[string]any{"body": "Answering the guide comment's **block**.", "reply_to": guideComment.ID, "reply_to_block": "b1"},
+		http.StatusCreated)
 
 	// A reply to the comment the drive's reads name, answering the one block that comment holds,
-	// so every read that carries a reply answers a body and the text of the block it names.
-	write("a reply answering the remark's block", http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
-		"body": "Answering the remark's **block**.", "reply_to": w.values["comment"], "reply_to_block": "b1",
-	}, http.StatusCreated)
+	// so every read that carries a reply answers a body and the text of the block it names, and
+	// the read of one comment is given that reply beside the thread's root, which names no block.
+	blockReply := decodeBody[model.Comment](t, write("a reply answering the remark's block", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Answering the remark's **block**.", "reply_to": w.values["comment"], "reply_to_block": "b1",
+		}, http.StatusCreated))
+	w.values["blockReply"] = blockReply.ID
 	// The same for the message the drive's reads name.
-	write("a reply answering the message's block", http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
-		"body": "Answering the message's **block**.", "in_reply_to": w.values["message"], "in_reply_to_block": "b1",
-	}, http.StatusCreated)
+	blockReplyMessage := decodeBody[model.Message](t, write("a reply answering the message's block", http.MethodPost,
+		"/api/v1/issues/"+issue+"/messages", map[string]any{
+			"body": "Answering the message's **block**.", "in_reply_to": w.values["message"], "in_reply_to_block": "b1",
+		}, http.StatusCreated))
+	w.values["blockReplyMessage"] = blockReplyMessage.ID
 
 	// The document's own asks, which the document ask reads answer: one with two described
-	// options, answered with a text and a chosen label, and one declined with a reason.
+	// options, reworded over them and answered with a text and a chosen label, with a comment in
+	// its thread and a reply answering that comment's block; and one declined with a note.
 	guideAsk := decodeBody[model.Ask](t, write("an ask on the guide with two described options", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/asks", map[string]any{
 			"question": "Does the **guide** say how the drive runs?",
@@ -1201,14 +1486,29 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 				{"label": "No, it does not", "description": "The **second** section is missing."},
 			},
 		}, http.StatusCreated))
-	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
-		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": nil,
+	write("the guide's ask reworded over its described options", http.MethodPatch, "/api/v1/asks/"+guideAsk.ID, map[string]any{
+		"question": "Does the **guide** say how the drive runs its rows?",
+		"options": []map[string]string{
+			{"label": "Yes, `it does`", "description": "The guide's *first* section says so."},
+			{"label": "No, it does not", "description": "The **second** section is missing."},
+		},
 	}, http.StatusOK)
+	guideEdited := decodeBody[askRead](t, write("the guide's ask read before it is answered", http.MethodGet,
+		"/api/v1/asks/"+guideAsk.ID, nil, http.StatusOK))
+	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
+		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": guideEdited.Ask.EditedAt,
+	}, http.StatusOK)
+	guideThread := decodeBody[model.Comment](t, write("a comment in the guide ask's thread", http.MethodPost,
+		"/api/v1/artifacts/"+w.values["guide"]+"/comments",
+		map[string]any{"body": "A note in the **guide ask's** thread.", "ask_id": guideAsk.ID}, http.StatusCreated))
+	write("a reply answering that comment's block", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/comments",
+		map[string]any{"body": "Answering the thread note's **block**.", "reply_to": guideThread.ID, "reply_to_block": "b1"},
+		http.StatusCreated)
 	guideDeclined := decodeBody[model.Ask](t, write("an ask on the guide to decline", http.MethodPost,
 		"/api/v1/artifacts/"+w.values["guide"]+"/asks",
 		map[string]any{"question": "Shall the **guide** be split?"}, http.StatusCreated))
-	write("the decline of the guide's ask, with its reason", http.MethodPost, "/api/v1/asks/"+guideDeclined.ID+"/decline",
-		map[string]any{"reason": "The guide stands as **one** document."}, http.StatusOK)
+	write("the decline of the guide's ask, with its note", http.MethodPost, "/api/v1/asks/"+guideDeclined.ID+"/decline",
+		map[string]any{"note": "The guide stands as **one** document."}, http.StatusOK)
 
 	// A comment written in the anchored ask's thread, which every read of that ask's thread
 	// answers, and a reply of it that answers the comment's block.
@@ -1230,11 +1530,14 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 
-	// An ask resolved with a reason, which every read that answers a resolution shows.
+	// An ask resolved with a reason, which every read that answers a resolution shows and which
+	// the read of one ask names beside the answered one: an ask is answered or resolved, never
+	// both.
 	resolved := decodeBody[model.Ask](t, write("an ask to resolve", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
 		map[string]any{"question": "Shall the drive **count** the rows twice?"}, http.StatusCreated))
 	write("the resolution with its reason", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The count stands in the **plan** already."}, http.StatusOK)
+	w.values["resolvedAsk"] = resolved.ID
 
 	// The person the reads are sent as answers an ask of her own with words, and writes in its
 	// thread, which her answer history reads.
@@ -1249,4 +1552,177 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	// and the references reads answer.
 	write("the guide's approval, with its reason", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/reviews",
 		map[string]any{"state": "approved", "reason": "The guide reads **well** enough."}, http.StatusCreated)
+
+	// A comment in the open ask's thread and a reply answering its block: the Inbox and every
+	// list of open asks with their threads carry them, and an open ask's is the only thread
+	// those lists hold.
+	openThread := decodeBody[model.Comment](t, write("a comment in the open ask's thread", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A note in the **open ask's** thread.", "ask_id": described.ID}, http.StatusCreated))
+	write("a reply answering the open thread's block", http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "Answering the open thread's **block**.", "reply_to": openThread.ID, "reply_to_block": "b1",
+	}, http.StatusCreated)
+
+	// The mentions the reference reads answer: a comment of the issue naming the project's guide,
+	// so the issue's references answer a link and a member; a comment of the guide naming the
+	// issue, so they answer a row that links in and the graph reads an edge whose excerpt is that
+	// comment's head; and a comment naming the spec whole, so the document references read
+	// answers a backlink with an excerpt. The issue and its own content are in neither list of
+	// its references (refs.Closure, whose `own` leaves them out), so each of the first two
+	// crosses from one owner to another.
+	guideRef := "dispatch://" + driveProject + "/artifact/" + w.values["guideSlug"]
+	write("a comment of the issue naming the project's guide", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "The **guide** at " + guideRef + " says how the drive runs."}, http.StatusCreated)
+	write("a comment of the guide naming the issue", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/comments",
+		map[string]any{"body": "The **drive issue** at dispatch://" + issue + " reads every row."}, http.StatusCreated)
+	write("a comment naming the spec whole, which the spec's backlinks answer", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "The **spec** at dispatch://" + issue + "/spec names the cut."}, http.StatusCreated)
+
+	// A reply to the message the broadcast sent the session, answering the one block that message
+	// holds, so the broadcast reads answer a reply with its body and the text of the block it
+	// names.
+	sent := decodeBody[broadcastRead](t, write("the broadcast read, for the message it sent", http.MethodGet,
+		"/api/v1/broadcasts/"+w.values["broadcast"], nil, http.StatusOK))
+	if len(sent.Recipients) == 0 {
+		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
+	}
+	write("a reply to the message the broadcast sent", http.MethodPost, "/api/v1/agents/"+driveSession+"/messages",
+		map[string]any{
+			"body": "Answering the broadcast's **block**.", "delivery": "btw",
+			"in_reply_to": sent.Recipients[0].Message.ID, "in_reply_to_block": "b1",
+		}, http.StatusCreated)
+
+	w.seedRelatedQuestions(t, write)
+	w.publishPersonWords(t)
+}
+
+// The three ask blocks this seed writes, each a question with two options carrying descriptions
+// (`- <label>: <description>`, which docs' optionOfItem reads): the notes' and the guide's are
+// answered, so a document's text read answers an ask with an answer and the labels it chose
+// (model.TextAsk), and the spec's is left open, so the decisions reads answer it as an open
+// question. Each carries the attributes an ask block must declare (docs' parseAskBlockLeniently:
+// a block id and an urgency).
+const (
+	notesWithAnAskBlock = "# Notes\n\nThe second version.\n\n" +
+		":::ask{#notes-ask urgency=\"med\" multiple=\"false\"}\n" +
+		"Which **note** does the page draw first?\n\n" +
+		"- The first: The note its writer wrote *first*.\n" +
+		"- The newest: The note written **last**.\n" +
+		":::\n"
+	guideWithAnAskBlock = "# Guide\n\nHow the drive project works.\n\n" +
+		":::ask{#guide-ask urgency=\"med\" multiple=\"false\"}\n" +
+		"Which **guide** does a newcomer read first?\n\n" +
+		"- This one: The *guide* of this project.\n" +
+		"- The index: The **index** of every guide.\n" +
+		":::\n"
+	specAskBlock = ":::ask{#spec-question urgency=\"med\" multiple=\"false\"}\n" +
+		"Which **store** does the drive read its rows from?\n\n" +
+		"- The stored one: The tree the *write* stored.\n" +
+		"- A fresh one: A tree read at the `moment` of the read.\n" +
+		":::"
+)
+
+// askBlock is the id of the ask the document's settlement wrote for the block blockID, read
+// through the ask list target names and waited for, since the settlement that indexes an ask
+// block runs after the version that holds it. Its one bound is the test binary's deadline
+// (testwait.UntilPolling), and its failure prints the blocks the asks of that list name.
+func (w *driveWorld) askBlock(t *testing.T, target, blockID string) string {
+	t.Helper()
+	awaitSettledDocuments(t, w.raw)
+	id := ""
+	testwait.UntilPolling(t, 20*time.Millisecond,
+		"the settlement to write the ask of block "+blockID+" (the blocks the asks of "+target+" name)",
+		func() ([]string, bool) {
+			blocks, found := []string{}, ""
+			for _, ask := range decodeBody[[]model.Ask](t, dispatchRequest(t, w.rig.handler, http.MethodGet, target, nil, "alice")) {
+				if ask.BlockID == nil {
+					continue
+				}
+				blocks = append(blocks, *ask.BlockID)
+				if *ask.BlockID == blockID {
+					found = ask.ID
+				}
+			}
+			id = found
+			return blocks, found != ""
+		})
+	return id
+}
+
+// seedRelatedQuestions writes the two questions the related reads of this walk find
+// (relatedAsked): each on an issue of its own, whose title and spec share no word with what those
+// reads ask about, so the question is the one item of its owner the check can offer and the
+// check's three places, one to an owner, hold both. One is answered with a text and a chosen
+// label and the other resolved with a reason, which no one ask is both of.
+func (w *driveWorld) seedRelatedQuestions(
+	t *testing.T,
+	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	answered := decodeBody[model.Issue](t, write("the issue whose question the related reads answer", http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": driveProject, "title": "Work the walk asks nothing about",
+			"spec": "# Nothing\n\nNothing here is asked about.\n",
+		}, http.StatusCreated))
+	asked := decodeBody[model.Ask](t, write("the answered question the related reads find", http.MethodPost,
+		"/api/v1/issues/"+answered.Key+"/asks", map[string]any{
+			"question": "Shall the **ledger** post each row of its page twice?",
+			"options": []map[string]string{
+				{"label": "Post once", "description": "Each row of the ledger posted **once**."},
+				{"label": "Post twice", "description": "Each row of the ledger posted *twice*."},
+			},
+		}, http.StatusCreated))
+	write("the answer that question carries", http.MethodPost, "/api/v1/asks/"+asked.ID+"/answer", map[string]any{
+		"selected": []string{"Post once"}, "text": "The ledger posts each row **once**.", "expected_edited_at": nil,
+	}, http.StatusOK)
+
+	closed := decodeBody[model.Issue](t, write("the issue whose resolved question the related reads answer", http.MethodPost,
+		"/api/v1/issues", map[string]any{
+			"project": driveProject, "title": "Tidying up after the fixtures",
+			"spec": "# Tidying\n\nA quiet corner of the project.\n",
+		}, http.StatusCreated))
+	resolved := decodeBody[model.Ask](t, write("the resolved question the related reads find", http.MethodPost,
+		"/api/v1/issues/"+closed.Key+"/asks", map[string]any{
+			"question": "Which **ledger** does the page draw its rows from?",
+		}, http.StatusCreated))
+	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+}
+
+// publishPersonWords runs the real outbox over the seeded store until every event that can carry
+// a person's words to a session is published, as the session answers fixture runs it
+// (answersFixture.publishOutboxThrough): the session answers reads list a person's answer from an
+// event whose published_destinations hold the session's topic (sessionanswers' S1 arm), and only
+// the publisher writes that column, so without this run those reads hold the messages and the
+// mentions a listener delivered and no answer at all. Its wait has one bound, the test binary's
+// deadline (testwait.UntilPolling).
+func (w *driveWorld) publishPersonWords(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
+			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	testwait.UntilPolling(t, 10*time.Millisecond,
+		"the outbox to publish every event that can carry a person's words to a session (those still unpublished)",
+		func() (int, bool) {
+			var unpublished int
+			if err := w.raw.Pool.QueryRow(context.Background(), `
+				select count(*) from events
+				where published_at is null
+				  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
+			`).Scan(&unpublished); err != nil {
+				t.Fatalf("count the events that can carry a person's words to a session: %v", err)
+			}
+			return unpublished, unpublished == 0
+		})
 }
