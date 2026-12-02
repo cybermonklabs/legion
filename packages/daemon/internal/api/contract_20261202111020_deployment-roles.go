@@ -16,13 +16,14 @@ package api
 // adds). A caller whose contract is below this entry's number is served an issue at step as at
 // work, at `implementing`, its hold from step as one from `implementing`, a pending task at step as
 // one at `implementing`, no `stepRole` (a plugin before memoryContract reads an issue as a strict
-// object and would refuse the whole state over it), and no stranded claim, waiting wake or pause
-// stop of a role outside Legion's six (the entry's one band), and the daemon logs one line for each
-// claim it leaves out (`leftAClaimOut`); the issue stays in `issues` and in `admission.active`. The
-// observed view is read from the state that band shaped (shaping.go's observedFor), so such a
-// caller reads an issue at step there as at `implementing` and no `stepRole` either. A claim of such
-// a role that registers from a plugin below this entry's number is answered `409` with a refusal
-// that names both numbers, in place of its registration.
+// object and would refuse the whole state over it), and no stranded claim, waiting wake, pause stop
+// or worker of a role outside Legion's six (the entry's one band; a plugin before memoryContract
+// reads `workers` with a key enumeration of the six), and the daemon logs one line for each claim
+// it leaves out, naming the list it left (`leftAClaimOut`); the issue stays in `issues` and in
+// `admission.active`. The observed view is read from the state that band shaped (shaping.go's
+// observedFor), so such a caller reads an issue at step there as at `implementing` and no
+// `stepRole` either. A claim of such a role that registers from a plugin below this entry's number
+// is answered `409` with a refusal that names both numbers, in place of its registration.
 //
 // The entry adds `step` to the four enumerated fields that take an issue's phase (its
 // enumeratedValues), and the record answer takes it at its own key paths (withValuesAdded). It
@@ -57,7 +58,7 @@ func init() {
 			{contract: deploymentRolesContract, state: withoutDeploymentRoleClaims, issue: withoutDeploymentRoles,
 				left: leftDeploymentRoles,
 				dropped: "the phase step (served as implementing), the issues' stepRole, and the " +
-					"stranded claims, waiting wakes and pause stops of a deployment's roles"},
+					"stranded claims, waiting wakes, pause stops and workers of a deployment's roles"},
 		},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "issues.*.phase", values: valuesFrom(deploymentRolesContract, "step")},

@@ -404,8 +404,8 @@ type tookOff struct {
 	// nil until a row of its own table moves the body.
 	bands  []bool
 	values []bool
-	// left is each claim a band left out of the body, `<role> of <issue>`, by the band's place in
-	// stateNarrowings (stateNarrowing.left); nil until a band leaves one out.
+	// left is each claim a band left out of the body, named with the list it left
+	// (stateNarrowing.left), by the band's place in stateNarrowings; nil until a band leaves one out.
 	left map[int][]string
 }
 
@@ -584,8 +584,8 @@ func observedFor(state State, restore, strip int) ObservedState {
 const narrowedTheState = "api: narrowed the state to the caller's plugin contract"
 
 // leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
-// the body (stateNarrowing.left): a stranded claim, a waiting wake or a pause stop of a role the
-// deployment defines, which a caller below deploymentRolesContract cannot parse.
+// the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
+// role the deployment defines, which a caller below deploymentRolesContract cannot parse.
 const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
 
 // stateNarrowing is one band of the serving-down: the contract that added its keys to this
@@ -606,9 +606,9 @@ const leftAClaimOut = "api: left a claim of a role of the deployment out of the 
 // whatever it holds (MarshalJSON writes it on every body but the one the flag is set on). A band
 // that finds nothing to take reports nothing, and no two whole bodies are compared.
 //
-// `left` is each claim the band's state half leaves out of the body, `<role> of <issue>`, read
-// from the state before that half runs, and recordShaping writes one line for each
-// (leftAClaimOut). It is nil for a band that leaves no claim out.
+// `left` is each claim the band leaves out of the body, named with the list it left, read from the
+// state before the band runs, and recordShaping writes one line for each (leftAClaimOut). It is nil
+// for a band that leaves no claim out.
 type stateNarrowing struct {
 	contract int
 	state    func(State) (State, bool)
@@ -657,9 +657,10 @@ type stateNarrowing struct {
 // `heldFrom` and a pending task's `phase` of step as implementing, which recordFieldsContract's
 // band takes off, and drops the entries of `wakesWaiting` and of a pause's `waitsOn` of a role of
 // the deployment, which wakesWaitingContract's and pauseContract's bands take off whole. A caller
-// below both is served none of them whichever runs first, and the claims its log names as left out
-// (leftDeploymentRoles) are read after the earlier bands ran, so they are the claims the body would
-// have carried.
+// below both is served none of them whichever runs first. The claims its log names as left out
+// (leftDeploymentRoles) are read after the earlier bands' halves of the body's own keys ran, and
+// before any band's half of an issue, none of which takes a worker off an issue, so they are the
+// claims the body would have carried.
 //
 // The value strips are no rows of this table: they follow restore rather than strip, and take a
 // value rather than a key a contract added, which are questions this table's one number cannot
@@ -1315,9 +1316,12 @@ const causeTimesContract = 256
 // controller reads as past review or as a wait describes it; and every plan this daemon takes
 // holds an implementer — and it stays in `issues` and in `admission.active`, which the daemon
 // computes before any narrowing. A hold from step is served as a hold from implementing, a pending
-// task at step as one at implementing, and `stepRole` is cleared. An issue's workers keep the
-// deployment role's key, which such a caller reads as a record keyed by any string. The views it
-// changes are copied (withEachClaimView), so the state the source answered is left as it was.
+// task at step as one at implementing, and `stepRole` is cleared. Its `workers` holds no worker of
+// a role outside floorRoles (deploymentRoleWorkers): a plugin below memoryContract reads `workers`
+// with a key enumeration of Legion's six, which refuses the whole state for any other key, and no
+// caller below the entry is served a claim of a role of the deployment anywhere in the state. The
+// worker map and the views it changes are copied (withEachClaimView), so the state the source
+// answered is left as it was.
 func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 	moved := issue.Phase == phase.Step || issue.HeldFrom == string(phase.Step) || issue.StepRole != ""
 	if issue.Phase == phase.Step {
@@ -1327,6 +1331,13 @@ func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 		issue.HeldFrom = string(phase.Implementing)
 	}
 	issue.StepRole = ""
+	if left := deploymentRoleWorkers(issue); len(left) > 0 {
+		workers := maps.Clone(issue.Workers)
+		for _, role := range left {
+			delete(workers, role)
+		}
+		issue.Workers, moved = workers, true
+	}
 	issue, views := withEachClaimView(issue, func(view ClaimView) ClaimView {
 		if view.PendingTask == nil || view.PendingTask.Phase != phase.Step {
 			return view
@@ -1340,66 +1351,101 @@ func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 }
 
 // withoutDeploymentRoleClaims is the state with no stranded claim, waiting wake or pause stop of
-// a role outside Legion's six, each of which a caller below deploymentRolesContract cannot parse
-// (leftDeploymentRoles names each). A list that names no such claim is left as the source
-// answered it; one that does is copied before an entry is dropped, so the state the source
-// answered is left as it was, and stays non-nil, as `strandedClaims`, `wakesWaiting` and a pause's
-// `waitsOn` are never null on the wire.
+// a role outside floorRoles, each of which a caller below deploymentRolesContract cannot parse
+// (ofFloorRoles decides which, and leftDeploymentRoles names each). A list that names no such
+// claim is left as the source answered it; one that does is copied before an entry is dropped, so
+// the state the source answered is left as it was.
 func withoutDeploymentRoleClaims(state State) (State, bool) {
-	moved := false
-	if slices.ContainsFunc(state.StrandedClaims, func(c StrandedClaim) bool { return !claim.IsBuiltin(c.Role) }) {
-		stranded := make([]StrandedClaim, 0, len(state.StrandedClaims))
-		for _, c := range state.StrandedClaims {
-			if claim.IsBuiltin(c.Role) {
-				stranded = append(stranded, c)
-			}
+	stranded, strandedLeft := ofFloorRoles(state.StrandedClaims, strandedRole)
+	wakes, wakesLeft := ofFloorRoles(state.WakesWaiting, wakeRole)
+	state.StrandedClaims, state.WakesWaiting = stranded, wakes
+	moved := len(strandedLeft) > 0 || len(wakesLeft) > 0
+	if state.Paused != nil {
+		if stops, stopsLeft := ofFloorRoles(state.Paused.WaitsOn, stopRole); len(stopsLeft) > 0 {
+			paused := *state.Paused
+			paused.WaitsOn = stops
+			state.Paused, moved = &paused, true
 		}
-		state.StrandedClaims, moved = stranded, true
-	}
-	if slices.ContainsFunc(state.WakesWaiting, func(wake WakeWaiting) bool { return !claim.IsBuiltin(wake.Role) }) {
-		wakes := make([]WakeWaiting, 0, len(state.WakesWaiting))
-		for _, wake := range state.WakesWaiting {
-			if claim.IsBuiltin(wake.Role) {
-				wakes = append(wakes, wake)
-			}
-		}
-		state.WakesWaiting, moved = wakes, true
-	}
-	if state.Paused != nil && slices.ContainsFunc(state.Paused.WaitsOn, func(stop PauseStopView) bool { return !claim.IsBuiltin(stop.Role) }) {
-		paused := *state.Paused
-		paused.WaitsOn = make([]PauseStopView, 0, len(state.Paused.WaitsOn))
-		for _, stop := range state.Paused.WaitsOn {
-			if claim.IsBuiltin(stop.Role) {
-				paused.WaitsOn = append(paused.WaitsOn, stop)
-			}
-		}
-		state.Paused, moved = &paused, true
 	}
 	return state, moved
 }
 
-// leftDeploymentRoles is each claim withoutDeploymentRoleClaims leaves out of the body, `<role> of
-// <issue>`: every stranded claim, every waiting wake and every pause stop of a role outside
-// Legion's six, in the state's order, the stranded first and the pause's stops last.
+// leftDeploymentRoles is each claim the band of deploymentRolesContract leaves out of the body,
+// named with the list it left: `stranded <role> of <issue>`, `wake of <role> of <issue>` and
+// `pause stop of <role> of <issue>` for each entry of `strandedClaims`, `wakesWaiting` and the
+// open pause's `waitsOn` that ofFloorRoles leaves out (withoutDeploymentRoleClaims), in the
+// state's order, and then `worker <role> of <issue>` for each worker deploymentRoleWorkers names
+// (withoutDeploymentRoles), sorted.
 func leftDeploymentRoles(state State) []string {
 	var left []string
-	for _, c := range state.StrandedClaims {
-		if !claim.IsBuiltin(c.Role) {
-			left = append(left, fmt.Sprintf("%s of %s", c.Role, c.Issue))
-		}
+	_, stranded := ofFloorRoles(state.StrandedClaims, strandedRole)
+	for _, c := range stranded {
+		left = append(left, fmt.Sprintf("stranded %s of %s", c.Role, c.Issue))
 	}
-	for _, wake := range state.WakesWaiting {
-		if !claim.IsBuiltin(wake.Role) {
-			left = append(left, fmt.Sprintf("%s of %s", wake.Role, wake.Issue))
-		}
+	_, wakes := ofFloorRoles(state.WakesWaiting, wakeRole)
+	for _, wake := range wakes {
+		left = append(left, fmt.Sprintf("wake of %s of %s", wake.Role, wake.Issue))
 	}
 	if state.Paused != nil {
-		for _, stop := range state.Paused.WaitsOn {
-			if !claim.IsBuiltin(stop.Role) {
-				left = append(left, fmt.Sprintf("%s of %s", stop.Role, stop.Issue))
-			}
+		_, stops := ofFloorRoles(state.Paused.WaitsOn, stopRole)
+		for _, stop := range stops {
+			left = append(left, fmt.Sprintf("pause stop of %s of %s", stop.Role, stop.Issue))
 		}
 	}
+	var workers []string
+	for key, issue := range state.Issues {
+		for _, role := range deploymentRoleWorkers(issue) {
+			workers = append(workers, fmt.Sprintf("worker %s of %s", role, key))
+		}
+	}
+	slices.Sort(workers)
+	return append(left, workers...)
+}
+
+// floorRole is whether role is one of floorRoles, the six a reader below deploymentRolesContract
+// enumerates at every field that takes a claim's role, which is the domain of each role row below
+// that entry (claimRoles). Every half of that entry's band and its refusal of a registration
+// (claims.go's register) decide by it.
+func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) }
+
+// ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
+// floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
+// empty, so a list that names no role of the deployment is served as the source answered it, and
+// a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
+// never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
+// two read one decision.
+func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
+	if !slices.ContainsFunc(list, func(entry T) bool { return !floorRole(role(entry)) }) {
+		return list, nil
+	}
+	kept = make([]T, 0, len(list))
+	for _, entry := range list {
+		if floorRole(role(entry)) {
+			kept = append(kept, entry)
+		} else {
+			left = append(left, entry)
+		}
+	}
+	return kept, left
+}
+
+// strandedRole, wakeRole and stopRole are the role of a stranded claim, of a waiting wake and of a
+// stop the open pause waits on, by which ofFloorRoles splits each list.
+func strandedRole(c StrandedClaim) claim.Role { return c.Role }
+func wakeRole(wake WakeWaiting) claim.Role    { return wake.Role }
+func stopRole(stop PauseStopView) claim.Role  { return stop.Role }
+
+// deploymentRoleWorkers is each role of issue's `workers` outside floorRoles (floorRole), sorted:
+// the workers the band leaves out of the issue (withoutDeploymentRoles) and the log names
+// (leftDeploymentRoles).
+func deploymentRoleWorkers(issue Issue) []claim.Role {
+	var left []claim.Role
+	for role := range issue.Workers {
+		if !floorRole(role) {
+			left = append(left, role)
+		}
+	}
+	slices.Sort(left)
 	return left
 }
 

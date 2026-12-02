@@ -101,12 +101,12 @@ func deploymentRolesDropped() string {
 // caller at each contract the daemon serves below it, LEGION-240, at step, is in `issues` with the
 // phase implementing and in `admission.active`; LEGION-241, held from step, is held from
 // implementing for a caller at recordFieldsContract or above and names no heldFrom below it, where
-// withoutRecordFields already clears it, and keeps its checker's worker; neither names a stepRole;
-// no stranded claim names the checker; and one line names the row. At the contract, LEGION-240 is
-// at step, both name the checker, and the checker's stranded claim is served. The populated state
-// holds the checker as LEGION-241's worker and not as a stranded claim, which this release's
-// report never names (the deployment roles' test rows say why), so the claim is added to the state
-// served (withStrandedChecker).
+// withoutRecordFields already clears it, and is served no worker of its checker; neither names a
+// stepRole; no stranded claim names the checker; and one line names the row. At the contract,
+// LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
+// the checker's stranded claim is served. The populated state holds the checker as LEGION-241's
+// worker and not as a stranded claim, which this release's report never names (the deployment
+// roles' test rows say why), so the claim is added to the state served (withStrandedChecker).
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -146,8 +146,8 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			case contract >= recordFieldsContract && heldFrom != map[bool]string{true: "implementing", false: "step"}[older]:
 				t.Errorf("LEGION-241 is served heldFrom %v, want %s", heldFrom, map[bool]string{true: "implementing", false: "step"}[older])
 			}
-			if workers, _ := held["workers"].(map[string]any); workers["checker"] == nil {
-				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them", held["workers"])
+			if workers, _ := held["workers"].(map[string]any); (workers["checker"] != nil) == older {
+				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them: %t", held["workers"], !older)
 			}
 			checkers := 0
 			for _, c := range served.StrandedClaims {
@@ -172,26 +172,76 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 }
 
 // A caller older than deploymentRolesContract's entry reads a pending task's phase as a strict list
-// without step, so the checker's task, queued for step on an issue at step, is served queued for
-// implementing below the contract and for step at it.
+// without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
+// for implementing below the contract and for step at it. The task is the architect's because no
+// worker of a role of the deployment, whose task a step queues, reaches such a caller at all
+// (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	state := populatedState(t)
 	issues := maps.Clone(state.Issues)
 	atStep := issues["LEGION-240"]
-	atStep.Workers = map[claim.Role]PhaseView{"checker": {Claim: ClaimView{Session: "ses_checker", State: "working",
-		PendingTask: &PendingTaskView{Phase: phase.Step, QueuedAt: time.Date(2026, 9, 22, 9, 16, 2, 0, time.UTC)}}}}
+	atStep.Architect = &ClaimView{Session: "ses_architect_240", State: "working",
+		PendingTask: &PendingTaskView{Phase: phase.Step, QueuedAt: time.Date(2026, 9, 22, 9, 16, 2, 0, time.UTC)}}
 	issues["LEGION-240"] = atStep
 	state.Issues = issues
 	added := entryNumber(deploymentRolesContract)
 	for _, contract := range []int{added - 1, added} {
 		served, _, _ := stateServedWithLog(t, state, contract)
 		want := map[bool]string{true: "implementing", false: "step"}[contract < added]
-		workers, _ := served.Issues["LEGION-240"]["workers"].(map[string]any)
-		checker, _ := workers["checker"].(map[string]any)
-		view, _ := checker["claim"].(map[string]any)
-		task, _ := view["pendingTask"].(map[string]any)
+		architect, _ := served.Issues["LEGION-240"]["architect"].(map[string]any)
+		task, _ := architect["pendingTask"].(map[string]any)
 		if task["phase"] != want {
-			t.Errorf("at contract %d the checker's pending task is served %v, want it at %s", contract, task, want)
+			t.Errorf("at contract %d the architect's pending task is served %v, want it at %s", contract, task, want)
+		}
+	}
+}
+
+// A caller older than deploymentRolesContract's entry is served no worker of a role of the
+// deployment: a plugin below memoryContract reads `workers` with a key enumeration of Legion's six
+// and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
+// to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
+// nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
+// six, is served, so the band takes the role of the deployment alone. At the entry the checker is
+// served in both, and no line names it.
+func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
+	state := populatedState(t)
+	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {
+		t.Fatal("the populated state holds no checker among LEGION-241's workers; this proves nothing")
+	}
+	handler := stateServer(t, state, nil)
+	added := entryNumber(deploymentRolesContract)
+	for _, contract := range []int{added - 1, added} {
+		older := contract < added
+		served, _, left := stateServedWithLog(t, state, contract)
+		recorded := asked(t, handler, "192.0.2.1:41000", "/legion/v1/issues/LEGION-241/record", contract)
+		if recorded.Code != http.StatusOK {
+			t.Fatalf("the record of LEGION-241 at %d = %d, want 200; body %s", contract, recorded.Code, recorded.Body)
+		}
+		var record struct {
+			Workers map[string]json.RawMessage `json:"workers"`
+		}
+		if err := json.Unmarshal(recorded.Body.Bytes(), &record); err != nil {
+			t.Fatalf("decode the record %s: %v", recorded.Body, err)
+		}
+		stateWorkers, _ := served.Issues["LEGION-241"]["workers"].(map[string]any)
+		for place, carries := range map[string]bool{
+			"the state": stateWorkers["checker"] != nil, "the record": record.Workers["checker"] != nil,
+		} {
+			if carries == older {
+				t.Errorf("at %d %s serves LEGION-241's checker as its worker: %t, want %t", contract, place, carries, !older)
+			}
+		}
+		if workers, _ := served.Issues["LEGION-208"]["workers"].(map[string]any); workers["implementer"] == nil {
+			t.Errorf("at %d the state serves LEGION-208 the workers %v, want its implementer among them", contract, workers)
+		}
+		lines := 0
+		for _, line := range left {
+			if line.Claim == "worker checker of LEGION-241" {
+				lines++
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[older]; lines != want {
+			t.Errorf("at %d the daemon wrote %d lines naming LEGION-241's checker left out, want %d", contract, lines, want)
 		}
 	}
 }
@@ -207,10 +257,11 @@ func issueKeys(m map[string]map[string]any) []string {
 }
 
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
-// plugin contract and the claim: the checker's stranded claim on LEGION-241, its waiting wake and
-// the open pause's wait on its stop are three lines, and none of the three is served. The pause is
-// the paused state's (pausedState), since the populated state holds none, and the three claims are
-// added to it here (withStrandedChecker for the stranded one).
+// plugin contract and the claim with the list it left: the checker's stranded claim on LEGION-241,
+// its waiting wake, the open pause's wait on its stop and its worker of LEGION-241 are four lines,
+// and none of the four is served. The pause is the paused state's (pausedState), since the
+// populated state holds none, and the worker is that state's too; the other three claims are added
+// to it here (withStrandedChecker for the stranded one).
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	state := withStrandedChecker(pausedState(t))
 	state.WakesWaiting = append(slices.Clone(state.WakesWaiting), WakeWaiting{Claim: "legion-legion-legion-241-checker", Issue: "LEGION-241", Role: "checker",
@@ -224,12 +275,16 @@ func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	served, _, left := stateServedWithLog(t, state, contract)
 
 	want := []leftOutLine{
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "checker of LEGION-241"},
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "checker of LEGION-241"},
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "checker of LEGION-241"},
+		{Message: leftAClaimOut, PluginContract: contract, Claim: "stranded checker of LEGION-241"},
+		{Message: leftAClaimOut, PluginContract: contract, Claim: "wake of checker of LEGION-241"},
+		{Message: leftAClaimOut, PluginContract: contract, Claim: "pause stop of checker of LEGION-241"},
+		{Message: leftAClaimOut, PluginContract: contract, Claim: "worker checker of LEGION-241"},
 	}
 	if !slices.Equal(left, want) {
 		t.Fatalf("the left-out lines = %+v, want %+v", left, want)
+	}
+	if workers, _ := served.Issues["LEGION-241"]["workers"].(map[string]any); workers["checker"] != nil {
+		t.Fatalf("LEGION-241 is served the workers %v, want no checker for a caller below the contract", workers)
 	}
 	for _, wake := range served.WakesWaiting {
 		if wake.Role == "checker" {
@@ -249,9 +304,9 @@ func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 // servedWithoutDeploymentRoles changes want, a state body as decoded JSON, to what the band of
 // deploymentRolesContract serves a caller below it (withoutDeploymentRoles and
 // withoutDeploymentRoleClaims): each phase, heldFrom and pending task's phase of step served as
-// implementing, no stepRole, and no stranded claim, waiting wake or pause stop of a role outside
-// Legion's six. The tests that build a narrowed body from the full one apply it as they take out
-// the keys of every other row.
+// implementing, no stepRole, and no stranded claim, waiting wake, pause stop or worker of a role
+// outside Legion's six. The tests that build a narrowed body from the full one apply it as they
+// take out the keys of every other row.
 func servedWithoutDeploymentRoles(want map[string]any) {
 	issues, _ := want["issues"].(map[string]any)
 	for _, issue := range issues {
@@ -265,7 +320,11 @@ func servedWithoutDeploymentRoles(want map[string]any) {
 		delete(issue, "stepRole")
 		views := []any{issue["architect"]}
 		if workers, ok := issue["workers"].(map[string]any); ok {
-			for _, worker := range workers {
+			for role, worker := range workers {
+				if !claim.IsBuiltin(claim.Role(role)) {
+					delete(workers, role)
+					continue
+				}
 				if worker, ok := worker.(map[string]any); ok {
 					views = append(views, worker["claim"])
 				}
