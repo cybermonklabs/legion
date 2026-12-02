@@ -280,54 +280,54 @@ var heavyCapReadings = map[string]countedReading{
 
 // Parse growth readings (Go 1.27.3).
 var heavyParseReadings = map[string]countedReading{
-	"plain-list":                           {past: 1595.0078571428571, most: 1596.07325, scanMost: 2, pastMost: 6380.0314285714285, bytesPastMost: 8540.507800000001},
-	"lazy-quote":                           {past: 580.542967354811, most: 584.3046523261631, scanMost: 2.003001500750375, pastMost: 1524.8029240822164, bytesPastMost: 1655.571376052998},
-	"lazy-list-item":                       {past: 619.0457175512537, most: 624.0885442721361, scanMost: 2.003001500750375, pastMost: 1627.1850455670635, bytesPastMost: 1700.6996184690565},
-	"bracket-run":                          {past: 2527, most: 2464.4866333333334, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8385.177310000001, bytesPastMost: 8092.885942857142},
-	"nested-49-items-then-blank-lines":     {past: 9533, most: 12381.71847826087, scanMost: 6.539130434782609, pastMost: 12129.14059616914, bytesPastMost: 48472.81328573646},
-	"markers-49-then-blank-lines":          {past: 9533, most: 10238.893574297188, scanMost: 1.4016064257028114, pastMost: 10855.686887196289, bytesPastMost: 20094.02643734652},
-	"nested-100-items-then-blank-lines":    {past: 8173, most: 17028.870206489675, scanMost: 16.19174041297935, pastMost: 10919.35, bytesPastMost: 15348.737392037077},
-	"marker-chain":                         {past: 672, most: 722.3667334669339, scanMost: 1, pastMost: 2688, bytesPastMost: 8.246857142857143},
+	"plain-list":                           {past: 1595.0078571428571, most: 1596.07325, scanMost: 2, pastMost: 6380.0314285714285, bytesPastMost: 8540.511514285714},
+	"lazy-quote":                           {past: 580.542967354811, most: 584.3046523261631, scanMost: 2.003001500750375, pastMost: 1524.8029240822164, bytesPastMost: 1655.5730904611698},
+	"lazy-list-item":                       {past: 619.0457175512537, most: 624.0885442721361, scanMost: 2.003001500750375, pastMost: 1627.1850455670635, bytesPastMost: 1700.7036187547915},
+	"bracket-run":                          {past: 2527, most: 2464.4866333333334, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8385.177310000001, bytesPastMost: 8092.881980952381},
+	"nested-49-items-then-blank-lines":     {past: 9533, most: 12381.71847826087, scanMost: 6.539130434782609, pastMost: 12129.14059616914, bytesPastMost: 48472.783485953754},
+	"markers-49-then-blank-lines":          {past: 9533, most: 10238.893574297188, scanMost: 1.4016064257028114, pastMost: 10855.686887196289, bytesPastMost: 20092.469544253945},
+	"nested-100-items-then-blank-lines":    {past: 8173, most: 17028.870206489675, scanMost: 16.19174041297935, pastMost: 10919.35, bytesPastMost: 15348.739077311988},
+	"marker-chain":                         {past: 672, most: 722.3667334669339, scanMost: 1, pastMost: 2688, bytesPastMost: 8.219428571428573},
 	"callout-bracket-run":                  {past: 1, most: 6.952991452991453, scanMost: 1.0235042735042734, pastMost: 4, bytesPastMost: 13.229268292682926},
-	"footnote-references-then-definitions": {past: 416.4174791956856, most: 416.7966991747937, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 1665.6699167827423, bytesPastMost: 2117.3699426798357},
+	"footnote-references-then-definitions": {past: 416.4174791956856, most: 416.7966991747937, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 1665.6699167827423, bytesPastMost: 2117.373371373718},
 	"bangs-before-carets":                  {past: 304.7537142857143, most: 323.912, scanMost: 2, pastMost: 429.6617009034434, bytesPastMost: 19.188701233714085},
 }
 
 // Write growth readings within the cap (Go 1.27.3).
 var heavyWriteReadings = map[string]countedReading{
-	"plain-list":                           {past: 2111.9691428571427, most: 2116.474, scanMost: 2, pastMost: 3820.309628638393, bytesPastMost: 6928.405371428571},
-	"lazy-quote":                           {past: 582.5431102221587, most: 587.1575787893947, scanMost: 2.003001500750375, pastMost: 1531.0591589924081, bytesPastMost: 1682.3387630556772},
-	"lazy-list-item":                       {past: 621.0458604186014, most: 627.5732866433217, scanMost: 2.003001500750375, pastMost: 1634.1758422762887, bytesPastMost: 1687.2302981668736},
-	"bracket-run":                          {past: 2529.000076190476, most: 2466.5272666666665, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8395.218472190476, bytesPastMost: 8064.70403657143},
-	"nested-49-items-then-blank-lines":     {past: 9533, most: 12528.072826086956, scanMost: 6.539130434782609, pastMost: 12128.162210474024, bytesPastMost: 48472.84308551917},
-	"markers-49-then-blank-lines":          {past: 9533, most: 10457.518072289156, scanMost: 1.4016064257028114, pastMost: 10855.258328364747, bytesPastMost: 20124.86680614369},
-	"footnote-references-then-definitions": {past: 525.7076324154434, most: 525.7636909227307, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 2102.8305296617737, bytesPastMost: 3563.034452945023},
+	"plain-list":                           {past: 2111.9691428571427, most: 2116.474, scanMost: 2, pastMost: 3820.309628638393, bytesPastMost: 6925.745371428573},
+	"lazy-quote":                           {past: 582.5431102221587, most: 587.1575787893947, scanMost: 2.003001500750375, pastMost: 1531.0591589924081, bytesPastMost: 1682.34104893324},
+	"lazy-list-item":                       {past: 621.0458604186014, most: 627.5732866433217, scanMost: 2.003001500750375, pastMost: 1634.1758422762887, bytesPastMost: 1687.2308696362643},
+	"bracket-run":                          {past: 2529.000076190476, most: 2466.5272666666665, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8395.218472190476, bytesPastMost: 8064.712265142857},
+	"nested-49-items-then-blank-lines":     {past: 9533, most: 12528.072826086956, scanMost: 6.539130434782609, pastMost: 12128.162210474024, bytesPastMost: 48472.773552692845},
+	"markers-49-then-blank-lines":          {past: 9533, most: 10457.518072289156, scanMost: 1.4016064257028114, pastMost: 10855.258328364747, bytesPastMost: 20128.615731337155},
+	"footnote-references-then-definitions": {past: 525.7076324154434, most: 525.7636909227307, searchedMost: 0.11091318207387962, scanMost: 2.0467216701043816, pastMost: 2102.8305296617737, bytesPastMost: 3563.12717054208},
 	"bangs-before-carets":                  {past: 306.7542857142857, most: 331.658, scanMost: 2, pastMost: 432.8967118109422, bytesPastMost: 30.37629910177864},
 }
 
 // Rendering read growth readings (Go 1.27.3).
 var heavyReadReadings = map[string]countedReading{
-	"plain-list":                           {past: 641.0039285714286, most: 641.68875, scanMost: 1, pastMost: 2564.0157142857142, bytesPastMost: 4117.825142857143},
-	"lazy-quote":                           {past: 419.0149658892024, most: 419.6399300349825, scanMost: 1, pastMost: 1676.0598635568097, bytesPastMost: 3229.3608600921525},
-	"lazy-list-item":                       {past: 457.0163231774833, most: 457.8743128435782, scanMost: 1, pastMost: 1828.0652927099331, bytesPastMost: 3230.1415151623387},
-	"bracket-run":                          {past: 1237, most: 1205.7552, scanMost: 1, pastMost: 4948, bytesPastMost: 5443.242666666667},
-	"nested-49-items-then-blank-lines":     {past: 9484, most: 8768.56928125, scanMost: 1, pastMost: 24393.85, bytesPastMost: 28185.044321136163},
-	"markers-49-then-blank-lines":          {past: 9484, most: 9459.09103125, scanMost: 1, pastMost: 25633.15, bytesPastMost: 27730.883688603877},
-	"nested-100-items-then-blank-lines":    {past: 8123, most: 6676.630260707635, scanMost: 1, pastMost: 30094.25, bytesPastMost: 31604.689769585253},
+	"plain-list":                           {past: 641.0039285714286, most: 641.68875, scanMost: 1, pastMost: 2564.0157142857142, bytesPastMost: 4118.2291428571425},
+	"lazy-quote":                           {past: 419.0149658892024, most: 419.6399300349825, scanMost: 1, pastMost: 1676.0598635568097, bytesPastMost: 3229.3620030717575},
+	"lazy-list-item":                       {past: 457.0163231774833, most: 457.8743128435782, scanMost: 1, pastMost: 1828.0652927099331, bytesPastMost: 3229.7511876272456},
+	"bracket-run":                          {past: 1237, most: 1205.7552, scanMost: 1, pastMost: 4948, bytesPastMost: 5443.242057142857},
+	"nested-49-items-then-blank-lines":     {past: 9484, most: 8768.56928125, scanMost: 1, pastMost: 24393.85, bytesPastMost: 28185.04990881223},
+	"markers-49-then-blank-lines":          {past: 9484, most: 9459.09103125, scanMost: 1, pastMost: 25633.15, bytesPastMost: 27730.88913409523},
+	"nested-100-items-then-blank-lines":    {past: 8123, most: 6676.630260707635, scanMost: 1, pastMost: 30094.25, bytesPastMost: 31604.68998025017},
 	"marker-chain":                         {past: 664, most: 670.2553138284571, scanMost: 1, pastMost: 2656, bytesPastMost: 3.7702857142857145},
 	"callout-bracket-run":                  {past: 1, most: 1.7235967012503326, scanMost: 1, pastMost: 4, bytesPastMost: 13.111695438436035},
-	"footnote-references-then-definitions": {past: 157.19568040131298, most: 157.96718436873746, scanMost: 1, pastMost: 628.7827216052519, bytesPastMost: 920.1639447388159},
+	"footnote-references-then-definitions": {past: 157.19568040131298, most: 157.96718436873746, scanMost: 1, pastMost: 628.7827216052519, bytesPastMost: 920.0763268894211},
 	"bangs-before-carets":                  {past: 135.66182142857141, most: 136.88925, scanMost: 1, pastMost: 542.6472857142857, bytesPastMost: 16.037714285714287},
 }
 
 // Whole write growth readings (Go 1.27.3).
 var heavyWholeWriteReadings = map[string]countedReading{
-	"plain-list":                           {past: 2086.230285714286, most: 2085.8873125, scanMost: 2, pastMost: 8344.921142857143, bytesPastMost: 15468.748914285718},
-	"lazy-quote":                           {past: 550.0197163981856, most: 551.8923038480759, scanMost: 2, pastMost: 2200.078865592742, bytesPastMost: 2623.221344828586},
-	"lazy-list-item":                       {past: 588.0210736864664, most: 590.8128435782108, scanMost: 2, pastMost: 2352.0842947458655, bytesPastMost: 2628.5436855736275},
-	"bracket-run":                          {past: 2509.000076190476, most: 2446.5230666666666, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8375.218472190476, bytesPastMost: 8064.500150857143},
-	"nested-49-items-then-blank-lines":     {past: 9484, most: 8814.6836875, scanMost: 1.4090544228608124, pastMost: 19864.962153765042, bytesPastMost: 59728.220402778315},
-	"markers-49-then-blank-lines":          {past: 9484, most: 9468.64890625, scanMost: 1.0244678248103745, pastMost: 20064.13035229112, bytesPastMost: 53504.36685415398},
-	"footnote-references-then-definitions": {past: 516.7105401111353, most: 517.0057615230461, searchedMost: 0.11109114208914171, scanMost: 2.0476026755016568, pastMost: 2066.842160444541, bytesPastMost: 4101.6085746776025},
+	"plain-list":                           {past: 2086.230285714286, most: 2085.8873125, scanMost: 2, pastMost: 8344.921142857143, bytesPastMost: 15469.421485714287},
+	"lazy-quote":                           {past: 550.0197163981856, most: 551.8923038480759, scanMost: 2, pastMost: 2200.078865592742, bytesPastMost: 2623.2236307877956},
+	"lazy-list-item":                       {past: 588.0210736864664, most: 590.8128435782108, scanMost: 2, pastMost: 2352.0842947458655, bytesPastMost: 2628.5416853593188},
+	"bracket-run":                          {past: 2509.000076190476, most: 2446.5230666666666, searchedMost: 0.5, scanMost: 2.0002666666666666, pastMost: 8375.218472190476, bytesPastMost: 8064.511579428572},
+	"nested-49-items-then-blank-lines":     {past: 9484, most: 8814.6836875, scanMost: 1.4090544228608124, pastMost: 19864.962153765042, bytesPastMost: 59727.801327073066},
+	"markers-49-then-blank-lines":          {past: 9484, most: 9468.64890625, scanMost: 1.0244678248103745, pastMost: 20064.13035229112, bytesPastMost: 53504.35538996167},
+	"footnote-references-then-definitions": {past: 516.7105401111353, most: 517.0057615230461, searchedMost: 0.11109114208914171, scanMost: 2.0476026755016568, pastMost: 2066.842160444541, bytesPastMost: 4101.005443855702},
 	"bangs-before-carets":                  {past: 300.32310714285717, most: 303.48775, scanMost: 2, pastMost: 1201.2924285714287, bytesPastMost: 56.12},
 }
