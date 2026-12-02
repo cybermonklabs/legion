@@ -329,11 +329,37 @@ func legionVolumeNames(exchange bool) []string {
 		names = append(names, agentSecretsExchangeVolume)
 	}
 	for _, role := range launcherRoles {
-		names = append(names, roleVolume("launcher", role), roleVolume("private", role), roleVolume(stateVolume, role), roleVolume(ghVolume, role),
-			roleVolume(agentSecretsKeyVolume, role))
+		for _, prefix := range slotVolumePrefixes {
+			names = append(names, roleVolume(prefix, role))
+		}
 	}
 	slices.Sort(names)
 	return names
+}
+
+// slotVolumePrefixes are the prefixes of the volumes Legion gives each slot of a pod, each named
+// roleVolume(prefix, slot): its launcher token, private, state and gh directories, and its key
+// directory where the pod enrolls with the secrets broker.
+var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
+
+// agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
+// for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
+// of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
+// and "" where name has no such form. No check at the daemon's boot can know the plans that come
+// later, so an operator's volume of that form could take the name of that agent's slot volume at a
+// pod's build (PodVolumeWarnings). A name of an agent no plan can name, such as `cache`, which is
+// no role, collides with nothing.
+func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
+	for _, prefix := range slotVolumePrefixes {
+		agent, ok := strings.CutPrefix(name, prefix+"-")
+		if !ok {
+			continue
+		}
+		if _, numbered := claim.NumberedAgentRole(agent, roles); numbered {
+			return prefix, claim.Agent(agent)
+		}
+	}
+	return "", ""
 }
 
 // legionMountPaths are where Legion mounts a volume in the containers the operator's mounts join,
@@ -1812,8 +1838,8 @@ const scratchRoot = TreeRoot + "/scratch"
 // the issue's, one directory every role of it is told the
 // same: the temporary directory, the cache and data homes and bun's install cache directly under
 // scratchRoot, and the two Go caches (goBuildCache, goModCache), as uv's cache already was
-// (uvCacheDir). A directory per role is what this replaces, by the human's decision of
-// 2026-10-20: the roles of an issue already share the pod, the issue's disk whole, the one
+// (uvCacheDir). A directory per role is what this replaces: the roles of an issue already
+// share the pod, the issue's disk whole, the one
 // workspace they all work in, uv's Pythons and cache and the two Go caches, and each can read and
 // write what the others write, so a cache per role bought an isolation the pod does not have and
 // cost a copy of every cache per role. Bun hardlinks out of its install cache into whatever it

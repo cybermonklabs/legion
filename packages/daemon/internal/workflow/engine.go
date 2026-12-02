@@ -3210,13 +3210,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
 	//
-	// A pull request GitHub has already merged leaves the merger nothing to merge, so no merger is
-	// started for it and the merge closes the issue the moment it reaches merging. The close is
-	// closeMergedTelling's rather than a second transition's because a merged issue's close waits
-	// for the issues beneath it still in the workflow (for a root, the rest of its tree), and an
-	// issue that arrives there and waits must be told why: the notice its architect got at the
-	// merge could not say it, since the issue was elsewhere then. The move reads that fact by the
-	// one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
+	// the merge can close the issue, unless it went into a known non-default branch (closeMerged,
+	// mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
+	// architect writes done and ends the standing step. The close is closeMergedTelling's rather
+	// than a second transition's because a merged issue's close waits for the issues beneath it
+	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
+	// waits must be told why: the notice its architect got at the merge could not say it, since the
+	// issue was elsewhere then. The move reads merging's rule (record.MergedInMerging) at the phase it enters.
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names
@@ -3552,11 +3553,17 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// phaseRow is role's phases row of issue (record.PhaseRowOf), and the zero row stamped with the
-// issue and the role where the record holds none: every caller that writes the row back writes
-// the row of that role, and a caller that only reads it reads the zero value of each field.
+// phaseRow is phaseRowIn over the engine's store.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
-	rows, err := e.store.Phases(ctx, tx, issue)
+	return phaseRowIn(ctx, e.store, tx, issue, role)
+}
+
+// phaseRowIn is role's phases row of issue as store reads it through tx (record.PhaseRowOf), and
+// the zero row stamped with the issue and the role where the record holds none: every caller that
+// writes the row back writes the row of that role, and a caller that only reads it reads the zero
+// value of each field.
+func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string, role claim.Role) (record.PhaseRow, error) {
+	rows, err := store.Phases(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
 	}

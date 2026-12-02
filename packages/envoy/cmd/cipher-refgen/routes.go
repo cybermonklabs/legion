@@ -412,12 +412,15 @@ type funcInfo struct {
 	// assigned is every value each local variable is assigned, so a status chosen at run time
 	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both.
 	assigned map[string][]ast.Expr
+	// declared is each local variable declared with a type of another package, by name, as
+	// pkg.Type, a pointer to one included (var none *identity.NoAccountError).
+	declared map[string]string
 }
 
 // collect lists the sites in body, a function whose parameters are params, refusing a call of the
 // package's own whose name more than one declaration shares (funcTable.decl).
 func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
-	info := funcInfo{assigned: map[string][]ast.Expr{}}
+	info := funcInfo{assigned: map[string][]ast.Expr{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
 			for _, n := range field.Names {
@@ -432,6 +435,11 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 			if t, ok := x.Type.(*ast.Ident); ok {
 				for _, name := range x.Names {
 					locals[name.Name] = t.Name
+				}
+			}
+			if t := qualifiedType(x.Type); t != "" {
+				for _, name := range x.Names {
+					info.declared[name.Name] = t
 				}
 			}
 		case *ast.AssignStmt:
@@ -691,6 +699,13 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 				return nil, fmt.Errorf("%s: cannot read this refusal's status and code", s.at)
 			}
 			messages := g.eval(s.call.Args[3], env, s.sentinels)
+			if len(messages) == 0 {
+				reasons, err := g.providerReasons(info, s.call.Args[3])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", s.at, err)
+				}
+				messages = reasons
+			}
 			if len(messages) == 0 {
 				messages = []string{varies}
 			}

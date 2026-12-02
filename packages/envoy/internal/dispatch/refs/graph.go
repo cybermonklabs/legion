@@ -613,11 +613,7 @@ type TargetName struct {
 // message that resolves to nothing, whose post targets does not name too, costs one statement
 // more per kind of post, which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
-	rows := make([]edgeRow, len(targets))
-	for index, target := range targets {
-		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
-	}
-	nodes, err := resolveNodes(ctx, q, who, true, rows)
+	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -636,6 +632,58 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 		return nil, err
 	}
 	return names, nil
+}
+
+// TargetNode is what TargetNodes answers for one target: its node's dispatch:// address (Ref,
+// empty for a node that has none), the issue it belongs to (nil for a project document and the
+// items written on one), the project it belongs to, the words it is named by, cut as TargetNames
+// cuts them (resolvedNode.name), and, for a comment or a message its author deleted, the mark's
+// time (nil on every other node).
+type TargetNode struct {
+	Ref       string
+	IssueKey  *string
+	Project   string
+	Name      string
+	DeletedAt *time.Time
+}
+
+// TargetNodes is each of targets' resolved node, for who: the same node a read of the graph
+// resolves it to (resolveNodes), with the facts a reader of a list of targets is shown beside each
+// in place of the node itself (TargetNode). One entry per target that resolves for who, exactly as
+// TargetNames answers one: a target with no entry is one nothing addresses now - its node was
+// deleted, or its kind is one this build cannot address - or one who may not see, which each kind's
+// loader leaves out as it leaves out a node that does not exist (visibility.go). A deleted post's
+// node stands, with the empty body its delete left, so it has an entry, named "" beside its
+// delete's time. A target names an artifact by its uuid, as a search's hit of a document does
+// (api's search record), where TargetNames takes its ref_key, as the to side of an edge does. Each
+// kind is read in one statement whatever the number of targets, so a batch costs a statement per
+// kind, not per target.
+//
+// It applies the node rule alone: whether who may see the project a node belongs to is the
+// project rule's (access), which a caller that reads across projects asks beside it.
+func TargetNodes(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
+	nodes, err := resolveTargets(ctx, q, who, false, targets)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make(map[Target]TargetNode, len(nodes))
+	for key, node := range nodes {
+		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
+			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: node.name(origins), DeletedAt: node.DeletedAt,
+		}
+	}
+	return resolved, nil
+}
+
+// resolveTargets resolves each of targets for who as the other end of an edge (resolveNodes),
+// byRefKey saying how a target names an artifact: the one read TargetNames and TargetNodes each
+// make their answer from, keyed by each target's kind and id.
+func resolveTargets(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, targets []Target) (map[[2]string]resolvedNode, error) {
+	rows := make([]edgeRow, len(targets))
+	for index, target := range targets {
+		rows[index] = edgeRow{otherKind: target.Kind, otherID: target.ID}
+	}
+	return resolveNodes(ctx, q, who, byRefKey, rows)
 }
 
 // itemTarget reports whether kind, the kind a target is stored under (TargetOf), is an item's,
