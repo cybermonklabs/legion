@@ -95,6 +95,8 @@
   - TestAJobBrokerTokenWritesEveryClass  # 1.1 s
   - TestAKeptAnswerHoldsTheObjectsItsOwnIDsName  # 0.0 s
   - TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds  # 0.7 s
+  - TestAKeyedAskWhoseAnswerIsLostAfterItsCommitIsStoredOnce  # 1.0 s (estimate)
+  - TestAKeyedAskWhoseHolderDiedBeforeItsCommitIsStoredOnceByItsRepeat  # 1.0 s (estimate)
   - TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt  # 0.6 s
   - TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound  # 1.9 s
   - TestAKeyedHandlerRunsUnderTheServersOwnBound  # 0.2 s
@@ -872,6 +874,7 @@
   - TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks  # 1.0 s
   - TestTheGoingSweepEndsARunPastItsWindowOnce  # 0.3 s
   - TestTheIssueChildrenAnswerWhatMainsStatementDid  # 2.6 s
+  - TestTheKeyedCommitCostsTheSameUnderFiveThousandHeldLocks  # 0.0 s (skipped in CI)
   - TestTheKeywordFillPausesWhileTheAnswersReadIsSlow  # 44.2 s
   - TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine  # 0.4 s
   - TestTheListedClosedIssueHoldsAnOpenAsk  # 3.4 s
