@@ -388,9 +388,60 @@ func TestASearchSnippetReadsAsTheSourceItQuotes(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest)
 			if got != test.want {
 				t.Fatalf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
+			}
+			test.check(t, got)
+		})
+	}
+}
+
+// A body's hit, a comment's or a message's, is read in the body's mode (DisplayBody,
+// texttrees.ModeOfKind), by SearchSnippet as by DisplaySnippetJSON. In the first row the source
+// holds a fenced code block and no HTML, which the two modes read alike, so a body hit gets the
+// snippet a document hit gets, and the same check passes it: the source and its headline are "a
+// fenced code block" of TestASearchSnippetReadsAsTheSourceItQuotes. In the second the match stands
+// inside an HTML comment that nothing closes, where the text-search parser reads no tag
+// (headlineTagReader), so ts_headline marks a word inside it; the headline is a window of the
+// source's words with the match marked. The comment opens a block of HTML that runs to the body's
+// end, of which a body shows nothing (bodyRawHTML), so the snippet's tree in DisplayBody reads the
+// words before it, with no html node, no sentinel and nothing marked.
+func TestASearchSnippetOfABodyIsReadInTheBodysMode(t *testing.T) {
+	t.Parallel()
+	const twenty = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
+		"sixteen seventeen eighteen nineteen twenty"
+	inComment := "Notes below.\n\n<!-- legion: " + snippetStart + "zqai" + snippetStop + twenty
+	for _, test := range []struct {
+		name, source, headline, want string
+		check                        func(*testing.T, string)
+	}{
+		{
+			name: "a fenced code block",
+			source: "Run these on the build host when the deploy finishes.\n\n```sh\nstep one alpha bravo charlie\n" +
+				"step two delta echo foxtrot\nstep three golf hotel india\nrun gyroscope calibrate now\n" +
+				"step four juliet kilo lima\nstep five mike november oscar\n```\n\nThen report back.",
+			headline: "step two delta echo foxtrot\nstep three golf hotel india\nrun " + snippetStart + "gyroscope" +
+				snippetStop + " calibrate now\nstep four juliet kilo lima\nstep five mike november oscar",
+			want: "```sh\nstep two delta echo foxtrot\nstep three golf hotel india\nrun " + snippetStart + "gyroscope" +
+				snippetStop + " calibrate now\nstep four juliet kilo lima\nstep five mike november oscar",
+			check: inCodeBlock("gyroscope"),
+		},
+		{
+			name:     "a match inside an HTML comment nothing closes",
+			source:   "Notes below.\n\n<!-- legion: zqai" + twenty + " twentyone twentytwo",
+			headline: inComment,
+			want:     inComment,
+			check:    readsAsABody("Notes below.", nil),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayBody)
+			if got != test.want {
+				t.Fatalf("SearchSnippet(%q, %q) of a body = %q, want %q", test.headline, test.source, got, test.want)
+			}
+			if document := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != document {
+				t.Errorf("SearchSnippet(%q, %q) of a body = %q, where a document's is %q", test.headline, test.source, got, document)
 			}
 			test.check(t, got)
 		})
@@ -414,14 +465,14 @@ func TestASearchSnippetNotInItsSourceIsReadAlone(t *testing.T) {
 		"a source the headline was not cut from",
 		"a <b>source</b> the headline was <img src=x> not cut from",
 	} {
-		if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop); got != short {
+		if got := SearchSnippet(short, elsewhere, snippetStart, snippetStop, DisplayLatest); got != short {
 			t.Errorf("a four-word headline was balanced against %q: %q", elsewhere, got)
 		}
-		if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop), strings.Replace(window, "**", "", 1); got != want {
+		if got, want := SearchSnippet(window, elsewhere, snippetStart, snippetStop, DisplayLatest), strings.Replace(window, "**", "", 1); got != want {
 			t.Errorf("SearchSnippet(window) against %q = %q, want %q", elsewhere, got, want)
 		}
 	}
-	if got := SearchSnippet("", "", snippetStart, snippetStop); got != "" {
+	if got := SearchSnippet("", "", snippetStart, snippetStop, DisplayLatest); got != "" {
 		t.Errorf("no headline became the snippet %q", got)
 	}
 }
@@ -437,7 +488,7 @@ func TestASearchSnippetReadAloneKeepsAMatchACutLinksDestinationHolds(t *testing.
 		words + "see [docs](a.md#" + snippetStart + "zqai" + snippetStop,
 		"docs](a.md#" + snippetStart + "zqai" + snippetStop + ") and " + words,
 	} {
-		if got := SearchSnippet(headline, "a source the headline was not cut from", snippetStart, snippetStop); got != headline {
+		if got := SearchSnippet(headline, "a source the headline was not cut from", snippetStart, snippetStop, DisplayLatest); got != headline {
 			t.Errorf("SearchSnippet(%q) read alone = %q, want it as it stands", headline, got)
 		}
 	}
@@ -509,7 +560,7 @@ func TestASearchSnippetThatWouldDrawCodeWhereItsSourceDrawsNoneIsTheRunOfBlocksT
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -546,7 +597,7 @@ func TestASearchSnippetWhoseBalancingWouldDrawCodeIsTheRunOfBlocksThatHoldsTheCu
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -601,7 +652,7 @@ func TestASearchSnippetDrawsAsCodeOnlyTheBytesItsSourceDrawsAsCode(t *testing.T)
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -636,7 +687,7 @@ func TestASearchSnippetsRunOfBlocksEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -681,7 +732,7 @@ func TestASearchSnippetInACodeBlockEndsItsLinesAsTheDisplayReadDoes(t *testing.T
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -746,7 +797,7 @@ func TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens(t *testing.T
 			if _, ok := codeBlockHolding(text.CodeRanges(test.source), strings.Index(test.source, plain)); !ok {
 				t.Fatalf("text.CodeRanges reads the match of %q in no code block", test.source)
 			}
-			got := SearchSnippet(headline, test.source, snippetStart, snippetStop)
+			got := SearchSnippet(headline, test.source, snippetStart, snippetStop, DisplayLatest)
 			if got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, test.source, got, test.want)
 			}
@@ -793,16 +844,16 @@ func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testin
 				offset += at - from + len(headline)
 				return appendPiece(pieces, offset, offset+to-end, end)
 			}
-			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], searchSnippetMode).
+			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest).
 				in(setBack(nil, 0, 0, len(test.source)))
 			cut := test.source[from:at] + headline + test.source[end:to]
 			joined := test.opener + cut
 			pieces := setBack(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
-			if !held.drawsOutside(readDisplayPlaces(joined, searchSnippetMode), pieces, nil) {
+			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest), pieces, nil) {
 				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
 					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
 			}
-			if held.drawsOutside(readDisplayPlaces(cut, searchSnippetMode), setBack(nil, 0, from, to), nil) {
+			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest), setBack(nil, 0, from, to), nil) {
 				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
 					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}
@@ -866,7 +917,7 @@ func TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+			if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
 		})
@@ -912,9 +963,9 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 			reads := 0
 			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown, searchSnippetMode)
+				return readDisplayPlaces(markdown, DisplayLatest)
 			})
-			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != want {
+			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got, want)
 			}
 			if reads != test.reads {
@@ -957,7 +1008,7 @@ func TestASearchSnippetKeepsAMatchACutLinksDestinationHolds(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest)
 			if !strings.Contains(got, snippetStart+"zqai"+snippetStop) {
 				t.Errorf("SearchSnippet(%q, %q) = %q, which does not mark zqai", test.headline, test.source, got)
 			}
@@ -1002,7 +1053,7 @@ func TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen(t *testing.T)
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest)
 			if !strings.Contains(got, snippetStart+"zqai"+snippetStop) {
 				t.Errorf("SearchSnippet(%q, %q) = %q, which does not mark zqai", test.headline, test.source, got)
 			}
@@ -1083,6 +1134,27 @@ func inCodeBlock(word string) func(*testing.T, string) {
 		}
 		if text.parent != "code_block" {
 			t.Errorf("%q reads %q in a %s, want a code block", snippet, word, text.parent)
+		}
+	}
+}
+
+// readsAsABody checks that the snippet's tree as a body hit's is read (DisplaySnippetJSON in
+// DisplayBody) holds no sentinel and no html node, and reads text with highlighted marked
+// (readHTMLSnippet).
+func readsAsABody(text string, highlighted []string) func(*testing.T, string) {
+	return func(t *testing.T, snippet string) {
+		t.Helper()
+		tree := DisplaySnippetJSON(snippet, snippetStart, snippetStop, DisplayBody)
+		if tree == nil {
+			t.Fatalf("%q read as a body's snippet into no tree", snippet)
+		}
+		if read := string(tree); strings.Contains(read, snippetStart) || strings.Contains(read, snippetStop) ||
+			strings.Contains(read, `"type":"html"`) {
+			t.Errorf("%q read as a body's snippet kept a sentinel or an html node: %s", snippet, tree)
+		}
+		if read, marked := readHTMLSnippet(t, tree); read != text || !slices.Equal(marked, highlighted) {
+			t.Errorf("%q read as a body's snippet reads %q marking %q, want %q marking %q: %s",
+				snippet, read, marked, text, highlighted, tree)
 		}
 	}
 }

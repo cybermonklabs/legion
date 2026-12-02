@@ -72,7 +72,7 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 func TestDisplaySnippetJSONMarksWhatTheQueryMatched(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\uE000", "\uE001"
-	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop)
+	tree := DisplaySnippetJSON("Keep the "+start+"astrolabe"+stop+" here", start, stop, DisplayLatest)
 	var root struct {
 		Content []struct {
 			Content []struct {
@@ -126,7 +126,7 @@ func TestDisplaySnippetJSONReadsAnEmptySentinelAsNone(t *testing.T) {
 		{name: "both empty", markdown: "Keep the astrolabe here"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop)
+			tree := DisplaySnippetJSON(test.markdown, test.start, test.stop, DisplayLatest)
 			text, highlighted := readHTMLSnippet(t, tree)
 			if text != "Keep the astrolabe here" {
 				t.Errorf("the snippet %q reads %q, want its text without the sentinel: %s", test.markdown, text, tree)
@@ -149,7 +149,7 @@ func TestDisplaySnippetJSONReadsTheBalancedSnippet(t *testing.T) {
 		"after it for the rest of the week until friday comes around again"
 	headline := "eight nine ten eleven twelve thirteen fourteen fifteen sixteen the new " + start + "anchor" + stop +
 		" build today** and then more words after it for the rest"
-	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop), start, stop)
+	tree := DisplaySnippetJSON(SearchSnippet(headline, source, start, stop, DisplayLatest), start, stop, DisplayLatest)
 	if bytes.Contains(tree, []byte("**")) {
 		t.Errorf("the cut's unmatched delimiter reached the tree: %s", tree)
 	}
@@ -233,8 +233,8 @@ func TestASnippetMarksALinksWordsAndNeverItsAddress(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			snippet := SearchSnippet(test.headline, test.source, start, stop)
-			tree := DisplaySnippetJSON(snippet, start, stop)
+			snippet := SearchSnippet(test.headline, test.source, start, stop, DisplayLatest)
+			tree := DisplaySnippetJSON(snippet, start, stop, DisplayLatest)
 			var text, highlighted strings.Builder
 			linked := false
 			for _, run := range snippetRuns(t, tree) {
@@ -282,7 +282,7 @@ func TestNoSentinelReachesASnippetsAttributes(t *testing.T) {
 		"A <span title=\"" + marked + "\">x</span> here",
 		"A note[^" + marked + "].\n\n[^" + marked + "]: The " + marked + " note.\n",
 	} {
-		tree := DisplaySnippetJSON(markdown, start, stop)
+		tree := DisplaySnippetJSON(markdown, start, stop, DisplayLatest)
 		if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 			t.Errorf("a sentinel of %q reached the tree: %s", markdown, tree)
 		}
@@ -306,17 +306,17 @@ func TestASnippetMarksAMatchInsideHTML(t *testing.T) {
 	for _, test := range []struct{ name, snippet, text string }{
 		{
 			name:    "a block of HTML set back into its headline",
-			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop),
+			snippet: SearchSnippet("Notes \nThe  "+start+"zqai"+stop, details, start, stop, DisplayLatest),
 			text:    details,
 		},
 		{
 			name:    "a short body whose headline stands in it as it is",
-			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop),
+			snippet: SearchSnippet(start+"zqai"+stop, "<p>Use the zqai rig</p>", start, stop, DisplayLatest),
 			text:    "<p>Use the zqai rig</p>",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree := DisplaySnippetJSON(test.snippet, start, stop)
+			tree := DisplaySnippetJSON(test.snippet, start, stop, DisplayLatest)
 			if bytes.Contains(tree, []byte(start)) || bytes.Contains(tree, []byte(stop)) {
 				t.Errorf("a sentinel of %q reached the tree: %s", test.snippet, tree)
 			}
@@ -371,4 +371,62 @@ func readHTMLSnippet(t *testing.T, tree []byte) (string, []string) {
 	}
 	walk(root)
 	return text.String(), highlighted
+}
+
+// A search snippet read in DisplayBody drops HTML comments - whether the footer stands on its own
+// block or inline, and whether or not highlight sentinels fell inside the comment - while keeping
+// the matched words and their highlight. Read in DisplayLatest, the same snippet keeps its html
+// node, as a document hit must.
+func TestDisplaySnippetJSONBodyModeDropsHTMLComments(t *testing.T) {
+	t.Parallel()
+	const start, stop = "\uE000", "\uE001"
+	const footer = `<!-- legion: {"session":"s1","phase":"retro"} -->`
+	for _, tc := range []struct {
+		name, snippet, wantText, wantHighlighted string
+	}{
+		{
+			name:            "block footer",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " here\n\n" + footer,
+			wantText:        "Keep the astrolabe here",
+			wantHighlighted: "astrolabe",
+		},
+		{
+			name:            "inline footer",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " " + footer + " here",
+			wantText:        "Keep the astrolabe  here",
+			wantHighlighted: "astrolabe",
+		},
+		{
+			name:            "sentinels inside dropped comment",
+			snippet:         "Keep the " + start + "astrolabe" + stop + " <!-- " + start + "legion" + stop + `: {"session":"s1","phase":"retro"} --> here`,
+			wantText:        "Keep the astrolabe  here",
+			wantHighlighted: "astrolabe",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayBody)
+			if bytes.Contains(bodyTree, []byte(`"type":"html"`)) {
+				t.Errorf("DisplayBody snippet kept an html node: %s", bodyTree)
+			}
+			if bytes.Contains(bodyTree, []byte("legion:")) || bytes.Contains(bodyTree, []byte(start)) || bytes.Contains(bodyTree, []byte(stop)) {
+				t.Errorf("DisplayBody snippet leaked footer or sentinel: %s", bodyTree)
+			}
+			var text, highlighted strings.Builder
+			for _, run := range snippetRuns(t, bodyTree) {
+				text.WriteString(run.text)
+				if run.highlighted {
+					highlighted.WriteString(run.text)
+				}
+			}
+			if text.String() != tc.wantText || highlighted.String() != tc.wantHighlighted {
+				t.Errorf("DisplayBody snippet text=%q highlighted=%q, want text=%q highlighted=%q: %s",
+					text.String(), highlighted.String(), tc.wantText, tc.wantHighlighted, bodyTree)
+			}
+
+			latestTree := DisplaySnippetJSON(tc.snippet, start, stop, DisplayLatest)
+			if !bytes.Contains(latestTree, []byte(`"type":"html"`)) {
+				t.Errorf("DisplayLatest snippet dropped its html node: %s", latestTree)
+			}
+		})
+	}
 }

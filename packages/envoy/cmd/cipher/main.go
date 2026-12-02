@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -112,7 +113,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 // Exit codes beyond 0 and 1 use BSD sysexits.h values where applicable. Every value returned by
@@ -252,7 +255,18 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// recordTLSTimeouts puts every client internal/cipherclient makes for agent-secrets
+// (cipherclient.HTTPClient: each trade, sign-in and machine identity exchange, login's and the
+// machine cache's among them), and the gcp store's userinfo read, which sends over that client's
+// transport, on http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlsTimeouts), as the broker client's own transport is (newClient). main calls it once, before
+// any client is made; run, which the in-process tests call at once, does not.
+func recordTLSTimeouts() {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -308,7 +322,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sign":
 		return cmdSign(args[1:], stdout, stderr)
 	case "identity":
-		return cmdIdentity(args[1:], stdout, stderr)
+		return cmdIdentity(clock.Real(), args[1:], stdout, stderr)
 	case "secret":
 		return cmdSecret(args[1:], stdout, stderr)
 	default:
@@ -809,6 +823,19 @@ func nextBackoff(cur time.Duration) time.Duration {
 // itself, whatever the machine's load.
 var pollBackoff = time.Sleep
 
+// pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is
+// left of that wait, and how long a status read took. Nothing in this program replaces it:
+// exec_wait_test.go builds agent-secrets with one more file that does, with a clock that moves
+// only by the backoffs the loop asks for, so a row sees the loop's whole schedule, each backoff
+// and its cut at the deadline, without sleeping it.
+var pollNow = time.Now
+
+// pollWaitLimit is the longest wait, in whole seconds, the exec form asks the broker to hold a
+// status read for: record.MaxRequestWaitSeconds, the longest wait the broker takes. The one file
+// exec_wait_test.go adds to its build of agent-secrets (backoffHook) shortens it, so a row sees a
+// read held for its whole wait in a second; nothing else changes it.
+var pollWaitLimit = record.MaxRequestWaitSeconds
+
 // ---------------------------------------------------------------------------
 // keygen
 // ---------------------------------------------------------------------------
@@ -1304,7 +1331,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// request waits on the enrollment, which nothing else renews while no other command runs.
 		stopWatch := watchRenewer(signer)
 		judging := result.JudgeDeciding
-		deadline := time.Now().Add(*wait)
+		deadline := pollNow().Add(*wait)
 		// backoff is the sleep before the next read after one that came back undecided before
 		// the wait it asked had run out. The broker holds a read until the request is decided or
 		// that wait passes, so a pending answer that comes sooner is from a broker before ?wait=,
@@ -1312,16 +1339,16 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// sleep. Without it the loop would ask such a broker as fast as it answers.
 		backoff := 2 * time.Second
 		for state == "pending" {
-			remaining := time.Until(deadline)
+			remaining := deadline.Sub(pollNow())
 			if remaining <= 0 {
 				break
 			}
 			// Each read asks the broker to hold it for what is left of --wait, in whole seconds
-			// rounded up so the last read covers the deadline, at most
-			// record.MaxRequestWaitSeconds: the broker answers within a step of a decision, so
+			// rounded up so the last read covers the deadline, at most pollWaitLimit
+			// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so
 			// the command learns of it at once rather than at its next poll.
-			asked := min(record.MaxRequestWaitSeconds, int((remaining+time.Second-1)/time.Second))
-			sent := time.Now()
+			asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
+			sent := pollNow()
 			status, _, err := c.GetRequest(ctx, signer, requestID, asked)
 			switch {
 			case err == nil:
@@ -1343,8 +1370,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				refuse(stderr, "agent-secrets", src(), err)
 				return 1
 			}
-			if state == "pending" && time.Since(sent) < time.Duration(asked)*time.Second {
-				pollBackoff(min(backoff, time.Until(deadline)))
+			if state == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+				pollBackoff(min(backoff, deadline.Sub(pollNow())))
 				backoff = nextBackoff(backoff)
 			}
 		}

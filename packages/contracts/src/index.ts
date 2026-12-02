@@ -7,6 +7,8 @@ export * from "./dispatch-block-reader";
 export * from "./dispatch-block-ref";
 export * from "./dispatch-code-ranges";
 export * from "./dispatch-href";
+export * from "./dispatch-issue-tabs";
+export * from "./dispatch-mention-sign";
 export * from "./dispatch-mentions";
 export * from "./dispatch-reading-surfaces";
 export * from "./dispatch-snippet";

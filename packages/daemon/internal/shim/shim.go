@@ -654,8 +654,8 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	}
 }
 
-// harnessFrames is the pump's join of the harness's rpc_chunk sequences. It keeps the sequence in
-// hand, and its chunk lines read so far, which the pump holds until the sequence is whole.
+// harnessFrames keeps the reassembler and the raw lines of the one sequence it is building.
+// The pump never keeps lines of a sequence the reassembler is skipping.
 type harnessFrames struct {
 	chunks shimwire.Reassembler
 	held   [][]byte
@@ -668,9 +668,8 @@ func (h *harnessFrames) take() [][]byte {
 	return held
 }
 
-// harnessLine takes one line of the harness's stdout. A sequence the harness broke or abandoned
-// goes on as it came, as every line did before the pump joined them. The daemon's reader drops it
-// too.
+// harnessLine forwards abandoned chunk lines before a new sequence or a plain frame. It holds
+// a new sequence until it completes and sends skipped chunks as they arrive.
 func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -685,26 +684,29 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 		return
 	}
 	chunk, isChunk := frame.(shimwire.RPCChunk)
+	if (!isChunk || chunk.Index == 0) && len(h.held) != 0 {
+		s.out.send(h.take())
+	}
 	if !isChunk {
-		if h.chunks.Interrupt() != nil {
-			s.out.send(h.take())
-		}
+		_ = h.chunks.Interrupt()
 		s.harnessFrame(frame, [][]byte{line}, len(line))
 		return
 	}
-	h.held = append(h.held, line)
-	whole, err := h.chunks.Push(chunk)
-	switch {
-	case err != nil:
-		s.out.send(h.take())
-	case whole != nil:
-		joined, err := shimwire.Decode(whole)
-		if err != nil {
-			s.out.send(h.take())
+	// Push can report an abandoned sequence and still be building the new one. Building, not
+	// the error, tells the pump whether to hold this line. The daemon's reader logs the errors.
+	whole, _ := h.chunks.Push(chunk)
+	if h.chunks.Building() {
+		h.held = append(h.held, line)
+		return
+	}
+	lines := append(h.take(), line)
+	if whole != nil {
+		if joined, err := shimwire.Decode(whole); err == nil {
+			s.harnessFrame(joined, lines, len(whole))
 			return
 		}
-		s.harnessFrame(joined, h.take(), len(whole))
 	}
+	s.out.send(lines)
 }
 
 // harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried

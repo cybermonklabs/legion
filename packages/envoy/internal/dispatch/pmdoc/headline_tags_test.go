@@ -157,7 +157,7 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop)
+			got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest)
 			if got != test.want {
 				t.Fatalf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 			}
@@ -177,7 +177,7 @@ func TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag(t *testing.T) {
 func TestASearchSnippetTheTagsCannotPlaceIsReadAlone(t *testing.T) {
 	t.Parallel()
 	disagreed := snippetStart + "zqai" + snippetStop + "   kept"
-	if got := SearchSnippet(disagreed, "zqai <a😀> kept", snippetStart, snippetStop); got != disagreed {
+	if got := SearchSnippet(disagreed, "zqai <a😀> kept", snippetStart, snippetStop, DisplayLatest); got != disagreed {
 		t.Errorf("a headline the port's tags cannot place became %q, want it alone", got)
 	}
 }
@@ -205,7 +205,7 @@ func TestASearchSnippetIsNoPlaceInsideATag(t *testing.T) {
 			want:     snippetStart + strings.Replace(prose, "zqai", "zqai"+snippetStop, 1),
 		},
 	} {
-		if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop); got != test.want {
+		if got := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, DisplayLatest); got != test.want {
 			t.Errorf("SearchSnippet(%q, %q) = %q, want %q", test.headline, test.source, got, test.want)
 		}
 	}
@@ -232,7 +232,7 @@ func TestASearchSnippetKeepsATagTheDeploymentsCtypeReads(t *testing.T) {
 		"<a\u2160b>",
 	} {
 		source := "zqai " + tag + " kept"
-		if got, want := SearchSnippet(headline, source, snippetStart, snippetStop), snippetStart+"zqai"+snippetStop+" "+tag+" kept"; got != want {
+		if got, want := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest), snippetStart+"zqai"+snippetStop+" "+tag+" kept"; got != want {
 			t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 		}
 	}
@@ -435,7 +435,7 @@ func TestACutLinkMendLeavesACodeSpanByteForByte(t *testing.T) {
 	want := "seven eight nine ten eleven twelve thirteen fourteen fifteen alpha " + snippetStart + "zqai" +
 		snippetStop + " `x <!-- [draft --> y` kept beta gamma sixteen seventeen eighteen nineteen twenty " +
 		"twentyone twentytwo twentythree"
-	if got := SearchSnippet(headline, source, snippetStart, snippetStop); got != want {
+	if got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest); got != want {
 		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 	}
 }

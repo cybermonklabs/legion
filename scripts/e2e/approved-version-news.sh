@@ -173,10 +173,9 @@
 # the head's mark, and part one's control passes there, so the merge base is no control. The base
 # no longer moves with main, so it differs from the head by main's later changes as well. The
 # driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
-# spec alone. The base's Dispatch serves no PUT /api/v1/projects/{key}/default-repository, which
-# #4457 added after #3995, so the driver sets the project's default repository through the route
-# that Dispatch serves where it answers 404 (setDefaultRepository in its file). The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
+# spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,
+# so the driver sets no project default. The plan's own control runs used
+# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
 # Part two's base arm takes that commit's role prompt files (`git archive <base>
 # packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
 # daemon takes at boot. So part two and the control need the checkout's history down to the base,

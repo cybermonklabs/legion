@@ -169,7 +169,7 @@ func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 			if verbatim := strings.Contains(source, plain); verbatim == row.tag {
 				t.Fatalf("the headline %q stands in %q verbatim: %v, want %v", headline, source, verbatim, !row.tag)
 			}
-			if got, want := pmdoc.SearchSnippet(headline, source, markStart, markEnd), markStart+"zqai"+markEnd+" "+row.shape+" kept"; got != want {
+			if got, want := pmdoc.SearchSnippet(headline, source, markStart, markEnd, pmdoc.DisplayLatest), markStart+"zqai"+markEnd+" "+row.shape+" kept"; got != want {
 				t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 			}
 		})

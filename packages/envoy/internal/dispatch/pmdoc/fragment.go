@@ -14,9 +14,6 @@ import (
 // JavaScript's `\s` holds stand beside it.
 const notSpaceOrParen = `[^()\s\v\p{Zs}\x{2028}\x{2029}\x{feff}]`
 
-// The three shapes a cut leaves a link in, each the browser's own pattern: a link whose
-// destination the cut left open, a link whose text it left open, and a link whose opening the cut
-// at the fragment's start took. Each keeps the link's words and drops its syntax.
 var (
 	cutOpenLinkDestination = regexp.MustCompile(`\[([^\[\]]*)\]\(` + notSpaceOrParen + `*$`)
 	cutOpenLinkText        = regexp.MustCompile(`\[([^\[\]]*)$`)
@@ -54,15 +51,13 @@ const SearchSnippetWords = 24
 // snippet widened past every such link leaves the balancer no link of that shape to mend.
 var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen + `*\)`)
 
-// searchSnippetMode is the mode a search hit's snippet is read for display in
-// (DisplaySnippetJSON), and so the mode SearchSnippet reads where an answer and its source draw
-// code in: the check reads the tree the reader is shown.
-const searchSnippetMode = DisplayLatest
-
 // SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
 // with the start and stop sentinels around what the query matched, set back into source, the
 // text ts_headline read, and widened to the constructs of source it cut into. The sentinels stay
-// in the answer for the display read and the HTML snippet to mark.
+// in the answer for the display read and the HTML snippet to mark. mode is the mode the hit's
+// snippet is read for display in (DisplaySnippetJSON), the mode of the text it was cut from
+// (texttrees.ModeOfKind), and so the mode SearchSnippet reads where an answer and its source draw
+// code in: the check reads the tree the reader is shown.
 //
 // The source is read because the headline alone does not say what its words are. ts_headline
 // chooses a window of words and drops the punctuation it does not count as words, so the cut
@@ -97,9 +92,9 @@ const searchSnippetMode = DisplayLatest
 // (TestASearchSnippetKeepsAMatchACutLinksDestinationHolds). The sentinels are counted, not read.
 //
 // An answer draws code only where its source draws code, byte for byte. The answer is read as a
-// reader is shown it, its sentinels in, by the display read's own driver in the mode a hit's
-// snippet is read in (searchSnippetMode), which says where it draws code (readDisplayPlaces): the
-// bytes the text of a code span or a code block is written from, and no byte the read leaves out
+// reader is shown it, its sentinels in, by the display read's own driver in mode, the mode the
+// hit's snippet is read in, which says where it draws code (readDisplayPlaces): the bytes the
+// text of a code span or a code block is written from, and no byte the read leaves out
 // of that text, as the backslash of a table cell's `\|` or the indentation a list item's lines
 // open with; and apart from them, each fenced block's opening line, which draws a code block but
 // none of whose text, its info string among it, the read draws as code. Each byte it draws as code
@@ -155,9 +150,9 @@ const searchSnippetMode = DisplayLatest
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string) string {
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, searchSnippetMode)
+		return readDisplayPlaces(markdown, mode)
 	})
 }
 
@@ -329,7 +324,6 @@ func snippetSpace(char byte) bool {
 	return false
 }
 
-// codeBlockHolding is the fenced or indented code block of code that holds the byte at offset.
 func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) {
 	for _, candidate := range code {
 		if candidate.Start > offset {

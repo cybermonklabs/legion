@@ -517,7 +517,7 @@ func searchSnippetRows() []linearRow {
 		rows = append(rows, linearRow{"SearchSnippet of " + shape.name, shape.full, "", func(size int) func() (string, error) {
 			headline, source := shape.build(size)
 			return func() (string, error) {
-				snippet := SearchSnippet(headline, source, snippetStart, snippetStop)
+				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
 				if !strings.Contains(snippet, snippetStart+"zqai"+snippetStop) {
 					return "", fmt.Errorf("the snippet %q of a source of %d characters marks no zqai", snippet, size)
 				}
@@ -1083,12 +1083,13 @@ func TestLinearRowHelper(t *testing.T) {
 	}
 }
 
-// allLinearRows is every row of this file, which TestLinearRowHelper finds a row among by its name.
+// allLinearRows is every row of this file and of display_body_test.go, which TestLinearRowHelper
+// finds a row among by its name.
 func allLinearRows() []linearRow {
 	var rows []linearRow
 	for _, group := range [][]linearRow{
 		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(), unclosedCommentCutRows(), searchSnippetRows(),
-		{alternatingUpdateRow, alternatingWalksRow},
+		{alternatingUpdateRow, alternatingWalksRow}, bodyCommentRows(),
 	} {
 		rows = append(rows, group...)
 	}
