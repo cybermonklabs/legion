@@ -157,6 +157,7 @@ func TestARoleLaneThatConnectsBySeedAsksForNoPrivateRoleLane(t *testing.T) {
 
 // On a hub that grants both forms the lane takes a role message of either at once.
 func TestTheRoleLaneDeliversARoleMessageOfEitherForm(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	received := make(chan string, 4)
 	lane, _, err := ConnectRoleLane([]string{uri}, "example machine", func(msg *nats.Msg) { received <- msg.Subject })
