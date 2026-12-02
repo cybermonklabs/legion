@@ -262,8 +262,10 @@ func visibleWhere(kindExpr, address, param string) string {
 // 20261202103750) covers the `visibility = 'author'` rows on (kind, id), with made_by included:
 // the planner proves that index's predicate from the probe's own `visibility = 'author'` and reads
 // it, so the probe of a node no author reserved reads an index that holds no `project` node, and
-// the author test of a reserved node reads made_by from the index. It answers what
-// visibleWhere answers in every case: a node with no reserved row is visible, which is the answer
+// the author test of a reserved node reads made_by from the index (api's
+// TestTheReferencesReadsProbeTheReservedNodesThroughTheirPartialIndex holds each probe of the
+// three statements to it under both plan-cache modes). It answers what visibleWhere answers in
+// every case: a node with no reserved row is visible, which is the answer
 // visibleWhere gives for a project node and for a node with no row, and a reserved node is visible
 // to its author alone (TestBothRenderingsOfTheVisibilityRuleAnswerAlike).
 //
@@ -276,8 +278,11 @@ func visibleWhere(kindExpr, address, param string) string {
 //
 // The references reads alone bind it: the closure's out and in statements (linksOutQuery,
 // linksInQuery) and readEdgeRows' statement, with the arms only that statement renders
-// (keyedBlockArm, asksCitingTheDocument). Every other read binds visibleWhere: the backlink counts,
-// the node loaders (resolveNodes and each load*Nodes), Node, TargetNames, TargetNodes and search.
+// (keyedBlockArm, asksCitingTheDocument). readEdgeRows serves Edges, which GET /api/v1/references
+// and /api/v2/references read, and ReferencedBy, which GET /api/v1/artifacts/{id}/references and
+// /api/v2/artifacts/{id}/references read, so this rendering reaches those four routes too. Every
+// other read binds visibleWhere: the backlink counts, the node loaders (resolveNodes and each
+// load*Nodes), Node, TargetNames, TargetNodes and search.
 // TestEveryNodeKindAnswersAVisibilityPredicate holds each statement it records to one of the two.
 func visibleReservedWhere(kindExpr, address, param string) string {
 	return `not exists (select 1 from graph_nodes reserved_node where reserved_node.kind = ` + kindExpr +
