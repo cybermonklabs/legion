@@ -57,14 +57,15 @@ func (r *fixRig) listRead(review intake.PullRequestReview) (string, RoundRefusal
 	return besideFix, r.engine.RefusesRound(review, *pr, session, besideFix)
 }
 
-// fixWay is the way fix n of LEGION-208's task a has taken (record.TaskFix.Way), 0 for none.
-func (r *fixRig) fixWay(n int) int {
+// fixWay is the way fix n of LEGION-208's task a has taken (record.TaskFix.Way), wayPending for
+// none.
+func (r *fixRig) fixWay(n int) fixWay {
 	r.t.Helper()
-	way := 0
+	way := wayPending
 	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 		fix, err := r.engine.store.FixAt(ctx, tx, "LEGION-208", 1, "a", n)
 		if err == nil && fix != nil {
-			way = fix.Way
+			way = fixWay(fix.Way)
 		}
 		return err
 	})

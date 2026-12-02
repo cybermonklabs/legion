@@ -700,14 +700,20 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	case record.StepRecord:
 		// Nobody is told: no architect can change an issue Dispatch does not have, a body it will
 		// never take, a writer its route refuses or an id of another issue, and the work the
-		// record is of went on without it. The line stands for three refusals. Where Dispatch
-		// refused the record's own write, the line is what says the record is not in Dispatch,
-		// since nothing else would. Where it refused the commits' write or the variant's write
-		// after it took the record (publishStepCommits, publishStepExperiment), the record stays in
-		// Dispatch with no commits or no variant. The line's error tells the three apart: only the
-		// commits' names "write the commits of the step record", and only the variant's names
-		// "write the variant of the step record".
-		told = r.recordDropped(row, "step", value.ID, cause)
+		// record is of went on without it. The record line stands for two refusals. Where
+		// Dispatch refused the record's own write, the line is what says the record is not in
+		// Dispatch, since nothing else would. Where it refused the variant's write after it took
+		// the record (publishStepExperiment), the record stays in Dispatch with no variant. The
+		// line's error tells the two apart: only the variant's names "write the variant of the
+		// step record". Where it refused the record's commits after it took the record, and took
+		// the experiment and the variant where the record names them (stepCommitsRefused), the
+		// line is the commits' own (stepCommitsDropped), since the record is in Dispatch.
+		var commits *stepCommitsRefused
+		if errors.As(cause, &commits) {
+			told = r.stepCommitsDropped(row, value.ID, cause)
+		} else {
+			told = r.recordDropped(row, "step", value.ID, cause)
+		}
 	case record.PlanRecord:
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
@@ -1130,8 +1136,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		// fix's check sends them after that write, on the record's commits route alone
 		// (publishStepCommits), and one naming the experiment and the variant of its issue sends
 		// them after those, on the record's experiment route alone (publishStepExperiment), so a
-		// Dispatch older than either route takes the record and only the commits or the variant
-		// wait.
+		// Dispatch older than either route takes the record, and the row waits at the write of the
+		// route it lacks, with what comes after it. A refusal of the commits for good costs the
+		// record neither its experiment nor its variant: the pair is sent all the same, and the
+		// refusal goes back after it (stepCommitsRefused), so the row ends with the line that says
+		// Dispatch holds the record without its commits. Any other failure of the commits goes back
+		// as it is, and the row retries on its backoff with the pair still to send.
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
 			publish = r.publishStepRating
@@ -1139,15 +1149,27 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if err := publish(ctx, row, value); err != nil {
 			return err
 		}
+		var refused error
 		if commits, named := stepCommitsOf(value); named {
 			if err := r.publishStepCommits(ctx, row, value, commits); err != nil {
+				if !recordRefused(err) {
+					return err
+				}
+				refused = err
+			}
+		}
+		if value.StepExperiment != nil {
+			if err := r.publishStepExperiment(ctx, row, value); err != nil {
+				if refused != nil {
+					return fmt.Errorf("%w; Dispatch refused the record's commits for good before it: %v", err, refused)
+				}
 				return err
 			}
 		}
-		if value.StepExperiment == nil {
-			return nil
+		if refused != nil {
+			return &stepCommitsRefused{err: refused}
 		}
-		return r.publishStepExperiment(ctx, row, value)
+		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
 	case record.IssueBranch:
