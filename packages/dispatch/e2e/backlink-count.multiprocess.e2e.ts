@@ -37,6 +37,7 @@ import {
 } from "./corpus-test";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
+import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { sql } from "./psql";
@@ -273,6 +274,8 @@ async function openIssuePinnedToB(
   } else {
     await page.goto(`/issues/${issue}`);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // Today's header draws Referenced by in its Details, which the reader opens.
+    await openIssueDetails(page);
   }
   const sentinel = `no-reload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   await page.evaluate((token) => {
@@ -885,14 +888,17 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     { project: projectKey, title: "Revocation host" },
     { login: "bob", process: "a" }
   );
+  // A new issue counts its own spec.md (the base statement's arm over `artifacts`), so the
+  // target's count starts at 1 and each citation adds 1.
+  expect(await queryQNull(target.key), `${target.key} counts its own spec.md`).toBe(1);
   await createComment(
     host.key,
     { body: `Initial citation to dispatch://${target.key}.` },
     { login: "bob", process: "a" }
   );
 
-  // Wait for A's worker to store count 1 before both readers subscribe.
-  await expect.poll(async () => queryQNull(target.key), { timeout: 15_000 }).toBe(1);
+  // Wait for A's worker to store count 2 before both readers subscribe.
+  await expect.poll(async () => queryQNull(target.key), { timeout: 15_000 }).toBe(2);
 
   // Watch alice's live socket before navigation so frames arriving on the already-open socket
   // after revocation are counted.
@@ -919,8 +925,8 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     const bobView = await openIssuePinnedToB(bobPage, target.key, "new", "bob");
     await waitForProcessBRelayListening(logs.processB);
 
-    await expect(aliceView.control).toHaveAccessibleName("Referenced by (1)", { timeout: 15_000 });
-    await expect(bobView.control).toHaveAccessibleName("Referenced by (1)", { timeout: 15_000 });
+    await expect(aliceView.control).toHaveAccessibleName("Referenced by (2)", { timeout: 15_000 });
+    await expect(bobView.control).toHaveAccessibleName("Referenced by (2)", { timeout: 15_000 });
     // Pause B's next scan after LISTEN, break B's relay, revoke alice's access by making the
     // project private (owned by bob), then write a second citing comment on process A.
     const holdPromise = sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
@@ -947,13 +953,13 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
       )
       .toBe(true);
 
-    // Resume B's scan: bob draws 2, while B sends notice to 1 socket (bob alone) and alice gets none.
+    // Resume B's scan: bob draws 3, while B sends notice to 1 socket (bob alone) and alice gets none.
     expect(
       (await sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", { held: false }))
         .status
     ).toBe(204);
 
-    await expect(bobView.control).toHaveAccessibleName("Referenced by (2)", { timeout: 15_000 });
+    await expect(bobView.control).toHaveAccessibleName("Referenced by (3)", { timeout: 15_000 });
 
     const notice = parseNoticeLine(readFileSync(logs.bPath, "utf8").slice(bOffset), target.key);
     expect(notice, "process B must log the notice sent to bob").toBeDefined();
@@ -965,7 +971,7 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     // Wait briefly after bob's update to prove no delayed backlink_count notice reaches alice.
     await sleep(500);
     expect(aliceNoticesAfterRevoke).toBe(0);
-    await expect(aliceView.control).toHaveAccessibleName("Referenced by (1)");
+    await expect(aliceView.control).toHaveAccessibleName("Referenced by (2)");
   } finally {
     await bobCtx.close();
   }

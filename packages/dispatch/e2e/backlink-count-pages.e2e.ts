@@ -32,6 +32,7 @@ import {
   type TestInfo,
   test,
 } from "./corpus-test";
+import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -77,6 +78,23 @@ async function openIssueOnPage(
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   }
+}
+
+/** The reads among `requests` of the issue's own Referenced by list
+ *  (`GET /api/v1/references?to=dispatch://<issueKey>`). Every other read under
+ *  `/api/v1/references` - a reference written in the issue's documents or comments, which the
+ *  page resolves to draw it, and `/api/v1/references/questions` - is not that list. */
+function issueListReads(
+  requests: readonly { readonly path: string }[],
+  issueKey: string
+): readonly string[] {
+  return requests
+    .map((request) => request.path)
+    .filter((path) => {
+      const url = new URL(path, "http://reads.invalid");
+      if (url.pathname !== "/api/v1/references") return false;
+      return new RegExp(`^dispatch://${issueKey}/?$`).test(url.searchParams.get("to") ?? "");
+    });
 }
 
 /** Reads the server's `elapsed_ms` for the most recent access-log line matching `pathMatch` when
@@ -297,14 +315,18 @@ test("today's header shows Referenced by (N) with the stored count at the first 
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
   const reads = watchApiRequests(page);
   await openIssueOnPage(page, PRIMARY_ISSUE, "today");
+  // Today's header draws Referenced by in its Details, which the reader opens.
+  await openIssueDetails(page);
 
   const control = page.locator('[data-referenced-by-control="pill"]');
   await expect(control).toBeVisible();
   await expect(control).toHaveAccessibleName(`Referenced by (${expectedCount})`);
   await expect(control.locator("[data-referenced-by-count-box]")).toHaveText(String(expectedCount));
 
-  const listReads = reads.requests.filter((r) => r.path.startsWith("/api/v1/references"));
-  expect(listReads, "today's first drawing must not read /api/v1/references").toEqual([]);
+  expect(
+    issueListReads(reads.requests, PRIMARY_ISSUE),
+    "today's first drawing must not read the issue's Referenced by list"
+  ).toEqual([]);
 });
 
 // ---------------------------------------------------------------------------
@@ -329,10 +351,9 @@ test("the new margin shows the issue's count at the first drawing with no list r
   );
   await expectLoadSettled(reads);
 
-  const listReads = reads.requests.filter((r) => r.path.startsWith("/api/v1/references"));
   expect(
-    listReads,
-    "new margin must draw the issue count without reading /api/v1/references"
+    issueListReads(reads.requests, PRIMARY_ISSUE),
+    "new margin must draw the issue count without reading the issue's Referenced by list"
   ).toEqual([]);
 });
 
@@ -363,6 +384,7 @@ test.describe("an unfilled issue", () => {
 
     // 1. Today's page answers the live count equal to Q(NULL) / main's count.
     await openIssueOnPage(page, heldIssue, "today");
+    await openIssueDetails(page);
     const todayControl = page.locator('[data-referenced-by-control="pill"]');
     await expect(todayControl).toBeVisible();
     await expect(todayControl).toHaveAccessibleName(`Referenced by (${expectedCount})`);
@@ -433,22 +455,25 @@ test.describe("an unfilled issue", () => {
 test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
 
-  // Create a dedicated project and two issues so the corpus issues' counts are untouched.
-  // 4 comments on CNT5-1 itself citing CNT5-1 contribute 4 to referenced_by_count while the new
-  // page's Referenced by list filters out self-issue comment blocks (ReferencedBy.tsx); 1 comment
-  // on CNT5-2 citing CNT5-1 contributes 1 to both, giving issue count 5 and list count 1.
+  // A dedicated project and issue, so the corpus issues' counts are untouched. A new issue counts
+  // its own spec.md (an `attached_to` edge: the base statement's arm over `artifacts`), which
+  // its Referenced by list shows; 4 comments on the issue that cite it add 4 to the count, while
+  // the new page's list leaves out the issue's own comments (`listedEdges` in ReferencedBy.tsx).
+  // So the issue's count is 5 and its list holds 1 row.
   const projectKey = `CNT${Math.floor(100 + Math.random() * 899)}`;
   await createProject({ key: projectKey, name: `Count 5 List 1 ${projectKey}` });
   const target = await createIssue({
     project: projectKey,
     title: "Target issue for count 5 list 1",
   });
-  const other = await createIssue({ project: projectKey, title: "Other issue citing target" });
+  expect(
+    await queryQNull(target.key),
+    `${target.key} counts its own spec.md before any citation`
+  ).toBe(1);
 
   for (let i = 1; i <= 4; i++) {
     await createComment(target.key, { body: `Self citation ${i} to dispatch://${target.key}.` });
   }
-  await createComment(other.key, { body: `External citation to dispatch://${target.key}.` });
 
   // Wait for the background worker to store the count of 5.
   await expect
@@ -499,6 +524,7 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   expect(
     todayIssueReads.some((u) => u.searchParams.get("referenced_by_count") === "stored_or_live")
   ).toBe(true);
+  await openIssueDetails(page);
   await expect(page.locator('[data-referenced-by-control="pill"]')).toHaveAccessibleName(
     `Referenced by (${expectedCount})`
   );
@@ -556,6 +582,7 @@ test("the count's control keeps its box when the number arrives or changes @corp
 
   // Today's header pill before and after a live increment.
   await openIssueOnPage(page, PRIMARY_ISSUE, "today");
+  await openIssueDetails(page);
   const pill = page.locator('[data-referenced-by-control="pill"]');
   await expect(pill).toHaveAccessibleName(`Referenced by (${beforeCount})`);
   const pillBefore = await countBoxRect(page, "pill");
