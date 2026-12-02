@@ -401,9 +401,10 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 // leaves a deadline set on its connection past the end of the body while its handler works (api's
 // readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
 // shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does, and a writer this package did not wrap, or one that hides what it
-// wraps (api.keyedAnswer, whose answer a key keeps), reports false.
+// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap or
+// calls its MarkClosedByClient if it has one. For example, api.keyedAnswer forwards the check
+// for an unkeyed attempt, but a claimed write does not follow the client's cancellation. A
+// writer that hides the recorder and offers neither method reports false.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	for {
 		switch layer := w.(type) {

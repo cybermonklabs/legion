@@ -429,7 +429,7 @@ const ownContextRollbackBound = 2 * time.Second
 // results read whose browser went away — and pgx answers a rollback on a cancelled context by
 // destroying the connection instead of returning it to the pool, which leaves a backend on the
 // database for as long as the process lives (api/duplicates.go makes the same argument for its
-// own read). A commit that already ran absorbs this one (store.Pool's trackedTx).
+// own read). If store.Pool's transaction has already committed, Rollback sends nothing.
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
 	defer cancel()

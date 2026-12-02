@@ -86,7 +86,7 @@ func (s *server) armWriteConflict(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fault := store.ConflictFault{SQLState: input.SQLState, Transaction: input.Transaction, Place: input.Place, Statement: input.Statement}
-	if err := new(store.Attempt).SetConflictFault(fault); err != nil {
+	if err := fault.Validate(); err != nil {
 		writeError(w, r, apicode.InvalidBody, err.Error())
 		return
 	}
@@ -140,9 +140,7 @@ func (s *server) holdRoomRecovery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidBody, "artifact_id must be a UUID and delay_ms must be between zero and the keyed handler's limit")
 		return
 	}
-	hooks, ok := s.deps.Docs.(interface {
-		HoldFailedEviction(string, time.Duration) error
-	})
+	hooks, ok := s.deps.Docs.(documentTestHooks)
 	if !ok {
 		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
 		return
@@ -161,9 +159,9 @@ func (h *writeConflictHook) start(r *http.Request, id string, number int, starte
 	defer h.mu.Unlock()
 	for _, c := range slices.Backward(h.cases) {
 		if c.route == key && (c.attempt == 0 || c.attempt == number) {
-			if err := attempt.SetConflictFault(c.fault); err == nil {
-				trace.CaseID = c.id
-			}
+			// armWriteConflict validated this fault before storing it.
+			_ = attempt.SetConflictFault(c.fault)
+			trace.CaseID = c.id
 			break
 		}
 	}
@@ -183,11 +181,9 @@ func (h *writeConflictHook) record(r *http.Request, trace writeAttemptTrace, sta
 	}
 	trace.WritingTransactions = attempt.WritingTransactions()
 	_, trace.DurableReasons = attempt.Durable()
-	trace.Launches = []string{}
-	for _, reason := range trace.DurableReasons {
-		if launch, ok := strings.CutPrefix(reason, "launch: "); ok {
-			trace.Launches = append(trace.Launches, launch)
-		}
+	trace.Launches = attempt.Launches()
+	if trace.Launches == nil {
+		trace.Launches = []string{}
 	}
 	trace.Rooms = attempt.RoomRecoveries()
 	if trace.Rooms == nil {

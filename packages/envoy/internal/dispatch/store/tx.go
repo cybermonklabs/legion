@@ -296,14 +296,14 @@ func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
 		return Write, &RefusedMethodError{Method: "pgx.QueryRewriter"}
 	}
 	result := statementClasses.inspect(sql)
-	if result.ControlEnd != 0 {
-		return result.Class, &TransactionControlError{Command: sql[result.ControlStart:result.ControlEnd]}
+	if err := refuseTransactionControl(sql, result.Result); err != nil {
+		return result.Class, err
 	}
 	if snapshot {
 		if result.Class != Read {
 			return result.Class, &SnapshotStatementError{Class: result.Class}
 		}
-		if setting := asof.LeavesReadOnly(sql); setting != "" {
+		if setting := result.readOnlySetting; setting != "" {
 			return result.Class, &SnapshotStatementError{Class: Read, Setting: setting}
 		}
 	}
@@ -312,15 +312,15 @@ func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
 
 func writes(class Class) bool { return class == Write || class == Copy }
 
-func (s *transactionState) record(statement RanStatement, observer func(RanStatement)) {
+func (s *transactionState) record(statement RanStatement) {
 	if writes(statement.Class) {
 		s.active.wrote = true
 	}
 	if writeOracle != nil {
 		s.history = append(s.history, statement)
 	}
-	if observer != nil {
-		observer(statement)
+	if s.observer != nil {
+		s.observer(statement)
 	}
 	recordClassedText(statement)
 }
@@ -366,7 +366,7 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 	if fault := t.fault(sql, class); fault != "" {
 		return conflictSQL(fault), nil, RanStatement{}, nil
 	}
-	t.state.record(statement, t.state.observer)
+	t.state.record(statement)
 	return bound, boundArgs(sql, bound, args), statement, nil
 }
 
@@ -424,7 +424,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		t.state.attempt.refused(err, AtStatement)
 		return 0, err
 	}
-	t.state.record(statement, t.state.observer)
+	t.state.record(statement)
 	observation := startObservation(ctx, t.inner, statement)
 	count, err := t.inner.CopyFrom(ctx, table, columns, source)
 	if observation != nil {
@@ -488,7 +488,7 @@ func CopyFromTextForTest(ctx context.Context, tx pgx.Tx, source io.Reader, sql s
 			return pgconn.CommandTag{}, t.refuse("Tx.CopyFrom")
 		}
 		statement := RanStatement{SQL: sql, Class: Copy}
-		t.state.record(statement, t.state.observer)
+		t.state.record(statement)
 		obs := startObservation(ctx, t.inner, statement)
 		tag, err := t.inner.Conn().PgConn().CopyFrom(ctx, source, sql)
 		obs.finish(tag, err)

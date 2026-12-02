@@ -1057,10 +1057,9 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// openAPIOperationCodes are the refusal codes one /api/v2 route can answer, by name, each with its
-// status: the refusals its row declares, the codes a layer the mount runs the route behind
-// (routeHandler) can write, under the condition that layer runs in, and the codes of the writer's
-// resolution a handler runs that a row's body or scopes say it runs:
+// openAPIOperationCodes maps a route's refusal names to their HTTP statuses. A write outside the
+// v2 rules lists WRITE_CONFLICT, plus PROJECT_SCOPE for a v2 project route. A route bound by the
+// v2 rules lists its declared refusals and those from the layers and writer resolution it uses:
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
@@ -1073,8 +1072,9 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
-//   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
-//     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
+//   - a write: the attempt runner's WRITE_CONFLICT and REQUEST_BODY_UNREADABLE, the login check's
+//     LOGIN_CHANGED, the sign-in check's SIGN_IN_REQUIRED, and the project check's
+//     PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
 //     by the row's class, and the drain's 413 for a body past the route's bound, a write that
 //     reads no body among them;
@@ -1097,21 +1097,27 @@ var callerCodes = []apicode.Code{
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
 // with no store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
-	if !route.v2Bound() {
-		if writeMethod(route.Method) {
-			codes := map[string]any{apicode.WriteConflict.Name(): openAPICodeStatus(apicode.WriteConflict)}
-			if route.Version == apiV2 && route.Scope == scopeProject {
-				// Even test hooks outside the v2 shape rules run behind the project check.
-				codes[apicode.ProjectScope.Name()] = openAPICodeStatus(apicode.ProjectScope)
-			}
-			return codes
+	var codes []apicode.Code
+	if route.v2Bound() {
+		codes = openAPIV2OperationCodes(route)
+	} else if writeMethod(route.Method) {
+		codes = []apicode.Code{apicode.WriteConflict}
+		if route.Version == apiV2 && route.Scope == scopeProject {
+			// Even test hooks outside the v2 shape rules run behind the project check.
+			codes = append(codes, apicode.ProjectScope)
 		}
+	} else {
 		return nil
 	}
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
-	if writeMethod(route.Method) {
-		codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
+	named := make(map[string]any, len(codes))
+	for _, code := range codes {
+		named[code.Name()] = openAPICodeStatus(code)
 	}
+	return named
+}
+
+func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
+	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
 	}
@@ -1157,6 +1163,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {
+		if writeMethod(route.Method) {
+			codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
+		}
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired)
 		switch route.Scope {
 		case scopeProject:
@@ -1205,11 +1214,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
-	named := map[string]any{}
-	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
-	}
-	return named
+	return codes
 }
 
 // bodyNamesWriter reports whether a body of this declaration, or of one of its arms, names the

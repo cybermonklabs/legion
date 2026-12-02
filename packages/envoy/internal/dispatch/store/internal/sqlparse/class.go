@@ -20,7 +20,7 @@ func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
 		Stmts []struct{ Stmt map[string]any }
 	}
 	if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
-		return sqlclass.Batch, fmt.Errorf("decode parse tree: %w", err)
+		return sqlclass.Write, fmt.Errorf("decode parse tree: %w", err)
 	}
 	p := parsedEffects{function: function}
 	for _, stmt := range tree.Stmts {

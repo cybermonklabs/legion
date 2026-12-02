@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
 
@@ -98,19 +97,19 @@ func TestClassOfReadsEachStatementsClass(t *testing.T) {
 		if got := ClassOf(row.sql); got != row.want {
 			t.Errorf("ClassOf(%q) = %v, want %v", row.sql, got, row.want)
 		}
-		if err := RefuseTransactionControl(row.sql); err != nil {
+		if _, err := checkedClass(row.sql, nil, false); err != nil {
 			t.Errorf("%q was refused: %v", row.sql, err)
 		}
 	}
 	for _, command := range transactionCommands {
 		for _, sql := range []string{command, "select 'commit'; " + command + "; select 1"} {
 			var refusal *TransactionControlError
-			if err := RefuseTransactionControl(sql); !errors.As(err, &refusal) {
+			if _, err := checkedClass(sql, nil, false); !errors.As(err, &refusal) {
 				t.Errorf("%q: refusal = %v, want *TransactionControlError", sql, err)
 			}
 		}
 	}
-	if err := RefuseTransactionControl("prepare statement_name as select 1"); err != nil {
+	if _, err := checkedClass("prepare statement_name as select 1", nil, false); err != nil {
 		t.Errorf("SQL PREPARE without TRANSACTION is not transaction control: %v", err)
 	}
 }
@@ -177,7 +176,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 }
 
 func TestTheClassCacheKeepsItsBound(t *testing.T) {
-	cache := classCache{entries: make(map[string]sqlclass.Result)}
+	cache := classCache{entries: make(map[string]statementClass)}
 	for i := range classCacheBound - 1 {
 		cache.inspect(fmt.Sprintf("select %d", i))
 	}

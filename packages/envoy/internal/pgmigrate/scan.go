@@ -121,6 +121,8 @@ func MigrationTokens(text string) ([]MigrationToken, error) {
 			token.Identifier = t.identifier
 		case sqlString:
 			token.String = true
+		case sqlUnicodeEscape:
+			token.String = text[t.start+2] == '\''
 		case sqlDollarString:
 			token.String, token.DollarString = true, true
 		}

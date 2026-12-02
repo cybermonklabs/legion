@@ -151,10 +151,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, finish: func(err error) error {
-		endRead(ctx, tx)
-		return err
-	}}
+	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, ownTx: true}
 }
 
 // readRollbackTimeout bounds the rollback that ends a read-only transaction the pool opened of
@@ -213,12 +210,6 @@ func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 	return statements, nil
 }
 
-type batchConnection interface {
-	connectionSource
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
 // cutBatchResults is a batch under a cut, sent one statement at a time in tx, on tx's one
 // connection: Exec, Query and QueryRow each send the next statement and read its result. It
 // answers as a batch that pgx sends answers (pgx.BatchResults). The first error of a statement,
@@ -227,10 +218,10 @@ type batchConnection interface {
 // or sends the statement where it has none, until one fails, and returns the batch's first error.
 type cutBatchResults struct {
 	ctx        context.Context
-	tx         batchConnection
+	tx         pgx.Tx
 	statements []cutStatement
-	// finish ends the transaction or releases the connection of a bare batch.
-	finish func(error) error
+	// ownTx is true when the pool opened a transaction solely for this batch.
+	ownTx bool
 	// next is the index of the next statement to send.
 	next int
 	// rows is the rows of the last statement that Query or QueryRow sent, which must close before
@@ -318,13 +309,13 @@ func (b *cutBatchResults) Close() error {
 		b.rows = nil
 	}
 	b.closed = true
-	if b.finish != nil {
-		b.err = b.finish(b.err)
+	if b.ownTx {
+		endRead(b.ctx, b.tx)
 	}
 	return b.err
 }
 
-// Tx is nil: a batch under a cut begins no transaction of its own (bindBatch).
+// Tx is nil: a batch under a cut never exposes the transaction it uses.
 func (b *cutBatchResults) Tx() pgx.Tx { return nil }
 
 // failedRows is rows that carry err alone, as the rows of a failed pgx batch do: Next is false,

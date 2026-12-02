@@ -832,11 +832,15 @@ type server struct {
 	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
-	slowWriteRuns        sync.Map
-	conflictHook         *writeConflictHook
+	slowWriteRuns sync.Map
+	// conflictHook holds the private fault cases and attempt traces, only with TestHooksEnabled.
+	conflictHook *writeConflictHook
+	// writeAttemptsRetried counts extra handler runs after a database conflict, by route.
 	writeAttemptsRetried *metrics.Counter
-	writeConflicts       *metrics.Counter
-	writeAttemptDelay    func() time.Duration
+	// writeConflicts counts requests answered with WRITE_CONFLICT, by route.
+	writeConflicts *metrics.Counter
+	// writeAttemptDelay lets tests choose the wait before another attempt.
+	writeAttemptDelay func() time.Duration
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two
@@ -1040,15 +1044,11 @@ func (b *backgroundWork) done() {
 	}
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// detachedFrom keeps the request's values for background work, but neither its cancellation,
+// access-log line nor attempt. The request records the launch before goDetached starts the
+// work; the work's statements and refusals belong to neither the request's log nor its attempt.
 func detachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return store.WithoutAttempt(accesslog.Detached(context.WithoutCancel(ctx)))
 }
 
 // goDetached runs work on a goroutine of its own, counted until it returns.
@@ -1204,10 +1204,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
-	if deps.Metrics != nil {
-		s.writeAttemptsRetried = deps.Metrics.NewCounter("envoy_dispatch_write_attempts_retried_total", "Write attempts run again after a database conflict.")
-		s.writeConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total", "Write requests answered with WRITE_CONFLICT.")
-	}
+	s.writeAttemptsRetried, s.writeConflicts = registerWriteAttemptCounters(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -2263,6 +2260,14 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
+// resolveCallerOnce resolves the caller only when an earlier layer has not already done so.
+func (s *server) resolveCallerOnce(r *http.Request) *http.Request {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+		return r
+	}
+	return s.withResolvedCaller(r)
+}
+
 // asOfGate is the one place a request's as_of query parameter is read: register wraps every row
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
 // class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
@@ -2376,10 +2381,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
-		serveAtCut(w, r, name, cut, next)
+		serveAtCut(w, s.resolveCallerOnce(r), name, cut, next)
 	}
 }
 

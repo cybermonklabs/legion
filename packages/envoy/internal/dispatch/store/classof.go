@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
@@ -25,14 +26,19 @@ const (
 
 const classCacheBound = 4096
 
-var statementClasses = classCache{entries: make(map[string]sqlclass.Result)}
+var statementClasses = classCache{entries: make(map[string]statementClass)}
+
+type statementClass struct {
+	sqlclass.Result
+	readOnlySetting string
+}
 
 type classCache struct {
 	mu      sync.RWMutex
-	entries map[string]sqlclass.Result
+	entries map[string]statementClass
 }
 
-func (c *classCache) inspect(sql string) sqlclass.Result {
+func (c *classCache) inspect(sql string) statementClass {
 	c.mu.RLock()
 	result, found := c.entries[sql]
 	full := len(c.entries) == classCacheBound
@@ -40,7 +46,10 @@ func (c *classCache) inspect(sql string) sqlclass.Result {
 	if found {
 		return result
 	}
-	result = sqlclass.Inspect(sql, MigrationFunctionClass, nil)
+	result.Result = sqlclass.Inspect(sql, MigrationFunctionClass, nil)
+	if result.Class == Read {
+		result.readOnlySetting = asof.LeavesReadOnly(sql)
+	}
 	if !full {
 		c.mu.Lock()
 		if len(c.entries) < classCacheBound {
@@ -61,9 +70,8 @@ func (e *TransactionControlError) Error() string {
 	return fmt.Sprintf("store: transaction control %q must use the transaction API", e.Command)
 }
 
-// RefuseTransactionControl checks every statement in sql before any of them can be sent.
-func RefuseTransactionControl(sql string) error {
-	result := statementClasses.inspect(sql)
+// refuseTransactionControl checks the class reader's first transaction-control command.
+func refuseTransactionControl(sql string, result sqlclass.Result) error {
 	if result.ControlEnd != 0 {
 		return &TransactionControlError{Command: sql[result.ControlStart:result.ControlEnd]}
 	}

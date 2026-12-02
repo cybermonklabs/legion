@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"maps"
 	"os"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
@@ -51,5 +53,19 @@ func TestTheFunctionListReadsEveryDefinitionForm(t *testing.T) {
 		if class := sqlclass.Inspect(sql, func(name string) Class { return got[name] }, nil).Class; class != Write {
 			t.Errorf("%q: got %v, want Write because another overload writes", sql, class)
 		}
+	}
+	for name, body := range map[string]string{
+		"escape string":  `E'update tasks set done = true'`,
+		"Unicode string": `U&'update tasks set done = true'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := fstest.MapFS{"sql/0001_string_body.up.sql": {
+				Data: []byte("create function string_body() returns void language sql as " + body + ";"),
+			}}
+			_, err := functionlist.Read(fixture, "sql")
+			if err == nil || !strings.Contains(err.Error(), "read body of string_body: use a dollar quote or BEGIN ATOMIC") {
+				t.Fatalf("reading function with body %s returned %v, want a refusal of that body form", body, err)
+			}
+		})
 	}
 }

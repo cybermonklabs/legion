@@ -1086,14 +1086,18 @@ func jsonContentTypeRefusal(r *http.Request) *apiError {
 // readBounded reads r's body whole, refusing one past limit with the route's own 413.
 func readBounded(r *http.Request, limit routeBodyLimit) ([]byte, error) {
 	data, err := io.ReadAll(http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit.Bytes))
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		return nil, limit.TooLarge
-	case err != nil:
-		return nil, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+	if err != nil {
+		return nil, unreadableBody(err, limit)
 	}
 	return data, nil
+}
+
+func unreadableBody(err error, limit routeBodyLimit) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return limit.TooLarge
+	}
+	return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 }
 
 // readUpload reads an upload: a multipart body's declared fields and its file part, or the JSON

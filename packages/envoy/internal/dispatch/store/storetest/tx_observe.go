@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +56,11 @@ const oracleSQL = txrecord.OracleComment + `
 	  and c.relkind in ('r', 'p') and c.relname::text <> all ($1::text[])
 	order by c.relname`
 
+var oracleTables = func() []byte {
+	bookkeeping := sqlclass.BookkeepingTables()
+	return []byte("{" + strings.Join(bookkeeping[:], ",") + "}")
+}()
+
 func (o *writeOracle) check(ctx context.Context, tx pgx.Tx, recorded bool, statements []txrecord.Statement) error {
 	// An aborted transaction cannot commit. Do not replace its refusal with the oracle's.
 	conn := InnerConn(tx).PgConn()
@@ -65,15 +71,15 @@ func (o *writeOracle) check(ctx context.Context, tx pgx.Tx, recorded bool, state
 		o.skipped.Add(1)
 		return nil
 	}
+	if recorded {
+		o.checked.Add(1)
+		return nil
+	}
 	// Read through pgconn so an application tracer does not count the oracle as its work.
-	bookkeeping := sqlclass.BookkeepingTables()
-	tables := []byte("{" + strings.Join(bookkeeping[:], ",") + "}")
-	rows := conn.ExecParams(ctx, oracleSQL, [][]byte{tables}, nil, nil, nil)
+	rows := conn.ExecParams(ctx, oracleSQL, [][]byte{oracleTables}, nil, nil, nil)
 	var relations []string
 	for rows.NextRow() {
-		if !recorded {
-			relations = append(relations, string(rows.Values()[0]))
-		}
+		relations = append(relations, string(rows.Values()[0]))
 	}
 	if _, err := rows.Close(); err != nil {
 		if ctx.Err() != nil || conn.IsClosed() {
@@ -82,7 +88,7 @@ func (o *writeOracle) check(ctx context.Context, tx pgx.Tx, recorded bool, state
 		return fmt.Errorf("write oracle: %w", err)
 	}
 	o.checked.Add(1)
-	if !recorded && len(relations) != 0 {
+	if len(relations) != 0 {
 		o.misses.Add(1)
 		var msg strings.Builder
 		fmt.Fprintf(&msg, "write oracle: transaction did not record a write; RowExclusiveLock on %v\n", relations)
@@ -178,12 +184,7 @@ func (c *classCensus) write(dir string) (err error) {
 	w := bufio.NewWriter(out)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	texts := make([]string, 0, len(c.texts))
-	for text := range c.texts {
-		texts = append(texts, text)
-	}
-	slices.Sort(texts)
-	for _, text := range texts {
+	for _, text := range slices.Sorted(maps.Keys(c.texts)) {
 		encoded, err := json.Marshal(text)
 		if err != nil {
 			return err

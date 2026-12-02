@@ -319,7 +319,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	if err != nil {
 		return nil, err
 	}
-	command := exec.Command("go", "list", "-p=1", "-deps", "-export",
+	command := exec.Command("go", "list", "-deps", "-export",
 		"-json=ImportPath,Dir,GoFiles,Export,DepOnly,Deps,Module",
 		"./internal/dispatch/...", "./cmd/dispatch", "./internal/dispatch/api/testdata/writeguards")
 	command.Dir = root
@@ -650,9 +650,10 @@ func (g *lockGraph) funcTargetsAt(fn *types.Func, receiver types.Type) []*lockFu
 	}
 	key := interfaceDispatch{fn, receiver}
 	g.implementationsMu.Lock()
-	defer g.implementationsMu.Unlock()
-	if implementations, ok := g.implementations[key]; ok {
-		return implementations
+	cached, ok := g.implementations[key]
+	g.implementationsMu.Unlock()
+	if ok {
+		return cached
 	}
 	var implementations []*lockFunction
 	iface, _ := receiver.Underlying().(*types.Interface)
@@ -668,6 +669,11 @@ func (g *lockGraph) funcTargetsAt(fn *types.Func, receiver types.Type) []*lockFu
 		if body, ok := g.declared[method.Origin()]; ok && !slices.Contains(implementations, body) {
 			implementations = append(implementations, body)
 		}
+	}
+	g.implementationsMu.Lock()
+	defer g.implementationsMu.Unlock()
+	if cached, ok := g.implementations[key]; ok {
+		return cached
 	}
 	g.implementations[key] = implementations
 	return implementations

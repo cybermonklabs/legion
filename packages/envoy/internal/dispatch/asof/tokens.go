@@ -7,12 +7,10 @@ const (
 	End       = tokenEnd
 	Word      = tokenWord
 	Quoted    = tokenQuoted
-	Literal   = tokenString
 	Open      = tokenOpen
 	Close     = tokenClose
 	Comma     = tokenComma
 	Semicolon = tokenSemicolon
-	Other     = tokenOther
 )
 
 // Token names the span [Start, End) in the source. A matching pair of parentheses has the
@@ -40,8 +38,8 @@ func (it *TokenIterator) Complete() bool {
 	return !it.scan.incomplete && it.scan.depth == 0 && !it.scan.unicodeIdentifier
 }
 
-// LeavesReadOnly gives the reason a statement can change a transaction's mode or end it, or
-// an empty string if it finds no such statement. It uses the same rules as Bind.
+// LeavesReadOnly explains the first SET that changes transaction modes or read-only defaults,
+// or ROLLBACK that ends the transaction. It returns an empty string if it finds neither.
 func LeavesReadOnly(sql string) string {
 	scan := scanner{sql: sql}
 	first := true

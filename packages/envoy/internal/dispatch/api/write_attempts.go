@@ -7,13 +7,14 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -22,22 +23,25 @@ const (
 	writeAttemptAnswerHeld = 1 << 20
 )
 
-func writeMethod(method string) bool {
-	switch method {
-	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
-		return true
-	default:
-		return false
+var writeMethods = [...]string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete}
+
+func writeMethod(method string) bool { return slices.Contains(writeMethods[:], method) }
+
+func registerWriteAttemptCounters(registry *metrics.Registry) (retried, conflicts *metrics.Counter) {
+	if registry == nil {
+		return nil, nil
 	}
+	return registry.NewCounter("envoy_dispatch_write_attempts_retried_total", "Write attempts run again after a database conflict."),
+		registry.NewCounter("envoy_dispatch_write_conflicts_total", "Write requests answered with WRITE_CONFLICT.")
 }
 
 // wrapWriteMount also serves prefixes, for which the router does not name a method in its mount.
 func (s *server) wrapWriteMount(method, pattern string, handler http.HandlerFunc) http.HandlerFunc {
 	if method != "" {
-		return s.writeAttempts(method, pattern, routeRow{Method: method, Pattern: pattern}.bodyLimit(), nil, handler)
+		return s.writeAttempts(method, pattern, jsonBodyLimit, nil, handler)
 	}
-	writes := make(map[string]http.HandlerFunc, 4)
-	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete} {
+	writes := make(map[string]http.HandlerFunc, len(writeMethods))
+	for _, method := range writeMethods {
 		writes[method] = s.wrapWriteMount(method, pattern, handler)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -68,9 +72,7 @@ type answeredWriteError struct {
 }
 
 func (e answeredWriteError) conflict(status int) bool {
-	var pg *pgconn.PgError
-	return status >= 500 && status < 600 && status == e.status && errors.As(e.err, &pg) &&
-		(pg.Code == "40001" || pg.Code == "40P01")
+	return status >= 500 && status < 600 && status == e.status && store.IsRetryableConflict(e.err)
 }
 
 // errorStatusWriter records the status the error writer actually produced, including a rich
@@ -92,10 +94,7 @@ func (w errorStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWrite
 // handler decides what to do with the result, including a failed lookup.
 func (s *server) resolveCallerBeforeWriteAttempts(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			r = s.withResolvedCaller(r)
-		}
-		handler(w, r)
+		handler(w, s.resolveCallerOnce(r))
 	}
 }
 
@@ -147,16 +146,11 @@ func (b *writeAttemptBody) Read(p []byte) (int, error) {
 }
 
 func (b *writeAttemptBody) refusal(limit routeBodyLimit) error {
-	var tooLarge *http.MaxBytesError
 	var spill *keyedSpillError
-	switch {
-	case errors.As(b.err, &tooLarge):
-		return limit.TooLarge
-	case errors.As(b.err, &spill):
+	if errors.As(b.err, &spill) {
 		return b.err
-	default:
-		return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", b.err)
 	}
+	return unreadableBody(b.err, limit)
 }
 
 func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
@@ -191,7 +185,7 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			attemptCtx, attempt := store.WithAttempt(ctx)
 			answered := new(answeredWriteError)
 			attemptCtx = context.WithValue(attemptCtx, answeredWriteErrorKey{}, answered)
-			answer := &keyedAnswer{w: w, holdLimit: writeAttemptAnswerHeld, followsClient: keyed == nil}
+			answer := &keyedAnswer{w: w, followsClient: keyed == nil}
 			if outer, ok := ctx.Value(successorValuesKey{}).(*successorValues); ok {
 				inner := new(successorValues)
 				attemptCtx = context.WithValue(attemptCtx, successorValuesKey{}, inner)
@@ -245,9 +239,9 @@ func (s *server) writeAttempts(method, pattern string, limit routeBodyLimit, dec
 			}
 			if !retry {
 				s.writeConflicts.Inc(label)
-				w.Header().Set("Retry-After", "1")
 				w.Header().Set("Cache-Control", "no-store")
 				err := errorf(apicode.WriteConflict, "the write conflicted with another transaction; try again")
+				err.retryAfter = 1
 				if keyed != nil {
 					keyed.refuse(w, r, err)
 				} else {
@@ -298,7 +292,9 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, decoder
 			}
 		}
 	}()
-	if decoder != nil {
+	// The route decoded the first attempt's input before authorizing it. A later attempt
+	// needs its own values because the previous handler may have changed them.
+	if decoder != nil && number > 1 {
 		// Keep parsing and validation in the decoder. The already-bounded JSON bytes do not need
 		// to be read back out of the spool; the handler's reader still starts at byte zero.
 		previous, _ := decodedV2(r)

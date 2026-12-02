@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,23 +53,19 @@ func run(args []string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	texts := make([]string, 0, len(corpus))
-	for text := range corpus {
-		texts = append(texts, text)
-	}
-	slices.Sort(texts)
+	texts := slices.Sorted(maps.Keys(corpus))
 	if args[0] == "diff" {
 		return diff(texts, *tsv, output)
 	}
 	return label(texts, corpus, *tsv, output)
 }
 
-func readTexts(dir string) (map[string]int, error) {
+func readTexts(dir string) (map[string]sqlclass.Class, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	corpus := make(map[string]int)
+	corpus := make(map[string]sqlclass.Class)
 	for _, file := range files {
 		if file.IsDir() || filepath.Ext(file.Name()) != ".txt" {
 			continue
@@ -81,7 +78,7 @@ func readTexts(dir string) (map[string]int, error) {
 	return corpus, nil
 }
 
-func readTextFile(path string, corpus map[string]int) error {
+func readTextFile(path string, corpus map[string]sqlclass.Class) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -107,9 +104,15 @@ func readTextFile(path string, corpus map[string]int) error {
 				return fmt.Errorf("line %d: read observations: %w", line, err)
 			}
 		}
-		class := corpus[sql]
+		class, found := corpus[sql]
+		if !found {
+			class = noObservation
+		}
 		for _, observation := range observations {
-			class = max(class, evidence(observation))
+			next := evidence(observation)
+			if slices.Index(evidenceOrder[:], next) > slices.Index(evidenceOrder[:], class) {
+				class = next
+			}
 		}
 		corpus[sql] = class
 	}
@@ -117,19 +120,21 @@ func readTextFile(path string, corpus map[string]int) error {
 
 // Prefer an observed effect to runs where the same text did less (for example,
 // a writing function that found no row). Missing observations are distinct from Read.
-var observedClass = [...]string{"", "Read", "Lock", "Bookkeeping", "Write", "Copy"}
+const noObservation sqlclass.Class = 255
 
-func evidence(obs txrecord.Observation) int {
+var evidenceOrder = [...]sqlclass.Class{sqlclass.Read, sqlclass.Lock, sqlclass.Bookkeeping, sqlclass.Write, sqlclass.Copy}
+
+func evidence(obs txrecord.Observation) sqlclass.Class {
 	verb, _, _ := strings.Cut(obs.Command, " ")
 	if verb == "COPY" {
-		return 5
+		return sqlclass.Copy
 	}
 	var bookkeeping, locked bool
 	for _, lock := range obs.Locks {
 		switch {
 		case lock.Type == "relation" && (lock.RelKind == "r" || lock.RelKind == "p") && lock.Mode == "RowExclusiveLock":
 			if !sqlclass.IsBookkeepingTable(lock.Relation) {
-				return 4
+				return sqlclass.Write
 			}
 			bookkeeping = true
 		case lock.Type == "tuple" || lock.Type == "advisory" || (lock.Type == "relation" && lock.Mode != "AccessShareLock"):
@@ -137,21 +142,21 @@ func evidence(obs txrecord.Observation) int {
 		}
 	}
 	if bookkeeping {
-		return 3
+		return sqlclass.Bookkeeping
 	}
 	switch verb {
 	case "INSERT", "UPDATE", "DELETE", "MERGE", "TRUNCATE":
 		if obs.Rows > 0 || verb == "TRUNCATE" {
-			return 4
+			return sqlclass.Write
 		}
 	}
 	if locked {
-		return 2
+		return sqlclass.Lock
 	}
-	return 1
+	return sqlclass.Read
 }
 
-func label(texts []string, observations map[string]int, path string, output io.Writer) (err error) {
+func label(texts []string, observations map[string]sqlclass.Class, path string, output io.Writer) (err error) {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -164,7 +169,10 @@ func label(texts []string, observations map[string]int, path string, output io.W
 	}
 	for _, text := range texts {
 		parsed, _ := sqlparse.ClassOf(text, store.MigrationFunctionClass)
-		observed := observedClass[observations[text]]
+		var observed string
+		if class := observations[text]; class != noObservation {
+			observed = class.String()
+		}
 		if err := w.Write([]string{text, parsed.String(), observed, "", ""}); err != nil {
 			return err
 		}

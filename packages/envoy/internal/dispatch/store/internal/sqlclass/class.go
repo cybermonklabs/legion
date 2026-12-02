@@ -2,6 +2,7 @@
 package sqlclass
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -61,14 +62,7 @@ var bookkeepingTables = [...]string{"request_keys", "request_key_steps", "doc_co
 // BookkeepingTables returns the table names whose writes maintain the transaction machinery.
 func BookkeepingTables() [len(bookkeepingTables)]string { return bookkeepingTables }
 
-func IsBookkeepingTable(name string) bool {
-	for _, table := range bookkeepingTables {
-		if name == table {
-			return true
-		}
-	}
-	return false
-}
+func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTables[:], name) }
 
 // Result gives the class and the span of the first transaction-control command, if any.
 type Result struct {

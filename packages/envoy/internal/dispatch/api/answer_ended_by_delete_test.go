@@ -113,9 +113,9 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 
 	rows := []struct {
 		route string
-		// recovered is a route that commits a recovery point (keyedReplays), and carries one whose
-		// first answer holds a member a replay keeps (replayKeptMembers): an issue's post carries
-		// the write's advice, and a project document's comment carries none (createCommentFor).
+		// recovered is a route that commits a point through its recoveryHandle. A route with
+		// carries keeps a member of its first answer on replay (replayKeptMembers): an issue's
+		// post carries the write's advice, and a project document's comment carries none.
 		// afresh is a recovered row whose first answer holds the deleted text only in what the
 		// replay reads again, so its replay keeps the members the first answer carries.
 		recovered, carries, afresh bool

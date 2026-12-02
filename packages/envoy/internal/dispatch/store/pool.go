@@ -1123,8 +1123,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if classCensus != nil || attempt.hasFault() {
 		for i, item := range batch.QueuedQueries {
 			if state := attempt.takeFault(BeforeStatement, 0, item.SQL); state != "" {
-				batch.QueuedQueries = append([]*pgx.QueuedQuery(nil), batch.QueuedQueries...)
-				batch.QueuedQueries[i] = &pgx.QueuedQuery{SQL: conflictSQL(state), Fn: item.Fn}
+				replaceWithConflict(batch, i, state)
 				break
 			}
 			recordClassedText(RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)})
@@ -1157,7 +1156,7 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, pgx.TxOptions{})
+	return p.begin(ctx, pgx.TxOptions{}, false)
 }
 
 // BeginTx opens a transaction with options and marks the request as holding one.
@@ -1165,12 +1164,12 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	return p.begin(ctx, options)
+	return p.begin(ctx, options, false)
 }
 
 // begin is shared by the guarded entry points, so a refusal reports the caller's frame.
-func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := beginTransaction(ctx, p.pool, options, false)
+func (p *Pool) begin(ctx context.Context, options pgx.TxOptions, snapshot bool) (pgx.Tx, error) {
+	tx, err := beginTransaction(ctx, p.pool, options, snapshot)
 	if err != nil {
 		return nil, err
 	}

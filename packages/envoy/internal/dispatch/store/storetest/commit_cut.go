@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,17 +111,25 @@ func relayUntilCommit(client, server net.Conn) {
 		var commit bool
 		switch frame[0] {
 		case 'Q':
-			commit = commitText(body)
+			var query pgproto3.Query
+			if query.Decode(body) == nil {
+				commit = commitText(query.String)
+			}
 		case 'P':
-			name, rest, _ := bytes.Cut(body, []byte{0})
-			prepared[string(name)] = commitText(rest)
+			var parse pgproto3.Parse
+			if parse.Decode(body) == nil {
+				prepared[parse.Name] = commitText(parse.Query)
+			}
 		case 'B':
-			portal, rest, _ := bytes.Cut(body, []byte{0})
-			statement, _, _ := bytes.Cut(rest, []byte{0})
-			portals[string(portal)] = prepared[string(statement)]
+			var bind pgproto3.Bind
+			if bind.Decode(body) == nil {
+				portals[bind.DestinationPortal] = prepared[bind.PreparedStatement]
+			}
 		case 'E':
-			portal, _, _ := bytes.Cut(body, []byte{0})
-			commit = portals[string(portal)]
+			var execute pgproto3.Execute
+			if execute.Decode(body) == nil {
+				commit = portals[execute.Portal]
+			}
 		}
 		if commit {
 			answers.Lock()
@@ -140,9 +148,8 @@ func relayUntilCommit(client, server net.Conn) {
 	}
 }
 
-func commitText(body []byte) bool {
-	sql, _, _ := bytes.Cut(body, []byte{0})
-	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(string(sql)), ";"), "commit")
+func commitText(sql string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(sql), ";"), "commit")
 }
 
 func readCommitFrame(in *bufio.Reader, typed bool) ([]byte, error) {

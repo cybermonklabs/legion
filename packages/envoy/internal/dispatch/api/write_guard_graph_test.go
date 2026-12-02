@@ -418,14 +418,20 @@ func (s *writeGuardGraph) batchQueries(expr ast.Expr, seen map[*types.Var]bool) 
 
 func (s *writeGuardGraph) flow(fn *lockFunction) *cfg.CFG {
 	s.flowsMu.Lock()
-	defer s.flowsMu.Unlock()
-	if flow := s.flows[fn]; flow != nil {
-		return flow
+	cached := s.flows[fn]
+	s.flowsMu.Unlock()
+	if cached != nil {
+		return cached
 	}
 	flow := cfg.New(fn.body, func(call *ast.CallExpr) bool {
 		fn := s.called(call.Fun)
 		return !(guardPackage(fn) == "os" && fn.Name() == "Exit") && s.object(call.Fun) != types.Universe.Lookup("panic")
 	})
+	s.flowsMu.Lock()
+	defer s.flowsMu.Unlock()
+	if cached := s.flows[fn]; cached != nil {
+		return cached
+	}
 	s.flows[fn] = flow
 	return flow
 }

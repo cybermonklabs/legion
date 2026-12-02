@@ -473,7 +473,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
-		answer := &keyedAnswer{w: w, holdLimit: writeAttemptAnswerHeld}
+		answer := &keyedAnswer{w: w}
 		// running bounds the commit step to the handler: a delivery the handler detached (a
 		// broadcast's recipients) commits after the answer, and is not the request's write.
 		var running atomic.Bool
@@ -482,9 +482,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		defer func() {
 			stopRenewing()
 			running.Store(false)
-			// A handler that panicked answered nothing worth keeping: the key is released, so the
-			// next attempt runs again unless the request had committed a write. The panic itself
-			// carries on to net/http with its own stack.
+			// A panicked or abandoned attempt answered nothing worth keeping. Releasing the key
+			// lets a repeat run again unless the request committed a write.
 			if !settled {
 				s.releaseRequestKey(detached, claim)
 			}
@@ -497,15 +496,13 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}}
 		runs = context.WithValue(runs, keyedAttemptsKey{}, attempts)
 		run(answer, r.WithContext(runs))
+		if attempts.abandoned {
+			return
+		}
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
 		// answer released and holds a repeat at KEY_IN_FLIGHT for a lease it no longer has.
 		stopRenewing()
 		running.Store(false)
-		if attempts.abandoned {
-			s.releaseRequestKey(detached, claim)
-			settled = true
-			return
-		}
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer)
 		settled = true
 		answer.deliver()
@@ -520,15 +517,15 @@ func (s *server) conflictingKeyRecovery(ctx context.Context, claim requestKeyCla
 	}
 	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	held, found, err := s.readHeldRequestKey(bookkeeping, claim.login, claim.key)
+	raw, err := readRequestKeyRecovery(bookkeeping, s.deps.Store.Pool, claim)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		slog.Error("dispatch: read a conflicting request's recovery point", "error", err)
 		return nil
 	}
-	if !found || held.attempt != claim.attempt {
-		return nil
-	}
-	return held.recovery
+	return raw
 }
 
 // routeBody is the largest body a route reads and the 413 it answers one past that with: an
@@ -770,13 +767,8 @@ func (w spillWriter) Write(p []byte) (int, error) {
 // one byte past the limit in memory.
 func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64) (*keyedBody, error) {
 	read := &keyedBody{}
-	var source io.Reader = io.LimitReader(body, limit+1)
-	var flush func()
-	if digest != nil {
-		var target io.Writer
-		target, flush = bodyDigest(digest, contentType)
-		source = io.TeeReader(source, target)
-	}
+	target, flush := bodyDigest(digest, contentType)
+	source := io.TeeReader(io.LimitReader(body, limit+1), target)
 	inMemory := int64(keyedBodyInMemory)
 	if limit <= inMemory {
 		inMemory = limit + 1
@@ -794,15 +786,14 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 			if !errors.Is(err, io.EOF) {
 				return read, err
 			}
-			if flush != nil {
-				flush()
-			}
+			flush()
 			return read, nil
 		}
 		if err := read.openSpill(); err != nil {
 			return read, err
 		}
 		if _, err := (spillWriter{file: read.spill}).Write(extra[:]); err != nil {
+			return read, err
 		}
 		rest, err := io.Copy(spillWriter{file: read.spill}, source)
 		read.size += 1 + rest
@@ -810,9 +801,7 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 			return read, err
 		}
 	}
-	if flush != nil {
-		flush()
-	}
+	flush()
 	return read, nil
 }
 
@@ -1552,16 +1541,13 @@ func outlivingTheClient(r *http.Request) context.Context {
 	return context.WithoutCancel(r.Context())
 }
 
-// keyedAnswer is the writer a keyed request's handler answers on. It holds the answer until the
-// key has stored it, so a client that is answered finds its key answered too; an answer past
-// keyedAnswerKept is written through as it comes, and kept as its status alone. Its headers are
-// its own, the ones the handler set, and the key keeps them with the answer, so a replay carries
-// every header the first answer did (a Location as much as a Content-Type); they reach the client
-// with the answer.
+// keyedAnswer holds a write attempt's answer until the runner chooses it, and a keyed request's
+// chosen answer until the key has stored it. An answer past writeAttemptAnswerHeld passes through
+// as it comes. The writer's headers are its own until delivery, so a discarded attempt leaves no
+// headers and a replay carries the headers the chosen answer kept.
 //
-// It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
-// would hand its client an answer the key had not kept, so http.ResponseController refuses it
-// (ErrNotSupported) and every byte waits for the key.
+// It has no Flush, Hijack or Unwrap: taking the connection could send an answer before the
+// attempt is chosen or the key has kept it.
 type keyedAnswer struct {
 	w             http.ResponseWriter
 	header        http.Header
@@ -1569,7 +1555,6 @@ type keyedAnswer struct {
 	body          bytes.Buffer
 	passed        bool
 	beforeHeader  func()
-	holdLimit     int
 	followsClient bool
 }
 
@@ -1593,7 +1578,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 	if a.passed {
 		return a.w.Write(p)
 	}
-	if a.body.Len()+len(p) <= a.holdLimit {
+	if a.body.Len()+len(p) <= writeAttemptAnswerHeld {
 		return a.body.Write(p)
 	}
 	if outer, ok := a.w.(*keyedAnswer); ok {

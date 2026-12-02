@@ -18,6 +18,7 @@ import (
 type Attempt struct {
 	mu             sync.Mutex
 	durable        []string
+	launches       []string
 	refusals       []Refusal
 	writes         int
 	waits          []func(context.Context) error
@@ -32,6 +33,11 @@ type attemptKey struct{}
 func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 	a := new(Attempt)
 	return context.WithValue(ctx, attemptKey{}, a), a
+}
+
+// WithoutAttempt derives a context that carries no attempt.
+func WithoutAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, attemptKey{}, (*Attempt)(nil))
 }
 
 // AttemptFrom returns the attempt on ctx, or nil outside an attempt.
@@ -63,7 +69,21 @@ func (a *Attempt) recordDurable(reason string) {
 }
 
 // RecordLaunch records work handed off without waiting for it to finish.
-func (a *Attempt) RecordLaunch(what string) { a.recordDurable("launch: " + what) }
+func (a *Attempt) RecordLaunch(what string) {
+	if a != nil {
+		a.mu.Lock()
+		a.launches = append(a.launches, what)
+		a.durable = append(a.durable, "launch: "+what)
+		a.mu.Unlock()
+	}
+}
+
+// Launches returns the work handed off so far, in the order it was recorded.
+func (a *Attempt) Launches() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.launches)
+}
 
 // AddWait registers work the runner must wait for before running another attempt.
 func (a *Attempt) AddWait(wait func(context.Context) error) {
@@ -159,12 +179,25 @@ func (a *Attempt) Refusals() []Refusal {
 	return slices.Clone(a.refusals)
 }
 
+// IsRetryableConflict reports whether err wraps a PostgreSQL serialization failure or deadlock.
+func IsRetryableConflict(err error) bool { return retryableConflict(err) != nil }
+
+func retryableConflict(err error) *pgconn.PgError {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && retryableSQLState(pg.Code) {
+		return pg
+	}
+	return nil
+}
+
+func retryableSQLState(code string) bool { return code == "40001" || code == "40P01" }
+
 func (a *Attempt) refused(err error, place RefusalPlace) {
 	if a == nil || err == nil {
 		return
 	}
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || (pg.Code != "40001" && pg.Code != "40P01") {
+	pg := retryableConflict(err)
+	if pg == nil {
 		return
 	}
 	a.mu.Lock()
@@ -194,9 +227,9 @@ type ConflictFault struct {
 	Statement   string
 }
 
-// SetConflictFault arms the attempt's private test seam. It rejects all but the two retryable SQLSTATEs.
-func (a *Attempt) SetConflictFault(f ConflictFault) error {
-	if f.SQLState != "40001" && f.SQLState != "40P01" {
+// Validate checks that the fault can be armed by the private conflict hook.
+func (f ConflictFault) Validate() error {
+	if !retryableSQLState(f.SQLState) {
 		return errors.New("store: conflict fault needs SQLSTATE 40001 or 40P01")
 	}
 	if f.Transaction < 0 || (f.Place == BeforeStatement && f.Statement == "") {
@@ -206,6 +239,14 @@ func (a *Attempt) SetConflictFault(f ConflictFault) error {
 	case BeforeFirstWrite, BeforeStatement, CommitConflict:
 	default:
 		return errors.New("store: unknown conflict fault place")
+	}
+	return nil
+}
+
+// SetConflictFault validates and arms the attempt's private test seam.
+func (a *Attempt) SetConflictFault(f ConflictFault) error {
+	if err := f.Validate(); err != nil {
+		return err
 	}
 	if f.Transaction == 0 {
 		f.Transaction = 1
@@ -258,7 +299,7 @@ func conflictSQL(state string) string {
 func armCommitConflict(ctx context.Context, tx pgx.Tx, state string) error {
 	// The trigger is deferred, so INSERT succeeds and PostgreSQL itself refuses COMMIT.
 	// A refusal rolls back the creation of these temporary objects along with the write.
-	_, err := tx.Exec(ctx, `/* dispatch conflict hook */
+	_, err := tx.Exec(ctx, conflictComment+`
 		create temporary table dispatch_commit_conflict (armed boolean) on commit delete rows;
 		create function pg_temp.dispatch_raise_commit_conflict() returns trigger language plpgsql as $$
 		begin raise exception using errcode = '`+state+`'; end $$;

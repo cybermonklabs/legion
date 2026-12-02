@@ -98,18 +98,26 @@ const requestKeyRecoveryUpdate = `
 	where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and recovery is null
 `
 
-// bind commits the point with the write it describes. A request without a key binds nothing.
-// If another attempt took over the key, the write must roll back with the point.
-func (recoveryHandle[T]) bind(ctx context.Context, tx pgx.Tx, point T) error {
+func (recoveryHandle[T]) bindArgs(ctx context.Context, point T) ([]any, error) {
 	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	if !keyed {
-		return nil
+		return nil, nil
 	}
 	encoded, err := json.Marshal(point)
 	if err != nil {
-		return fmt.Errorf("encode a recovery point: %w", err)
+		return nil, fmt.Errorf("encode a recovery point: %w", err)
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, claim.login, claim.key, claim.attempt, encoded)
+	return []any{claim.login, claim.key, claim.attempt, encoded}, nil
+}
+
+// bind commits the point with the write it describes. A request without a key binds nothing.
+// If another attempt took over the key, the write must roll back with the point.
+func (handle recoveryHandle[T]) bind(ctx context.Context, tx pgx.Tx, point T) error {
+	args, err := handle.bindArgs(ctx, point)
+	if err != nil || args == nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
 	if err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
@@ -121,22 +129,26 @@ func (recoveryHandle[T]) bind(ctx context.Context, tx pgx.Tx, point T) error {
 
 // queue binds the point in the write phase, so reading never takes a transaction ID. The batch
 // reports a takeover after sending its writes; the transaction rolls all of them back together.
-func (recoveryHandle[T]) queue(ctx context.Context, b *store.WriteBatch, point T) error {
-	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
-	if !keyed {
-		return nil
+func (handle recoveryHandle[T]) queue(ctx context.Context, b *store.WriteBatch, point T) error {
+	args, err := handle.bindArgs(ctx, point)
+	if err != nil || args == nil {
+		return err
 	}
-	encoded, err := json.Marshal(point)
-	if err != nil {
-		return fmt.Errorf("encode a recovery point: %w", err)
-	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, claim.login, claim.key, claim.attempt, encoded).Exec(func(tag pgconn.CommandTag) error {
+	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
 		if tag.RowsAffected() == 0 {
 			return errRequestKeyTakenOver
 		}
 		return nil
 	})
 	return nil
+}
+
+func readRequestKeyRecovery(ctx context.Context, pool *store.Pool, claim requestKeyClaim) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := pool.QueryRow(ctx, `
+		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2 and attempt = $3
+	`, claim.login, claim.key, claim.attempt).Scan(&raw)
+	return raw, err
 }
 
 // resumedStatusChange reads the earlier attempt's point only after this attempt took the key
@@ -150,10 +162,7 @@ func (handle recoveryHandle[T]) resumedStatusChange(ctx context.Context) (*T, er
 	if err != nil {
 		return nil, err
 	}
-	var raw json.RawMessage
-	err = pool.QueryRow(ctx, `
-		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2 and attempt = $3
-	`, claim.login, claim.key, claim.attempt).Scan(&raw)
+	raw, err := readRequestKeyRecovery(ctx, pool, claim)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errRequestKeyTakenOver
 	}

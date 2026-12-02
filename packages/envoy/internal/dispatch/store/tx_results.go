@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -169,7 +170,7 @@ func guardCallbacks(batch *pgx.Batch, attempt *Attempt) *pgx.Batch {
 	for i, item := range batch.QueuedQueries {
 		if fn := item.Fn; fn != nil {
 			if !copied {
-				cloned.QueuedQueries = append([]*pgx.QueuedQuery(nil), batch.QueuedQueries...)
+				cloned.QueuedQueries = slices.Clone(batch.QueuedQueries)
 				copied = true
 			}
 			query := *item
@@ -178,6 +179,11 @@ func guardCallbacks(batch *pgx.Batch, attempt *Attempt) *pgx.Batch {
 		}
 	}
 	return cloned
+}
+
+func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
+	batch.QueuedQueries = slices.Clone(batch.QueuedQueries)
+	batch.QueuedQueries[index] = &pgx.QueuedQuery{SQL: conflictSQL(sqlstate), Fn: batch.QueuedQueries[index].Fn}
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -210,7 +216,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		}
 	}
 	if batch.Len() != 0 {
-		s.record(RanStatement{Class: Batch}, s.observer)
+		s.record(RanStatement{Class: Batch})
 	}
 	for i, item := range batch.QueuedQueries {
 		statement := RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)}
@@ -218,12 +224,11 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 			if bound != nil {
 				bound[i].sql, bound[i].args = conflictSQL(fault), nil
 			} else {
-				batch.QueuedQueries = append([]*pgx.QueuedQuery(nil), batch.QueuedQueries...)
-				batch.QueuedQueries[i] = &pgx.QueuedQuery{SQL: conflictSQL(fault), Fn: item.Fn}
+				replaceWithConflict(batch, i, fault)
 			}
 			break // PostgreSQL cannot execute the statements after a refusal in this batch.
 		}
-		s.record(statement, s.observer)
+		s.record(statement)
 		if bound != nil {
 			bound[i].original = statement
 		}
