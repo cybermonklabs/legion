@@ -167,6 +167,39 @@ type Usage struct {
 	ReasoningTokens int64 `json:"reasoningTokens"`
 }
 
+// Entry is the part of a session entry (SessionEntry, session/session-manager.ts at the pin) the
+// engine reads: its type and when it was written (an RFC 3339 time), and for a model_usage entry
+// (ModelUsageEntry, EntryModelUsage), which Oh My Pi writes for a model call no assistant message
+// reports, such as the `auto` thinking classifier's (PurposeAutoThinking), what the call was for
+// and the provider, model and tokens of that call.
+type Entry struct {
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
+	Purpose   string `json:"purpose"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Usage     *Usage `json:"usage"`
+}
+
+// The entry type and the purpose of the `auto` thinking classifier's calls (appendModelUsage in
+// session/session-manager.ts and classifyDifficulty in auto-thinking/classifier.ts at the pin).
+const (
+	EntryModelUsage     = "model_usage"
+	PurposeAutoThinking = "auto-thinking"
+)
+
+// ThinkingLevelChanged is a thinking_level_changed event (ThinkingLevelChangedEvent in
+// wire/events.ts at the pin): the level in force now and the level the session is configured at,
+// AutoThinking where Oh My Pi picks a level for each prompt.
+type ThinkingLevelChanged struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+	Configured    string `json:"configured"`
+}
+
+// AutoThinking is the configured thinking level under which Oh My Pi's classifier picks each
+// prompt's level (AUTO_THINKING at the pin).
+const AutoThinking = "auto"
+
 // Details is the part of a tool result's details the engine reads: whether Oh My Pi wrote the
 // result itself for a tool call it never ran, which it marks `__synthetic: true` beside the source
 // that names why (packages/agent/src/agent-loop.ts at the pin): each complete call of a model call
@@ -316,6 +349,10 @@ const (
 	TypeNotice         = "notice"
 	TypeMessageStart   = "message_start"
 	TypeMessageEnd     = "message_end"
+	// TypeThinkingLevelChanged is the session event of a new thinking level: under `auto` Oh My Pi
+	// writes one, configured "auto", as each prompt's classifier settles its level
+	// (ModelControls.#resolveAutoThinkingLevel at the pin).
+	TypeThinkingLevelChanged = "thinking_level_changed"
 	// TypeAbortAnswered is no frame of Oh My Pi's: the client puts one into Events at the place Oh
 	// My Pi's answer to an abort came (Abort), after every frame Oh My Pi wrote before that answer,
 	// so a reader that reads Events to it has read each of them.
@@ -338,7 +375,7 @@ var known = map[string]bool{
 	"auto_retry_start": true, "auto_retry_end": true, "cache_warming_start": true, "cache_warming_end": true,
 	"retry_fallback_applied": true, "retry_fallback_succeeded": true, "model_changed": true, "config_warnings_changed": true,
 	"advisor_cost_changed": true, "advisor_yielded": true, "ttsr_triggered": true, "todo_reminder": true, "todo_auto_clear": true,
-	"irc_message": true, TypeNotice: true, "thinking_level_changed": true, "goal_updated": true, "queue_update": true,
+	"irc_message": true, TypeNotice: true, TypeThinkingLevelChanged: true, "goal_updated": true, "queue_update": true,
 	"user_wait_start": true, "user_wait_end": true,
 	// Every other output frame.
 	"available_commands_update": true, "btw_delta": true, "btw_record": true, "command_output": true, "config_update": true,

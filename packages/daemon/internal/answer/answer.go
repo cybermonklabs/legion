@@ -263,14 +263,24 @@ type Request struct {
 func (req Request) paused() bool { return req.Paused != nil && req.Paused() }
 
 // Usage is what an answer's model calls used, summed from each assistant message the process
-// wrote: input read fresh, output, input written to and read from the provider's cache, and the
-// reasoning tokens among the output where the provider counts them apart.
+// wrote and each call of the `auto` thinking classifier it recorded: input read fresh, output,
+// input written to and read from the provider's cache, and the reasoning tokens among the output
+// where the provider counts them apart.
 type Usage struct {
 	InputTokens      int64
 	OutputTokens     int64
 	CacheWriteTokens int64
 	CacheReadTokens  int64
 	ReasoningTokens  int64
+}
+
+// plus is u with v added.
+func (u Usage) plus(v Usage) Usage {
+	return Usage{
+		InputTokens: u.InputTokens + v.InputTokens, OutputTokens: u.OutputTokens + v.OutputTokens,
+		CacheWriteTokens: u.CacheWriteTokens + v.CacheWriteTokens, CacheReadTokens: u.CacheReadTokens + v.CacheReadTokens,
+		ReasoningTokens: u.ReasoningTokens + v.ReasoningTokens,
+	}
 }
 
 // Reply is the agent's reply to a question and what it cost.
@@ -287,9 +297,11 @@ type Reply struct {
 	// Model is the session's model, `<provider>/<model>`, as answers.prices keys it; "" where the
 	// answer ended before get_state named it.
 	Model string
-	// Calls is how many model calls the answer made; Usage their tokens summed; WebSearches the
-	// searches its web_search calls made and WebSearchUSD what those cost; and CostUSD every cost,
-	// the model calls' at the model's answers.prices and the web searches'.
+	// Calls is how many model calls the answer made, its assistant messages; Usage their tokens
+	// summed with those of the calls the `auto` thinking classifier made for its prompt
+	// (run.judge); WebSearches the searches its web_search calls made and WebSearchUSD what those
+	// cost; and CostUSD every cost: the model calls' at the model's answers.prices, the
+	// classifier's at its model's, and the web searches'.
 	Calls        int
 	Usage        Usage
 	WebSearches  int

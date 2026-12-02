@@ -49,6 +49,35 @@ func (c *Client) SetEventFilter(ctx context.Context, events []string) error {
 	return err
 }
 
+// SetAutoCompaction turns Oh My Pi's own compaction of the session on or off for this process
+// alone (set_auto_compaction, rpc-mode.ts at the pin): an override of the setting
+// compaction.enabled that outranks every configuration file and that Oh My Pi writes into no
+// settings file and no session entry (SessionMaintenance.setAutoCompactionEnabled with persist
+// false, session/session-maintenance.ts).
+func (c *Client) SetAutoCompaction(ctx context.Context, enabled bool) error {
+	_, err := c.Call(ctx, "set_auto_compaction", struct {
+		Enabled bool `json:"enabled"`
+	}{enabled})
+	return err
+}
+
+// Entries answers get_entries: every entry of the session (Entry), in the order the session holds
+// them (selectRpcEntries, modes/rpc/rpc-compat.ts at the pin), which for a long session is a long
+// answer, read whole under protocol 2 (NegotiateProtocol).
+func (c *Client) Entries(ctx context.Context) ([]Entry, error) {
+	resp, err := c.Call(ctx, "get_entries", nil)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Entries []Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(resp.Data, &data); err != nil {
+		return nil, fmt.Errorf("omprpc: get_entries's answer does not decode: %w", err)
+	}
+	return data.Entries, nil
+}
+
 // Prompt sends message as one prompt and answers the prompt's id once Oh My Pi accepted it, which
 // the prompt_result that ends its work carries.
 func (c *Client) Prompt(ctx context.Context, message string) (string, error) {

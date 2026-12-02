@@ -19,10 +19,11 @@ import (
 
 // eventsRead are the session events an answer's Oh My Pi writes (set_event_filter): the start and
 // end of each message, from which the engine counts the model calls, reads their tokens and why
-// each stopped, and reads Oh My Pi's own refusals of reply calls (refusedReply), and notices, which
-// it logs. Host tool calls, their cancels, extension UI requests and the prompt's result are no
-// session events, and come whatever the filter says.
-var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeNotice}
+// each stopped, and reads Oh My Pi's own refusals of reply calls (refusedReply); the thinking
+// level `auto` settles before a prompt, which tells that its classifier may have called a model
+// (judge); and notices, which it logs. Host tool calls, their cancels, extension UI requests
+// and the prompt's result are no session events, and come whatever the filter says.
+var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeThinkingLevelChanged, omprpc.TypeNotice}
 
 // commandWait bounds each command the engine sends before the prompt, within the answer's own
 // time bound.
@@ -72,6 +73,17 @@ type run struct {
 	turn     []string
 	resulted map[string]bool
 	held     *form
+
+	// started is when the answer started; judged is whether the session's `auto` thinking level
+	// settled during the answer, its classifier maybe calling a model (judge); judgeUsage and
+	// judgeUSD are what those calls used and cost at answers.prices, and judgeFault, where set, the
+	// fault of a classifier call the answer cannot price or could not read, which ends a reply with
+	// it in place of the reply.
+	started    time.Time
+	judged     bool
+	judgeUsage Usage
+	judgeUSD   float64
+	judgeFault ending
 
 	// seq is the last seq taken, made each tool's calls by name, each counted on from Earlier.
 	seq  int
@@ -126,6 +138,7 @@ func (r *run) answer(parent context.Context) Reply {
 	ctx, cancel := boundedContext(parent, r.e.answers.Bounds.Answer)
 	defer cancel()
 	r.made, r.running, r.done, r.hosted, r.resulted = map[string]int{}, map[string]*toolRun{}, make(chan toolDone), map[string]bool{}, map[string]bool{}
+	r.started = time.Now()
 	for _, call := range r.req.Earlier {
 		r.made[call.Tool]++
 		r.seq = max(r.seq, call.Seq)
@@ -146,10 +159,13 @@ func (r *run) answer(parent context.Context) Reply {
 	if end.fault != Ended && end.fault != Lease && r.client != nil && r.client.SessionHeld() {
 		end = faulted(Lease, "Oh My Pi stopped during the answer, since another process writes session %s: %s", r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
+	if end.form != nil && r.judgeFault.fault != "" {
+		end = r.judgeFault
+	}
 	_ = os.RemoveAll(r.work)
 	reply := Reply{
-		Model: r.model, Calls: r.calls, Usage: r.usage, WebSearches: r.searches, WebSearchUSD: r.searchUSD,
-		CostUSD: costOf(r.usage, r.price) + r.searchUSD,
+		Model: r.model, Calls: r.calls, Usage: r.usage.plus(r.judgeUsage), WebSearches: r.searches, WebSearchUSD: r.searchUSD,
+		CostUSD: costOf(r.usage, r.price) + r.judgeUSD + r.searchUSD,
 	}
 	switch {
 	case end.form == nil:
@@ -230,13 +246,19 @@ func (r *run) converse(ctx, parent context.Context) ending {
 }
 
 // offer negotiates RPC protocol 2, so a session holding a message past Oh My Pi's 1 MiB line bound
-// is read whole (omprpc.Client.NegotiateProtocol), sets the event filter and the host tools, and
-// reads the state the process answers with.
+// is read whole (omprpc.Client.NegotiateProtocol); turns Oh My Pi's own compaction off for the
+// process (omprpc.Client.SetAutoCompaction), since a compaction calls a model whose tokens no
+// assistant message reports, before the prompt and between its turns, and writes its summary into
+// the agent's own session; sets the event filter and the host tools; and reads the state the
+// process answers with.
 func (r *run) offer(ctx, parent context.Context) (omprpc.State, ending) {
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	defer cancel()
 	if err := r.client.NegotiateProtocol(callCtx); err != nil {
 		return omprpc.State{}, r.broke(ctx, parent, "negotiate_protocol", err)
+	}
+	if err := r.client.SetAutoCompaction(callCtx, false); err != nil {
+		return omprpc.State{}, r.broke(ctx, parent, "set_auto_compaction", err)
 	}
 	if err := r.client.SetEventFilter(callCtx, eventsRead); err != nil {
 		return omprpc.State{}, r.broke(ctx, parent, "set_event_filter", err)
@@ -358,6 +380,10 @@ func (r *run) read(ctx, parent context.Context) ending {
 		case frame, ok := <-events:
 			if !ok {
 				return r.exited(ctx, parent, "the answer", omprpc.ErrExited)
+			}
+			if frame.Type == omprpc.TypeThinkingLevelChanged {
+				r.judge(ctx, frame)
+				continue
 			}
 			if end, over := r.handle(frame); over {
 				return end
@@ -488,13 +514,73 @@ func (r *run) count(usage *omprpc.Usage) {
 	if usage == nil {
 		return
 	}
-	r.usage.InputTokens += usage.Input
-	r.usage.OutputTokens += usage.Output
-	r.usage.CacheReadTokens += usage.CacheRead
-	r.usage.CacheWriteTokens += usage.CacheWrite
-	r.usage.ReasoningTokens += usage.ReasoningTokens
+	r.usage = r.usage.plus(usageOf(*usage))
 	if usage.Input+usage.Output+usage.CacheRead+usage.CacheWrite > 0 {
 		r.metered = true
+	}
+}
+
+// usageOf is the Usage of one message's or one recorded model call's token counts.
+func usageOf(usage omprpc.Usage) Usage {
+	return Usage{
+		InputTokens: usage.Input, OutputTokens: usage.Output, CacheWriteTokens: usage.CacheWrite,
+		CacheReadTokens: usage.CacheRead, ReasoningTokens: usage.ReasoningTokens,
+	}
+}
+
+// judge counts the model calls of the `auto` thinking classifier, once a thinking_level_changed
+// event configured AutoThinking tells that it settled the prompt's level. Oh My Pi calls the judge
+// role's model for it (settings) before the prompt's first model call, reports those calls in no
+// message, and records their tokens in the agent's session as model_usage entries of purpose
+// auto-thinking before it writes that event (ModelControls.applyAutoThinkingLevel at the pin), so
+// judge reads the session's entries (get_entries; no event and no smaller read gives them) and
+// counts those of the answer (countJudge). Entries it could not read leave the answer's cost
+// unknown (OmpFailed): the answer then ends with that fault in place of a reply in form (answer).
+// The judge's calls are no model calls of the answer's: Calls and the model_calls bound count the
+// assistant messages alone.
+func (r *run) judge(ctx context.Context, frame omprpc.Frame) {
+	var event omprpc.ThinkingLevelChanged
+	if r.judged || frame.Decode(&event) != nil || event.Configured != omprpc.AutoThinking {
+		return
+	}
+	r.judged = true
+	callCtx, cancel := context.WithTimeout(ctx, commandWait)
+	defer cancel()
+	entries, err := r.client.Entries(callCtx)
+	if err != nil {
+		r.judgeFault = faulted(OmpFailed, "the session's record of the `auto` thinking classifier's model calls could not be read: %v", err)
+		return
+	}
+	r.countJudge(entries)
+}
+
+// countJudge adds to the answer the judge's calls entries record since the answer started: their
+// tokens to its Usage, and their cost at answers.prices to its cost. A call of a model
+// answers.prices does not price (NoPrice), or one recorded at a time the engine cannot read
+// (OmpFailed), leaves the answer's cost unknown, and the answer ends with that fault in place of a
+// reply in form (answer).
+func (r *run) countJudge(entries []omprpc.Entry) {
+	for _, entry := range entries {
+		if entry.Type != omprpc.EntryModelUsage || entry.Purpose != omprpc.PurposeAutoThinking || entry.Usage == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, entry.Timestamp)
+		if err != nil {
+			r.judgeFault = faulted(OmpFailed, "a record of the `auto` thinking classifier's model call has no time the engine reads (%q)", entry.Timestamp)
+			continue
+		}
+		if at.Before(r.started) {
+			continue
+		}
+		usage := usageOf(*entry.Usage)
+		r.judgeUsage = r.judgeUsage.plus(usage)
+		model := entry.Provider + "/" + entry.Model
+		price, ok := r.e.answers.Prices[model]
+		if !ok {
+			r.judgeFault = faulted(NoPrice, "the `auto` thinking classifier called %s, which answers.prices does not price", model)
+			continue
+		}
+		r.judgeUSD += costOf(usage, price)
 	}
 }
 
