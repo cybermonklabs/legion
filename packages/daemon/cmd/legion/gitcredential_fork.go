@@ -90,11 +90,11 @@ func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Reposit
 }
 
 // forkReadToken is the token the fork read of repo carries: the github.com token of
-// GH_CONFIG_DIR's hosts.yml, read as every answer's token is (ghDirToken). GH_CONFIG_DIR must name
-// a directory of the bundle under ownersDir, one owner's directory directly under its root, so
-// the read carries a lease of the role's own App and no other credential the environment names.
-// An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or names no
-// token are each an error naming which, and no read is made.
+// GH_CONFIG_DIR's hosts.yml, read as every answer's token is (ghconfig.DirToken). GH_CONFIG_DIR
+// must name a directory of the bundle under ownersDir, one owner's directory directly under its
+// root, so the read carries a lease of the role's own App and no other credential the environment
+// names. An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or
+// names no token are each an error naming which, and no read is made.
 func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
 	configDir := os.Getenv("GH_CONFIG_DIR")
 	if configDir == "" {
@@ -105,7 +105,7 @@ func forkReadToken(ownersDir string, repo ghrepo.Repository) (string, error) {
 		return "", fmt.Errorf("GH_CONFIG_DIR %s is no directory of the bundle %s, so the helper does not read %s from GitHub with its token",
 			configDir, ownersDir, repo)
 	}
-	token, err := ghDirToken(dir)
+	token, err := ghconfig.DirToken(dir)
 	if err != nil {
 		return "", fmt.Errorf("there is no token to read %s from GitHub with: %w", repo, err)
 	}

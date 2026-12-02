@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const DispatchBoundary Boundary = "dispatch"
@@ -111,7 +112,7 @@ func Dispatch(op Op, err error) *Error {
 		// plain HTTP port wins over an outage of a joined read at boot.
 		var cert *tls.CertificateVerificationError
 		var record tls.RecordHeaderError
-		if errors.As(err, &cert) || errors.As(err, &record) || TLSAlert(err) || errors.Is(err, http.ErrSchemeMismatch) {
+		if errors.As(err, &cert) || errors.As(err, &record) || tlsalert.In(err) || errors.Is(err, http.ErrSchemeMismatch) {
 			return &Error{DispatchBoundary, op, Permanent, "tls_configuration", err}
 		}
 		if op == DispatchTransport {

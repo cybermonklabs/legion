@@ -53,7 +53,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 // NotPrinted stands in for a value URL will not print.

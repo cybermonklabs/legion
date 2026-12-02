@@ -28,9 +28,11 @@ const FileName = "legions.json"
 // Entry is one running legion: the team it coordinates, the configuration it was started from —
 // which is what `legion restart` starts it again with — the address and process to reach or
 // signal, and the state directory it owns. It is the daemon's whole claim on the team and on the
-// directory: there is no second record (no pid file, no lock file) that could disagree with it,
-// the way the shipped daemon's pid file did before LEGION-35
-// (docs/solutions/daemon/instance-lock-is-a-kernel-flock-not-a-pid-file.md).
+// directory on this host: there is no second record on the host (no pid file, no lock file) that
+// could disagree with it, the way the shipped daemon's pid file did before LEGION-35
+// (docs/solutions/daemon/instance-lock-is-a-kernel-flock-not-a-pid-file.md). A daemon on another
+// host, or under another state home, reads another file; the daemon's claim on its project in its
+// database is the store's hold (store.ProjectLock), which the boot takes once its store opens.
 type Entry struct {
 	Team       string `json:"team"`
 	ConfigPath string `json:"configPath"`
@@ -105,8 +107,10 @@ func Find(path, team string) (Entry, bool, error) {
 // A live legion of another team on the same state directory is refused with an error naming both
 // teams and the directory: the directory is where a legion's worker stream socket, its panes'
 // secret files, and their home live, so a second daemon on it would take over the first's socket
-// and prune the files its panes read. This is the instance lock — the registry's claim is the
-// whole of it.
+// and prune the files its panes read. This is the host's lock on a team and a state directory, and
+// the registry's claim is the whole of it. A daemon of the team on another host or under another
+// state home sees no entry here; on the same database, the store's hold on the project
+// (store.ProjectLock) makes its boot wait for the live daemon and then stop.
 //
 // The read-modify-write is inlined rather than delegated: `withLock` is a flock per call and
 // flock is per open file description, so a Claim that took the lock and called another locking
