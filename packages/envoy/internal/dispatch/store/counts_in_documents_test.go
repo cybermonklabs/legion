@@ -85,6 +85,8 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		// other fails here rather than in a person's reading.
 		{File: readme, Pattern: `\| Request \(` + "`requestPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: requestPoolSize, Says: "the request pool's row of the pool table"},
+		{File: readme, Pattern: `it keeps ` + number + ` of them open while idle \(` + "`requestPoolMinConns`" + `\)`,
+			Number: requestPoolMinConns, Says: "the request pool's idle floor in its row of the pool table"},
 		{File: readme, Pattern: `\| System \(` + "`systemPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: systemPoolSize, Says: "the system pool's row of the pool table"},
 		// The site page counts the request pool and the system pool together as what a server

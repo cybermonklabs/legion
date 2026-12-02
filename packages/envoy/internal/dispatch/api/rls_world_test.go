@@ -145,6 +145,10 @@ type rlsServerConfig struct {
 	answerer Answerer
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// searchHedgeAfter is Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how long a search of
+	// the present lets its meaning statement run alone before its keyword read starts beside it
+	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
+	searchHedgeAfter time.Duration
 }
 
 // rlsServer is one test server and what it was built of.
@@ -232,6 +236,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.SearchHedgeAfter = config.searchHedgeAfter
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)
