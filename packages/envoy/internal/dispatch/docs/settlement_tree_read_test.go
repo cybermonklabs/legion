@@ -61,7 +61,7 @@ func describeError(err error) string {
 // walks, and after each of its browser edits.
 func TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
-	reads, documents := driveCorpusRooms(t, func(at corpusRoom) {
+	reads, documents := driveCorpusRooms(t, func(t *testing.T, at corpusRoom) {
 		if err := settlementTreeReads(t, at); err != nil {
 			t.Fatalf("%s: both reads of a corpus document answered %s, want the tree", at.stage, describeError(err))
 		}
