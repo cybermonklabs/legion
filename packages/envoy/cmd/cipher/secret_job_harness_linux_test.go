@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -108,8 +109,8 @@ func (s *promptShell) send(text string) {
 	}
 }
 
-// holdReads has the helper hold each read the prompt bounds in time, printing READ_WAIT=<ms> at
-// each, until the test calls release (AGENT_SECRETS_JOB_HOLD_READS). Call it before start.
+// holdReads has the helper announce each untimed read and announce and hold each timed read until
+// the test calls release (AGENT_SECRETS_JOB_HOLD_READS). Call it before start.
 func (s *promptShell) holdReads() (release func()) {
 	s.t.Helper()
 	file := filepath.Join(s.t.TempDir(), "release")
@@ -122,11 +123,14 @@ func (s *promptShell) holdReads() (release func()) {
 	}
 }
 
-// nextReadWait waits for the helper's next held read whose bound is ms (holdReads): the whole
-// line, so a bound of 1000 is not taken for one of 10000.
+// nextReadWait advances to the next read announcement with bound ms (-1 for an untimed read).
+// It matches through the end of the line so it does not mistake 1000 for 10000.
 func (s *promptShell) nextReadWait(ms int64) {
 	s.t.Helper()
-	s.next(fmt.Sprintf("READ_WAIT=%d\r\n", ms))
+	want := fmt.Sprintf("READ_WAIT=%d\r\n", ms)
+	if s.next(want, "RETURNED ") != want {
+		s.t.Fatalf("prompt returned before %q; terminal showed %q", want, s.out.String())
+	}
 }
 
 // setupOutranDeadline is what the helper prints when its prompt, given a deadline inside the
@@ -135,16 +139,18 @@ func (s *promptShell) nextReadWait(ms int64) {
 // the helper setting the deadline and the prompt's first read.
 const setupOutranDeadline = "SETUP_OUTRAN_DEADLINE"
 
-// stallRetries runs scenario in a new shell, and again in another when it answers false: it does
-// so when the helper printed setupOutranDeadline, a run that says nothing of the prompt. A third
-// such run fails the test.
+// deadlineReached is the helper's announcement that the value deadline has passed.
+const deadlineReached = "DEADLINE_REACHED"
+
+// stallRetries starts the scenario again in a fresh shell when setup did not establish the entry
+// state the scenario needs before the value deadline. A third such run fails the test.
 func stallRetries(t *testing.T, scenario func(s *promptShell) bool) {
 	t.Helper()
 	for attempt := 1; !scenario(newPromptShell(t)); attempt++ {
 		if attempt == 3 {
-			t.Fatalf("the machine stalled past the value deadline before the prompt's first read in %d runs", attempt)
+			t.Fatalf("setup missed the value deadline in %d runs", attempt)
 		}
-		t.Logf("run %d: the machine stalled past the value deadline before the prompt's first read; running it again", attempt)
+		t.Logf("run %d: setup missed the value deadline; running it again", attempt)
 	}
 }
 
@@ -167,11 +173,13 @@ func (s *promptShell) waitFirst(wants ...string) string {
 	return first
 }
 
-// next waits until the terminal shows want after what the last next matched, and moves past it:
-// a test that sees the same line several times waits for each one in turn.
-func (s *promptShell) next(want string) {
+// next waits for the first of wants after the last match and advances past it, so a test can
+// wait for the same announcement several times.
+func (s *promptShell) next(wants ...string) string {
 	s.t.Helper()
-	_, s.from = s.waitFrom(s.from, want)
+	first, end := s.waitFrom(s.from, wants...)
+	s.from = end
+	return first
 }
 
 // waitFrom waits until the terminal has shown, at or after from, one of wants, and answers the
@@ -214,7 +222,9 @@ func helperTimeout(t *testing.T) string {
 	return " -test.timeout=" + max(time.Until(deadline)-waitMargin, time.Millisecond).String()
 }
 
-func (s *promptShell) start(wrapper bool, background bool) {
+// start launches the helper and waits for its label (foreground) or the start of the prompt
+// (background). It returns false if a mid-entry test's setup timed out before the label.
+func (s *promptShell) start(wrapper bool, background bool) bool {
 	s.t.Helper()
 	reference := ""
 	if background {
@@ -252,13 +262,20 @@ func (s *promptShell) start(wrapper bool, background bool) {
 	if background {
 		marker = "PROMPT_STARTING"
 	}
-	s.wait(marker)
-	// What the terminal showed after the marker is kept: on a loaded machine one read can carry
-	// the marker and what the prompt did next, which may be the line the test waits for.
+	first, end := s.waitFrom(0, marker, setupOutranDeadline)
+	if first == setupOutranDeadline {
+		return false
+	}
+	// Keep everything after the marker, and keep a deadline announcement even if it came
+	// before the label, so a late setup cannot lose the evidence that the deadline passed.
 	shown := s.out.String()
-	rest := shown[strings.Index(shown, marker)+len(marker):]
+	deadlineLine := deadlineReached + "\r\n"
+	if at := strings.Index(shown[:end], deadlineLine); at >= 0 {
+		end = at
+	}
 	s.reset()
-	s.out.WriteString(rest)
+	s.out.WriteString(shown[end:])
+	return true
 }
 
 // foregroundState is the terminal state, as termiosKey writes it, that bash hands a
@@ -371,7 +388,7 @@ func (c *labelCheck) Write(p []byte) (int, error) {
 }
 
 func TestPromptJobHelper(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify at secret_create.go:70); it sets a package variable the package's other tests read (maxPasteDrain set at secret_job_harness_linux_test.go:392).
+	// Not parallel: it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 	if os.Getenv("AGENT_SECRETS_JOB_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
@@ -497,19 +514,21 @@ func TestPromptJobHelper(t *testing.T) {
 	quiet, readSome := false, false
 	announceIgnoredStop := os.Getenv("AGENT_SECRETS_JOB_ANNOUNCE_IGNORED_STOP") != ""
 	stopRead := false
-	// AGENT_SECRETS_JOB_HOLD_READS names a file. Until it exists, each read the prompt bounds in
-	// time (a quiet window, a split mark's wait, an open paste's bound) prints READ_WAIT=<ms>, the
-	// bound the prompt asked for, and then waits for input however long it takes. A test sends
-	// the next part of an entry once it has seen the bound it expects, so the part lands inside
-	// that window on a machine however loaded, and a prompt that asks for the wrong bound shows
-	// it. The test makes the file once it has sent the last part, and reads keep their own bounds
-	// from then on, so a window the test needs to end still ends.
+	announceDeadline := os.Getenv("AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE") != ""
+	printDeadline := sync.OnceFunc(func() { fmt.Println(deadlineReached) })
+	// Until the holdReads file exists, the hook announces untimed reads and holds timed reads
+	// until input arrives. Tests can send input when the prompt asks for it, regardless of how
+	// slowly the machine runs. A zero-time read is a nonblocking check, not a wait to announce.
 	holdReads := os.Getenv("AGENT_SECRETS_JOB_HOLD_READS")
 	read := func(fd, wake int, buf []byte, timeout int) (int, error) {
-		if holdReads == "" || timeout <= 0 {
+		if holdReads == "" || timeout == 0 {
 			return real(fd, wake, buf, timeout)
 		}
 		if _, err := os.Stat(holdReads); err == nil {
+			return real(fd, wake, buf, timeout)
+		}
+		if timeout < 0 {
+			fmt.Println("READ_WAIT=-1")
 			return real(fd, wake, buf, timeout)
 		}
 		fmt.Printf("READ_WAIT=%d\n", timeout)
@@ -571,6 +590,11 @@ func TestPromptJobHelper(t *testing.T) {
 		}
 		if n > 0 && !readSome {
 			readSome = true
+			// The timer goroutine may run late. Publish an already-passed deadline before
+			// READ_SOME so the test cannot mistake a late first read for an early one.
+			if announceDeadline && !deadline.IsZero() && !time.Now().Before(deadline) {
+				printDeadline()
+			}
 			fmt.Println("READ_SOME")
 		}
 		return n, err
@@ -578,8 +602,9 @@ func TestPromptJobHelper(t *testing.T) {
 	label := &labelCheck{}
 	if window != 0 {
 		deadline = time.Now().Add(window)
-		if os.Getenv("AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE") != "" {
-			time.AfterFunc(time.Until(deadline), func() { fmt.Println("DEADLINE_REACHED") })
+		if announceDeadline {
+			timer := time.AfterFunc(time.Until(deadline), printDeadline)
+			defer timer.Stop()
 		}
 	}
 	value, err := readSecretValue("DEMO_KEY", "agent-secrets secret set DEMO_KEY", deadline, label)

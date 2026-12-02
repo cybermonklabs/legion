@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -55,8 +56,8 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 	return accesslogtest.Lines(logged.String())
 }
 
-// Every mounted body declaring rank must have a collection and a row here, and only those
-// bodies may declare a collection. The v2 issue body declares rank through its embedded PATCH.
+// Every mounted body declaring a rank move must have a collection and a row here, and only
+// those bodies may declare a collection. Search hit ranks are positions, not moves.
 func TestEveryRouteWhoseBodyNamesARankNotesItsRankWrite(t *testing.T) {
 	// Not parallel: captureLog swaps the default logger.
 	rows := map[string]string{
@@ -69,9 +70,7 @@ func TestEveryRouteWhoseBodyNamesARankNotesItsRankWrite(t *testing.T) {
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern
 		requests := append(openAPIUnionArms(route), route.shape().Request)
-		namesRank := slices.ContainsFunc(requests, func(request any) bool {
-			return request != nil && declaresMember(membersDeclaredBy(reflect.TypeOf(request)), "rank")
-		})
+		namesRank := slices.ContainsFunc(requests, declaresRankPlacement)
 		if !namesRank {
 			if route.RankWrite != "" {
 				t.Errorf("%s declares RankWrite=%q but its body has no rank field", name, route.RankWrite)
@@ -97,6 +96,24 @@ func TestEveryRouteWhoseBodyNamesARankNotesItsRankWrite(t *testing.T) {
 		t.Fatal("the mounted routes have no request body declaring rank")
 	}
 	t.Logf("rank routes: %s", strings.Join(found, ", "))
+}
+
+func declaresRankPlacement(request any) bool {
+	typ := reflect.TypeOf(request)
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return false
+	}
+	var found bool
+	collectDeclaredMembers(typ, func(name string, field reflect.Type) {
+		if field.Kind() == reflect.Pointer {
+			field = field.Elem()
+		}
+		found = found || (strings.EqualFold(name, "rank") && field.Kind() == reflect.Struct)
+	})
+	return found
 }
 
 func checkRankWriteAccessLogs(t *testing.T, route apiRoute, collection string) {
@@ -302,7 +319,7 @@ func (rankLogFaultTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, q
 	var fail bool
 	switch fault.step {
 	case "begin":
-		fail = query.SQL == "begin"
+		fail = query.SQL == "begin" || strings.HasPrefix(query.SQL, "begin ")
 	case "require_issue":
 		fail = query.SQL == "select exists (select 1 from issues where key = $1)"
 	case "require_priority":
@@ -984,7 +1001,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	logged := captureLog(t)
 	found := 0
 	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
-		hits, err := served.goingSearch("GOING", model.Actor{})(r.Context(), "lighthouse")
+		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{})(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
 		}

@@ -33,30 +33,23 @@ const OwnerLockProtocol = 1
 // to count a process that has not switched to Legion state events until its row can be pruned.
 const OwnerLockLegacyWindow = 10 * time.Minute
 
-// OwnerKind names what owns a collaboration: an issue, a document no issue owns (a project
-// document, keyed by the artifact's id), or a project.
 type OwnerKind string
 
-// The owner kinds, each the prefix of its owners' lock keys.
 const (
 	OwnerIssue    OwnerKind = "issue"
 	OwnerArtifact OwnerKind = "artifact"
 	OwnerProject  OwnerKind = "project"
 )
 
-// Owner is one owner whose lock a write transaction takes.
 type Owner struct {
 	Kind OwnerKind
 	Key  string
 }
 
-// IssueOwner is the issue key's owner.
 func IssueOwner(key string) Owner { return Owner{Kind: OwnerIssue, Key: key} }
 
-// ArtifactOwner is the owner of a document no issue owns: the artifact itself.
 func ArtifactOwner(id string) Owner { return Owner{Kind: OwnerArtifact, Key: id} }
 
-// ProjectOwner is the project key's owner.
 func ProjectOwner(key string) Owner { return Owner{Kind: OwnerProject, Key: key} }
 
 // OwnerOf is the owner of a row that names the issue it belongs to, the document it belongs to, or
@@ -120,7 +113,6 @@ var (
 	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, skips: true, named: " without waiting"}
 )
 
-// failed is err, the failure of level's owner lock statement for owners, naming what it locked.
 func (level *ownerLockLevel) failed(owners []Owner, err error) error {
 	if len(owners) == 1 {
 		return fmt.Errorf("lock %s %s%s: %w", owners[0].Kind, owners[0].Key, level.named, err)

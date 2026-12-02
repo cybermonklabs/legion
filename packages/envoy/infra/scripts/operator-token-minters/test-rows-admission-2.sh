@@ -52,7 +52,6 @@ backend_row() {
         "ci/runner may update the webhook backend's Service on another cluster"
       ;;
     jobs | cronjobs | replicationcontrollers | exec | attach | ephemeralcontainers)
-      # rv16 and N2: each pod-making or pod-entry right RIGHTS_TABLE asks a guarded namespace.
       local grant right verb group resource sub
       case "$1" in
         jobs) grant="create|batch|jobs|" right="create jobs.batch" ;;
