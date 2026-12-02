@@ -1417,10 +1417,11 @@ func main() {
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
 	}
 
-	// The ticker's importer is the routes' one on the background pool, with the background loops'
-	// GitHub client: it shares the routes' importer's flights, so a Refresh and a tick of one
-	// source make one set of GitHub calls, and the Close below ends both importers' flights. It
-	// alone records its passes in the record of GitHub reads; a Refresh records nothing.
+	// The ticker's importer is derived from the routes' one on the background pool, with the
+	// background loops' GitHub client: it keeps its own flights apart from the routes' importer so
+	// a Refresh or sync route never waits on a background flight, while the Close below ends both
+	// importers' flights and push workers. It alone records its passes in the record of GitHub
+	// reads; a Refresh records nothing.
 	architectureTicker := appCtx.Architecture().On(backgroundStore, backgroundGitHub)
 	architectureTicker.GitHubReads = recordGitHubRead
 	go architecture.Run(ctx, architectureTicker, architectureImportLeases, boot.ArchitectureImportAtStart)
@@ -1473,11 +1474,11 @@ func main() {
 		// the pool, and return. Each connects in the background as the publisher does, and its poll
 		// takes the durable's hold once it has, whether or not delivery settings are saved. The
 		// intake hands each push of a branch to the ticker's architecture importer, on the
-		// background pool and sharing the routes' importer's flights, which imports the enabled
-		// sources on that repository and branch at once; a push it hands over once the importer's
-		// Close has begun starts nothing (architecture.Importer.Pushed). Each intake reads and
-		// writes through the background pool, with the background loops' GitHub client. Each
-		// intake's client writes with the deadline delivery.IntakeWriteDeadline, which says how
+		// background pool with its own flights apart from the routes' importer, which imports the
+		// enabled sources on that repository and branch at once; a push it hands over once the
+		// importer's Close has begun starts nothing (architecture.Importer.Pushed). Each intake
+		// reads and writes through the background pool, with the background loops' GitHub client.
+		// Each intake's client writes with the deadline delivery.IntakeWriteDeadline, which says how
 		// long a write to a frozen link holds the client's Close and why no fixed time bounds that
 		// Close. No other client of the server takes that deadline, since the publisher and the
 		// agent stream relay publish payloads a slow link can take longer than that to accept.

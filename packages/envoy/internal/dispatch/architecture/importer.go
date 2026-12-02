@@ -77,25 +77,23 @@ type loadedSource struct {
 // (Pushed, which the delivery intake hands each push event of a branch), the
 // Settings Refresh button, the `dispatch architecture-sync` command, and the
 // five-minute ticker (Run), which is the repair where a push event never
-// arrives; every one funnels through one source's shared flight (Sync, and
-// syncAfter for a push). What orders the writes of every process is the source
-// row: each write takes its lock and commits only while the row's version
-// (xmin) is still the one the sync loaded before its fetch, so a sync another
-// write overtook never records the older head, files or failure it read
-// (errSuperseded). Within one process, the callers of one source share one
-// flight instead of each making its own set of GitHub calls, no lock is held
-// across a GitHub call, and two sources — of one project or of two — never
-// wait on each other here; the source row still orders what every process
-// writes. An importer On derives shares those flights, so the ticker's
-// importer and the routes' join one flight per source rather than one each.
+// arrives; every caller of one importer funnels through that importer's shared
+// flight (Sync, and syncAfter for a push). What orders the writes of every
+// process is the source row: each write takes its lock and commits only while
+// the row's version (xmin) is still the one the sync loaded before its fetch,
+// so a sync another write overtook never records the older head, files or
+// failure it read (errSuperseded). Within one importer, the callers of one
+// source share one flight instead of each making its own set of GitHub calls,
+// no lock is held across a GitHub call, and two sources — of one project or of
+// two — never wait on each other here; the source row still orders what every
+// process writes. An importer On derives keeps its own flights and push workers
+// apart from the importer it derives from, so a request route never waits on a
+// flight running on the background pool, while both share the process's
+// shutdown wait (Close).
 type Importer struct {
 	store  *store.Store
 	github *githubapp.Client
 	events *events.Broker
-	// onBackground is that store is the request pool's and every statement of this importer runs
-	// on that pool's background pool instead, opened as it runs (NewImporterOnBackground, database).
-	onBackground bool
-
 	// GitHubReads records each pass of the running import (the pass syncAllLeased runs under its
 	// lease) as the newest attempt of githubreads.ArchitectureImport, which GET /healthz answers:
 	// whether a GitHub read of the pass failed, and the first failure. A sync the Settings Refresh
@@ -105,38 +103,37 @@ type Importer struct {
 
 	// owner outlives every caller: the process stopping (Close) is the only
 	// thing that cancels a flight, since a flight runs on behalf of callers
-	// that have since left. It, the counter, the group, the pushes and the
-	// record of ended flights below are held by pointer (the pushes map with
-	// its mutex) and carried into every importer On derives, so one process
-	// has one set of flights and push workers however many pools it syncs
-	// through, and one Close ends them all.
+	// that have since left. It, abandon and running are carried into every
+	// importer On derives, so one Close ends the flights and push workers of
+	// every importer derived from it.
 	owner   context.Context
 	abandon context.CancelFunc
-	// running counts every flight and every push worker, so Close waits for both.
+	// running counts every flight and every push worker of this importer and
+	// every importer On derives from it, so one Close waits for all of them.
 	running *syncCount
 	// syncs is keyed on the source, project and repository both, not on the
 	// project: Sync answers that source's row, and SyncProject needs one
 	// result per repository. Two sources of one project cannot corrupt each
 	// other without a mutex here, because every projection takes
 	// lockProjectSources (`order by id for update`) and judges heldElsewhere
-	// inside that lock.
-	syncs *singleflight.Group
+	// inside that lock. Each importer On derives has its own group so a caller
+	// on one pool never joins or waits on a flight running on another.
+	syncs singleflight.Group
 	// pushes holds, for each source whose push worker runs and under its
 	// syncKey, the pushes no import has covered yet (push.go). pushMu guards
 	// it, and a push's record and a worker's decision to return are both taken
 	// under it, so no push falls between a worker's last look and its exit.
-	// pushMu is held by pointer, as the map is by reference, so an importer On
-	// derives records its pushes under the same lock into the same map.
-	pushMu *sync.Mutex
+	// Each importer On derives holds its own map and mutex so its push workers
+	// run on its own store and flights.
+	pushMu sync.Mutex
 	pushes map[string]*pushedSource
 	// ended is, for each source a call of Sync is running for, its newest
 	// flight to have ended, on syncs' keys: what a caller that refused an
 	// older flight takes when it began after the caller's call. Sync enters
 	// its key on the way in and leaves it on the way out, so no entry
-	// outlives the calls of its key. It is held by pointer, as syncs is, so
-	// an importer On derives reads and records the same flights' ends.
-	ended *endedFlights
-
+	// outlives the calls of its key. Each importer On derives holds its own
+	// record beside its own syncs.
+	ended endedFlights
 	// afterFlightTaken runs in Sync once a caller holds the flight it waits
 	// on, joined or started; afterSyncRefusal once it has refused a flight
 	// whose head lookup came before its call, before it looks again; and
@@ -161,54 +158,30 @@ func NewImporter(database *store.Store, github *githubapp.Client, broker *events
 		owner:   owner,
 		abandon: abandon,
 		running: &syncCount{},
-		syncs:   &singleflight.Group{},
-		pushMu:  &sync.Mutex{},
 		pushes:  map[string]*pushedSource{},
-		ended:   &endedFlights{},
 	}
-}
-
-// NewImporterOnBackground is NewImporter for an importer handed the request pool's store whose
-// every statement runs on that pool's background pool, opened as it runs (store.Pool.Background),
-// as every other background user of the pool opens it. A flight opens it as it starts and runs all
-// of its statements there, and a read outside a flight - SyncProject's list of the project's
-// sources, ListEnabled's, Pushed's - opens it as the read runs. Building the importer opens
-// nothing, so a store whose pool is closed still builds one, and a background pool that cannot
-// open fails the flight or the read that needed it with the open's error: nothing runs on the
-// request pool instead. The server's routes sync through NewImporter's importer on the request
-// pool (api's NewDeps), since a route's answer waits on its flight.
-func NewImporterOnBackground(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
-	importer := NewImporter(database, github, broker)
-	importer.onBackground = true
-	return importer
-}
-
-// database is the store a statement of the importer runs on: for an importer on the background
-// pool (NewImporterOnBackground) that pool, opened now, and the importer's own store otherwise.
-func (i *Importer) database() (*store.Store, error) {
-	if !i.onBackground {
-		return i.store, nil
-	}
-	background, err := i.store.Pool.Background()
-	if err != nil {
-		return nil, fmt.Errorf("open the background pool for the architecture import: %w", err)
-	}
-	return &store.Store{Pool: background}, nil
 }
 
 // On is this importer reading and writing through database as it is given, and calling GitHub
-// through github, instead of its own: the same event broker, flights and push workers, so a sync
-// of one source on either importer joins the other's instead of making its own set of GitHub
-// calls, and one Close ends both. cmd/dispatch runs the ticker and the imports a push starts on
-// the background pool's store this way, with a GitHub client whose shared rate limits are read
-// and recorded on that pool too (api's Deps.BackgroundGitHub). It derives that importer from the
+// through github, instead of its own: the same event broker and shutdown lifetime (owner, abandon
+// and running), so one Close ends the flights and push workers of both importers, with its own
+// flight group, record of ended flights and push workers, so a caller on one importer never joins
+// or waits on a flight running on the other. Two concurrent syncs of one source on the two
+// importers are ordered by the source row's lock and version check (xmin, errSuperseded), just as
+// two server processes are. cmd/dispatch runs the ticker and the imports a push starts on the
+// background pool's store this way, with a GitHub client whose shared rate limits are read and
+// recorded on that pool too (api's Deps.BackgroundGitHub). It derives that importer from the
 // routes' one, which stays on the request pool (api's NewDeps).
 func (i *Importer) On(database *store.Store, github *githubapp.Client) *Importer {
-	derived := *i
-	derived.store = database
-	derived.onBackground = false
-	derived.github = github
-	return &derived
+	return &Importer{
+		store:   database,
+		github:  github,
+		events:  i.events,
+		owner:   i.owner,
+		abandon: i.abandon,
+		running: i.running,
+		pushes:  map[string]*pushedSource{},
+	}
 }
 
 // Close ends the importer's flights and push workers and waits for them:
@@ -239,11 +212,7 @@ type EnabledSource struct {
 // ListEnabled names every enabled architecture source, ordered by project and
 // then by the source's id: the ticker's work list.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
-	database, err := i.database()
-	if err != nil {
-		return nil, fmt.Errorf("list enabled architecture sources: %w", err)
-	}
-	rows, err := database.Pool.Query(ctx, `
+	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources where enabled order by project_key, id
 	`)
 	if err != nil {
@@ -277,11 +246,7 @@ type SyncResult struct {
 // order. A source deleted while the call runs is left out. A project with no
 // source is ErrNoSource.
 func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResult, error) {
-	database, err := i.database()
-	if err != nil {
-		return nil, fmt.Errorf("list architecture sources of %s: %w", project, err)
-	}
-	rows, err := database.Pool.Query(ctx,
+	rows, err := i.store.Pool.Query(ctx,
 		`select repo from architecture_sources where project_key = $1 order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list architecture sources of %s: %w", project, err)

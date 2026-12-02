@@ -145,10 +145,10 @@ type Deps struct {
 	BackgroundGitHub *githubapp.Client
 	// Architecture imports a project's architecture model from its configured sources, on the
 	// request pool, since the Refresh route and the sync tool wait on what it imports; the ticker
-	// imports through the importer cmd/dispatch derives from it on the background pool
-	// (architecture.Importer.On), which shares its flights, so this process never fetches one
-	// project twice at once. The source row, not this sharing, orders every process's writes
-	// (architecture.Importer).
+	// and push intakes import through the importer cmd/dispatch derives from it on the background
+	// pool (architecture.Importer.On), which runs its own flights apart from this one so no
+	// request waits on a background flight, while one Close ends both. The source row orders every
+	// sync's writes across both importers and across processes (architecture.Importer).
 	Architecture *architecture.Importer
 	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
 	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds

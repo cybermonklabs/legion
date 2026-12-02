@@ -357,9 +357,10 @@ func (ctx *AppContext) APIDeps() api.Deps {
 }
 
 // Architecture is the shared architecture importer the HTTP routes use, on the request pool: the
-// Refresh route and the sync tool drive it, and the server's five-minute sync ticker drives the
-// importer cmd/dispatch derives from it on the background pool (architecture.Importer.On), so all
-// three share one flight per source instead of each fetching that source for itself.
+// Refresh route and the sync tool drive it, while the server's five-minute sync ticker and push
+// intakes drive the importer cmd/dispatch derives from it on the background pool
+// (architecture.Importer.On), which keeps its own flights apart from this one so no route waits on
+// a background flight, while one Close ends both.
 func (ctx *AppContext) Architecture() *architecture.Importer {
 	return ctx.apiDeps.Architecture
 }

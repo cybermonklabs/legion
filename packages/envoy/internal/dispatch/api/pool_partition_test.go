@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,9 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -202,9 +205,11 @@ func TestAnIssueReadAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
 }
 
 // An architecture sync route waits on its import, so the routes' importer stays on the request pool
-// (NewDeps): only the architecture ticker's importer, which no request waits on, runs on the
-// background pool (cmd/dispatch). With every connection of the background pool held - its loops
-// all mid-pass - a sync route still imports its source and answers the row it wrote.
+// (NewDeps), and the background importer cmd/dispatch derives from it (Importer.On) keeps its own
+// flights apart from the routes' importer. Even while a flight of the same source started by that
+// background importer is held in flight and every connection of the background pool is held, the
+// sync route neither joins nor waits on that background flight: it runs on the request pool and
+// answers 200 with the row it wrote.
 func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -214,21 +219,68 @@ func TestAnArchitectureSyncRouteAnswersWhileTheBackgroundPoolIsFullyAcquired(t *
 	fake := twoSourceFake()
 	options := architectureAppOptions(t, fake)
 	options.store = database
-	handler, _, _ := newTestServer(t, options)
+	handler, _, deps := newTestServer(t, options)
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	background, err := database.Pool.Background()
 	if err != nil {
 		t.Fatalf("open the background pool: %v", err)
 	}
-	holdEveryConnection(t, background)
 
-	synced := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	// Hold the background importer's head lookup so its flight stays running while the route syncs
+	// the same source. Cleanups run last-registered first: releasing the hold before closing the
+	// importer and before storetest closes the pool lets the background flight finish cleanly even
+	// on an early failure.
+	headReached := make(chan struct{})
+	releaseHead := make(chan struct{})
+	releaseBackgroundHead := sync.OnceFunc(func() { close(releaseHead) })
+	markHeadReached := sync.OnceFunc(func() { close(headReached) })
+	t.Cleanup(deps.Architecture.Close)
+	t.Cleanup(releaseBackgroundHead)
+	bgFake := twoSourceFake().handler(t)
+	bgBase := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/legion/arch/commits/") {
+			markHeadReached()
+			select {
+			case <-releaseHead:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		bgFake.ServeHTTP(w, r)
+	}})
+	bgGitHub, err := githubapp.New(options.app, bgBase)
+	if err != nil {
+		t.Fatalf("build the background importer's GitHub client: %v", err)
+	}
+	backgroundImporter := deps.Architecture.On(&store.Store{Pool: background}, bgGitHub)
+	backgroundDone := make(chan error, 1)
+	go func() {
+		_, syncErr := backgroundImporter.Sync(context.Background(), "CORE", "legion/arch")
+		backgroundDone <- syncErr
+	}()
+	testwait.Receive(t, "the background importer's flight to reach its head lookup", headReached)
+
+	releasePool := holdEveryConnection(t, background)
+
+	// The route's answer is waited for as any fact is (testwait): a route that joined the held
+	// background flight never answers while the hold stands, and the cleanups release the hold.
+	routeDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		routeDone <- dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	}()
+	synced := testwait.Receive(t, "the sync route's answer while a background flight of the same source is held", routeDone)
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync the source with the background pool held: status=%d body=%s, want 200", synced.Code, synced.Body.String())
 	}
 	if got, want := decodeStrict[architectureSourceResponse](t, synced).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
 		t.Fatalf("the sync with the background pool held answered %s, want %s", got, want)
+	}
+
+	releasePool()
+	releaseBackgroundHead()
+	if err := testwait.Receive(t, "the held background flight to end", backgroundDone); err != nil {
+		t.Fatalf("the background flight after release answered %v, want nil", err)
 	}
 }
 
