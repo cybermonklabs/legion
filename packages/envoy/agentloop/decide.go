@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // decidePath is the path a decision is posted to, under the endpoint's base URL.
@@ -152,8 +155,9 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	}
 	post.Header.Set("Content-Type", "application/json")
 	// A decision carries no schema, so inFinalOrder never warns for it, and it is given no
-	// logger; rateLimited logs a 429 on the default logger, as it does for a run.
-	transport := newModelTransport(req.Model.Endpoint, nil, nil)
+	// logger; rateLimited logs a 429 on the default logger, as it does for a run. Its retry runs
+	// on the wall clock, and its call's context reports the deadline the retry reads.
+	transport := newModelTransport(req.Model.Endpoint, nil, nil, clock.Real(), time.Time{})
 	transport.deployment = deploymentOf(req.Model)
 
 	resp, err := transport.client().Do(post)

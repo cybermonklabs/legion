@@ -69,6 +69,12 @@ type modelTransport struct {
 	// log takes the warning for a call whose schema inFinalOrder could not put back. It is
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
+	// clock is what the retry's pause runs on and what the wait a response names is read
+	// against: the run's Request.Clock, and the wall clock for a decision.
+	clock Clock
+	// end is the run's end on clock, which the retry's pause must come before (waitable), and
+	// zero for a decision, whose context reports its own deadline.
+	end time.Time
 }
 
 // filterPeek is how many bytes of a refused response's body the transport reads for whether it
@@ -123,12 +129,14 @@ func (t *modelTransport) contentFilterWords() string {
 // carries, the run's Final, which a decision has none of, and log, the run's Request.Log, which
 // takes inFinalOrder's warning and which a decision passes as nil: with no schema, inFinalOrder
 // never warns for it. rateLimited logs a 429 on the default logger, whatever log is. A nil log is
-// slog.Default(), resolved here once for both callers. Run and Decide set the deployment a 429 is
-// logged with (deploymentOf).
-func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger) *modelTransport {
+// slog.Default(), resolved here once for both callers. c is the clock the run's waits run on and
+// end the run's end on it; a decision passes the wall clock and no end, since the context it
+// calls on reports its deadline. Run and Decide set the deployment a 429 is logged with
+// (deploymentOf).
+func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()),
+		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
 	}
 }
 
@@ -278,8 +286,8 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err == nil && resp.StatusCode/100 != 2 {
 			t.status.Store(int32(resp.StatusCode))
 		}
-		wait, retry := retryable(resp, err)
-		retry = retry && attempt == 0 && waitable(ctx, wait)
+		wait, retry := retryable(resp, err, t.clock)
+		retry = retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
 		if err == nil && resp.StatusCode == http.StatusTooManyRequests {
 			t.rateLimited(attempt, wait, retry)
 		}
@@ -289,7 +297,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				_ = resp.Body.Close()
 			}
 			select {
-			case <-time.After(wait):
+			case <-t.clock.After(wait):
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -754,29 +762,35 @@ func jsonParts(value []byte, kind jsontext.Kind) (all []jsonPart, ok bool) {
 
 // retryable is whether a model call's outcome is retried, and after how long: a transport error,
 // or an outage (httpoutage.Is, RFC 9110: a 408, a 429 or a 5xx), after the wait the response
-// names, read through serverwait.Read, or a second when it names none. A wait of an hour is one a
-// run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call is
-// not made again (waitable). The providers this package speaks to name their own limits under
-// other headers (OpenAI's x-ratelimit-reset-requests and -tokens, Anthropic's
+// names, read through serverwait.Read against c's now, or a second when it names none. A wait of
+// an hour is one a run bounded under an hour, such as the judge's 20 s modelBound, has no time
+// for, so the call is not made again (waitable). The providers this package speaks to name their
+// own limits under other headers (OpenAI's x-ratelimit-reset-requests and -tokens, Anthropic's
 // anthropic-ratelimit-*), which Read does not read, so for them the wait is Retry-After's or the
 // second.
-func retryable(resp *http.Response, err error) (time.Duration, bool) {
+func retryable(resp *http.Response, err error, c Clock) (time.Duration, bool) {
 	if err != nil {
 		return defaultRetryWait, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 	}
 	if !httpoutage.Is(resp.StatusCode) {
 		return 0, false
 	}
-	if wait, named := serverwait.Read(resp.Header, time.Now()); named {
+	if wait, named := serverwait.Read(resp.Header, c.Now()); named {
 		return wait, true
 	}
 	return defaultRetryWait, true
 }
 
-// waitable is whether the context has the time to wait out a retry: it is not already done, and
-// it either carries no deadline or has more than wait left.
-func waitable(ctx context.Context, wait time.Duration) bool {
+// waitable is whether the run has the time to wait out a retry: its context is not already done,
+// the context either carries no deadline or has more than wait left, and where end is set, the
+// run's end on c is more than wait away. A context a clock other than the wall clock made need
+// not report its deadline (a clocktest.Fake's does not), so without that reading of end a run on
+// such a clock would wait past its own end.
+func waitable(ctx context.Context, wait time.Duration, c Clock, end time.Time) bool {
 	if ctx.Err() != nil {
+		return false
+	}
+	if !end.IsZero() && end.Sub(c.Now()) <= wait {
 		return false
 	}
 	deadline, ok := ctx.Deadline()
