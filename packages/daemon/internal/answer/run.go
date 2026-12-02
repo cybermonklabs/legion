@@ -151,8 +151,10 @@ func (r *run) answer(parent context.Context) Reply {
 // converse starts the answer's Oh My Pi, offers the tools and checks the tools the process holds;
 // for a question answered again (Request.Again), it reads what the session holds of the earlier
 // runs (restartRead), and answers with the reply one of them made, if any; it checks the session's
-// model, sends the prompt (the question's, or, where an earlier run was cut off, the one that has
-// the model finish it) and reads the process's frames until the answer ends.
+// model, sends the prompt (the question's, with the calls the daemon recorded of an earlier run
+// where the session does not show the question's prompt, or, where the session shows an earlier
+// run cut off, the one that has the model finish it) and reads the process's frames until the
+// answer ends.
 func (r *run) converse(ctx, parent context.Context) ending {
 	if err := r.e.writeConfiguration(); err != nil {
 		r.log.Warn("answers: the configuration directory could not be written again; what was last written stands", "err", err)
@@ -200,7 +202,7 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	if before.asked {
 		prompt = continuationText(r.req, before.lacking)
 	} else {
-		prompt = promptText(r.req, r.e.answers.Bounds)
+		prompt = promptText(r.req, r.e.answers.Bounds, before.lacking)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	r.promptID, err = r.client.Prompt(callCtx, prompt)
