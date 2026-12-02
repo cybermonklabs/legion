@@ -6,6 +6,7 @@ package textcheck
 // holds those copies to the guide, in the text-check job (dispatch://INFRA-1413).
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for wayBackBlockOfTheGuide
 //ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for wayBackBlockOfTheGuide
+//ci:reads docs/rollbacks/sections/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads section-only pages for wayBackBlockOfTheGuide
 //ci:reads packages/daemon/internal/daemon/upgrade_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's block to (quotedBody)
 //ci:reads packages/daemon/internal/daemon/upgrade_architect_entry_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_architect_entry_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's contract 146 block to (quotedBody)
 
@@ -53,11 +54,10 @@ const (
 	wayBackExtract               = "../daemon/upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "../daemon/upgrade_architect_entry_way_back_extract.txt"
 	wayBackGuide                 = "docs/kubernetes.md"
-	// rollbackDir is the directory of the rollback files, each the entry of a migration recorded
-	// after the guide list's last guide entry and its release's rollback section where it has one
-	// (readRollbackFile), and rollbackReadme the one page of it that is neither.
-	rollbackDir    = "docs/rollbacks"
-	rollbackReadme = rollbackDir + "/README.md"
+	// rollbackDir holds one file per migration. Its sections directory holds procedures without a migration.
+	rollbackDir         = "docs/rollbacks"
+	rollbackReadme      = rollbackDir + "/README.md"
+	rollbackSectionsDir = rollbackDir + "/sections"
 	// wayBackMark is the line that deletes the migration's version row, which no other rollback's
 	// block carries. The version is internal/daemon's phaseEntryMigration, written out because
 	// importing internal/daemon would put the daemon, and every file that package's own tests
@@ -218,22 +218,23 @@ func wayBackBlockAmong(pages map[string]string, heading, mark string) (block, pa
 	return block, page, err
 }
 
-// shippedPages is each page of the repository that an entry of the list of the migrations recorded
-// above the phase entry, or a rollback section, stands on, by its path from the repository root,
-// each read by shippedText: the guide, and every `.md` file of rollbackDir but its README, which
-// holds neither. The README always stands there, so a directory it cannot read, missing or not,
-// stops the test.
+// shippedPages reads the guide, migration files and section-only pages, but not the rollback README.
 func shippedPages(t *testing.T) map[string]string {
 	t.Helper()
-	files, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(rollbackDir)))
-	if err != nil {
-		t.Fatalf("read %s: %v", rollbackDir, err)
-	}
 	pages := map[string]string{wayBackGuide: shippedText(t, wayBackGuide)}
-	for _, file := range files {
-		name := path.Join(rollbackDir, file.Name())
-		if !file.IsDir() && strings.HasSuffix(name, ".md") && name != rollbackReadme {
-			pages[name] = shippedText(t, name)
+	for _, dir := range []string{rollbackDir, rollbackSectionsDir} {
+		files, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(dir)))
+		if errors.Is(err, os.ErrNotExist) && dir == rollbackSectionsDir {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", dir, err)
+		}
+		for _, file := range files {
+			name := path.Join(dir, file.Name())
+			if !file.IsDir() && strings.HasSuffix(name, ".md") && name != rollbackReadme {
+				pages[name] = shippedText(t, name)
+			}
 		}
 	}
 	return pages
@@ -418,26 +419,23 @@ func TestAWayBackIsReadFromThePageThatHoldsItsSection(t *testing.T) {
 	}
 }
 
-// The guide's readers read the pages the repository ships (shippedPages): the guide and each
-// rollback file beside it, but the README. Over a repository of its own (shipPages), the way back
-// of a section that stands in a rollback file is read from that file (wayBackBlockOfTheGuide), and
-// the file's entry is read as its link and as its migration's description (entryLinkIn,
-// phaseEntryList), while a README that holds the same section is left out: read, it would hold the
-// heading a second time.
+// A retained guide heading links to the section-only page, which holds the actual procedure.
+// The rollback README is not a procedure or migration entry.
 func TestTheShippedPagesAreTheGuideAndEachRollbackFileButTheREADME(t *testing.T) {
 	const (
-		listed  = "20990101000001_listed"
 		filed   = "20990101000002_filed"
 		heading = "Rolling back the release that records each step"
 		mark    = "delete from schema_version where version = 20990101000002;"
-		section = "#### " + heading + "\n\nRun this:\n\n```sql\n" + mark + "\n```\n"
+		section = "# " + heading + "\n\nRun this:\n\n```sql\n" + mark + "\n```\n"
+		page    = rollbackSectionsDir + "/step.md"
 	)
 	shipPages(t, map[string]string{
-		wayBackGuide: phaseEntryListText("", listed+" adds a column and touches none of the six, so the block "+
-			"holds over it.\n"+phaseEntryListRestOpening+listed+phaseEntryListRestEnd),
+		wayBackGuide: phaseEntryListText("", "") + "\n#### " + heading +
+			"\n\nThis section is a file of its own: [`" + page + "`](rollbacks/sections/step.md#rolling-back-the-release-that-records-each-step).\n",
 		rollbackReadme: "Each rollback file holds the entry of one migration.\n\n" + section,
-		rollbackFile(filed): filed + " adds a table and touches none of the six; a rollback past it runs [" + heading +
-			"](#rolling-back-the-release-that-records-each-step) first.\n\n" + section,
+		page:           section,
+		rollbackFile(filed): filed + " adds a table and touches none of the six. Run [" + heading +
+			"](sections/step.md#rolling-back-the-release-that-records-each-step) first.\n",
 	})
 	if block, _ := wayBackBlockOfTheGuide(t, heading, mark, "the case"); block != mark {
 		t.Errorf("the way back of the shipped pages reads %q, want %q", block, mark)
@@ -446,7 +444,7 @@ func TestTheShippedPagesAreTheGuideAndEachRollbackFileButTheREADME(t *testing.T)
 	if err := entryLinkIn(pages, filed, heading); err != nil {
 		t.Errorf("the entry of %s in the shipped pages: %v", filed, err)
 	}
-	if faults := phaseEntryList(t, pages).forwardCheck([]string{listed, filed}); len(faults) > 0 {
+	if faults := phaseEntryList(t, pages).forwardCheck([]string{filed}); len(faults) > 0 {
 		t.Errorf("the list of the shipped pages: %s", strings.Join(faults, "; "))
 	}
 }

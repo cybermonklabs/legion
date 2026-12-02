@@ -1,9 +1,9 @@
 # Rollback files
 
-The way back of store migration `20261111225552_phase_entry` in [`docs/kubernetes.md`](../kubernetes.md) is followed by a list of the migrations recorded above it, each with what the phase entry's block does to it.
-That list ends on a line that names its last guide entry.
-Each migration recorded after that one has its entry in a file of its own in this directory instead, so two changes that each add a migration change no line in common.
-Sorted by name, these files are the rest of the list, in version order.
+The way back of store migration `20261111225552_phase_entry` remains in [`docs/kubernetes.md`](../kubernetes.md).
+Each migration recorded above it has an entry in a file in this directory, with what the phase entry's block does to it.
+Where a release has a rollback procedure, that procedure is in the first eligible migration's file or a page under [`sections/`](sections/).
+Sorted by name, the migration files are in version order.
 
 A file is named for its migration as the guide writes the name, the migration's file name without `.up.sql`: `docs/rollbacks/<migration>.md`, such as `docs/rollbacks/20261202010000_example.md`.
 
@@ -20,6 +20,5 @@ Every migration name the entry carries is that of a migration recorded above the
 The rollback section after the entry may name any migration, the phase entry and the migrations below it among them, as a section of the guide may.
 A name inside an HTML comment counts for nothing.
 
-The entries of the migrations up to the guide list's last guide entry, and their releases' rollback sections, stay in `docs/kubernetes.md`.
-
-The tests in `packages/daemon/internal/textcheck` read the guide's list and these files as one list and hold both to the migrations the daemon embeds.
+The guide keeps each rollback heading and links to its procedure.
+The tests in `packages/daemon/internal/textcheck` read the guide's phase entry and these files together.

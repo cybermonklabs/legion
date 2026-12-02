@@ -44,16 +44,9 @@ import (
 // of what the block does to that migration, so it describes nothing; the list's every name is
 // still held to the embedded set.
 //
-// The list stands in two places, so that two changes that each add a migration change no line in
-// common. The guide's list ends on a fixed line that names its last guide entry
-// (phaseEntryListRest), and each migration recorded after that one has its entry in a rollback
-// file of its own, docs/rollbacks/<migration>.md, whose first line opens on its name
-// (readRollbackFile); sorted by name, those files are the rest of the list. The tests read the two
-// places as one list (readMigrationList): each migration above the phase entry is described once,
-// in the guide's list if it is at or below the fixed line's migration and in its own file if it is
-// after it, and every name the list carries in either place, the guide's list and each file's
-// entry, is held to the embedded set. A name in a rollback section counts for nothing, in a file as
-// in the guide, and so does a name only an HTML comment holds.
+// The guide links to the rollback directory instead of listing the migrations inline.
+// Each migration above the phase entry has one file whose first line opens on its name.
+// A rollback section below the entry or on a section-only page is not a migration entry.
 const (
 	// phaseEntryMigration is the migration whose way back the list follows, by the name the guide
 	// (wayBackGuide, way_back_doc_test.go) writes. The list's subject is every embedded migration
@@ -62,16 +55,11 @@ const (
 	// phaseEntryListEnd opens the line after the list, the one that names the identifier of the
 	// phase entry's block.
 	phaseEntryListEnd = "The `20261111225552` is the identifier of "
-	// phaseEntryListOpening is the sentence that opens the list, the whole of its line.
-	phaseEntryListOpening = "The migrations recorded above this one are these."
+	// phaseEntryListOpening links the reader to the files that hold the list.
+	phaseEntryListOpening = "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration."
 	// migrationName is a migration's name as the guide writes it, the file's name without
 	// `.up.sql`: the one rule each pattern below finds a name by.
 	migrationName = `\d{14}_\w+`
-	// phaseEntryListRestOpening and phaseEntryListRestEnd are the guide list's fixed line, the
-	// whole of its line, before and after the migration it names (phaseEntryListRest).
-	phaseEntryListRestOpening = "Each migration recorded after "
-	phaseEntryListRestEnd     = " has its entry in a file of its own, " +
-		"[`docs/rollbacks/<migration>.md`](rollbacks/README.md), and those files, in name order, are the rest of this list."
 )
 
 var (
@@ -81,22 +69,12 @@ var (
 	// the entry and each after it follows " and ", each perhaps followed by the ", of <reference>,"
 	// of the change it came with, which holds no subject of its own.
 	entrySubject = regexp.MustCompile(`(?:^| and )(` + migrationName + `)(?:, of \S+,)?`)
-	// phaseEntryListRest is the guide list's fixed line, its last: it names the list's last guide
-	// entry (group 1), and says that each migration recorded after that one has its entry in a
-	// rollback file of its own, and that those files are the rest of the list. It opens on no
-	// migration name, so it describes none.
-	phaseEntryListRest = regexp.MustCompile(`^` + regexp.QuoteMeta(phaseEntryListRestOpening) + `(` + migrationName + `)` +
-		regexp.QuoteMeta(phaseEntryListRestEnd) + `$`)
 	// rollbackFileName is a rollback file's page name: rollbackDir/<migration>.md, named for the
 	// migration (group 1), by its name as the guide writes it.
 	rollbackFileName = regexp.MustCompile(`^` + regexp.QuoteMeta(rollbackDir) + `/(` + migrationName + `)\.md$`)
 )
 
-// Every migration the daemon embeds above the phase entry is described once in the list after the
-// phase entry's way back, in its place: the guide's list for one at or below the migration its
-// fixed line names, and its own rollback file for one after it (forwardCheck). An operator who
-// rolls back by the list is told nothing of a migration it leaves out, or names only in passing:
-// neither that the block holds over it nor that it must be reversed first.
+// Every migration above the phase entry has exactly one rollback file that describes it.
 func TestTheGuideNamesEveryMigrationAboveThePhaseEntry(t *testing.T) {
 	above, _ := embeddedMigrationsAboveThePhaseEntry(t)
 	for _, fault := range phaseEntryList(t, shippedPages(t)).forwardCheck(above) {
@@ -238,83 +216,78 @@ func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
 	}
 }
 
-// The list stands in two places, and its checks read them as one (readMigrationList). A migration
-// recorded after the one the guide list's fixed line names is described by its own rollback file,
-// whose first line opens on it, and by nothing else. A guide entry of it, beside its file or not,
-// and no file of it are refused; so are a file named for no migration the daemon embeds or for one
-// at or below the fixed line's, a file whose first line opens on another name or only inside an
-// HTML comment, a page beside the guide named for no migration, a name in a file's entry, its
-// first paragraph, that no migration has, and a guide list without its fixed line, with it twice
-// or with it only inside a comment. A file's entry may run on past its first line; a name only an
-// HTML comment holds counts for nothing in a file, as in the guide; and a name in the rollback
-// section after the entry counts for nothing, as a name in a section of the guide does, so the
-// section may name the phase entry or a migration below the fixed line's. Each case is the
-// guide's list (phaseEntryListText) and the rollback files beside it, as pages, and runs the guide
-// tests' two checks over the list they make.
-func TestTheListIsTheGuidesListAndTheRollbackFilesAsOne(t *testing.T) {
+// Exercise the canonical file layout with missing, misplaced and hidden entries.
+func TestTheListRequiresOneRollbackFilePerMigration(t *testing.T) {
 	const (
 		listed      = "20990101000001_listed"
 		filed       = "20990101000002_filed"
 		gone        = "20990101000003_gone"
-		listedEntry = listed + " adds a column and touches none of the six, so the block holds over it."
-		filedEntry  = filed + " adds a table and touches none of the six, so the block holds over it.\n"
-		fixed       = phaseEntryListRestOpening + listed + phaseEntryListRestEnd
+		listedEntry = listed + " adds a column and touches none of the six.\n"
+		filedEntry  = filed + " adds a table and touches none of the six.\n"
 		strayed     = "names " + gone + ", and the daemon embeds no migration of that name"
 	)
-	above, filedPage := []string{listed, filed}, rollbackFile(filed)
-	guide := phaseEntryListText("", listedEntry+"\n"+fixed)
+	above, listedPage, filedPage := []string{listed, filed}, rollbackFile(listed), rollbackFile(filed)
+	guide := phaseEntryListText("", "")
 	for _, tc := range []struct {
 		shape   string
 		pages   map[string]string
 		refusal string
 	}{
-		{"a migration after the fixed line's described by its file alone",
-			map[string]string{wayBackGuide: guide, filedPage: filedEntry}, ""},
-		{"a file whose entry runs on past its first line", map[string]string{wayBackGuide: guide,
-			filedPage: filedEntry + "Its way back reverses " + listed + " first.\n\n#### Rolling back it\n"}, ""},
-		{"a name only an HTML comment holds in a file",
-			map[string]string{wayBackGuide: guide, filedPage: filedEntry + "<!-- " + gone + " adds a table. -->\n"}, ""},
-		{"a file whose rollback section names the phase entry and a migration below the fixed line's",
-			map[string]string{wayBackGuide: guide, filedPage: filedEntry + "\n#### Rolling back it\n\nIts block runs " +
-				"after the block of " + phaseEntryMigration + " and puts back the check of 20990101000000_older.\n"}, ""},
-		{"a migration after the fixed line's described by a guide entry",
-			map[string]string{wayBackGuide: phaseEntryListText("", listedEntry+"\n"+filedEntry+fixed)},
-			"write its entry in " + filedPage},
-		{"a migration after the fixed line's described by a guide entry beside its file", map[string]string{
-			wayBackGuide: phaseEntryListText("", listedEntry+"\n"+filedEntry+fixed), filedPage: filedEntry},
-			"write its entry in " + filedPage},
-		{"a migration after the fixed line's described by no file", map[string]string{wayBackGuide: guide},
-			"no rollback file describes " + filed},
-		{"a file named for no migration the daemon embeds", map[string]string{wayBackGuide: guide,
-			filedPage: filedEntry, rollbackFile(gone): gone + " adds a table.\n"}, strayed},
-		{"a file named for the fixed line's migration", map[string]string{wayBackGuide: guide,
-			filedPage: filedEntry, rollbackFile(listed): listedEntry + "\n"}, "whose entry stands in " + wayBackGuide},
-		{"a file whose first line opens on another name",
-			map[string]string{wayBackGuide: guide, filedPage: listedEntry + "\n"}, "opens on " + listed},
-		{"a file whose first line only an HTML comment holds", map[string]string{wayBackGuide: guide,
-			filedPage: "<!-- " + strings.TrimSuffix(filedEntry, "\n") + " -->\n"}, "opens on no migration's name"},
-		{"a page beside the guide named for no migration", map[string]string{wayBackGuide: guide,
-			filedPage: filedEntry, rollbackDir + "/notes.md": "Notes.\n"}, "is no rollback file"},
-		{"a name on a later line of a file's entry that no migration has", map[string]string{wayBackGuide: guide,
-			filedPage: filedEntry + "Its way back reverses " + gone + " first.\n\n#### Rolling back it\n"}, strayed},
-		{"a name on a file's first line that no migration has", map[string]string{wayBackGuide: guide,
-			filedPage: filed + " adds a table and reverses " + gone + " first.\n"}, strayed},
-		{"the fixed line missing",
-			map[string]string{wayBackGuide: phaseEntryListText("", listedEntry), filedPage: filedEntry},
-			"fixed line 0 times"},
-		{"the fixed line twice", map[string]string{
-			wayBackGuide: phaseEntryListText("", listedEntry+"\n"+fixed+"\n"+fixed), filedPage: filedEntry},
-			"fixed line 2 times"},
-		{"the fixed line only inside an HTML comment", map[string]string{
-			wayBackGuide: phaseEntryListText("", listedEntry+"\n<!-- "+fixed+" -->"), filedPage: filedEntry},
-			"fixed line 0 times"},
+		{"one file per migration and a separate procedure", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry,
+			rollbackSectionsDir + "/control.md": "# Rolling back the control\n\nReverse " + gone + " first.\n",
+		}, ""},
+		{"an entry mentioning another real migration", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry + "Reverse " + listed + " first.\n",
+		}, ""},
+		{"an entry naming an unknown migration only in a comment", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry + "<!-- " + gone + " adds a table. -->\n",
+		}, ""},
+		{"a procedure naming an unrelated migration", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry + "\n# Rolling back it\n\nReverse " + gone + " first.\n",
+		}, ""},
+		{"an entry left inline in the guide", map[string]string{
+			wayBackGuide: phaseEntryListText("", filedEntry), listedPage: listedEntry, filedPage: filedEntry,
+		}, "write its entry in " + filedPage},
+		{"a missing migration", map[string]string{wayBackGuide: guide, listedPage: listedEntry}, "no rollback file describes " + filed},
+		{"an unknown migration file", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry, rollbackFile(gone): gone + " adds a table.\n",
+		}, strayed},
+		{"a file for the phase entry itself", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry,
+			rollbackFile(phaseEntryMigration): phaseEntryMigration + " adds columns.\n",
+		}, "which is not above it"},
+		{"an entry in another migration's file", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: listedEntry,
+		}, "opens on " + listed},
+		{"a file with two entry subjects", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filed + " and " + listed + " add tables.\n",
+		}, "whose entry stands in " + listedPage},
+		{"a hidden entry", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: "<!-- " + strings.TrimSuffix(filedEntry, "\n") + " -->\n",
+		}, "opens on no migration's name"},
+		{"an unrelated page in the migration directory", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry, rollbackDir + "/notes.md": "Notes.\n",
+		}, "is no rollback file"},
+		{"an unknown migration named in the entry", map[string]string{
+			wayBackGuide: guide, listedPage: listedEntry, filedPage: filedEntry + "Reverse " + gone + " first.\n",
+		}, strayed},
+		{"a missing directory pointer", map[string]string{
+			wayBackGuide: phaseEntryListEnd, listedPage: listedEntry, filedPage: filedEntry,
+		}, "carries no line"},
+		{"two directory pointers", map[string]string{
+			wayBackGuide: phaseEntryListText("", phaseEntryListOpening), listedPage: listedEntry, filedPage: filedEntry,
+		}, "twice"},
+		{"a hidden directory pointer", map[string]string{
+			wayBackGuide: phaseEntryListText("<!--\n", "-->"), listedPage: listedEntry, filedPage: filedEntry,
+		}, errHidden.Error()},
 	} {
 		var faults []string
 		list, err := readMigrationList(tc.pages)
 		if err != nil {
 			faults = []string{err.Error()}
 		} else {
-			faults = append(list.forwardCheck(above), list.reverseCheck(above, above)...)
+			faults = append(list.forwardCheck(above), list.reverseCheck(above, append(slices.Clone(above), phaseEntryMigration))...)
 		}
 		switch got := strings.Join(faults, "\n"); {
 		case tc.refusal == "" && got != "":
@@ -368,13 +341,8 @@ func phaseEntryList(t *testing.T, pages map[string]string) migrationList {
 	return list
 }
 
-// phaseEntryListing is the list as a reader sees it on one page: the guide's list, or a rollback
-// file's entry. page is the page it stands on. described is the migrations its entries describe,
-// which the forward check reads (forwardCheck, and undescribed for the guide's list). named is every
-// migration name it carries, described or not, which the reverse check reads (reverseCheck, through
-// strays). entries is its lines, one entry to a line, which the section check reads
-// (rollbackSections) and readMigrationList reads the guide's fixed line from. Neither the forward
-// nor the reverse check reads the other's field.
+// phaseEntryListing separates the entry subjects from migration names mentioned in passing.
+// The forward check reads subjects. The reverse check reads all migration names in the entry.
 type phaseEntryListing struct {
 	page                      string
 	described, named, entries []string
@@ -405,12 +373,8 @@ func (l phaseEntryListing) strays(above []string) []string {
 	return slices.Compact(strays)
 }
 
-// migrationList is the list of the migrations recorded above the phase entry in both its places
-// (readMigrationList): the list on each page, the guide's and each rollback file's, by the page's
-// name, and after, the migration the guide list's fixed line names, the last whose entry stands in
-// the guide. Each guide test reads it only through the method that is its check.
+// migrationList holds the migration entries and any entries left in the guide.
 type migrationList struct {
-	after string
 	pages map[string]phaseEntryListing
 }
 
@@ -418,53 +382,25 @@ type migrationList struct {
 // sorts after it, and then each rollback file's, in its migration's order.
 func (l migrationList) pageNames() []string { return slices.Sorted(maps.Keys(l.pages)) }
 
-// placeOf is the page whose list describes migration: the guide's for one at or below after, and
-// its own rollback file (rollbackFile) for one after it. A name opens on its migration's 14-digit
-// version, so two names sort as their versions do.
-func (l migrationList) placeOf(migration string) string {
-	if migration <= l.after {
-		return wayBackGuide
-	}
-	return rollbackFile(migration)
-}
-
-// forwardCheck is what TestTheGuideNamesEveryMigrationAboveThePhaseEntry reports, a sentence to a
-// fault: each migration of above that its place (placeOf) does not describe, and each description
-// of a migration of above on a page that is not its place, or a second one on its place. A name
-// outside above is the reverse check's.
+// forwardCheck requires each migration's own entry and rejects entries on any other page.
 func (l migrationList) forwardCheck(above []string) []string {
-	var faults, listed []string
+	var faults []string
 	for _, name := range above {
-		switch place := l.placeOf(name); {
-		case place == wayBackGuide:
-			listed = append(listed, name)
-		case !slices.Contains(l.pages[place].described, name):
-			faults = append(faults, fmt.Sprintf("no rollback file describes %s, which is recorded after %s, the "+
-				"migration the fixed line of %s's list names: write its entry in %s, its first line opening on "+
-				"its name and saying what it adds or changes and what the phase entry's block does to it",
-				name, l.after, wayBackGuide, place))
+		page := rollbackFile(name)
+		if !slices.Contains(l.pages[page].described, name) {
+			faults = append(faults, fmt.Sprintf("no rollback file describes %s: write its entry in %s", name, page))
 		}
-	}
-	if missing := l.pages[wayBackGuide].undescribed(listed); len(missing) > 0 {
-		faults = append([]string{fmt.Sprintf("%s's list of the migrations recorded above %s describes no %s: "+
-			"give each an entry beside the one it belongs with, opening on its name, alone or joined by \"and\" "+
-			"to the others the entry speaks for, saying what it adds or changes and what the phase entry's "+
-			"block does to it; a name inside an HTML comment, or in passing elsewhere in an entry, does not "+
-			"count", wayBackGuide, phaseEntryMigration, strings.Join(missing, ", "))}, faults...)
 	}
 	for _, page := range l.pageNames() {
 		described := l.pages[page].described
 		for i, name := range described {
-			switch place := l.placeOf(name); {
+			place := rollbackFile(name)
+			switch {
 			case !slices.Contains(above, name):
-			case page == wayBackGuide && place != page:
-				faults = append(faults, fmt.Sprintf("%s's list of the migrations recorded above %s describes %s, "+
-					"which is recorded after %s, the migration its fixed line names: write its entry in %s, not "+
-					"in the guide", page, phaseEntryMigration, name, l.after, place))
+			case page == wayBackGuide:
+				faults = append(faults, fmt.Sprintf("%s describes %s: write its entry in %s, not in the guide", page, name, place))
 			case place != page:
-				faults = append(faults, fmt.Sprintf("%s describes %s, whose entry stands in %s: a rollback file "+
-					"opens on the entry of its own migration, one recorded after %s, and describes no other",
-					page, name, place, l.after))
+				faults = append(faults, fmt.Sprintf("%s describes %s, whose entry stands in %s", page, name, place))
 			case slices.Index(described, name) < i:
 				faults = append(faults, fmt.Sprintf("%s describes %s twice: give it one entry", page, name))
 			}
@@ -473,10 +409,7 @@ func (l migrationList) forwardCheck(above []string) []string {
 	return faults
 }
 
-// reverseCheck is what TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations reports, a
-// sentence to a fault: each name a page's list carries that above does not hold (strays), one that
-// all, every migration the daemon embeds, holds at or below the phase entry, or one no migration
-// has. The fixed line's name is among them, so a fixed line naming no migration above is refused.
+// reverseCheck rejects names in an entry that are not embedded migrations above the phase entry.
 func (l migrationList) reverseCheck(above, all []string) []string {
 	var faults []string
 	for _, page := range l.pageNames() {
@@ -496,15 +429,8 @@ func (l migrationList) reverseCheck(above, all []string) []string {
 // errHidden is why a check refuses a line it reads the guide by: only an HTML comment holds it.
 var errHidden = errors.New("only an HTML comment holds it, and the rendered guide shows none of it")
 
-// readPhaseEntryList reads the list in text, the guide called name, where a reader sees it
-// (visibleMarkdown): the lines after its opening sentence, up to the line phaseEntryListEnd opens.
-// It answers the migrations the list describes, every migration name it carries, and its visible
-// lines, one entry to a line. A text with no such sentence or with two, with no such line after
-// it, or whose list names no migration is refused: each would otherwise read as a list that names
-// nothing, which
-// TestTheGuidesListAboveThePhaseEntryNamesOnlyThoseMigrations passes. A sentence or line that only
-// an HTML comment holds is refused as hidden (errHidden), a comment opened before the sentence
-// among them: that comment hides the sentence and whatever of the list it runs over.
+// readPhaseEntryList reads the visible lines between the rollback directory link and the identifier.
+// These lines may be empty. The forward and reverse checks refuse entries left there.
 func readPhaseEntryList(name, text string) (phaseEntryListing, error) {
 	written, lines := strings.Split(text, "\n"), strings.Split(visibleMarkdown(text), "\n")
 	start := -1
@@ -540,9 +466,6 @@ func readPhaseEntryList(name, text string) (phaseEntryListing, error) {
 	listing := phaseEntryListing{page: name}
 	visible := strings.Join(lines[start+1:start+1+end], "\n")
 	listing.named = migrationNameInGuide.FindAllString(visible, -1)
-	if len(listing.named) == 0 {
-		return phaseEntryListing{}, fmt.Errorf("%s's list after line %d names no migration", name, start+1)
-	}
 	listing.entries = strings.Split(visible, "\n")
 	for _, entry := range listing.entries {
 		listing.described = append(listing.described, entrySubjects(strings.TrimLeft(entry, " \t"))...)
@@ -550,32 +473,15 @@ func readPhaseEntryList(name, text string) (phaseEntryListing, error) {
 	return listing, nil
 }
 
-// readMigrationList reads the list of the migrations recorded above the phase entry in both its
-// places among pages, a map of page name to text: the guide's list, in the page wayBackGuide
-// (readPhaseEntryList), and each other page as a rollback file (readRollbackFile). The guide's
-// list carries its fixed line (phaseEntryListRest) once, as a reader sees it, and the migration
-// that line names is the list's after. A guide whose list it cannot read, a list without the fixed
-// line or with it twice, and a rollback file it cannot read are refused: each would otherwise read
-// as a list whose migrations stand nowhere a check looks, or in two places.
+// readMigrationList reads the guide and migration files, not the section-only pages.
 func readMigrationList(pages map[string]string) (migrationList, error) {
 	guide, err := readPhaseEntryList(wayBackGuide, pages[wayBackGuide])
 	if err != nil {
 		return migrationList{}, err
 	}
-	var after []string
-	for _, entry := range guide.entries {
-		if fixed := phaseEntryListRest.FindStringSubmatch(entry); fixed != nil {
-			after = append(after, fixed[1])
-		}
-	}
-	if len(after) != 1 {
-		return migrationList{}, fmt.Errorf("%s's list of the migrations recorded above %s carries its fixed line "+
-			"%d times, where a reader sees it once, ending the list and naming its last guide entry: %q",
-			wayBackGuide, phaseEntryMigration, len(after), phaseEntryListRestOpening+"<migration>"+phaseEntryListRestEnd)
-	}
-	list := migrationList{after: after[0], pages: map[string]phaseEntryListing{wayBackGuide: guide}}
+	list := migrationList{pages: map[string]phaseEntryListing{wayBackGuide: guide}}
 	for _, name := range slices.Sorted(maps.Keys(pages)) {
-		if name == wayBackGuide {
+		if name == wayBackGuide || strings.HasPrefix(name, rollbackSectionsDir+"/") {
 			continue
 		}
 		if list.pages[name], err = readRollbackFile(name, pages[name]); err != nil {

@@ -209,6 +209,41 @@ func TestThePageFinderFindsTheOnePageOfASection(t *testing.T) {
 	}
 }
 
+// A guide link stub preserves the old heading anchor but is not the section itself. The named
+// section page must exist, and two real pages that carry its heading remain a duplicate.
+func TestThePageFinderIgnoresAGuideLinkStubButRejectsMissingAndDuplicateRealSections(t *testing.T) {
+	const (
+		heading = "Rolling back the release that records each step"
+		anchor  = "rolling-back-the-release-that-records-each-step"
+	)
+	sectionFile := rollbackSectionsDir + "/" + anchor + ".md"
+	stub := "#### " + heading + "\n\nThis section is a file of its own: [`" + sectionFile +
+		"`](rollbacks/sections/" + anchor + ".md#" + anchor + ").\n"
+	section := "# " + heading + "\n\nRun this block first.\n"
+	migrationFile := rollbackFile("20990101000001_recorded")
+	for _, tc := range []struct {
+		shape string
+		pages map[string]string
+		page  string
+		err   error
+	}{
+		{"the guide stub and its section page", map[string]string{
+			wayBackGuide: stub, sectionFile: section,
+		}, sectionFile, nil},
+		{"a guide stub without its section page", map[string]string{
+			wayBackGuide: stub,
+		}, "", errNotOneSection},
+		{"a guide stub and duplicate real section pages", map[string]string{
+			wayBackGuide: stub, migrationFile: section, sectionFile: section,
+		}, "", errSectionPages},
+	} {
+		page, err := sectionPage(tc.pages, heading)
+		if page != tc.page || !errors.Is(err, tc.err) {
+			t.Errorf("%s: the finder answers %q and the error %v, want %q and %v", tc.shape, page, err, tc.page, tc.err)
+		}
+	}
+}
+
 // entryLinkIn holds the entry of migration among pages, a map of page name to text, to its link to
 // the section heading opens: it finds the one page that holds the section (sectionPage) and holds
 // the entry's link to it (entryLinkTo).
@@ -273,8 +308,18 @@ func linkOfTheEntry(text, migration, heading, link string) error {
 func sectionPage(pages map[string]string, heading string) (string, error) {
 	names := slices.Sorted(maps.Keys(pages))
 	var holding, places []string
+	var target string
 	for _, name := range names {
 		if lines := headingLines(pages[name], heading); len(lines) > 0 {
+			if name == wayBackGuide && len(lines) == 1 {
+				target = guideSectionTarget(pages[name], lines[0], heading)
+				if target != "" {
+					if err := sectionHeadingIn(pages[name], heading); err != nil {
+						return "", fmt.Errorf("%s: %w", name, err)
+					}
+					continue
+				}
+			}
 			holding = append(holding, name)
 			places = append(places, fmt.Sprintf("%s at lines %v", name, lines))
 		}
@@ -283,12 +328,39 @@ func sectionPage(pages map[string]string, heading string) (string, error) {
 	case 0:
 		return "", fmt.Errorf("%q: none of %s holds it: %w", heading, strings.Join(names, ", "), errNotOneSection)
 	case 1:
+		if target != "" && holding[0] != target {
+			return "", fmt.Errorf("%s links %q to %s, but %s holds it: %w", wayBackGuide, heading, target, holding[0], errNotOneSection)
+		}
 		if err := sectionHeadingIn(pages[holding[0]], heading); err != nil {
 			return "", fmt.Errorf("%s: %w", places[0], err)
 		}
 		return holding[0], nil
 	}
 	return "", fmt.Errorf("%q: %s: %w", heading, strings.Join(places, " and "), errSectionPages)
+}
+
+// guideSectionTarget reads a retained guide heading whose body is only its one rollback link.
+func guideSectionTarget(text string, line int, heading string) string {
+	var pointer string
+	for _, raw := range strings.Split(text, "\n")[line:] {
+		if markdownHeading.MatchString(raw) {
+			break
+		}
+		if raw == "" || strings.HasPrefix(raw, "<a id=") {
+			continue
+		}
+		if pointer != "" {
+			return ""
+		}
+		pointer = raw
+	}
+	label, link, ok := strings.Cut(pointer, "`](")
+	page, okLabel := strings.CutPrefix(label, "This section is a file of its own: [`")
+	if !ok || !okLabel || !strings.HasPrefix(page, rollbackDir+"/") ||
+		link != pageLink(wayBackGuide, page)+"#"+sectionAnchor(heading)+")." {
+		return ""
+	}
+	return page
 }
 
 // sectionHeadingIn holds text, a Markdown page, to the one heading of heading's text that a link to

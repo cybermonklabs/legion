@@ -1,0 +1,1 @@
+20261113181500_architect_stalled_notices adds the table that 20261113182000_architect_entry_upgrade marks, so the contract 146 block of [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses) reverses both first ([`20261113182000_architect_entry_upgrade`](20261113182000_architect_entry_upgrade.md)).
