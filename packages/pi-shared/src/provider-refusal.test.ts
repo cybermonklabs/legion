@@ -284,9 +284,12 @@ describe("an error text a provider chose the length of", () => {
    *
    * Measured under the calibrated load on Bun 1.4.4, in Jobs of the cluster's builds namespace (two
    * CPUs and 8 GiB, gVisor), going from 250 to 500 repetitions: with the bounded patterns the
-   * median read 2.00 to 2.05 in 300 fresh processes of one pod (infra-6555-gpgood2), where the
-   * least of 50 calls read past 3 three times; with both Google patterns unbounded (`[^)]*`) it
-   * read at least 4.35 in 124 (infra-6555-gpbroken1 to -gpbroken6). */
+   * median read 2.00 to 2.05 in 300 fresh processes of one pod (infra-6555-gpgood2), whose short
+   * texts ran at the fast speed in about a third of them (0.052 ms and 0.059 ms at their tenth
+   * percentile) and where the least of 50 calls read 3.12, 3.43 and 3.49, each with the short
+   * text at the fast speed and the long one at the slow. With both Google patterns unbounded
+   * (`[^)]*`), it read at least 4.35 in 300 (infra-6555-gpbroken1 to -gpbroken6), and the row
+   * failed 300 of 300 runs with a median of at least 4.04 (infra-6555-prrb1 to -prrb6). */
 
   test("classifies a long text that almost matches a Google filter in linear time", () => {
     for (const prefix of [
