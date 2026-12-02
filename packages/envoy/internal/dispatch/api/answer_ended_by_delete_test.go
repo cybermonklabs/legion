@@ -763,7 +763,7 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 // (reply_block), as every repeat that could give it reads the post again: each keyed route of
 // either version whose answer can hold a reply block, as its shape declares the answer's Go type,
 // answers a repeat with the post read again (routeRow.Reread) or from its recovery point
-// (routeRow.Replay), and no refusal, which every route replays as kept, holds one.
+// (routeRow.Recovery), and no refusal, which every route replays as kept, holds one.
 func TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh(t *testing.T) {
 	t.Parallel()
 	found := 0
@@ -772,7 +772,7 @@ func TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh(t *testing.T) {
 			continue
 		}
 		name, shape := route.Method+" "+route.Pattern, route.shape()
-		rereads, recovers := route.Reread != nil, route.Replay != nil
+		rereads, recovers := route.Reread != nil, route.Recovery.keyed.replay != nil
 		for _, answer := range append([]routeAnswer{{Status: shape.Status, Body: shape.Response}, {Status: shape.Status, Body: shape.Advice}}, shape.Also...) {
 			if answer.Body == nil || !holdsReplyBlock(reflect.TypeOf(answer.Body)) {
 				continue

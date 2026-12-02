@@ -128,23 +128,6 @@ var (
 			or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
 		)
 	)`
-	// owedKeyedSend is every keyed send whose key's holder is gone - it never answered, and its
-	// lease lapsed or was released - with a targeted message and no attempt at all: the key as k,
-	// its message as m, $1 the key's lease and $2 IdempotencyKeyTTL, in seconds. Its first two
-	// conditions are the predicate of request_keys_owed_sends (migration 0137), the partial index
-	// that keeps this read to the keyed sends still in flight.
-	owedKeyedSend = `from request_keys k
-		join messages m on m.id = (k.recovery ->> 'message_id')::uuid
-		where k.recovery ? 'message_id' and k.status is null
-		  and (k.leased_at is null or k.leased_at < now() - make_interval(secs => $1))
-		  and k.created_at > now() - make_interval(secs => $2)
-		  and m.target is not null
-		  and not exists (select 1 from message_deliveries d where d.message_id = m.id)`
-	// owedKeyedSendsQuery reads the keyed sends the sweep opens a first attempt for, oldest first,
-	// $3 at a time.
-	owedKeyedSendsQuery = `select m.id::text, k.recovery ->> 'delivery' ` + owedKeyedSend + `
-		order by k.created_at
-		limit $3`
 )
 
 // owedMessageAttempt is what an owed message attempt is, read as d, with $1 DeliveryDuplicateWindow

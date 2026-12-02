@@ -323,11 +323,8 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
-	}
-	return s.statusChangeKeyedRoute(), true
+func patchIssueHasStatusChange(r *http.Request) bool {
+	return v2Body[patchIssueV2Input](r).isStatusChange()
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
@@ -817,30 +814,32 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 // same transaction where the body names them; a body setting a status option or dry_run to true
 // makes the status change POST /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom)
 // instead.
-func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := v2Body[patchIssueV2Input](r)
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
-		if err != nil {
-			s.writeStatusChangeRefusal(w, r, err, nil)
+func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		s.changeIssueStatusFrom(w, r, input)
-		return
-	}
-	var gates []issueDesignGate
-	if body.DesignGates != nil {
-		valid, err := validDesignGates(*body.DesignGates)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		body := v2Body[patchIssueV2Input](r)
+		if body.isStatusChange() {
+			input, err := body.statusChangeInput()
+			if err != nil {
+				s.writeStatusChangeRefusal(w, r, err, nil)
+				return
+			}
+			s.changeIssueStatusFrom(w, r, input, handle)
 			return
 		}
-		gates = valid
+		var gates []issueDesignGate
+		if body.DesignGates != nil {
+			valid, err := validDesignGates(*body.DesignGates)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			gates = valid
+		}
+		s.patchIssueAs(w, r, body.updateIssueInput, gates)
 	}
-	s.patchIssueAs(w, r, body.updateIssueInput, gates)
 }
 
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE

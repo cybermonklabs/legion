@@ -143,7 +143,8 @@ type issueWriteCallStep struct {
 	// claim is the request key's claim of a keyed status change, nil for a call with no key and
 	// for a step of R25's fix: a step that writes adds its entry to the call's recovery point
 	// under it (queueStatusChangeStep).
-	claim *requestKeyClaim
+	claim    *requestKeyClaim
+	recovery recoveryHandle[statusChangeRecovery]
 	// leaves reports, from the issue as the step reads it under its owner lock, that the step
 	// leaves the issue as it stands: the step writes no row, no event and no comment, and rolls
 	// its transaction back. It is nil for a step that always writes: the named issue's own.
@@ -1093,7 +1094,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 				answered := after
 				answered.LastSeq = appendedIssueLastSeq(key, appended)
-				return queueStatusChangeStep(b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
+				return step.recovery.queueStatusChangeStep(b, step, answeredStatusChangeEntry(answered, before.LastSeq), moved,
 					namedLastSeq, holdsNamed, closedAsks, &namedEvents)
 			}); err != nil {
 				return issueWriteResult{}, err

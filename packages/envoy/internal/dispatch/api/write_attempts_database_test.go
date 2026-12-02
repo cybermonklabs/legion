@@ -369,7 +369,7 @@ func TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict(t *testing.T) {
 		}
 	}
 	t.Run("previous holder's recovery point and mark", func(t *testing.T) {
-		handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
 		issue := createTestIssue(t, handler, "RCV", "Retried status change")
 		path := "/api/v1/issues/" + issue + "/status-change"
 		body := map[string]any{"status": "in_progress"}
@@ -389,13 +389,18 @@ func TestAConflictThatRunsOutOfAttemptsAnswersWriteConflict(t *testing.T) {
 			}
 			reply := keyedRequest(t, handler, http.MethodPost, path, body, "alice", key)
 			requireWriteConflict(t, reply, key)
-			var status *int
-			var kept, marked, released bool
-			if err := database.Pool.QueryRow(t.Context(), `select status, recovery is not null, committed_at is not null, leased_at is null from request_keys where idempotency_key = $1`, key).Scan(&status, &kept, &marked, &released); err != nil {
+			held, found, err := served.readHeldRequestKey(t.Context(), "alice", key)
+			if err != nil || !found {
+				t.Fatalf("read the key %s: found=%t, error=%v", key, found, err)
+			}
+			var released bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select leased_at is null from request_keys where login = 'alice' and idempotency_key = $1
+			`, key).Scan(&released); err != nil {
 				t.Fatal(err)
 			}
 			changed := decodeBody[statusChangeRefusal](t, reply).Changed
-			if status != nil || kept == mark || marked != mark || !released ||
+			if held.status != nil || (held.recovery != nil) == mark || held.committed != mark || !released ||
 				(mark && len(changed) != 0) || (!mark && (len(changed) != 1 || changed[0].Key != "OTHER-1")) {
 				t.Fatalf("%s did not preserve its earlier holder's result: %s", key, reply.Body.String())
 			}

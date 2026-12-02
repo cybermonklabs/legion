@@ -351,8 +351,8 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.eventCount(t, "", "")
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if route.Replay != nil || route.Reread != nil {
-					// A route with a Replay or a Reread answers a repeat with the resource as it
+				if route.Recovery.when == nil && route.Recovery.keyed.replay != nil || route.Reread != nil {
+					// An unconditional recovery or reread answers a repeat with the resource as it
 					// stands now (writeRefreshed), re-encoded, so its members may come back in
 					// another order, and those the step names as moving since may hold what they
 					// hold now.

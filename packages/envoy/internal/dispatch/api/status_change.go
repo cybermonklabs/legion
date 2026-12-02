@@ -170,14 +170,16 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 
 // changeIssueStatus answers POST /api/v1/issues/{key}/status-change: the call changeIssueStatusFrom
 // makes, once the body is read.
-func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
-	none := []statusChangeEntry{}
-	var input statusChangeInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeStatusChangeRefusal(w, r, err, none)
-		return
+func (s *server) changeIssueStatus(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		none := []statusChangeEntry{}
+		var input statusChangeInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeStatusChangeRefusal(w, r, err, none)
+			return
+		}
+		s.changeIssueStatusFrom(w, r, input, handle)
 	}
-	s.changeIssueStatusFrom(w, r, input)
 }
 
 // changeIssueStatusFrom is a status change, the work of POST /api/v1/issues/{key}/status-change
@@ -187,7 +189,7 @@ func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 // runs, and the refusal carries the entries of the steps that committed before it. An attempt
 // that took over a key an earlier attempt left unanswered resumes the call from that attempt's
 // recovery point (resumedStatusChange).
-func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
+func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput, handle recoveryHandle[statusChangeRecovery]) {
 	none := []statusChangeEntry{}
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -200,7 +202,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	resumed, err := s.resumedStatusChange(ctx)
+	resumed, err := handle.resumedStatusChange(ctx)
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return
@@ -208,7 +210,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	run := &statusChangeRun{
 		server: s, key: key, change: change, writer: writer, callerName: statusChangeCallerName(writer.actor),
 		outliving: outlivingTheClient(r), resumed: resumed, pointed: resumed != nil,
-		adviceRoute: routeName(r.Context()),
+		adviceRoute: routeName(r.Context()), recovery: handle,
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	// A dry run answers what the call answers with the rule on, whatever the setting.
@@ -587,6 +589,7 @@ type statusChangeRun struct {
 	writer      issueWriter
 	callerName  string
 	outliving   context.Context
+	recovery    recoveryHandle[statusChangeRecovery]
 	resumed     *statusChangeRecovery
 	pointed     bool
 	named       issueWriteResult
@@ -820,7 +823,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	}
 	defer tx.Rollback(ctx)
 	if body == "" {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.recovery.markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -835,7 +838,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	if run.pointed {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.recovery.markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -860,6 +863,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
 			named: run.key, fence: fence, claim: claim, sweepsLater: step.key == run.key, options: run.change.statusChangeOptions,
+			recovery: run.recovery,
 		},
 	}
 	if step.reparent {
@@ -978,20 +982,11 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
-// itself, err, answered as writeStatusChangeRefusal answers one, with changed the entries recovery
-// holds, and [] where recovery is nil. A KEY_IN_FLIGHT answered before the repeat's body is judged
-// (answerDrainedRepeat's Expect: 100-continue and drain-error answers) names the running request's
-// point whatever the repeat's body; elsewhere a point is passed only once the digest matched.
-// recovery is nil where the layer read none, where the row is another request's (KEY_REUSED), and
-// where it is past its window.
-func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point statusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
+// refuseStatusChangeKey answers the keyed layer's refusal with the steps its point holds.
+func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *statusChangeRecovery) {
+	var changed []statusChangeEntry
+	if point != nil {
+		changed = point.Changed
 	}
-	s.writeStatusChangeRefusal(w, r, err, point.Changed)
+	s.writeStatusChangeRefusal(w, r, err, changed)
 }

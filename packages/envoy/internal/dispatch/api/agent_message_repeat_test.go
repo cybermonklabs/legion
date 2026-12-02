@@ -604,9 +604,10 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
 	target := "session:s1"
 	delivery := "btw"
-	_, _, err := directServer(deps).createStoredMessage(slow, "", nil,
+	direct := directServer(deps)
+	_, _, err := direct.createStoredMessage(slow, "", nil,
 		createMessageInput{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"})
+		model.Actor{Kind: "user", ID: "alice"}, &recoveryHandle[messageRecovery]{})
 	if err != errRequestKeyTakenOver {
 		t.Fatalf("the slow holder's write = %v, want %v", err, errRequestKeyTakenOver)
 	}
@@ -616,9 +617,9 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if got := sends.targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
-	var recovery *string
-	if err := database.Pool.QueryRow(context.Background(), `select recovery::text from request_keys`).Scan(&recovery); err != nil || recovery != nil {
-		t.Fatalf("the key's recovery point = %v (%v), want none", recovery, err)
+	held, found, err := direct.readHeldRequestKey(t.Context(), "alice", "slow")
+	if err != nil || !found || held.recovery != nil {
+		t.Fatalf("read the key after takeover: found=%t, recovery=%s, error=%v; want a key with no point", found, held.recovery, err)
 	}
 }
 

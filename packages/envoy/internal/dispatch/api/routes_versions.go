@@ -28,7 +28,6 @@ package api
 // one field whichever kind of declaration declared the route.
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -375,7 +374,7 @@ type routeRow struct {
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
-	// Handler answers the route.
+	// Handler answers a route that keeps no recovery point. Other routes use Recovery.
 	Handler http.HandlerFunc
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
@@ -467,24 +466,34 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
-	// Replay is how a repeat of a keyed write that commits a recovery point is answered
-	// (keyedReplay): the writes that also deliver to sessions. Nil for every other route.
-	Replay keyedReplay
+	// Recovery supplies both the writer and the readers for a keyed recovery point.
+	Recovery recoveryRoute
 	// Reread is how a repeat of a keyed write whose kept answer is one comment or one issue
 	// message is answered (keyedReread): the post read again as it stands now, so an edit or a
 	// delete since is in the answer. Nil for every other route.
 	Reread keyedReread
-	// Resumes and RefuseKey describe a keyed write with individually committed steps.
-	Resumes   bool
-	RefuseKey func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	// KeyedFor selects recovery for a decoded body variant without changing the default write.
-	KeyedFor func(*http.Request) (keyedRoute, bool)
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key
 	// never keeps (keyedWrites).
 	AnswerHoldsSecret bool
 	// DocumentOwner is whose documents the path looks a document up among by slug
 	// (loadArtifactForRequest); zero for a route that looks up none.
 	DocumentOwner documentOwnerKind
+}
+
+func (row routeRow) handler() http.HandlerFunc {
+	if row.Recovery.handler != nil {
+		return row.Recovery.handler
+	}
+	return row.Handler
+}
+
+func (row *routeRow) keyed(r *http.Request) keyedRoute {
+	var keyed keyedRoute
+	if row.Recovery.when == nil || row.Recovery.when(r) {
+		keyed = row.Recovery.keyed
+	}
+	keyed.reread = row.Reread
+	return keyed
 }
 
 // bodyLimit is the bound the row's body is held to: the one it names, or else an upload's for an
@@ -568,12 +577,17 @@ func (route apiRoute) shape() routeShape {
 // handler bound to s: its columns, and the facts the declaration, the keyed layer's side maps
 // and the pattern constants hold for it copied into the columns a routeRow declares them in. For a
 // /api/v1 route these are the facts register has always read.
-func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
+func v1Route(s *server, declaration routeDecl) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
-		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read,
+	}
+	if declaration.Recovery != nil {
+		row.Recovery = declaration.Recovery(s)
+	} else {
+		row.Handler = s.bound(declaration.Handler)
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)
@@ -583,8 +597,6 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	limit, tooLarge := routeBody(row.Method, row.Pattern)
 	row.BodyLimit = routeBodyLimit{limit, tooLarge}
 	row.RefusesClosedOwner = name == issueUploadRoute
-	keyed := replays[name]
-	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
@@ -630,7 +642,7 @@ func mountRow(row routeRow) []apiRoute {
 // testHookRoutes is a hook's two routes: at its /api/v1 path, whose successor is the other, and
 // at its /api/v2/_test path with the same facts, its declaration's.
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
+	atV1 := v1Route(s, hook)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

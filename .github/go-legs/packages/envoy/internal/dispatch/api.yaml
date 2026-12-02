@@ -11,6 +11,8 @@
   - TestAConflictRunsAgainOnlyWhileNothingIsDurable
   - TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins
   - TestTheCauseOfAnAttemptsAnswerDecidesARetry
+  - TestEachRecoveryPointRoundTripsThroughItsHandle
+  - TestEveryRouteThatKeepsARecoveryPointTakesItsWriterAndReaderFromOneBinding
   - TestABearerMayReadTheSocket  # 0.3 s
   - TestABearersRequestIsNamedByItsSessionAndCarriesNoToken  # 0.2 s
   - TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository  # 0.9 s

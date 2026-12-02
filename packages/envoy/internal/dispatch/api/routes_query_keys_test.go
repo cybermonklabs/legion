@@ -157,6 +157,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	// A route file's handler is a method expression, which v1Route binds in a closure that names
 	// no method (server.bound), so it is read off the declaration: at its /api/v1 path, and for a
 	// test hook at its /api/v2/_test path too. A routeRow's mount carries its method value.
+	// A recovery binding carries a closure with its own source location.
 	declared := map[string]any{}
 	for _, declaration := range routeRegistry {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
@@ -167,17 +168,25 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	byFile := map[string]namedKeys{}
 	anywhere := namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}
 	for _, route := range routes {
-		var handler any = route.Handler
-		if !route.columns {
-			var named bool
-			if handler, named = declared[route.Method+" "+route.Pattern]; !named {
-				t.Fatalf("%s %s: no route file declares it", route.Method, route.Pattern)
+		var file string
+		if route.Recovery.handler != nil {
+			pc := reflect.ValueOf(route.Recovery.handler).Pointer()
+			source, _ := runtime.FuncForPC(pc).FileLine(pc)
+			file = filepath.Base(source)
+		} else {
+			var handler any = route.Handler
+			if !route.columns {
+				var named bool
+				if handler, named = declared[route.Method+" "+route.Pattern]; !named {
+					t.Fatalf("%s %s: no route file declares it", route.Method, route.Pattern)
+				}
 			}
-		}
-		file, known := declaredIn[handlerName(handler)]
-		if !known {
-			t.Fatalf("%s %s: no file of this package declares its handler %s",
-				route.Method, route.Pattern, handlerName(handler))
+			var known bool
+			file, known = declaredIn[handlerName(handler)]
+			if !known {
+				t.Fatalf("%s %s: no file of this package declares its handler %s",
+					route.Method, route.Pattern, handlerName(handler))
+			}
 		}
 		if _, started := byFile[file]; !started {
 			byFile[file] = namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}

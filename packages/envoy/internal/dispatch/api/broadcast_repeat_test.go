@@ -230,7 +230,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	for _, sessionID := range requested {
 		targets = append(targets, broadcastTarget{sessionID: sessionID, title: sessionID})
 	}
-	written, _, err := direct.writeBroadcast(ctx, actor, body, "btw", targets, []broadcastExclusion{})
+	written, _, err := direct.writeBroadcast(ctx, actor, body, "btw", targets, []broadcastExclusion{}, recoveryHandle[broadcastRecovery]{})
 	if err != nil {
 		t.Fatalf("write the broadcast whose process stopped mid-delivery: %v", err)
 	}

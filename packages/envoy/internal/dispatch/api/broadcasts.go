@@ -160,29 +160,31 @@ type createBroadcastInput struct {
 // recovery point, and a repeat is answered from it (replayBroadcast) before the registry is read:
 // a retry of a send that landed owes nothing to the registry and must not fail because the
 // listener is down.
-func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcast(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		var input createBroadcastInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.IdempotencyKey != nil {
+			writeError(w, r, apicode.InvalidJSON,
+				"idempotency_key is the Idempotency-Key header, not a body member")
+			return
+		}
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	var input createBroadcastInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.IdempotencyKey != nil {
-		writeError(w, r, apicode.InvalidJSON,
-			"idempotency_key is the Idempotency-Key header, not a body member")
-		return
-	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
 // sendBroadcast sends body in mode delivery to each session of sessionIDs that can take it, as
 // the person actor, once the route has read its body: the work of POST /api/v1/broadcasts and
 // POST /api/v2/broadcasts. It answers 201 the broadcast once it is committed, each recipient's
 // delivery running behind the answer, with the sessions it left out; or the refusal.
-func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, handle recoveryHandle[broadcastRecovery]) {
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -234,7 +236,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded, handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -306,9 +308,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	return requested, nil
 }
 
-// broadcastRecovery is the recovery point a keyed broadcast commits with its broadcast
-// (bindRequestKeyRecovery): the broadcast, and the sessions the send left out and why, which a
-// repeat answers as the send did.
+// broadcastRecovery records the committed broadcast and the exclusions its repeat must answer.
 type broadcastRecovery struct {
 	BroadcastID string               `json:"broadcast_id"`
 	Excluded    []broadcastExclusion `json:"excluded"`
@@ -471,6 +471,7 @@ func (s *server) writeBroadcast(
 	body, delivery string,
 	recipients []broadcastTarget,
 	excluded []broadcastExclusion,
+	handle recoveryHandle[broadcastRecovery],
 ) (broadcastRead, []model.Event, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -491,7 +492,7 @@ func (s *server) writeBroadcast(
 	}
 	// The recovery point right after its broadcast: a repeat that took the key over meanwhile
 	// refuses it here, and this transaction rolls back before it writes a message.
-	if err := bindRequestKeyRecovery(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+	if err := handle.bind(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))

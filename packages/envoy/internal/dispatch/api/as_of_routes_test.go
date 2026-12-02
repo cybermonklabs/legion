@@ -313,7 +313,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		recorder := &cutRecorder{}
-		route.Handler = recorder.handler
+		route.replaceHandler(recorder.handler)
 		chain := served.routeHandler(route)
 
 		response := httptest.NewRecorder()

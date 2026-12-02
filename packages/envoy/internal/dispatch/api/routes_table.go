@@ -222,6 +222,8 @@ type routeDecl struct {
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+	// Recovery binds the writer and readers for a route that commits a recovery point.
+	Recovery func(*server) recoveryRoute
 
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
@@ -552,13 +554,12 @@ func threadPageDescription(entries, filters string) string {
 // list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
 // table, with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	var routes []apiRoute
 	for _, declaration := range declared {
 		switch {
 		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
+			routes = append(routes, v1Route(s, declaration))
 		case s.deps.TestHooksEnabled:
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
