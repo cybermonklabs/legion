@@ -40,10 +40,12 @@ type FailureBudget struct {
 }
 
 // PhaseFinishedRecord is the notice that a phase ended (workflow's NoticeFor): the role whose
-// phase ended, the phase, the phase the issue moved to, the worker's summary (words, bounded at
-// Summary) with the handoff's reference (its phase word, its version and its commit), and the
-// tester's verdict. A worker's own move back says so (MovedBack), since its words may be none and
-// a completion that moves the issue to an earlier phase (a tester's fail, a review's request for
+// phase ended, the phase, the phase the issue moved to, the worker's summary (words: bounded at
+// Summary, with the rest counted, where the completion names a handoff record, and whole where it
+// names none), the handoff's reference where there is one (its phase word and its version), the
+// handoff commit, and the verdict (the tester's, or that of a role the deployment defines at its
+// step). A worker's own move back says so (MovedBack), since its words may be none and a
+// completion that moves the issue to an earlier phase (a tester's fail, a review's request for
 // changes) names the same phases; it gives its words, where it gave any, in reason, by that role.
 type PhaseFinishedRecord struct {
 	NoticeHead

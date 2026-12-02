@@ -3363,9 +3363,9 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 //
 // A phase-finished names the phase the issue moved to (to), which the urgency rule reads: a
 // reviewer's request for changes moves it to implementing, an approval to accepting. It carries
-// the worker's summary cut to texts.Summary, the rest counted in the words object, with the
-// handoff's reference beside it: its phase word and version (decision 9 of the plan), and the
-// handoff commit.
+// the worker's summary, cut to texts.Summary with the rest counted in the words object where the
+// completion names a handoff record (beside the handoff's reference: its phase word and version
+// (decision 9 of the plan), and the handoff commit), and whole where it names none.
 //
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
 // kind the architect's prompt routes on, says that it is that move (moved_back: true), as main's
@@ -3397,7 +3397,10 @@ func NoticeFor(issue string, trigger TriggerKind, from, to phase.Phase, handoff 
 		finished.HandoffPhase, finished.HandoffVersion = handoffWord(handoff.Role), handoff.HandoffVersion
 	}
 	if handoff.Summary != "" {
-		summary, rest := texts.Bound(handoff.Summary, texts.Summary)
+		summary, rest := handoff.Summary, 0
+		if handoff.HandoffRecord != "" {
+			summary, rest = texts.Bound(handoff.Summary, texts.Summary)
+		}
 		finished.Summary = summary
 		finished.Words = map[string]texts.WordsMeta{"summary": {By: string(ended), At: handoff.CompletedAt, Rest: rest}}
 	}

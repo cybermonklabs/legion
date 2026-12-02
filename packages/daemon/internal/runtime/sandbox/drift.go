@@ -874,12 +874,13 @@ func podKindFor(role claim.Role) podKind {
 // with lacks none and gets no reason, whatever roles the deployment defined since: those roles keep
 // working in it, and a role it lacks waits for it only once a start or a claim of that role does
 // (the outbox's roleWaitsForItsPod, and a launch's refusal in relaunch). A pod that names no role
-// lacks none, so it gets no reason either.
+// lacks none, so it gets no reason either. The reason names its item by the key `roles`
+// (runtime.MovedSetting), which the update ask carries as a setting.
 func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	if len(lacking) == 0 {
 		return nil
 	}
-	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
+	return runtime.DriftReasons{runtime.MovedSetting(runtime.DriftRoles, string(runtime.DriftRoles), "roles "+runtime.JoinRoles(built)+", without "+runtime.JoinRoles(lacking))}
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (Runtime.livePod)

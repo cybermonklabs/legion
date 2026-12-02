@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // shippedContracts are the contracts this change ships, which a test of the shipped floor runs
@@ -157,7 +158,8 @@ func (tc facetCase) drift(t *testing.T, g *rig, r2 *Runtime, loc runtime.Locator
 }
 
 // For each facet of the four sources, the recorded shape that cannot be read and the floor, a pod
-// drifted on that facet alone gives reasons of that facet's own kind alone, each with its phrase.
+// drifted on that facet alone gives reasons of that facet's own kind alone, each with its phrase and
+// each naming its item.
 func TestPodDriftGivesEachKind(t *testing.T) {
 	t.Parallel()
 	for name, tc := range facetCases() {
@@ -171,8 +173,26 @@ func TestPodDriftGivesEachKind(t *testing.T) {
 				if reason.Text == "" {
 					t.Errorf("PodDrift gave a reason of kind %q with no phrase", reason.Kind)
 				}
+				if reason.DriftItem.Key == "" {
+					t.Errorf("PodDrift gave a reason of kind %q that names no item", reason.Kind)
+				}
 			}
 		})
+	}
+}
+
+// The update ask the round builds over a pod built before a role the deployment defines since, read
+// for that role beside the tester's (supervise.UpdateTask over the reasons' Items and their texts),
+// names the one setting `roles`: the reason of rolesDrift names its item, and an ask whose reasons
+// name none would carry a setting with an empty key and name nothing.
+func TestTheUpdateAskOfAPodBuiltBeforeARoleNamesTheRolesSetting(t *testing.T) {
+	t.Parallel()
+	tc := facetCases()["a role the deployment defined since"]
+	g, r2, loc := tc.staged(t)
+	drifted := tc.drift(t, g, r2, loc)
+	ask := supervise.UpdateTask(testTree, claim.RoleImplementer, "round-1", loc.Sandbox.PodUID, drifted.Items(), strings.Join(drifted.Texts(), ", "), *g.now.Load())
+	if !slices.Equal(ask.Settings, []string{"roles"}) {
+		t.Errorf("the update ask of the pod built before the checker has settings %q, want %q (reasons %+v)", ask.Settings, []string{"roles"}, drifted)
 	}
 }
 

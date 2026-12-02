@@ -1547,14 +1547,18 @@ func wordsOf(text, by string, at time.Time) *texts.Words {
 
 // reportWords is the summary a role the deployment defines gave with its report, as the task's
 // report_summary block carries it: by that role, at the time the workflow applied its completion
-// (record.PhaseRow.CompletedAt), cut to texts.Summary as a worker's summary is, with the count of
-// the rest; nil where it gave none.
+// (record.PhaseRow.CompletedAt): cut to texts.Summary as a worker's summary is, with the count of
+// the rest, where the completion names a handoff record (whose version the task names), and whole
+// where it names none; nil where it gave none.
 func reportWords(handoff record.PhaseRow) *texts.Words {
 	summary := strings.TrimSpace(handoff.Summary)
 	if summary == "" {
 		return nil
 	}
-	words := texts.Carry(summary, texts.Summary, false)
+	words := texts.Words{Text: summary}
+	if handoff.HandoffRecord != "" {
+		words = texts.Carry(summary, texts.Summary, false)
+	}
 	words.By = string(handoff.Role)
 	if !handoff.CompletedAt.IsZero() {
 		words.At = handoff.CompletedAt.UTC()
