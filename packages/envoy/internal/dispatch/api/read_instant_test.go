@@ -1,8 +1,8 @@
 // read_instant_test.go holds the check c-read-instant: each /api/v2 list route that answers as_of
 // names, on an answer at the present, the instant that its read stood at in Dispatch-As-Of, in the
 // form the route takes as as_of, so that a read at that cut answers the rows the read at the
-// present answered. An answer at a cut names its cut there, as it always did, and a route that
-// answers no cut names no instant.
+// present answered. An answer at a cut names its cut there, and a route that answers no cut names
+// no instant.
 //
 // A list route is a route of kind answers (readEntry.AsOf) whose query pages: it declares offset,
 // as the committed dispatch-openapi-v2.json declares both offset and as_of on it. The routes are

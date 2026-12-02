@@ -85,11 +85,12 @@ type presentAnswerKey struct{}
 // identity service that does not answer) takes no statement and runs next as it is. Every handler
 // this layer wraps resolves its caller before it reads anything, and answers a caller that does
 // not resolve with the refusal of that resolution (writeAuthenticationError, through
-// requireAuthenticated, actingPerson or actingReader, or optionalActor in listAsksV2). So such a
-// request is answered as it was before the layer, and a database that does not answer cannot make
-// it a 500. The caller the layer resolved rides on the request (resolvedCallerKey), so the handler
-// reads it and resolves nothing twice. A request that the handler refuses for another reason (an
-// issue that does not exist, a position that is no position) has taken the statement already.
+// requireAuthenticated, actingPerson or actingReader, or optionalActor in listAsksV2). So the
+// handler answers such a request with the refusal of its caller, and a database that does not
+// answer cannot make it a 500. The caller the layer resolved rides on the request
+// (resolvedCallerKey), so the handler reads it and resolves nothing twice. A request that the
+// handler refuses for another reason (an issue that does not exist, a position that is no
+// position) has taken the statement already.
 func (s *server) nameReadInstant(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if !route.namesReadInstant() {
 		return next
