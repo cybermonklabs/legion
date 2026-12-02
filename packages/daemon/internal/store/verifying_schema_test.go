@@ -55,7 +55,7 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		{"a database main migrated", func(m migrations.Migration) bool { return !inThisRelease(m.Version) }},
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !inThisRelease(m.Version) }},
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !inThisRelease(m.Version) && m.Version <= idleRelease
 		}},
