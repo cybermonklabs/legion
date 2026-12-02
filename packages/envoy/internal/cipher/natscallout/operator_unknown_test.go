@@ -220,6 +220,12 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 
 	var phase atomic.Int32 // 0 before the outage, 1 during it, 2 after it
 	var before, during, after outcomes
+	// lastRefused is, for each phase, the last error a worker counted refused there, with its time.
+	var lastRefused [3]atomic.Value
+	refusal := func(phase int) string {
+		last, _ := lastRefused[phase].Load().(string)
+		return fmt.Sprintf("the last refusal: %q; the replica counted: %s", last, decisionCounts(t, r.registry))
+	}
 	stop := make(chan struct{})
 	var storm sync.WaitGroup
 	for worker := range 4 {
@@ -262,6 +268,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 					counted.admitted.Add(1)
 				} else {
 					counted.refused.Add(1)
+					lastRefused[ended].Store(time.Now().UTC().Format(time.RFC3339Nano) + " " + err.Error())
 				}
 			}
 		}()
@@ -274,7 +281,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	testwait.Eventually(t, "connections admitted before the outage", func() bool {
 		return before.admitted.Load() >= 4
 	})
-	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted)", before.admitted.Load())
+	require.Zero(t, before.refused.Load(), "a client was refused before the outage (%d admitted); %s", before.admitted.Load(), refusal(0))
 	proxy.Cut()
 	// The outage is marked by Postgres's own answer through the relay, not by the view's gauge: a
 	// view that hid the outage would hide it from the gauge too.
@@ -290,7 +297,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 		return during.refused.Load()+during.admitted.Load() >= 8
 	})
 	phase.Store(3)
-	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused)", during.refused.Load())
+	require.Zero(t, during.admitted.Load(), "a listener or a session was admitted while the hold's Postgres was down (%d refused); the replica counted: %s", during.refused.Load(), decisionCounts(t, r.registry))
 	// The replica counts a refusal after it sends it (callout.go), so the count is waited for.
 	testwait.Until(t, "a refusal counted hold_unknown", func() (int, bool) {
 		refused := refusedFor(t, r.registry, labelHoldUnknown)
@@ -307,7 +314,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 		return after.admitted.Load() >= 8
 	})
 	phase.Store(3)
-	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted)", after.admitted.Load())
+	require.Zero(t, after.refused.Load(), "a client was refused after the hold's Postgres answered again (%d admitted); %s", after.admitted.Load(), refusal(2))
 	require.Equal(t, "0", holdUnknownGauge(t, r.registry), "broker_nats_callout_hold_unknown after the outage")
 }
 
@@ -351,7 +358,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
 	listen := r.listen
-	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task")
+	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)
@@ -361,7 +368,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 		count := refusedFor(t, r.registry, labelHoldUnknown)
 		return count, count >= 1
 	})
-	require.Equal(t, 1, refused)
+	require.Equal(t, 1, refused, "the replica counted: %s", decisionCounts(t, r.registry))
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
@@ -372,6 +379,6 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
 	table.write(t, 5, natsgrant.OperatorPhaseReleased, "hold-1")
-	require.NoError(t, listen(), "the listener was refused after the operator wrote released")
-	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown))
+	require.NoError(t, listen(), "the listener was refused after the operator wrote released; the replica counted: %s", decisionCounts(t, r.registry))
+	require.Equal(t, 1, refusedFor(t, r.registry, labelHoldUnknown), "the replica counted: %s", decisionCounts(t, r.registry))
 }

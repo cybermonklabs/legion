@@ -639,6 +639,25 @@ func recordedFor(t *testing.T, registry *metrics.Registry) int {
 	})
 }
 
+// decisionCounts is every line of registry's decision and drop counters, joined on one line, for a
+// failure that says why a client was refused. A client refused under load was refused because the
+// decision or the hub ran out of a budget, and these counts say which: a hold read past the
+// decision's budget is refused hold_unknown, a decision past its own budget is refused budget, a
+// request the replica dropped unanswered, which the hub refuses at its own timeout, is counted
+// dropped, and an answer the hub got past that timeout is counted admitted although its client
+// was refused. The replica counts each request after it acts on it, so the counts are read at
+// once and can miss the request the failure is about.
+func decisionCounts(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(scrape(t, registry), "\n") {
+		if strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || strings.HasPrefix(line, "broker_nats_callout_dropped_total{") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "; ")
+}
+
 // countedFor is the sum of registry's counter lines that counts says to count.
 func countedFor(t *testing.T, registry *metrics.Registry, counts func(line string) bool) int {
 	t.Helper()
