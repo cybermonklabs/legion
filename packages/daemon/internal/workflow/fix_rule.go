@@ -503,10 +503,18 @@ func (e *Engine) fixClaimFailed(ctx context.Context, tx pgx.Tx, issue record.Iss
 		next = "Each step keeps its result."
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact),
-		Reason: fmt.Sprintf("The implementer's claim failed while it ran fix %d of task %s (check %s at %s): %s. "+
-			"The fix ended, and Legion starts no second fix for this check at this head.%s %s "+
-			"Where the check still fails at the task's end you are told; send the task back with request_backward_move to start the implementer again.",
-			fix.Fix, fix.Task, strconv.Quote(fix.Check), fix.Head, failure, besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix), next)})
+		Reason: fixClaimFailedReason(*fix, failure, besideWorkSentence(issue.Key, issue.Generation, fix.Task, fix.Fix), next)})
+}
+
+// fixClaimFailedReason is the reason of the worker-died notice of a claim of the implementer that
+// failed while it ran fix (fixClaimFailed): the fix, its check quoted as tellChecks quotes a
+// check's name (strconv.Quote) and its head, failure, the claim's own failure, beside, where the
+// work beside the fix stands, and next, what runs after it.
+func fixClaimFailedReason(fix record.TaskFix, failure, beside, next string) string {
+	return fmt.Sprintf("The implementer's claim failed while it ran fix %d of task %s (check %s at %s): %s. "+
+		"The fix ended, and Legion starts no second fix for this check at this head.%s %s "+
+		"Where the check still fails at the task's end you are told; send the task back with request_backward_move to start the implementer again.",
+		fix.Fix, fix.Task, strconv.Quote(fix.Check), fix.Head, failure, beside, next)
 }
 
 // fixMadeCommits says whether fix ended with commits of its own: it has an end
@@ -634,11 +642,17 @@ func (e *Engine) afterFix(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 		return err
 	}
 	steps := w.steps()
-	reason := fmt.Sprintf("fix %d of task %s, for check %s failed at %s, ended at %s", fix.Fix, w.Task, strconv.Quote(fix.Check), fix.Head, fix.EndHead)
-	if err := e.moveFromHold(ctx, tx, issue, w, steps[place-1], steps[fix.Place-1], handoff, pr, reason); err != nil {
+	if err := e.moveFromHold(ctx, tx, issue, w, steps[place-1], steps[fix.Place-1], handoff, pr, wayMoveReason(*fix)); err != nil {
 		return err
 	}
 	return e.mergeForwardAfterFix(ctx, tx, issue.Key)
+}
+
+// wayMoveReason is the reason of the move the way after fix makes (afterFix), which the started
+// step's task and the move's notice carry: the fix, its task, its check quoted as tellChecks quotes
+// a check's name (strconv.Quote), the head the check failed at and the head the fix ended at.
+func wayMoveReason(fix record.TaskFix) string {
+	return fmt.Sprintf("fix %d of task %s, for check %s failed at %s, ended at %s", fix.Fix, fix.Task, strconv.Quote(fix.Check), fix.Head, fix.EndHead)
 }
 
 // movedFrom says whether the moves lead from the head from to the head to: to is from, or a chain

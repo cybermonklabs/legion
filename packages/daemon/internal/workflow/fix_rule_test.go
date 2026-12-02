@@ -82,10 +82,10 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 }
 
 // markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
-// fix, as the first step of a run started in this release marks it (takeFirstPlan), through the
-// store's own write of the mark. A test whose task reaches a step by move alone, which runs
-// transition and not planFirstStep, marks its own run: nothing on that path writes the mark
-// (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
+// fix, through the store's own write of the mark (record.Store.MarkRunFixesCI). No start of a step
+// writes the mark, so a test whose run must take a fix marks it itself, as newFixRig does; a test
+// whose task reaches a step by move alone calls this (check_states_move_test.go's
+// TestATestingStepPassesWhenItsChecksPass).
 func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -479,10 +479,11 @@ func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
 	assertStrings(t, "the merger's messages", r.told(claim.RoleMerger), nil)
 }
 
-// A task of a run that started before this release takes no fix: a failure while its review runs
-// writes no failure and starts no fix, and the listener's settlement tells the owner, the
-// reviewer and the implementer, as before. The implementer also hears of the failed CI job from
-// tellCIFailure, which tells a task that takes no fix.
+// A task whose run is not marked as one that takes a fix (fixes_ci false, as the migration that adds
+// the mark leaves every task it finds) takes no fix: a failure while its review runs writes no
+// failure and starts no fix, and the listener's settlement tells the owner, the reviewer and the
+// implementer, as it tells them of a task that takes no fix. The implementer also hears of the
+// failed CI job from tellCIFailure, which tells a task that takes no fix.
 func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
@@ -643,8 +644,8 @@ func (r *fixRig) assertEndHold(reason record.HoldReason) record.Issue {
 	return issue
 }
 
-// releaseBefore writes LEGION-208's task as one of a run that started before this release: it
-// takes no fix.
+// releaseBefore writes LEGION-208's task as not marked, as the migration that adds the mark leaves
+// every task it finds: it takes no fix.
 func (r *fixRig) releaseBefore() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
