@@ -445,8 +445,6 @@ func podDiskSource(t *testing.T, pod corev1.PodSpec) corev1.VolumeSource {
 	return pod.Volumes[at].VolumeSource
 }
 
-// An issue pod's own disk is a generic ephemeral volume, which Kubernetes creates and deletes with
-// the pod, never a claim that outlived an earlier pod.
 func podDisk(t *testing.T, pod corev1.PodSpec) *corev1.PersistentVolumeClaimTemplate {
 	t.Helper()
 	disk := podDiskSource(t, pod)
@@ -714,9 +712,10 @@ func TestBothContainersShareOneInMemoryXDGConfigHome(t *testing.T) {
 }
 
 // The issue's roles share one clone, and any of them can write its `.git/config` and hooks, or a
-// git configuration in any config home it reaches, so the pairs turn the fsmonitor and the hooks
-// off at command scope, which git reads after every configuration file. The same git without the
-// pairs runs both, so the plant is live. Other settings a role can plant still run.
+// git configuration in any config home it reaches, so the role's GIT_CONFIG pairs turn the
+// fsmonitor and the hooks off at command scope, which git reads after every configuration file. The
+// same git without the pairs runs both, so the plant is live. Other settings a role can plant still
+// run.
 func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	t.Parallel()
 	git, err := exec.LookPath("git")
@@ -798,8 +797,8 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	}
 }
 
-// The pairs win over an image's own system file, whatever image the deployment runs; a role's own
-// `-c` still wins for its command.
+// The role's GIT_CONFIG pairs win over an image's own system file, whatever image the deployment
+// runs; a role's own `-c` still wins for its command.
 func TestEveryRolesGitMapsPacksInSmallWindows(t *testing.T) {
 	t.Parallel()
 	git, err := exec.LookPath("git")
@@ -937,16 +936,16 @@ func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	return testSpec(t, token, role, testTree)
 }
 
-// Splitting the issue's scratch per role bought no isolation the pod has anyway — the roles of an
-// issue share the pod, the disk whole and the one checkout they all work in, and each can read and
-// write what the others write — while costing a copy of every cache per role. Bun hardlinks out of
-// its install cache into whatever it installs for, so a file edited in place in node_modules is
-// already in the packages every role runs from, whatever we do about caches. The two Go caches
-// hold content addressed by its hash and the roles of one issue may fill them at once: of the build
-// cache `go help cache` says "The cache is safe for concurrent invocations of the go command", and
-// what reaches the module cache is a module zip or go.mod the go command has verified against a
-// known hash in a directory it then makes read-only. The state home stays one per role, for the
-// browser broker's lock.
+// A scratch per role would buy no isolation, since the roles of an issue share the pod, the disk
+// whole and the one checkout they all work in, and each can read and write what the others write,
+// while it would cost a copy of every cache per role. Bun hardlinks out of its install cache into
+// whatever it installs for, so a file edited in place in node_modules is already in the packages
+// every role runs from, whatever we do about caches. The two Go caches hold content addressed by
+// its hash and the roles of one issue may fill them at once: of the build cache `go help cache`
+// says "The cache is safe for concurrent invocations of the go command", and what reaches the
+// module cache is a module zip or go.mod the go command has verified against a known hash in a
+// directory it then makes read-only. The state home stays one per role, for the browser broker's
+// lock.
 func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1966,8 +1965,9 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 	}
 }
 
-// CheckPod refuses a provider key or operator variable colliding with a launch secret's pointer,
-// which is what keeps a providers secret's file and pointer the runtime's alone.
+// A providers secret must be a launch secret: CheckPod refuses a provider key or operator variable
+// colliding with a launch secret's pointer, which is what keeps a providers secret's file and
+// pointer the runtime's alone.
 func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -1984,9 +1984,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts := goldenOptions()
 	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// Every optional piece is configured. The settings overlays are a composed name a role is told
-	// only where something names one.
 	opts.TestPostgres = true
+	// The settings overlays are a composed name a role is told only where something names one.
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
 	for name, agentSecrets := range map[string]*AgentSecrets{

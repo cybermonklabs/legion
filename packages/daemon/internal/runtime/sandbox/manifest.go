@@ -273,7 +273,8 @@ type launch struct {
 	roles   []claim.Role
 	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
 	workspace string
-	// LEGION_WORKSPACE: the reviewer's own clone for reviewers, empty for the controller.
+	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and
+	// empty for the controller.
 	roleWorkspace string
 	secrets       map[string]string
 	// Delivered to the agent as a file in the start command's Files, never as an argv string.
@@ -1196,10 +1197,10 @@ const scratchRoot = TreeRoot + "/scratch"
 
 // Every one of these but the config home is on the issue's volume, where neither the pod's
 // ephemeral storage nor the pod's memory bounds it: a bun install cache alone is 1.4 GB for this
-// repository, and charging it to the container's filesystem is what GKE Autopilot evicted issue
-// pods for. All but the state home and the config home are one directory every role of the issue
+// repository, and charged to the container's filesystem it gets an issue pod evicted by GKE
+// Autopilot. All but the state home and the config home are one directory every role of the issue
 // is told the same: the roles of an issue already share the pod and the issue's disk whole, and
-// each can read and write what the others write, so a cache per role bought an isolation the pod
+// each can read and write what the others write, so a cache per role would buy an isolation the pod
 // does not have and cost a copy of every cache per role. Bun hardlinks out of its install cache
 // into whatever it installs for, and the issue's roles share one checkout, so a file edited in
 // place inside node_modules is already in the packages every role runs from, whatever we do about
@@ -1355,7 +1356,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(machineIdentityVariable, kubernetesIdentity)
 		add(machineTokenFileVariable, AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile)
 	}
-	// Its launch carries no Dispatch token, so it is told no DISPATCH_TOKEN_FILE either.
+	// Under dispatch_token_broker this role's Dispatch credential is the token its exchange
+	// identity trades for: its launch carries no Dispatch token, so it is told no
+	// DISPATCH_TOKEN_FILE either.
 	if l.brokersDispatch(r) {
 		add(shimwire.DispatchTokenBrokerVariable, "1")
 	}
