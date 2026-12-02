@@ -134,3 +134,35 @@ func TestAListedReviewOfXDecidesAfterAFailureAtTheFixsHead(t *testing.T) {
 		assertStrings(t, "the fixes after the review's end", r.fixes(), []string{fixOf(1, "ended", "k-ci"), fix2})
 	})
 }
+
+// Until D1 RefusesRound keeps #6589's three-argument form so callers above W4 compile and judge a
+// review against pr.HeadSHA alone, as main does.
+func TestRefusesRoundWithNoBesideFix(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	pr := record.PullRequest{Repo: statesRepo, Number: 42, HeadSHA: headTwo}
+	reviewOf := func(head string) intake.PullRequestReview {
+		return intake.PullRequestReview{
+			Repo:         statesRepo,
+			Number:       42,
+			ID:           1,
+			State:        "approved",
+			CommitID:     headTwo,
+			Author:       testReviewApp,
+			Body:         reviewBody("reviewed", head),
+			ReadFromList: true,
+		}
+	}
+	if r := engine.RefusesRound(reviewOf(headTwo), pr, "ses-reviewer"); r.Reason != "" {
+		t.Fatalf("3-arg RefusesRound for current head = %+v, want accepted", r)
+	}
+	if r := engine.RefusesRound(reviewOf(fixHead), pr, "ses-reviewer"); r.Reason == "" || r.Lasts != RefusedAtThisHead {
+		t.Fatalf("3-arg RefusesRound for older head = %+v, want refused at this head", r)
+	}
+	if r := engine.RefusesRound(reviewOf(""), pr, "ses-reviewer"); r.Reason != "footer names no head" || r.Lasts != RefusedAtThisHead {
+		t.Fatalf("3-arg RefusesRound with no footer head = %+v, want footer names no head", r)
+	}
+	if r := engine.RefusesRound(reviewOf(headTwo), pr, "other-session"); r.Lasts != RefusedAtEveryHead {
+		t.Fatalf("3-arg RefusesRound for wrong session = %+v, want refused at every head", r)
+	}
+}

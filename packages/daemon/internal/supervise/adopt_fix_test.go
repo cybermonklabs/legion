@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -263,4 +264,44 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 	if lines := h.records.of(olderShimLine); len(lines) != 0 {
 		t.Fatalf("%q was written %d times for a shim of this release, want none", olderShimLine, len(lines))
 	}
+}
+
+// Until D1 Deps.IssueInTurn keeps #6589's two-argument function shape beside the three-argument
+// shape so callers above X5 compile and report an issue's turn without working copies, as main does.
+func TestIssueInTurnOldShape(t *testing.T) {
+	t.Run("old two-argument shape answers as main does", func(t *testing.T) {
+		var gotIssue string
+		var gotExcept claim.Token
+		wantIssue := queuedClaim().Issue
+		other := claim.Token("legion-legion-legion-208-tester")
+		m := &Machine{
+			claim: Claim{Issue: wantIssue, Token: testToken},
+			deps: Deps{
+				IssueInTurn: func(issue string, except claim.Token) (claim.Token, bool) {
+					gotIssue, gotExcept = issue, except
+					return other, true
+				},
+			},
+		}
+		tok, busy := m.issueInTurn(CopyIssue)
+		if gotIssue != wantIssue || gotExcept != testToken || tok != other || !busy {
+			t.Fatalf("issueInTurn = (%q, %t) with args (%q, %q), want (%q, true) with (%q, %q)",
+				tok, busy, gotIssue, gotExcept, other, wantIssue, testToken)
+		}
+	})
+
+	t.Run("unknown non-nil shape panics naming both shapes", func(t *testing.T) {
+		m := &Machine{claim: Claim{Issue: queuedClaim().Issue, Token: testToken}, deps: Deps{IssueInTurn: "wrong"}}
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("issueInTurn did not panic on wrong Deps.IssueInTurn type")
+			}
+			msg, _ := r.(string)
+			if !strings.Contains(msg, "WorkingCopies") || !strings.Contains(msg, "claim.Token)") {
+				t.Fatalf("panic %q does not name both IssueInTurn shapes", msg)
+			}
+		}()
+		_, _ = m.issueInTurn(CopyIssue)
+	})
 }
