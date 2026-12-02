@@ -172,11 +172,10 @@ test("a word typed into a block the reader has just made is stored as typed", as
  *  to, and as many more as the server stores. The server stores at most 65,536 elements a document
  *  (`MaxDocumentElements`, `packages/envoy/internal/dispatch/pmdoc/elements.go`), about five a
  *  block here, so a document holds about 13,100 of these blocks at most, and more blocks is no way
- *  to keep a build running longer than this. Measured on a 2-CPU pod: of an earlier ten keys, in
- *  24 runs, the editor held 8,976 to 12,000 of these blocks when the tenth went in; of the sixteen
- *  `KEYS`, in 8 runs, 12 to 14 went in while the build ran. Each kind of key is in the first
- *  eight. Each block is a short paragraph on one line of its own at the row's viewport, so End
- *  and Home take the caret to the paragraph's own end and start. */
+ *  to keep a build running longer than this. Measured on a 2-CPU pod: of the sixteen `KEYS`, in
+ *  8 runs, 12 to 14 went in while the build ran. Each kind of key is in the first eight. Each
+ *  block is a short paragraph on one line of its own at the row's viewport, so End and Home take
+ *  the caret to the paragraph's own end and start. */
 const LEDGER_BLOCKS = 12_000;
 
 /** How many times slower than the machine the renderer runs from the second row's page load until
@@ -223,19 +222,19 @@ async function owedTo(artifactId: string): Promise<string> {
   ).trim();
 }
 
-/** Waits, once the second row's page is closed, until the server has finished with the row's
- *  document, so the row leaves its stack quiet for the next row: no settlement of it owed, its
- *  latest version's blocks indexed, and no transaction of the server's open.
+/** Waits, from the file's `afterEach` once the second row's page is closed, until the server has
+ *  finished with the row's document, so the row leaves its stack quiet for its retry and the next
+ *  row: no settlement of it owed, its latest version's blocks indexed, no row of it in the
+ *  reference-forms queue (`refs_forms_owed`), and no transaction of the server's open.
  *
  *  A version of `LEDGER_BLOCKS` blocks holds more than a write indexes in its own request
  *  (2,000), so the server indexes it in the background, a pass every 30 s
  *  (`docs/reference_excerpts.go`; the reconciliations of `docs/block_index.go` and
  *  `docs/refs_forms.go`), under the document owner's lock, which a settlement of the document
- *  waits for. In CI's shard (4) at b8c75e17, on a runner whose four vCPUs the shard's other rows
- *  kept busy, that index of the seeded version ended 28 s past this row's end; the typed keys'
- *  settlement waited for it, and the next row's reset (`resetDatabase`, e2e/seed.ts), which
- *  waits for the settlements in flight through a quiesce the server bounds at 10 s
- *  (`testHookTimeout`, api/test_hooks_fanout.go), failed twice. */
+ *  waits for. That index can run past the row's end, 28 s in CI (`SERVER_DONE_TIMEOUT_MS`), and
+ *  the next row's reset (`resetDatabase`, e2e/seed.ts) waits for the settlements in flight
+ *  through a quiesce the server bounds at 10 s (`testHookTimeout`, api/test_hooks_fanout.go), so
+ *  a settlement still waiting on that index fails the reset. */
 async function theServerIsDoneWith(artifactId: string): Promise<void> {
   const started = Date.now();
   let read = "";
@@ -259,6 +258,22 @@ async function theServerIsDoneWith(artifactId: string): Promise<void> {
     type: "the server's wait on the document once the page closed",
   });
 }
+
+/** The id of the second row's document, from the moment `createIssue` answers until the file's
+ *  `afterEach` waits for the server to finish with it (`theServerIsDoneWith`). The wait is in the
+ *  hook rather than at the row's end because the hook runs after a throw in the row's body too,
+ *  so a failed try leaves the stack as quiet as a passed one for the retry and the next row. The
+ *  first row sets nothing, so the hook does nothing after it. */
+let artifactToWaitOut: string | undefined;
+
+// The server's wait on the second row's document (`artifactToWaitOut`). The hook clears the id
+// before it waits, so a wait that fails is not run again by a later row's hook.
+test.afterEach(async () => {
+  if (artifactToWaitOut === undefined) return;
+  const artifactId = artifactToWaitOut;
+  artifactToWaitOut = undefined;
+  await theServerIsDoneWith(artifactId);
+});
 
 /** The keys the second row presses, one at a time, from the caret at the start of a paragraph:
  *  characters typed, and End, Home and the arrow keys moving the caret between them. A character
@@ -478,7 +493,8 @@ test("keys pressed through the build of a long document leave its text and caret
     browserName !== "chromium",
     "the CPU throttle that keeps the build running is Chromium's"
   );
-  // 33 to 38 s of keys and builds on a 2-CPU pod, and 28 s in CI, then the server's wait.
+  // 46 to 60 s of keys and builds on a 2-CPU pod, and 47 s in CI, then the server's wait, which
+  // runs in the file's `afterEach` within this same timeout.
   test.setTimeout(60_000 + SERVER_DONE_TIMEOUT_MS);
   await createProject({ key: "LEDGER", name: "Ledger" });
   const issue = await createIssue({
@@ -486,6 +502,7 @@ test("keys pressed through the build of a long document leave its text and caret
     spec: ledger(),
     title: "Keys through a build",
   });
+  artifactToWaitOut = issue.primary_artifact_id;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -540,10 +557,9 @@ test("keys pressed through the build of a long document leave its text and caret
       "the keys left the caret through the build other than where they leave it with no build"
     ).toEqual(withNoBuild);
     // Read from the store, both paragraphs at once: a write of the build that dropped or moved a
-    // typed character could still leave the caret three characters in.
+    // typed character could still leave the caret where the keys leave it.
     await theServerHolds(issue.primary_artifact_id, ledger(DURING_THE_BUILD, WITH_NO_BUILD));
   } finally {
     await alice.close();
   }
-  await theServerIsDoneWith(issue.primary_artifact_id);
 });
