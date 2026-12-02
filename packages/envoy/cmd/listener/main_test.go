@@ -367,6 +367,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
 	return delivery
 }
