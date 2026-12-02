@@ -1521,7 +1521,9 @@ function WholeOf({
     statementAt === undefined ? undefined : createPath({ ...parsePath(statementAt), search });
   return (
     <Link
-      className={`${pageInlineLink} font-semibold ${pageInkText}`}
+      // One unit: "whole decision ›" broke between its words at 768 px, "whole" ending one line
+      // and "decision ›" starting the next.
+      className={`${pageInlineLink} font-semibold whitespace-nowrap ${pageInkText}`}
       data-spec-whole=""
       onClick={(event) => {
         // A press with a key that opens the address elsewhere leaves this tab's history alone.

@@ -52,6 +52,7 @@ import {
   referenceStandIns,
   statedLine,
   useOneLineBox,
+  widestLead,
 } from "./one-line";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
@@ -954,15 +955,14 @@ export function IndexSection({
   const list = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(list);
   const marked = place ?? lines[0]?.id;
-  // The index's widest number, which every number's box is as wide as.
+  // The index's widest number by its drawn width, which every number's box is as wide as.
   const leastLead = useMemo(
     () =>
-      lines.reduce<string | undefined>(
-        (widest, line) =>
-          line.lead !== undefined && line.lead.length > (widest?.length ?? 0) ? line.lead : widest,
-        undefined
+      widestLead(
+        box,
+        lines.flatMap((line) => (line.lead === undefined ? [] : [line.lead]))
       ),
-    [lines]
+    [box, lines]
   );
   const lineOf = useCallback(
     (line: IndexLine, bold: boolean) =>

@@ -13,8 +13,10 @@ import {
   type OneLineBox,
   oneLineCut,
   referenceStandIns,
+  statedLine,
   statedLineCut,
   useIssueNames,
+  widestLead,
 } from "./one-line";
 import { NODE_TYPE_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
@@ -135,6 +137,28 @@ test("a first word wider than the room is cut at a word end inside it, else at t
   );
 });
 
+/**
+ * The preview at 76aa3845: a cut at a word end that leaves an opening bracket or a separator as
+ * its last character drops it before the ellipsis, since it opens or joins what the cut took
+ * away. Each room below holds the run with the mark and its ellipsis, one pixel kept for rounding;
+ * the line ends at the word before the mark instead.
+ */
+test("a cut leaves no opening bracket and no separator hanging before its ellipsis", () => {
+  expect(
+    alone("cybermonklabs/legion#4034 (this issue's own words) carries on.", 28 * 7 + 1)
+  ).toEqual({ cut: true, line: "cybermonklabs/legion#4034", sentence: false });
+  expect(alone("One step of theorem-labs/agent-infra#4693 is done.", 38 * 7 + 1).line).toBe(
+    "One step of theorem-labs/agent-infra"
+  );
+  expect(alone("Four Dispatch tests in cybermonklabs/legion fail.", 38 * 7 + 1).line).toBe(
+    "Four Dispatch tests in cybermonklabs"
+  );
+  // A hyphen ends a part of a word, and stays.
+  expect(alone("theorem-labs/agent-infra#4693 adds a cut at a word.", 141).line).toBe(
+    "theorem-labs/agent-"
+  );
+});
+
 /** A heading's box `width` px wide, in a face that draws every character 7 px wide at every size
  *  and weight. */
 function headingBox(width: number): OneLineBox {
@@ -200,6 +224,46 @@ test("a line that says a state keeps its parts whole and a third of its room for
     cut: { cut: false, line: "R5. Short.", sentence: true },
     parts: 3,
   });
+});
+
+/**
+ * Design part 3.2, rule 6 (row A27): every first line of Spec's index starts at one x, so each
+ * number stands in a box as wide as the index's widest as it is drawn. The page's face draws its
+ * figures at widths of their own, and a box as wide as the first two-digit number left R20 to
+ * R44 2 to 4 px right of R1 to R19 on the preview. Here "1" is 4 px, "4" 9 px and every other
+ * figure 8 px.
+ */
+test("a list's numbers stand in boxes as wide as its widest number as drawn, not its longest", () => {
+  const figures: OneLineBox = {
+    family: "test",
+    rem: 16,
+    width: 400,
+    widthOf: (text) =>
+      [...text].reduce(
+        (sum, character) => sum + (character === "1" ? 4 : character === "4" ? 9 : 8),
+        0
+      ),
+  };
+  const leads = ["1", "9", "10", "19", "20", "44"];
+  const widest = widestLead(figures, leads);
+  expect(widest, "the widest number is read by its length").toBe("44");
+  const boxes = leads.map(
+    (lead) =>
+      statedLine({
+        box: figures,
+        lead,
+        ...(widest === undefined ? {} : { leastLead: widest }),
+        lineNames: published(),
+        padding: 0,
+        pageWords: false,
+        parts: [{ least: "No check", words: "Met" }],
+        words: "R1. The body of the page.",
+      }).least
+  );
+  expect(new Set(boxes.map((box) => JSON.stringify(box))).size, "two numbers' boxes differ").toBe(
+    1
+  );
+  expect(widestLead(undefined, leads), "a list with no box measured a number").toBeUndefined();
 });
 
 /**

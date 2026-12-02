@@ -618,9 +618,10 @@ export function entryLines(scope: Locator): Promise<readonly EntryLine[]> {
 
 /** One line that says a state (the architect's rulings 2 and 3, design part 5), as A27 reads it:
  *  whether its number, its parts and its first line stand in that order, left to right; its
- *  first line's left edge and width, the line's room, and whether its first line is drawn cut;
- *  the parts it draws and every part it holds, in order; whether it draws an ellipsis after its
- *  parts; and its whole text, which its accessible name is read from. */
+ *  first line's left edge, the room from there to the line's right end that its number and its
+ *  parts leave it, the line's whole room, and whether its first line is drawn cut; the parts it
+ *  draws and every part it holds, in order; whether it draws an ellipsis after its parts; and its
+ *  whole text, which its accessible name is read from. */
 export interface StatedLineReading {
   readonly all: readonly string[];
   readonly cut: boolean;
@@ -631,15 +632,17 @@ export interface StatedLineReading {
   readonly room: number;
   readonly text: string;
   readonly wordsLeft: number;
-  readonly wordsWidth: number;
+  readonly wordsRoom: number;
 }
 
 /** Every line `selector` finds in `scope` that says a state: an index line of Spec or
  *  Verification (`[data-index-entry]`, its parts `[data-index-part]`), or a Verification group's
  *  heading (`[data-heading-line]`, its counts `[data-count-part]`), whose first line is
  *  `[data-contents-line]` or `[data-heading-words]` and whose ellipsis after its parts is
- *  `[data-more-parts]`. A line with no number - the checks that serve no statement, a Decisions
- *  part - is no line that says a state. */
+ *  `[data-more-parts]`. A statement's line is one by its number, whatever it holds: a statement
+ *  no check of the issue serves has no count to say, and its line is its number and its first
+ *  line. A line with no number - the checks that serve no statement, a Decisions part - is no
+ *  line that says a state. */
 export function statedLineReadings(
   scope: Locator,
   selector: string
@@ -649,12 +652,7 @@ export function statedLineReadings(
       const words = (element: Element | null | undefined) =>
         (element?.textContent ?? "").replace(/\s+/g, " ").replace(/^·\s*/u, "").trim();
       return [...root.querySelectorAll<HTMLElement>(lines)]
-        .filter(
-          (line) =>
-            line.checkVisibility() &&
-            line.querySelector("[data-index-part], [data-count-part]") !== null &&
-            line.querySelector(".font-semibold") !== null
-        )
+        .filter((line) => line.checkVisibility() && line.querySelector(".font-semibold") !== null)
         .map((line) => {
           const lead = line.querySelector<HTMLElement>(".font-semibold");
           const first = line.querySelector<HTMLElement>(
@@ -668,6 +666,8 @@ export function statedLineReadings(
           const leadBox = lead?.getBoundingClientRect();
           const partBoxes = drawn.map((part) => part.getBoundingClientRect());
           const style = getComputedStyle(line);
+          const edges = line.getBoundingClientRect();
+          const right = edges.right - Number.parseFloat(style.paddingRight);
           const inOrder =
             box !== undefined &&
             (leadBox === undefined || leadBox.right <= (partBoxes[0]?.left ?? box.left) + 1) &&
@@ -680,13 +680,10 @@ export function statedLineReadings(
               line.getAttribute("data-index-entry") ?? line.getAttribute("data-heading-line") ?? "",
             inOrder,
             more: line.querySelector("[data-more-parts]") !== null,
-            room:
-              line.getBoundingClientRect().width -
-              Number.parseFloat(style.paddingLeft) -
-              Number.parseFloat(style.paddingRight),
+            room: right - edges.left - Number.parseFloat(style.paddingLeft),
             text: (line.textContent ?? "").replace(/\s+/g, " "),
             wordsLeft: Math.round(box?.left ?? 0),
-            wordsWidth: box?.width ?? 0,
+            wordsRoom: box === undefined ? 0 : right - box.left,
           };
         });
     }, selector)
@@ -1704,15 +1701,40 @@ function stepsControl(page: Page): Locator {
   return issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps });
 }
 
-/** One recorded control or line of words, as a move of part 6 reads it. */
+/** One recorded control, link or line of words, as a move of part 6 reads it. */
 export type Recorded =
   | { readonly control: InventoryEntry; readonly kind: "control" }
+  | { readonly kind: "link"; readonly link: InventoryLink }
   | { readonly kind: "words"; readonly line: InventoryWords };
 
-/** The moves of the design's part 6 that change an entry's role, name or words: each names what
- *  it moves, the place that carries it, and whether a reading of the page holds that place. A
- *  recorded entry a move names is carried where the page holds it as it was or where the move's
- *  place is drawn. */
+/** What a recorded entry says: a control's or a link's name, or a line's words. */
+function said(recorded: Recorded): string {
+  switch (recorded.kind) {
+    case "control":
+      return recorded.control.name;
+    case "link":
+      return recorded.link.name;
+    case "words":
+      return recorded.line.text;
+  }
+}
+
+/** Where a link to a decision's own address goes now (design part 6, d.1 #23; the architect's
+ *  ruling 5): a person's answer's `/asks/<id>` opens Decisions with `?ask=<id>` beside its
+ *  address, the form `issue-address.ts` reads for an ask beside a view, and an agent's
+ *  `decisions.md` block opens it at the block's `#b-` fragment (`blockPath`). Undefined for any
+ *  other address. */
+function decisionsAddress(address: string): string | undefined {
+  const ask = /^(\/issues\/[^/?#]+)\/asks\/([^/?#]+)$/.exec(address);
+  if (ask !== null) return `${ask[1]}/decisions?ask=${ask[2]}`;
+  const block = /^(\/issues\/[^/?#]+)\/artifacts\/decisions-md(#b-.+)$/.exec(address);
+  return block === null ? undefined : `${block[1]}/decisions${block[2]}`;
+}
+
+/** The moves of the design's part 6 that change an entry's role, name, words or address: each
+ *  names what it moves, the place that carries it, and whether a reading of the page holds that
+ *  place. A recorded entry a move names is carried where the page holds it as it was or where the
+ *  move's place is drawn. */
 const PART_SIX_MOVES: readonly {
   readonly carried: (reading: PageReading, recorded: Recorded) => boolean;
   readonly moves: (recorded: Recorded) => boolean;
@@ -1722,7 +1744,7 @@ const PART_SIX_MOVES: readonly {
     // e.1 #6 to #11: the chips All, Met, Not met and Unknown, and their words, are the Filter
     // menu's states, each a radio named by its word and then its count.
     carried: (reading, recorded) => {
-      const name = recorded.kind === "control" ? recorded.control.name : recorded.line.text;
+      const name = said(recorded);
       return reading.controls.some(
         (entry) => entry.role === "radio" && entry.name.split(" ")[0] === name.split(" ")[0]
       );
@@ -1731,9 +1753,7 @@ const PART_SIX_MOVES: readonly {
       (recorded.kind === "words" ||
         (recorded.kind === "control" && recorded.control.role === "button")) &&
       [VERIFICATION_WORDS.all, ...Object.values(VERIFICATION_WORDS.states)].some((word) =>
-        new RegExp(`^${escaped(word)} \\d+$`).test(
-          recorded.kind === "control" ? recorded.control.name : recorded.line.text
-        )
+        new RegExp(`^${escaped(word)} \\d+$`).test(said(recorded))
       ),
     to: "a state of the Filter menu (part 6, e.1 #6 to #11)",
   },
@@ -1742,9 +1762,10 @@ const PART_SIX_MOVES: readonly {
     // go; its text is Spec's, drawn whole there, and the group's heading is a link to it in Spec.
     carried: (reading) => reading.links.some((link) => /\/spec#b-/.test(link.address)),
     moves: (recorded) =>
+      recorded.kind !== "link" &&
       new RegExp(
         `^${escaped(CONTROL_LABELS.read_more)} · [\\d,]+ ${escaped(CONTROL_LABELS.read_more_words)}$`
-      ).test(recorded.kind === "control" ? recorded.control.name : recorded.line.text),
+      ).test(said(recorded)),
     to: "the statement's text in Spec, a link away (part 6, e.1 #14 to #17)",
   },
   {
@@ -1819,6 +1840,22 @@ const PART_SIX_MOVES: readonly {
     to: "a decision's line under its statement (part 6, d.1 #15 to #28)",
   },
   {
+    // d.1 #23: "whole answer ›" and "whole decision ›" opened the decision's own address, as the
+    // because line's quote and its "informed by" links did (d.1 #27, #28), which are parts of the
+    // same line now (d.1 #15 to #28). That line's one link opens Decisions at the decision's
+    // entry, where the decision is whole, with its place in Conversation one press on (part 5.2,
+    // root R6, the architect's ruling 5): a link to a decision is carried where the page links its
+    // entry in Decisions, and lost where it does not.
+    carried: (reading, recorded) => {
+      if (recorded.kind !== "link") return false;
+      const moved = decisionsAddress(recorded.link.address);
+      return reading.links.some((link) => link.address === moved);
+    },
+    moves: (recorded) =>
+      recorded.kind === "link" && decisionsAddress(recorded.link.address) !== undefined,
+    to: "the decision's entry in Decisions (part 6, d.1 #23)",
+  },
+  {
     // d.1 #7, #8, e.1 #6 to #12, f.1 D2, D5: the legends, the covered count, the commit and the
     // columns' heads go to the view's header, whose counts say what the rows are. The base drew
     // the heads in capitals, which the inventory recorded with no page word's id, so a head is
@@ -1868,7 +1905,7 @@ const PART_SIX_MOVES: readonly {
     moves: (recorded) =>
       recorded.kind === "control"
         ? recorded.control.role === "button" && recorded.control.name === CONTROL_LABELS.unfold
-        : /^[\d,]+ rows? hidden inside$/.test(recorded.line.text),
+        : recorded.kind === "words" && /^[\d,]+ rows? hidden inside$/.test(recorded.line.text),
     to: "a folded row, one press on a row's Fold away (part 6, a.2)",
   },
 ];
@@ -1912,7 +1949,7 @@ export function notCarried(
       )
       .map((control) => `${where}: ${controlKey(control)}`),
     ...recorded.links
-      .filter((link) => !addresses.has(link.address))
+      .filter((link) => !addresses.has(link.address) && !moved({ kind: "link", link }))
       .map((link) => `${where}: ${linkKey(link)}`),
     ...recorded.words
       .filter(

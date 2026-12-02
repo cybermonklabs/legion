@@ -135,13 +135,28 @@ function cutsNoToken(line: string, at: number): boolean {
   return before < STAND_IN || before > STAND_IN + STAND_INS - 1 || line.charCodeAt(at) !== before;
 }
 
+/** A last character no cut leaves before its ellipsis: one that opens what follows it, a bracket
+ *  or a quote, or joins a name to what follows it, a separator - `#`, `/`, `\`, `@`, `:`, `·`, a
+ *  dash - and so says nothing once that is cut away: "cybermonklabs/legion#4034 (…" and
+ *  "theorem-labs/agent-infra#…" left a mark hanging before the ellipsis. A hyphen stays, since it
+ *  ends a part of a word: "theorem-labs/agent-…" (design part 3.2). */
+const DANGLING = /[\p{Ps}\p{Pi}#/\\@:·–—]$/u;
+
 /** Where `line` may be cut short of its end, in order: after each of its segments by `segments`
- *  that is not white space, so a cut leaves no space before its ellipsis, and inside no token. */
+ *  that is not white space, so a cut leaves no space before its ellipsis, nor a dangling mark
+ *  (`DANGLING`), and inside no token. */
 function cutsOf(line: string, segments: Intl.Segmenter): number[] {
   const ends: number[] = [];
   for (const { index, segment } of segments.segment(line)) {
     const end = index + segment.length;
-    if (end < line.length && segment.trim() !== "" && cutsNoToken(line, end)) ends.push(end);
+    if (
+      end < line.length &&
+      segment.trim() !== "" &&
+      !DANGLING.test(segment) &&
+      cutsNoToken(line, end)
+    ) {
+      ends.push(end);
+    }
   }
   return ends;
 }
@@ -519,6 +534,25 @@ export function headingLineCut({
 
 /** The pixels a part's shape takes with the gap after it: a 12 px shape and 4 px. */
 const PART_SHAPE_WIDTH = 16;
+
+/** The widest of `leads`, the numbers of one list, as `statedLine` draws a number: the one every
+ *  number's box of the list is at least as wide as (its `leastLead`), so the list's parts and its
+ *  first lines start at one x. Read by drawn width, not by length: the page's face draws its
+ *  figures at widths of their own, so "44" is wider than "10", and the box of the first two-digit
+ *  number left R20 to R44 standing 2 to 4 px right of R1 to R19. Undefined with no box to measure
+ *  in, or no number. */
+export function widestLead(
+  box: OneLineBox | undefined,
+  leads: readonly string[]
+): string | undefined {
+  if (box === undefined) return undefined;
+  let widest: { readonly lead: string; readonly width: number } | undefined;
+  for (const lead of leads) {
+    const width = box.widthOf(lead, HEADING_WORDS_REM, 600);
+    if (widest === undefined || width > widest.width) widest = { lead, width };
+  }
+  return widest?.lead;
+}
 
 /**
  * What a line that says a state draws (`statedLineCut`), measured in the list's or the column's

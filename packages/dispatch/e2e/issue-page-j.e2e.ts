@@ -1071,10 +1071,12 @@ test("a spec node shows the decisions that shaped it at every version", async ({
       expect(lines[statement(6)] ?? [], "the replaced decision draws a line").toEqual([]);
       expect(lines[statement(7)] ?? [], "a statement no decision shaped draws a line").toEqual([]);
     }).toPass({ timeout: expectTimeout });
+    // "whole answer ›" opens the answered question in Decisions, where a decision is whole
+    // (dispatch://INFRA-6968's design part 5.2, the architect's ruling point 5).
     await expect(
       yours(3).locator("a[data-spec-whole]"),
-      "the person's decision's line carries no link to the whole answer"
-    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
+      "the person's decision's line carries no link to the whole answer in Decisions"
+    ).toHaveAttribute("href", `/issues/${seeded.key}/decisions?ask=${seeded.answeredAskId}`);
     // Where other statements have a decision, one only a replaced decision shaped says so at its
     // end (design part 5.2).
     await expect(

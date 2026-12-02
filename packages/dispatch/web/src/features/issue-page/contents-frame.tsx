@@ -52,6 +52,7 @@ import { useOutlineReads } from "./outline-reads";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS, type Preset } from "./page-words";
 import { isFilter } from "./presets";
+import { abortOnReaderAct } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { ContentsSentences, ContentsSlot } from "./slots/contents";
 import { specSummary } from "./spec-summary";
@@ -301,20 +302,60 @@ function focusNextFrame(mark: string): void {
   );
 }
 
-/** Puts the focus on the pane's line of the reader's place (`PLACE_LINE`) once the page has drawn
- *  the pane, else on its Hide: the pane takes the focus there only when the reader opens it (the
- *  Outline control showing a hidden pane, or Details closing after the pane gave way to it), and
- *  never at a load, where the focus is where the view puts it (the architect's answer,
- *  dispatch://INFRA-6968/comment/05007e3d-cae8-44c9-9d4e-74adc528a151; root R7). The line
- *  already stands in the pane's view, which opens at it (`IssueContents.tsx`'s
- *  `useScrollerPlace`). */
-function focusPaneLine(): void {
-  requestAnimationFrame(() =>
-    (
-      document.querySelector<HTMLElement>(`${CONTENTS_PANE} :is(${PLACE_LINE})`) ??
-      document.querySelector<HTMLElement>(`[${HIDE_ATTRIBUTE}]`)
-    )?.focus({ preventScroll: true })
-  );
+/**
+ * Puts the focus on the pane's line of the reader's place (`PLACE_LINE`) once the page has drawn
+ * the pane, else on its Hide, and keeps it on the line of that place as the place moves, until the
+ * reader's first act (`abortOnReaderAct`) or a focus this did not give. The pane takes the focus
+ * there only when the reader opens it (the Outline control showing a hidden pane, or Details
+ * closing after the pane gave way to it), and never at a load, where the focus is where the view
+ * puts it (the architect's answer,
+ * dispatch://INFRA-6968/comment/05007e3d-cae8-44c9-9d4e-74adc528a151; root R7). The line already
+ * stands in the pane's view, which opens at it and keeps it there (`IssueContents.tsx`'s
+ * `useScrollerPlace`).
+ *
+ * The place can move after that first frame: the pane drawn narrows the content column and takes
+ * In short from above the view's first row, so the rows move, and the watch of the reader's place
+ * reads the row at the column's top only once the browser has laid them out again
+ * (`current-point.ts`'s `useWatchReaderPlace`). Where the row that stood there left the screen,
+ * the mark went on to another line and the focus stayed on the one it left (the views rows' third
+ * run at 76aa3845). So each move of the mark takes the focus to the line it reaches, while the
+ * focus is still where this put it, or fell to the page with a line that went.
+ */
+export function focusPaneLine(): void {
+  const hold = abortOnReaderAct();
+  let given: HTMLElement | undefined;
+  const give = (line: HTMLElement) => {
+    line.focus({ preventScroll: true });
+    given = line;
+  };
+  const frame = requestAnimationFrame(() => {
+    const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
+    const first =
+      pane?.querySelector<HTMLElement>(PLACE_LINE) ??
+      pane?.querySelector<HTMLElement>(`[${HIDE_ATTRIBUTE}]`) ??
+      null;
+    if (pane === null || first === null) {
+      hold.abort();
+      return;
+    }
+    give(first);
+    const marks = new MutationObserver(() => {
+      if (given?.isConnected === true && document.activeElement !== given) {
+        hold.abort();
+        return;
+      }
+      const line = pane.querySelector<HTMLElement>(PLACE_LINE);
+      if (line !== null && line !== given) give(line);
+    });
+    // The mark moves from line to line by these attributes, and a line drawn anew carries it.
+    marks.observe(pane, {
+      attributeFilter: ["aria-current", "aria-selected"],
+      childList: true,
+      subtree: true,
+    });
+    hold.signal.addEventListener("abort", () => marks.disconnect());
+  });
+  hold.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
 }
 
 /** The heading control of the pane's and the sheet's head: Close and Hide, at the page's control

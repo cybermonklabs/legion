@@ -132,7 +132,13 @@ function bringEntry(id: string, root: TreeNode): void {
     if (entry !== null) centre(pane, entry);
     return;
   }
-  document.querySelector<HTMLElement>(`[${OUTLINE_CONTROL_ATTRIBUTE}]`)?.click();
+  // The sheet gives the focus back to what held it as it opened, and part 3.3 closes it with the
+  // focus on the Outline control, whatever opened it: so the control holds the focus as the press
+  // opens the sheet, as the reader's own press on it would. A row given the focus back instead,
+  // off the screen at the page's middle, scrolled the page to it as the sheet closed.
+  const control = document.querySelector<HTMLElement>(`[${OUTLINE_CONTROL_ATTRIBUTE}]`);
+  control?.focus({ preventScroll: true });
+  control?.click();
   const opened = (left: number) => {
     const sheet = document.querySelector<HTMLElement>(OUTLINE_SHEET);
     if (

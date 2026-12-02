@@ -699,9 +699,12 @@ test("A4 the Contents pane is 25 % of the window within 280 and 420 px, 280 px w
         const lines = await statedLineReadings(contentsPane(page), "[data-index-entry]");
         expect(lines.length, `the ${view} index draws no line at ${where}`).toBeGreaterThan(0);
         for (const line of lines) {
+          // A first line drawn whole needs no room past its own words; one drawn cut keeps its
+          // third, less the pixels each box is laid out to.
+          if (!line.cut) continue;
           expect(
-            line.wordsWidth,
-            `the ${view} index line ${line.id} keeps ${line.wordsWidth} px of its ${line.room} for its words at ${where}`
+            line.wordsRoom,
+            `the ${view} index line ${line.id} keeps ${line.wordsRoom} px of its ${line.room} for its words at ${where}`
           ).toBeGreaterThanOrEqual(line.room / 3 - 2);
         }
       }
@@ -1105,6 +1108,12 @@ test("A9 the heading line under the view row names the group at the column's top
           if (size.width < 1024 && row === null) {
             await page.keyboard.press("Escape");
             await expect(outlineSheet(page), `the sheet did not close in ${where}`).toBeHidden();
+            // Part 3.3: the sheet closed by Escape leaves the focus on the Outline control,
+            // whatever opened it, so the page does not move under the reader.
+            await expect(
+              outlineControl(page),
+              `Escape left the focus off the Outline control in ${where}`
+            ).toBeFocused();
             await settleAfter(page, () => outlineControl(page).click());
             const opened = await shownEntries(outlineSheet(page));
             expect(
@@ -1363,12 +1372,12 @@ test("A13 one Filter control in the view row holds the words box and the states;
             ).toHaveCount(1);
           }
           // The covered statement's line draws its checks' counts by state after its number and
-          // words, each a number and the state's word as a count reads it ("2 failed"); where
-          // the line has no room for all of them they give way from the last, and the first
-          // stays (design part 3.2).
+          // before its words (the architect's rulings 2 and 3), each a number and the state's
+          // word as a count reads it ("2 failed"); where the line has no room for all of them
+          // they give way from the last into the line's accessible name, where the first is read.
           const countWords = Object.values(VERIFICATION_WORDS.counted).join("|");
           await expect(
-            indexEntry(scope, seed.covered).locator("[data-contents-line] ~ span").first(),
+            indexEntry(scope, seed.covered).locator("[data-index-part]").first(),
             `the Checks index gives the covered statement no count by state at ${where}`
           ).toHaveText(new RegExp(`^\\d+ (?:${countWords})$`));
           await expect(
@@ -2422,8 +2431,8 @@ function expectStatedLines(lines: readonly StatedLineReading[], where: string): 
     ).toBe(true);
     if (line.cut) {
       expect(
-        line.wordsWidth,
-        `the first line of ${at} keeps ${line.wordsWidth} px of its ${line.room}`
+        line.wordsRoom,
+        `the first line of ${at} keeps ${line.wordsRoom} px of its ${line.room}`
       ).toBeGreaterThanOrEqual(line.room / 3 - 8);
     }
     expect(line.drawn, `the parts of ${at} do not give way from the end`).toEqual(

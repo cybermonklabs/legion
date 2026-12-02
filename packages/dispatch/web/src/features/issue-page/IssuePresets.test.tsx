@@ -618,15 +618,16 @@ test("Dashboard is the first control, draws no count, and a press of it while it
   }
 });
 
-// The view row's fit (design part 5) at 320 px on Conversation, whose one control draws no
-// signal: the signal giving way changes no size, so no observer reports the draw that followed,
-// and the row stopped with Filter's words still drawn, running past the screen. The row is read
-// again after each draw that changed what gave way. The widths are the design's by touch: a row of
-// 292 px (320 px less the page's 14 px insets), the Outline control 96 px with its word and 36 px
-// without, Conversation's one control 140 px, "Filter" 86 px and its icon 36 px; the stand-in
-// observer reports each element once, as it is first watched.
-test("at 320 px Conversation's row, which has no signal to give, draws Filter's icon and keeps the Outline control's word", async () => {
-  const restoreMatchMedia = stubViewport(320);
+// The view row's fit (design part 5) at 280 px on Conversation, whose one control draws no
+// signal: Filter takes its icon form first, then the signal gives way, which changes no size, so
+// no observer reports the draw that followed, and the row stopped with the Outline control's word
+// still drawn, running past the screen. The row is read again after each draw that changed what
+// gave way. The widths are the design's by touch: a row of 252 px (280 px less the page's 14 px
+// insets), the Outline control 96 px with its word and 36 px without, Conversation's one control
+// 140 px, "Filter" 86 px and its icon 36 px; the stand-in observer reports each element once, as
+// it is first watched.
+test("at 280 px Conversation's row, which has no signal to give, goes on past it to the Outline control's icon", async () => {
+  const restoreMatchMedia = stubViewport(280);
   const original = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
     constructor(private readonly report: ResizeObserverCallback) {}
@@ -637,7 +638,7 @@ test("at 320 px Conversation's row, which has no signal to give, draws Filter's 
     unobserve(): void {}
   };
   const widthOf = (element: Element): number => {
-    if (element.matches("[data-filter-row]")) return 292;
+    if (element.matches("[data-filter-row]")) return 252;
     const part = element.matches("[data-row-yields]")
       ? element
       : element.parentElement?.matches("[data-filter-row]") === true
@@ -679,18 +680,22 @@ test("at 320 px Conversation's row, which has no signal to give, draws Filter's 
   try {
     await waitFor(() =>
       expect(
-        view.container.querySelector('[data-row-yields="filter"]')?.textContent,
-        "Filter kept its words in a row they run past"
-      ).not.toContain(CONTROL_LABELS.filter)
+        view.container.querySelector('[data-row-yields="outline"]')?.textContent,
+        "the Outline control kept its word in a row it runs past"
+      ).toBe("")
     );
+    expect(
+      view.container.querySelector('[data-row-yields="filter"]')?.textContent,
+      "Filter kept its words in a row they run past"
+    ).not.toContain(CONTROL_LABELS.filter);
     expect(
       screen.getByRole("button", { name: CONTROL_LABELS.filter }),
       "Filter's icon form lost its name"
     ).toBeTruthy();
     expect(
-      view.container.querySelector('[data-row-yields="outline"]')?.textContent,
-      "the Outline control gave its word away where the row holds it"
-    ).toBe(CONTROL_LABELS.outline);
+      screen.getByRole("button", { name: CONTROL_LABELS.outline }),
+      "the Outline control's icon form lost its name"
+    ).toBeTruthy();
   } finally {
     view.unmount();
     boxes.mockRestore();

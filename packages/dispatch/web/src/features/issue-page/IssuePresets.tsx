@@ -745,13 +745,14 @@ export function rowLayerControl(compact: boolean): string {
 
 /**
  * The parts of the view row that give way where its controls do not fit its one line, in the
- * order they do (design part 5): the one control's signal, which its menu draws beside each view
- * as well; then the Filter control's words, which leave its icon form; then the Outline control's
- * word, last, so it is found at once (O5). Each is the element of the row that carries
+ * order they do (design part 5): the Filter control's words first, which leave its icon form, so
+ * Spec at 390 px with a state on keeps its count beside Filter's icon; then the one control's
+ * signal, which its menu draws beside each view as well; then the Outline control's word, last,
+ * so it is found at once (O5). Each is the element of the row that carries
  * `ROW_YIELDS_ATTRIBUTE`, where it is drawn: the signal is the one control's, below 1280 px; the
  * Outline control stands where the Contents pane does not.
  */
-const YIELDING = ["signal", "filter", "outline"] as const;
+const YIELDING = ["filter", "signal", "outline"] as const;
 type Yielding = (typeof YIELDING)[number];
 const ROW_YIELDS_ATTRIBUTE = "data-row-yields";
 
@@ -928,10 +929,10 @@ function step(
  * 1280 px (less the 56 px rail and the 28 px insets) and the 1328 px it has at 1440 px hold on one
  * line. Below 1280 px the one control's widest name and room, Decisions', take 230 px of the
  * 362 px it has at 390 px, beside the Outline control and the Filter control, where the row has
- * no room for its signal, which gives way first (`useGivingWay`); the menu is at least 260 px
- * wide (`pageMenu`), and its widest item, Decisions with its room, takes 214 px of the 246 px
- * inside its padding and rule, so no item widens it when the signals arrive. Threads, the last
- * control of the row, holds no room (`Signal`), so these widths leave it out.
+ * no room for its signal, which gives way after Filter's words (`useGivingWay`); the menu is at
+ * least 260 px wide (`pageMenu`), and its widest item, Decisions with its room, takes 214 px of
+ * the 246 px inside its padding and rule, so no item widens it when the signals arrive. Threads,
+ * the last control of the row, holds no room (`Signal`), so these widths leave it out.
  */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",
