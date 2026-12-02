@@ -37,12 +37,13 @@ const (
 // The variables the plant reads. plantEnv must be 1 beside benchtime.DatabaseURLEnv, since the
 // plant writes into the database that variable names, which a measurement only reads.
 const (
-	plantEnv           = "DISPATCH_BENCH_PLANT"
-	plantScaleEnv      = "DISPATCH_BENCH_PLANT_SCALE"
-	plantZipfEnv       = "DISPATCH_BENCH_PLANT_ZIPF"
-	plantIssueCapEnv   = "DISPATCH_BENCH_PLANT_ISSUE_CAP"
-	plantExtraLinksEnv = "DISPATCH_BENCH_PLANT_EXTRA_LINKS"
-	plantExtraTopEnv   = "DISPATCH_BENCH_PLANT_EXTRA_TOP"
+	plantEnv            = "DISPATCH_BENCH_PLANT"
+	plantScaleEnv       = "DISPATCH_BENCH_PLANT_SCALE"
+	plantZipfEnv        = "DISPATCH_BENCH_PLANT_ZIPF"
+	plantIssueCapEnv    = "DISPATCH_BENCH_PLANT_ISSUE_CAP"
+	plantExtraLinksEnv  = "DISPATCH_BENCH_PLANT_EXTRA_LINKS"
+	plantExtraTopEnv    = "DISPATCH_BENCH_PLANT_EXTRA_TOP"
+	plantExtraOwnersEnv = "DISPATCH_BENCH_PLANT_EXTRA_OWNERS"
 )
 
 // Step A's heavy tail: at scale 1 and above, plantHeavyIssues issues each linked into as
@@ -127,7 +128,11 @@ var plantCensusTables = []string{
 // The additive mode, plantExtraLinksEnv set, skips the refusal and both steps, and plants that
 // many links more as step B does, each target issue drawn uniformly from the plantExtraTopEnv
 // issues with the most links into them and their content: a measurement of how a read grows with
-// its worst issues' links reads it after each such run.
+// its worst issues' links reads it after each such run. With plantExtraOwnersEnv set as well, it
+// heavies the other end instead: every document it plants is owned by one of that many issues
+// with the most links, drawn uniformly and with no bound on how many one issue owns, and its
+// targets are drawn as step B draws them, so those issues' own content, which the references
+// read's out statement and an issue's edge read read, grows.
 //
 // Every run then reads back plantChecks planted links drawn at random, each listed in the
 // references read of its target issue (refs.Closure), and every target of one planted document
@@ -180,13 +185,24 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 	} else {
 		documents := plantCeil(settings.extraLinks, plantLinks)
 		snapshot := readPlantSnapshot(t, database)
-		top := readPlantTop(t, database, snapshot.index, settings.extraTop)
-		// The cap bounds the plant's own spread of links, steps A and B; this mode adds links to
-		// the issues linked into most, which those steps left at the cap.
-		draws := newPlantDraws(p.random(plantStreamTargets), snapshot.issues, top, 0, math.MaxInt)
 		first := plantCount(t, database, `select count(*) from artifacts where slug like 'plant-extra-%'`) + 1
-		t.Logf("extra: %d documents of %d links into the %d issues linked into most, numbered from %d", documents, plantLinks, len(top), first)
-		p.density(t, "extra", "plant-extra-", first, documents, draws, snapshot.owners(p.random(plantStreamOwners), settings.zipf))
+		if settings.extraOwners > 0 {
+			owners := snapshot.ownedBy(p.random(plantStreamOwners), readPlantTop(t, database, snapshot.index, settings.extraOwners))
+			ranks := make([]int, len(snapshot.issues))
+			for index := range ranks {
+				ranks[index] = index
+			}
+			draws := newPlantDraws(p.random(plantStreamTargets), snapshot.issues, ranks, settings.zipf, settings.issueCap)
+			t.Logf("extra: %d documents of %d links owned by the %d issues linked into most, numbered from %d", documents, plantLinks, settings.extraOwners, first)
+			p.density(t, "extra", "plant-extra-", first, documents, draws, owners)
+		} else {
+			top := readPlantTop(t, database, snapshot.index, settings.extraTop)
+			// The cap bounds the plant's own spread of links, steps A and B; this mode adds links to
+			// the issues linked into most, which those steps left at the cap.
+			draws := newPlantDraws(p.random(plantStreamTargets), snapshot.issues, top, 0, math.MaxInt)
+			t.Logf("extra: %d documents of %d links into the %d issues linked into most, numbered from %d", documents, plantLinks, len(top), first)
+			p.density(t, "extra", "plant-extra-", first, documents, draws, snapshot.owners(p.random(plantStreamOwners), settings.zipf))
+		}
 	}
 
 	vacuumed := time.Now()
@@ -248,8 +264,8 @@ func TestReferencesPlantProductionShape(t *testing.T) {
 // links into one issue, the links the additive mode adds (0, unset, outside it), and how many of
 // the issues linked into most it adds them to.
 type plantSettings struct {
-	scale, zipf                    float64
-	issueCap, extraLinks, extraTop int
+	scale, zipf                                 float64
+	issueCap, extraLinks, extraTop, extraOwners int
 }
 
 // readPlantSettings reads the plant's settings, failing t on one that does not parse or is out of
@@ -279,11 +295,12 @@ func readPlantSettings(t *testing.T) plantSettings {
 		return value
 	}
 	return plantSettings{
-		scale:      readFloat(plantScaleEnv, 1, func(value float64) bool { return value > 0 }, "a number above 0"),
-		zipf:       readFloat(plantZipfEnv, 1, func(value float64) bool { return value >= 0 }, "a number of at least 0"),
-		issueCap:   readInt(plantIssueCapEnv, 10_000),
-		extraLinks: readInt(plantExtraLinksEnv, 0),
-		extraTop:   readInt(plantExtraTopEnv, 100),
+		scale:       readFloat(plantScaleEnv, 1, func(value float64) bool { return value > 0 }, "a number above 0"),
+		zipf:        readFloat(plantZipfEnv, 1, func(value float64) bool { return value >= 0 }, "a number of at least 0"),
+		issueCap:    readInt(plantIssueCapEnv, 10_000),
+		extraLinks:  readInt(plantExtraLinksEnv, 0),
+		extraTop:    readInt(plantExtraTopEnv, 100),
+		extraOwners: readInt(plantExtraOwnersEnv, 0),
 	}
 }
 
@@ -292,7 +309,7 @@ func (s plantSettings) String() string {
 	if s.extraLinks > 0 {
 		extra = strconv.Itoa(s.extraLinks)
 	}
-	return fmt.Sprintf("scale=%g zipf=%g issue_cap=%d extra_links=%s extra_top=%d", s.scale, s.zipf, s.issueCap, extra, s.extraTop)
+	return fmt.Sprintf("scale=%g zipf=%g issue_cap=%d extra_links=%s extra_top=%d extra_owners=%d", s.scale, s.zipf, s.issueCap, extra, s.extraTop, s.extraOwners)
 }
 
 // target is a census count times the scale.
@@ -772,6 +789,9 @@ type plantOwners struct {
 	law      *plantLaw
 	owned    []int
 	projects []string
+	// fixed, where it holds issues, is every owner the law draws: each of them, uniformly, by its
+	// place in issues, with no bound on how many documents one owns (ownedBy).
+	fixed []int
 }
 
 // plantOwner is a planted document's owner: an issue, by its place in the snapshot's issues, and
@@ -800,8 +820,21 @@ func (s plantSnapshot) owners(random *rand.Rand, exponent float64) *plantOwners 
 	return &plantOwners{random: random, issues: s.issues, sources: s.sources, law: newPlantLaw(weights), owned: slices.Clone(s.owned), projects: s.projects}
 }
 
+// ownedBy is the law whose every draw is one of issues, by their places in the snapshot's issues,
+// uniformly and with no bound on how many documents one owns: the additive mode's owners
+// (plantExtraOwnersEnv).
+func (s plantSnapshot) ownedBy(random *rand.Rand, issues []int) *plantOwners {
+	return &plantOwners{random: random, issues: s.issues, owned: slices.Clone(s.owned), projects: s.projects, fixed: issues}
+}
+
 // draw is the owner of the next planted document.
 func (o *plantOwners) draw() (plantOwner, error) {
+	if len(o.fixed) > 0 {
+		index := o.fixed[o.random.IntN(len(o.fixed))]
+		o.owned[index]++
+		issue := o.issues[index]
+		return plantOwner{issue: index, key: issue.key, project: issue.project}, nil
+	}
 	if o.random.Float64() >= plantIssueOwnedShare {
 		project := o.projects[o.random.IntN(len(o.projects))]
 		return plantOwner{issue: -1, key: project, project: project}, nil
