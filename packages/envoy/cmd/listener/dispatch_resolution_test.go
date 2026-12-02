@@ -266,6 +266,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		// of for the process. This rig needs one because the handler refuses a config without
 		// it; nothing here keeps a role message.
 		roleKeepDrains: newRoleKeepGuards(),
+		followedWakes:  &followedWakeMemo{},
 		// The handler's bounds and pauses run on the clock d's routes give their handovers.
 		clock: d.delivery.clock,
 		// The listener's clock, and its dead letter's and expiry notice's publishes, as main.go sets them.
