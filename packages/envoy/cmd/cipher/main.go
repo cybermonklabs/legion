@@ -75,10 +75,10 @@
 // the cloud credential the environment gives them, as the cloud's own tools read it - against an
 // AWS broker the AWS SDK's own chain (access keys, a web identity token file, AWS_PROFILE,
 // AWS_DEFAULT_PROFILE, the rest of its default chain), against a GCP one the first Google source
-// present (newGCPBackend) - and need no session identity at all. The machine and grant forms act
-// under this machine's login: the helper signs each call with its launcher credential
-// (sign-launcher) for a process it can show is outside every registered session's process tree,
-// the operator's own shell, and only for the broker's four operator routes.
+// present (secretstore/gcp's writer) - and need no session identity at all. The machine and
+// grant forms act under this machine's login: the helper signs each call with its launcher
+// credential (sign-launcher) for a process it can show is outside every registered session's
+// process tree, the operator's own shell, and only for the broker's four operator routes.
 package main
 
 import (
@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -109,8 +110,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/tlstimeout"
 )
 
 // Exit codes beyond 0 and 1 use BSD sysexits.h values where applicable. Every value returned by
@@ -184,7 +189,8 @@ var commands = []command{
 		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment under its NAME; nothing runs unless all are\ngranted. One line on stderr names those secrets and the broker and store they came from,\nnever a value. A name a person must approve needs --reason; with none the\nwhole request is denied. The grant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise (until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
 
-// usageEnvironment closes usage: the variables every form reads, and the exit codes.
+// usageEnvironment is usage's environment table: the variables every form reads, before each
+// store's rows (storeHelpRows).
 const usageEnvironment = `
 environment (a process given none of the AGENT_SECRETS_URL, AGENT_SECRETS_SIGNIN_* and
 AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
@@ -238,27 +244,10 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
   AGENT_SECRETS_POOL_ACCOUNT the managed identity generateIdToken is called on
   AGENT_SECRETS_SESSION      the session name a trade writes under, where the deployment's entry
                              fixes none
-  AWS_PROFILE                the AWS profile the secret forms sign in with, against a broker on
-                             AWS; access keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and
-                             AWS_WEB_IDENTITY_TOKEN_FILE, outrank it, as in the AWS CLI, and
-                             without it the AWS SDK's default credential chain signs in; every
-                             secret form needs a sign-in in the broker's account, and the
-                             store's IAM decides what it may do there
-  AWS_DEFAULT_PROFILE        the AWS profile the secret forms sign in with where AWS_PROFILE is
-                             unset; a profile either names that the AWS config does not hold
-                             stops the command
-  CLOUDSDK_AUTH_ACCESS_TOKEN a Google access token the secret forms sign in with against a broker
-                             on Google Cloud; it outranks every other Google source
-  GOOGLE_APPLICATION_CREDENTIALS
-                             a Google credentials file the secret forms sign in with where no
-                             token is lent; it outranks the gcloud variables below
-  CLOUDSDK_ACTIVE_CONFIG_NAME
-                             the gcloud configuration whose login the secret forms sign in with,
-                             before the well-known credentials file, the active gcloud account
-                             and the metadata server
-  CLOUDSDK_CORE_ACCOUNT      the gcloud login the secret forms sign in with, at the same place in
-                             that order; the store's IAM decides what each may do
+`
 
+// usageExitCodes closes usage, after the stores' rows of its environment table: the exit codes.
+const usageExitCodes = `
 exit codes: 0 done, 1 failed, 2 usage error, 75 still waiting for approval (or its status unreadable when --wait ran out), 76 permanent renewal refusal, 77 denied;
 register --exec exits 127 when COMMAND is not found and 126 when it cannot run;
 secret create and set end by the signal on hang-up (SIGHUP), interrupt (Ctrl-C), quit (Ctrl-\)
@@ -266,7 +255,18 @@ or termination (SIGTERM) at the value prompt: a shell reports 129, 130, 131 or 1
 `
 
 func main() {
+	recordTLSTimeouts()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// recordTLSTimeouts puts every client internal/cipherclient makes for agent-secrets
+// (cipherclient.HTTPClient: each trade, sign-in and machine identity exchange, login's and the
+// machine cache's among them), and the gcp store's userinfo read, which sends over that client's
+// transport, on http.DefaultTransport with a record of each TLS handshake timeout it meets
+// (tlsTimeouts), as the broker client's own transport is (newClient). main calls it once, before
+// any client is made; run, which the in-process tests call at once, does not.
+func recordTLSTimeouts() {
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -322,7 +322,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sign":
 		return cmdSign(args[1:], stdout, stderr)
 	case "identity":
-		return cmdIdentity(args[1:], stdout, stderr)
+		return cmdIdentity(clock.Real(), args[1:], stdout, stderr)
 	case "secret":
 		return cmdSecret(args[1:], stdout, stderr)
 	default:
@@ -340,7 +340,44 @@ func usage() string {
 		}
 	}
 	b.WriteString(usageEnvironment)
+	b.WriteString(storeHelpRows())
+	b.WriteString(usageExitCodes)
 	return b.String()
+}
+
+// storeHelpRows is each store's rows of usage's environment table (Backend.HelpRows), in the
+// registry's order (backends.All).
+func storeHelpRows() string {
+	var b strings.Builder
+	for _, backend := range backends.All() {
+		for _, row := range backend.HelpRows() {
+			writeHelpRow(&b, row)
+		}
+	}
+	return b.String()
+}
+
+// helpColumn is where the environment table's descriptions start: two spaces, then the variable
+// padded to 27 columns.
+const helpColumn = 29
+
+// writeHelpRow writes row as a line of usage's environment table: two spaces and the variable, its
+// first description line at helpColumn on the same line where the variable leaves a space before
+// it, else on a line of its own, and each further line indented to helpColumn.
+func writeHelpRow(b *strings.Builder, row secretstore.HelpRow) {
+	indent := strings.Repeat(" ", helpColumn)
+	lines := row.Lines
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	if len(row.Variable) < helpColumn-2 {
+		fmt.Fprintf(b, "  %-*s%s\n", helpColumn-2, row.Variable, lines[0])
+	} else {
+		fmt.Fprintf(b, "  %s\n%s%s\n", row.Variable, indent, lines[0])
+	}
+	for _, line := range lines[1:] {
+		fmt.Fprintf(b, "%s%s\n", indent, line)
+	}
 }
 
 func lookupCommand(name string) command {
@@ -785,6 +822,19 @@ func nextBackoff(cur time.Duration) time.Duration {
 // the loop asks for, so a row can tell a loop that sleeps after a held answer by that sleep
 // itself, whatever the machine's load.
 var pollBackoff = time.Sleep
+
+// pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is
+// left of that wait, and how long a status read took. Nothing in this program replaces it:
+// exec_wait_test.go builds agent-secrets with one more file that does, with a clock that moves
+// only by the backoffs the loop asks for, so a row sees the loop's whole schedule, each backoff
+// and its cut at the deadline, without sleeping it.
+var pollNow = time.Now
+
+// pollWaitLimit is the longest wait, in whole seconds, the exec form asks the broker to hold a
+// status read for: record.MaxRequestWaitSeconds, the longest wait the broker takes. The one file
+// exec_wait_test.go adds to its build of agent-secrets (backoffHook) shortens it, so a row sees a
+// read held for its whole wait in a second; nothing else changes it.
+var pollWaitLimit = record.MaxRequestWaitSeconds
 
 // ---------------------------------------------------------------------------
 // keygen
@@ -1281,7 +1331,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// request waits on the enrollment, which nothing else renews while no other command runs.
 		stopWatch := watchRenewer(signer)
 		judging := result.JudgeDeciding
-		deadline := time.Now().Add(*wait)
+		deadline := pollNow().Add(*wait)
 		// backoff is the sleep before the next read after one that came back undecided before
 		// the wait it asked had run out. The broker holds a read until the request is decided or
 		// that wait passes, so a pending answer that comes sooner is from a broker before ?wait=,
@@ -1289,16 +1339,16 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		// sleep. Without it the loop would ask such a broker as fast as it answers.
 		backoff := 2 * time.Second
 		for state == "pending" {
-			remaining := time.Until(deadline)
+			remaining := deadline.Sub(pollNow())
 			if remaining <= 0 {
 				break
 			}
 			// Each read asks the broker to hold it for what is left of --wait, in whole seconds
-			// rounded up so the last read covers the deadline, at most
-			// record.MaxRequestWaitSeconds: the broker answers within a step of a decision, so
+			// rounded up so the last read covers the deadline, at most pollWaitLimit
+			// (record.MaxRequestWaitSeconds): the broker answers within a step of a decision, so
 			// the command learns of it at once rather than at its next poll.
-			asked := min(record.MaxRequestWaitSeconds, int((remaining+time.Second-1)/time.Second))
-			sent := time.Now()
+			asked := min(pollWaitLimit, int((remaining+time.Second-1)/time.Second))
+			sent := pollNow()
 			status, _, err := c.GetRequest(ctx, signer, requestID, asked)
 			switch {
 			case err == nil:
@@ -1320,8 +1370,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 				refuse(stderr, "agent-secrets", src(), err)
 				return 1
 			}
-			if state == "pending" && time.Since(sent) < time.Duration(asked)*time.Second {
-				pollBackoff(min(backoff, time.Until(deadline)))
+			if state == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+				pollBackoff(min(backoff, deadline.Sub(pollNow())))
 				backoff = nextBackoff(backoff)
 			}
 		}

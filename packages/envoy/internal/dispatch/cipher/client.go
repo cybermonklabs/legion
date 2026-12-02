@@ -41,8 +41,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// defaultTimeout is the window every broker call gets, matching envoy.Client's default.
-const defaultTimeout = 5 * time.Second
+// CallTimeout is the window every broker call of Dispatch gets, the dial and the answer's body
+// included, matching envoy.Client's default; WithTimeout replaces it. The broker bounds two routes
+// Dispatch relays, GET /v1/pending and POST /v1/grants/{id}/revoke-by-approver, below it
+// (wire.RelayedDeadline), so a store that stalls on either ends the call as the broker's 500, with
+// its failure line, before Dispatch gives up.
+const CallTimeout = 5 * time.Second
 
 // Client relays Dispatch's UI calls to the broker, authenticating each one with the projected
 // ServiceAccount token Account reads. A nil *Client (the broker URL is unconfigured) means the
@@ -81,7 +85,7 @@ func New(baseURL, tokenFile string, options ...Option) *Client {
 	client := &Client{
 		URL:     strings.TrimSuffix(baseURL, "/"),
 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
-		HTTP:    &http.Client{Timeout: defaultTimeout},
+		HTTP:    &http.Client{Timeout: CallTimeout},
 	}
 	for _, option := range options {
 		option(client)
@@ -94,14 +98,18 @@ func New(baseURL, tokenFile string, options ...Option) *Client {
 const TokenFileSetting = "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 
 // Error carries the broker's status and its {"code","error"} body so handlers can forward
-// both verbatim to the browser. Only a non-2xx broker response produces one; a call that stopped
-// before reaching the broker is an *AccountTokenError when Dispatch could not read its own token,
-// and a plain wrapped error for a transport failure (connection refused, timeout, context
-// canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
+// both verbatim to the browser, and the Retry-After the broker sent with them, which /api/v2
+// passes on beside its own body (relayBrokerRefusalV2). Only a non-2xx broker response produces
+// one; a call that stopped before reaching the broker is an *AccountTokenError when Dispatch could
+// not read its own token, and a plain wrapped error for a transport failure (connection refused,
+// timeout, context canceled), which the routes answer 503 AGENT_SECRETS_UNAVAILABLE.
 type Error struct {
 	Status int
 	Code   string
 	Body   json.RawMessage
+	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
+	// none: its 429 RATE_LIMITED carries one.
+	RetryAfter string
 }
 
 func (e *Error) Error() string {
@@ -145,7 +153,7 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		brokerErr := &Error{Status: response.StatusCode, Body: responseBody}
+		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
 		var decoded struct {
 			Code string `json:"code"`
 		}
@@ -357,7 +365,7 @@ type brokerMetadata struct {
 // before is answered with what it said then.
 //
 // The read runs on ctx with its cancellation dropped, bounded by the call's own window
-// (defaultTimeout): the answer is every caller's, so one browser going away must not cancel the
+// (CallTimeout): the answer is every caller's, so one browser going away must not cancel the
 // read the others are waiting on and leave them each to start another.
 func (c *Client) Capabilities(ctx context.Context) Capabilities {
 	if served, fresh := c.metadata.fresh(); fresh {

@@ -281,6 +281,10 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // again, which gets the copy once it can be read.
 const storedCopyUnreadablePrefix = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 
+// lateFrameUnsettledPrefix starts a retryable 503 when the listener cannot confirm delivery
+// of a late role forward. The reason names the failed operation or the conflicting message.
+const lateFrameUnsettledPrefix = "envoy: delivery of the late role forward could not be confirmed"
+
 // earlierAttemptInProcessPrefix opens the body of the 503 a send or publish gets when its request
 // ended while the stream was still storing an earlier publish under the same message id
 // (errEarlierAttemptInProcess): an earlier attempt of the same message, this sender's or another
@@ -360,12 +364,15 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // (bus.Reconnecting).
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
-// answered first of all, a 503 with Retry-After under storedCopyUnreadablePrefix, whatever the
-// read met: its error names a read's cause in its text and wraps none of it, so a read the server
-// denied is not the publish's 403, and the stored message is not lost to a refusal no retry gets
-// past. The body carries the reason once, after the prefix, without the sentinel's own words. A
-// read that met a NATS reconnect is this 503 too, and not the bus-unavailable one: its reason
-// says `bus: NATS is reconnecting`, as the read's own error does (bus.Client.NextStoredMessage).
+// answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
+// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
+// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
+// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
+// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
+// error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
+// (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
+// carries listenerwire.CodeMaybeStored.
 //
 // A publish that may have stored its message (mayHaveStored) is the 503 with
 // listenerwire.CodeMaybeStored, whichever answer ended it - a full stream's, or a refusal of the
@@ -375,15 +382,11 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 // earlierAttemptInProcessPrefix unless the stream also said it is full: the stream may still store
 // that earlier attempt.
 func writeBusUnavailable(w http.ResponseWriter, err error) int {
-	if errors.Is(err, errStoredCopyUnread) {
-		w.Header().Set("Retry-After", "1")
-		reason := strings.TrimPrefix(err.Error(), errStoredCopyUnread.Error()+": ")
-		answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", storedCopyUnreadablePrefix, reason)}
-		if mayHaveStored(err) {
-			answer.Code = listenerwire.CodeMaybeStored
-		}
-		writeJSON(w, http.StatusServiceUnavailable, answer)
-		return http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, errLateFrameUnsettled):
+		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
+	case errors.Is(err, errStoredCopyUnread):
+		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
@@ -408,6 +411,17 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	w.Header().Set("Retry-After", "1")
 	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, err)}
 	if stored || inProcess {
+		answer.Code = listenerwire.CodeMaybeStored
+	}
+	writeJSON(w, http.StatusServiceUnavailable, answer)
+	return http.StatusServiceUnavailable
+}
+
+func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
+	w.Header().Set("Retry-After", "1")
+	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
+	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
+	if maybeStored {
 		answer.Code = listenerwire.CodeMaybeStored
 	}
 	writeJSON(w, http.StatusServiceUnavailable, answer)
@@ -812,9 +826,8 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // test that runs the listener's binary sets with -ldflags "-X main.sendRequestBudgetBuild=350ms"
 // (shortBudgetListenerBinary), so a row whose request must run out of its budget in an outage is
 // answered within that budget rather than 3.5 s; no verdict reads the shortened value, and each
-// row decides on the child's named 503 and the order of its lines
-// (dispatch://INFRA-6373/comment/5fed8d3f-200b-4ad2-bf16-9cc2d426404a). It is empty in every
-// other build, and a build that set it to no positive duration stops at the start.
+// row decides on the child's named 503 and the order of its lines. It is empty in every other
+// build, and a build that set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
@@ -923,8 +936,10 @@ const senderStampReadTimeout = 1 * time.Second
 // the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
 // newest Legion session, finished or not, and answers 200 with that session as recipient
 // (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept (handOffOrKeepRoleSend), so the role's message never lands on the subject of a
-// session that no longer holds the role, unless the send asked connected_only, which is the 409 a
+// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
+// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
+// never lands on the subject of a session that no longer holds the role, unless the send asked
+// connected_only, which is the 409 a
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -1245,6 +1260,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			conditions.NotRegisteredAfter = millis
 		}
+		// Use the listener's clock so a test can hold the request budget open.
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		// Whether the delete removes an entry is read before it runs: Delete is idempotent and
@@ -1984,8 +2000,8 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 // bus-unavailable 503, so a hiccup never wipes a session's projects. clearForged is true when the
 // cached entry names sessionID but the stream leader holds no writer's record for it (the RePublish
 // case above): its non-project fields may be a RePublish's too, so the caller carries back none of
-// them.
-func claimRefreshProjects(ctx context.Context, clk clock.Clock, sessions *session.SessionRegistry, r *http.Request, sessionID string, entry session.SessionEntry) (projects []string, clearForged bool, err error) {
+// them. The confirmation read is bounded by roleHolderReadTimeout, timed on clk.
+func claimRefreshProjects(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, r *http.Request, sessionID string, entry session.SessionEntry) (projects []string, clearForged bool, err error) {
 	if entry.SessionID == sessionID {
 		readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
 		confirmed, ok, readErr := sessions.StoredByWriter(readCtx, sessionID)
@@ -2147,7 +2163,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 }
 
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
-// carries its session's last heartbeat (interestRowFor). GET /v1/interests/<session_id>
+// carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
+// lists only the rows whose topics match that subject in either name form, stopped rows included
+// (store.Registry.ListMatching), and refuses as the whole list does. GET /v1/interests/<session_id>
 // reads within sendRequestBudget of the request's own context: a cache miss is read through to the
 // bucket, the bucket's word that the key is absent is a 404, a record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
@@ -2160,10 +2178,10 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
 // token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
-// narrowed: reading another session's record is what those are for. The edge listener is the
-// exception (edgeInterestReadRefusal): a session there reads its own record alone, with the topics
-// of its token's projects alone (edgeShownTopics, through repositories, the edge's repository
-// reader, nil on every other listener).
+// narrowed by the token: reading another session's record is what those are for. The edge listener
+// is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
+// the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
+// repository reader, nil on every other listener).
 func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
@@ -2177,7 +2195,7 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.List()
+			items, err := registry.ListMatching(r.URL.Query().Get("subject"))
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2318,12 +2336,11 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 //
 // A claim that landed also hands the role over to its new holder (runTakenRoleDrain): it runs the
 // passes of the role's takeover records, which copy what a previous holder did not read to the
-// role's kept lane, and then forwards the kept lane to the claimant (handOverTakenRole, which reads
-// the lane first and resolves the role's holder itself, so a claim of a role with nothing kept for
-// it and no record costs its stream reads and no resolution at all, and a lane with copies on it
-// goes to the claim that superseded this one when one has). That runs in a goroutine under a
-// context of its own, so this answer's status and body are exactly what they were and wait for
-// none of it. A try whose takeover record did not store writes no claim and answers 503
+// role's kept lane. It then calls handOverKeptRole, which reads the lane before resolving the
+// holder. An empty lane costs its stream reads but no resolution. Copies go to the current
+// holder, even if another claim superseded this one. The handover runs in a goroutine with
+// its own context, so the claim returns the same status and body without waiting for it.
+// A try whose takeover record did not store writes no claim and answers 503
 // (errTakeoverUnrecorded). When nothing answered the record's write (takeoverRecordUnanswered),
 // that 503's error opens with busUnansweredPrefix, as the claim's own write the bus did not answer
 // does (writeStoreError).
@@ -2956,7 +2973,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
-		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions}, role)
+		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
 		if errors.Is(err, store.ErrMalformedRoleClaim) {
 			writeRoleClaimUnreadable(w, role, err)
 			return
@@ -3533,7 +3550,7 @@ func (d *listenerDeps) registerPass(
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics)
+	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -3691,14 +3708,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// consumer calls: each pass's create or update and the repair after the entry
 		// (sendRequestBudget, which says why it is shorter than the client's attempt, or a test's
 		// registrationBudget).
-		budgetEnds := d.clk().Now().Add(d.registrationBudgetOr())
-		ctx, cancel := d.clk().WithDeadline(r.Context(), budgetEnds)
+		clk := d.clk()
+		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
+		ctx, cancel := clk.WithDeadline(r.Context(), budgetEnds)
 		defer cancel()
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
 		// row's among them, are held the same way below (edgeTopicHold).
-		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger)
+		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger, clk, budgetEnds)
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
@@ -3988,7 +4006,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
 		}
-		warningCtx, cancelWarnings := context.WithTimeout(ctx, sendRequestBound(unwiredRepositoryWarningTimeout))
+		warningCtx, cancelWarnings := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(unwiredRepositoryWarningTimeout))
 		defer cancelWarnings()
 		warnedRepositories := make(map[string]struct{})
 		for _, topic := range body.Topics {
@@ -4162,10 +4180,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			return
 		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
-		// The removal runs within sendRequestBudget of the request's own context, as subscribe's
-		// write does, and store work that did not answer is the bus-unavailable 503. The
-		// consumer's filter update after it runs on the same context, as a registration's
-		// consumer calls do, since the client waits for it too.
+		// The removal runs within sendRequestBudget on the listener's clock, as subscribe's
+		// write does. Store work that did not answer is the bus-unavailable 503. The
+		// consumer's filter update after it runs within the same request budget, since the
+		// client waits for it too.
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		// The role claims released are the ones this process holds, never the whole session's:

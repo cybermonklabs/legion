@@ -809,6 +809,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		keepPublish:         client.PublishStoredAck,
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
+		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})
@@ -819,6 +820,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		b.Fatalf("open the session-consumer connection: %v", err)
 	}
 	b.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(b, delivery)
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
 	relays, err := startSessionRelays(delivery, cfg)
 	if err != nil {

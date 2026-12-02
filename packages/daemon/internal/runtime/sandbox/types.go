@@ -169,8 +169,9 @@ type ProvisionTokens interface {
 // Store is the durable state the runtime reads: the daemon's store (store.Store), or a test's
 // fake.
 type Store interface {
-	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the
-	// tree's issue Sandboxes are then its cleanup's alone, never the orphan sweep's.
+	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the orphan
+	// sweep then deletes none of the tree's issue Sandboxes; its cleanup, an issue's close or release and a
+	// replacing launch (replaceSupersededSandbox) do.
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	// IssueRunsElsewhere names a stored claim of issue whose tree is not tree and that may hold a
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox
@@ -245,6 +246,12 @@ type Options struct {
 	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
+	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
+	// GitHub App it acts as. The runtime reads a pod's Apps over it (podAppRoles) in its drift
+	// check (movedGhDirs), and the daemon builds the runtime's bundle source over the same map
+	// (internal/daemon's sandboxRuntime, appauth.GitHubBundles). Nil is a deployment that
+	// defines no role.
+	DeploymentApps appauth.DeploymentApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
 	// PI_CONFIG_FILES), so each outranks those (mainEnvironment, roleOperatorEnv), and the shim
@@ -258,13 +265,14 @@ type Options struct {
 	// arms its own unit was drawn into (runtime.SpawnSpec.Variants) last in PI_CONFIG_FILES,
 	// after the operator's own and the role's own, so they outrank both (roleOperatorEnv); this
 	// list is every arm any role could be given, which is what the readers that hold a pod or the
-	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), what a kept
-	// pod holds (heldRoleOverlays) and the image probe, which reads one value per role per arm
-	// (probeManifest). The files are the operator's mounts', as a role's own are. The daemon
-	// hands them over whatever each experiment's mode is, since a unit already drawn into an arm
-	// names its files under any mode. Every project declares the memory experiment, so the list
-	// always holds its two arms, and a project that writes no `memory` block and no experiment of
-	// its own names no file in any arm. Nil is none.
+	// deployment and no tree take — the pod's own overlay drift (movedRoleOverlays), the files of
+	// every arm a pod's settings overlays record holds (settingsOverlaysRecord), which a launch
+	// that keeps the pod tells where the pod's template cannot show the file, and the image probe,
+	// which reads one value per role per arm (probeManifest). The files are the operator's
+	// mounts', as a role's own are. The daemon hands them over whatever each experiment's mode
+	// is, since a unit already drawn into an arm names its files under any mode. Every project
+	// declares the memory experiment, so the list always holds its two arms, and a project that
+	// writes no `memory` block and no experiment of its own names no file in any arm. Nil is none.
 	// A variant's InstructionsPath is the daemon's to compose into the prompt
 	// (runtime.ComposePrompt) and is not read here.
 	ExperimentVariants []runtime.Variant
@@ -328,6 +336,18 @@ type Options struct {
 	// every process in it, so a server a role started would die with that generation and take
 	// every sibling role's test database with it.
 	TestPostgres bool
+	// TestPostgresDisk is runtime.kubernetes.test_postgres_disk: the size of the disk of its own
+	// that every issue pod serving TestPostgres keeps the cluster on, nil while the deployment
+	// sets none and the cluster stays in the testpg emptyDir. The disk is a generic ephemeral
+	// volume on the issue disk's StorageClass (claimSpec), which the kubelet's ephemeral-storage
+	// limit does not count, so a test database that fills it cannot get its pod evicted, and its
+	// launcher is told so (--test-postgres-disk, launcher.Config.TestPostgresDisk). It is read
+	// only where TestPostgres is set.
+	//
+	// It is no part of the pod shape a template records (podShapeRecord): a pod created after it
+	// is set gets the disk, and a running pod keeps its emptyDir until something else replaces it,
+	// so setting it opens no update round of every pod.
+	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
 	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
@@ -378,29 +398,31 @@ type Options struct {
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
 	// each change to its Sandbox or pod triggers (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
+	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
+	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
+	// same working copy.
+	SlowCommandTimeout time.Duration
+	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets
 	// it short to see ticks; the test rig's default (testOptions) is out of reach, so a test sees
 	// none it did not ask for.
 	GitHubRefreshInterval time.Duration
-	// GitHubCredential is the daemon's function for a role's gh files
-	// (runtime.GitHubCredential): hosts.yml and config.yml rendered from the role's App token. It
-	// is called for every launcher role when the pod's role Secrets are written
-	// (writeLauncherSecrets), and again for each by the refresher (refreshGitHubCredentials), which
-	// rewrites the Secret when the render changed: every workflow role of an issue pod and the
-	// controller's, which acts as the review App. Required: configure refuses nil as it refuses a
-	// nil Tokens.
-	GitHubCredential runtime.GitHubCredential
+	// GitHubBundles is the daemon's source of a role's gh files (appauth.GitHubBundles): each call
+	// is a fresh memo (appauth.Bundles) of hosts.yml and config.yml rendered from the role's App
+	// token. A launch takes one when the pod's role Secrets are written (writeLauncherSecrets) and
+	// asks it for every launcher role, and the refresher (refreshGitHubCredentials) takes one per
+	// walk and asks it again for each, and rewrites the Secret when the render changed: every
+	// workflow role of an issue pod. Required: configure refuses nil as it refuses a nil Tokens.
+	GitHubBundles func() *appauth.Bundles
 	// ControllerCredential is the daemon's function for the controller's own gh bundle
 	// (appauth.ControllerCredential). The refresher asks it for the owner the Secret holds
 	// (refreshGitHubCredential); a launch asks for none, taking the first owner, which is the
 	// default the Secret then records, and a refresh whose render holds no directory for that
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
-	// GitHubCredential.
+	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
 	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
@@ -418,7 +440,7 @@ type Options struct {
 	// alone for the project controller's, so what a mint of an App the pod does not run found
 	// leaves its answer untouched. It is read on every
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
-	// nil as it refuses a nil GitHubCredential.
+	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.
@@ -466,6 +488,11 @@ type Options struct {
 	// Setting is a deployment that runs none: the runtime pushes nothing to a launcher whatever
 	// tag its hello names, tells its roles neither variable, and so starts each role without one.
 	LeakCheckSetting leakguard.Setting
+	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
+	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
+	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// them.
+	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it
 	// (runtime.VolumeReported): the daemon turns it into the fact that tells the issue's
 	// architect its volume is filling. A runtime given none reads the frame, logs a warning naming

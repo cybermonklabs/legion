@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +17,9 @@ import (
 // stallBackstopKey is the per-role bound of the daemon's own stall backstop: how long after a
 // claim's recorded last step (supervise.StepRecord) the daemon ends the turn that step belongs to
 // and brings the session back with its task still owed (internal/daemon's backstopStalledTurns).
-// It is a mapping of a Legion role to a decimal number of hours, the shape `worker_backends` and
-// `role_config_files` give a per-role key, and like them it may name the controller.
+// It is a mapping of a role, Legion's or one of `roles`, to a decimal number of hours, the shape
+// `worker_backends` and `role_config_files` give a per-role key, and like `role_config_files` it
+// may name the controller.
 const stallBackstopKey = "worker_stall_backstop_hours"
 
 // StallLimits are the three numbers of the worker's own stall watch as this daemon's environment
@@ -322,13 +322,16 @@ func saturatingSum(parts ...time.Duration) time.Duration {
 	return sum
 }
 
-// readStallBackstops is `worker_stall_backstop_hours`: a mapping of a Legion role
-// (RoleConfigRoles, the controller among them) to the number of hours the daemon's backstop waits
+// readStallBackstops is `worker_stall_backstop_hours`: a mapping of a role (RoleConfigRoles, the
+// controller among them, or a role of `roles`) to the number of hours the daemon's backstop waits
 // after that role's last recorded step, a decimal among them as every other hours key is
 // (readHours). 0 is the backstop off for that role and is the one reason this key reads its own
 // numbers rather than calling readHours, which refuses 0 because every key it serves arms a timer
-// that a zero would fire at once. A role named twice, a name that is not a Legion role, a value
-// that is no number and a negative value are each refused naming the entry.
+// that a zero would fire at once. A name that fits neither the key grammar nor the role grammar
+// (nameShape), which a token's run (tokenShaped) fails, is refused by its line; a role named
+// twice, a value that is no number and a negative value are each refused naming the entry. Whether
+// a name is a role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both keys are
+// read: it is the one refusal of a name that is none.
 func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Duration, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -340,11 +343,8 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		roleNode, hoursNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
-		if !slices.Contains(RoleConfigRoles, role) {
-			if !keyShape(roleNode.Value) {
-				return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
-			}
-			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, roleNode.Value, runtime.JoinRoles(RoleConfigRoles))
+		if !nameShape(roleNode.Value) {
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 		}
 		if _, seen := bounds[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
@@ -377,9 +377,11 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 // back up is still recovering it, or while a call of its own declared deadline is still running,
 // and the daemon can see neither, so the floor is the whole of what keeps the two apart. The
 // message names which of the two numbers the floor was reckoned from, since neither is in the
-// file the operator is reading. 0 is the backstop off for that role and is refused nothing.
+// file the operator is reading. Each number made from the operator's is named by its key or its
+// variable where its text holds a token's run (keyWithDuration, durationShown), and the ladder by
+// `their sum`. 0 is the backstop off for that role and is refused nothing.
 func checkStallBackstops(cfg Config) error {
-	for _, role := range RoleConfigRoles {
+	for _, role := range cfg.roleConfigRoles() {
 		bound, named := cfg.WorkerStallBackstops[role]
 		if !named || bound == 0 {
 			continue
@@ -389,13 +391,17 @@ func checkStallBackstops(cfg Config) error {
 			continue
 		}
 		called := cfg.StallLimits.CallBoundFor(role)
-		from := fmt.Sprintf("the %s bound a call no deadline judges runs on", called)
+		calledShown := durationShown(called, "LEGION_STALL_CALL_BOUND_MS")
+		from := fmt.Sprintf("the %s bound a call no deadline judges runs on", calledShown)
 		if StallDeclaredDeadlineCap > called {
-			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", called)
+			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", calledShown)
 		}
-		return fmt.Errorf("%s.%s (%s) is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
-			stallBackstopKey, role, bound, role,
-			max(called, StallDeclaredDeadlineCap), cfg.StallLimits.CallGrace, cfg.StallLimits.Step, ladder, from)
+		return fmt.Errorf("%s is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
+			keyWithDuration(stallBackstopKey+"."+string(role), bound), role,
+			durationShown(max(called, StallDeclaredDeadlineCap), "LEGION_STALL_CALL_BOUND_MS"),
+			durationShown(cfg.StallLimits.CallGrace, "LEGION_STALL_CALL_GRACE_MS"),
+			durationShown(cfg.StallLimits.Step, "LEGION_STALL_STEP_MS"),
+			durationShown(ladder, "their sum"), from)
 	}
 	return nil
 }

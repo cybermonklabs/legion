@@ -152,6 +152,7 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 		defer close(done)
 		runSelfHealthMonitor(
 			ctx,
+			clock.Real(),
 			logger,
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },

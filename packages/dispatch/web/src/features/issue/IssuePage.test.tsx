@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS, IDEMPOTENCY_ANSWER_NOT_KEPT } from "@legion/contracts";
+import {
+  ID_AMBIGUOUS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -39,6 +42,7 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import type { ConnectionCallbacks } from "../doc/connection";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -81,6 +85,7 @@ const issue = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -293,7 +298,12 @@ function answerIssuePageReads(): void {
     ),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({ markdown: "", token: "sha256:empty", version: null } satisfies ArtifactText)
+      Response.json({
+        markdown: "",
+        token: "sha256:empty",
+        version: null,
+        unsettled: true,
+      } satisfies ArtifactText)
     ),
     http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
       Response.json({
@@ -1757,6 +1767,7 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,
+    unsettled: false,
     token: "sha256:mounted-specification",
   });
   const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
@@ -1933,6 +1944,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite is local",
     version: 1,
+    unsettled: false,
     token: "sha256:sqlite-local",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2010,6 +2022,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite and SQLite",
     version: 1,
+    unsettled: false,
     token: "sha256:sqlite",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2137,6 +2150,7 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
@@ -2189,6 +2203,7 @@ test("IssuePage opens a non-spec document at its version route", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design",
     version: 1,
+    unsettled: false,
     token: "sha256:design",
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
@@ -2303,6 +2318,7 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     markdown: "# Notes",
     version: 1,
     token: "sha256:notes",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/launch-notes");
 
@@ -2370,6 +2386,7 @@ test("IssuePage encodes primary-document version selection in the artifact route
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2402,6 +2419,7 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2426,6 +2444,7 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2462,6 +2481,7 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -2828,6 +2848,7 @@ test("IssuePage shows a failed historical document version", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
+    unsettled: false,
     token: "sha256:primary",
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
@@ -2859,6 +2880,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,
+    unsettled: false,
     token: "sha256:mounted-specification",
   });
   const closeSave = Promise.withResolvers<IssueDetails>();
@@ -3323,5 +3345,117 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
     getComment.mockRestore();
     getReferences.mockRestore();
     restore();
+  }
+});
+
+// A reader returning to a tab lands where they left it, which is the page moving what it draws
+// rather than the reader moving themselves: it goes through the one call that records the write
+// (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction armed on this page
+// goes on watching (`refocus-when-settled.ts`).
+test("a tab put back where the reader left it is the page's own move", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrollTo = window.scrollTo;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  window.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) scrolled = top;
+  }) as typeof window.scrollTo;
+  const view = renderIssuePage("/issues/CORE-1/activity");
+
+  try {
+    await screen.findByRole("tab", { name: "Activity", selected: true });
+    // The reader reads down the activity list, then opens another tab, which starts at its own
+    // top.
+    scrolled = 700;
+    await user.click(screen.getByRole("tab", { name: "Children" }));
+    await screen.findByRole("tab", { name: "Children", selected: true });
+    scrolled = 0;
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+
+    await waitFor(() => expect(window.scrollY).toBe(700));
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    // The reader scrolls on from there, and the correction stops.
+    scrolled = 240;
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    view.unmount();
+    restore();
+    window.scrollTo = scrollTo;
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+// The same page drawn in a reading column - an issue opened in a pane of its own - where the
+// window's offset is a number the reader never moves. A tab's place is read down the box that
+// scrolls the page and put back down the same box (`whereTheReaderIs` and `putTheBoxAt`,
+// `features/doc/readers-place.ts`); read from the window there, every tab would be recorded at
+// the same place and every return would land at the column's top. The row above is the same
+// page on its own page, where that box is the page itself and the numbers are unchanged.
+test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
+  // happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
+  // `whatScrolls` reads to find the box - its overflow and its content standing taller than it
+  // does - is stated here, as is the scroll it keeps.
+  let scrolled = 0;
+  const column = document.createElement("div");
+  column.style.overflowY = "auto";
+  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => 600 });
+  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 10_000 });
+  Object.defineProperty(column, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = next;
+    },
+  });
+  column.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) scrolled = top;
+  }) as typeof column.scrollTo;
+  document.body.append(column);
+  const view = renderIssuePage("/issues/CORE-1/activity");
+  column.append(view.container);
+
+  try {
+    await screen.findByRole("tab", { name: "Activity", selected: true });
+    // The reader reads down the activity list in the column, then opens another tab, which
+    // starts at its own top.
+    scrolled = 700;
+    await user.click(screen.getByRole("tab", { name: "Children" }));
+    await screen.findByRole("tab", { name: "Children", selected: true });
+    scrolled = 0;
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+
+    await waitFor(() => expect(column.scrollTop).toBe(700));
+    // The page the column does not move stands where it stood, and the column's own move is
+    // recorded as the page's own doing.
+    expect(window.scrollY).toBe(0);
+    expect(thePageLeftItThere(column)).toBe(true);
+
+    // The reader scrolls on from there, and the correction stops.
+    scrolled = 240;
+    expect(thePageLeftItThere(column)).toBe(false);
+  } finally {
+    view.unmount();
+    column.remove();
+    restore();
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
   }
 });

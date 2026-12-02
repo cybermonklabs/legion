@@ -297,6 +297,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: "CORE-1",
     labels: [],
@@ -564,6 +565,7 @@ test("ProofDocument compares a selected version with the current settled text wh
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "Use Postgres",
     version: 2,
+    unsettled: false,
   });
   queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
     authors: [{ id: "alice", kind: "user" }],

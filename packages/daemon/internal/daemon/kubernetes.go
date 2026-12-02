@@ -16,6 +16,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/sjawhar/envoy/tlstimeout"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -214,6 +216,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	// The deployment's roles (plan.deploymentApps), which the runtime's bundle source below is
+	// built over too (sandboxRuntime).
+	opts.DeploymentApps = p.deploymentApps
 	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames, p.installed, p.left, o.githubAPI,
 		p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
@@ -358,6 +363,16 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.issue_volume: %w", err)
 	}
+	// The test database's own disk, parsed once here as the issue volume is; nil while the file
+	// sets none, which keeps the cluster in the pod's emptyDir.
+	var testPostgresDisk *resource.Quantity
+	if k.TestPostgresDisk != "" {
+		size, err := resource.ParseQuantity(k.TestPostgresDisk)
+		if err != nil {
+			return sandbox.Options{}, fmt.Errorf("runtime.kubernetes.test_postgres_disk: %w", err)
+		}
+		testPostgresDisk = &size
+	}
 	var tolerations []corev1.Toleration
 	for _, t := range k.Scheduling.Tolerations {
 		tolerations = append(tolerations, corev1.Toleration{
@@ -420,6 +435,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		SessionStore:            k.SessionStore,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
+		TestPostgresDisk:        testPostgresDisk,
 		// The guard's settings reach an accepted launcher on the answer to its hello (sandbox
 		// Runtime.LauncherResolver), each pod kind's from its own block: an issue pod's launchers
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
@@ -429,12 +445,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
 		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:      cfg.LeakCheck,
+		Contracts:             sandboxContracts(),
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 		BusyBackoff:           busyBackoffFirst,
 		TerminationGrace:      cfg.WorkerStopTimeout,
 		ProbeInterval:         cfg.ProbeInterval,
-		AdoptTimeout:          cfg.SlowCommandTimeout,
+		SlowCommandTimeout:    cfg.SlowCommandTimeout,
 		AgentSecrets:          agentSecrets,
 		RepositoryCache:       cache,
 		VolumeTrim:            volumeTrim,
@@ -442,6 +459,13 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
+}
+
+// sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
+// daemon's contract, which each pod it makes records, and the floor and first floor of
+// internal/api's version.go (dispatch://INFRA-4754 R5).
+func sandboxContracts() sandbox.Contracts {
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -515,18 +539,24 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 	if k == nil || k.AgentSecrets == nil {
 		return nil, nil, nil
 	}
-	// Every call this client makes to the broker carries a Proof header of its own, so a 3xx
-	// answered for the broker - by the broker, or by anyone who can answer for it - must not
-	// hand that proof to a host this deployment never named. The refusal is written here as
-	// internal/modeltoken writes it, since envoy's redirects package is internal to that
-	// module; its comment is where the whole reason is.
-	broker := &http.Client{
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: broker, TokenFile: k.AgentSecrets.TokenFile, Log: log}
+	client := &cipher.Client{URL: k.AgentSecrets.URL, HTTP: secretsBrokerClient(), TokenFile: k.AgentSecrets.TokenFile, Log: log}
 	go func() { _ = client.Start(context.Background()) }()
 	return brokerEnroller{client: client}, newRegistrar(*k.AgentSecrets, client), client
+}
+
+// secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
+// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
+// client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
+// by the broker, or by anyone who can answer for it - must not hand that proof to a host this
+// deployment never named. The refusal is written here as internal/modeltoken writes it, since
+// envoy's redirects package is internal to that module; its comment is where the whole reason is.
+func secretsBrokerClient() *http.Client {
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		Transport:     tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
 
 // brokerEnroller is cipher.Client as supervise.Enroller; an *cipher.APIError is a
@@ -683,7 +713,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
 			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubCredential = appauth.GitHubCredential(apps, served, renames, installed, left, opts.Log)
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.DeploymentApps, opts.Log)
 			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)

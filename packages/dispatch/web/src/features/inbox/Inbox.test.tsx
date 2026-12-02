@@ -33,7 +33,7 @@ import type {
   Issue,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { InboxRoute } from "../refs/routes";
+import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
@@ -616,6 +616,39 @@ test("k enters a band at its last row instead of its heading", async () => {
     expect(document.activeElement).not.toBe(heading);
   } finally {
     unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// The table of the reader's inputs reads a key by what its binding declares (`effectOf`, which
+// runs nothing). Below 1280 px with no row open, `y` on a thread row presses the row's own copy
+// control and moves nobody; an ask's short row draws no copy control, and on it the key opens
+// the row's reading view, which moves the reader.
+test("below 1280 px with no row open, `y` reads as moving nobody on a thread row and as moving the reader on an ask's short row", async () => {
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const threads = holdThreadsRead();
+  const { unmount } = renderInbox();
+  const effectOfY = () => appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" }));
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+    await threads.land([replyRow("c1")]);
+    await waitFor(() => expect([...rowIds()].sort()).toEqual(["ask-a", "reply:c1"]));
+
+    act(() => {
+      shortRow("reply:c1").focus();
+    });
+    expect(effectOfY()).toBe("moves nothing");
+    act(() => {
+      shortRow("ask-a").focus();
+    });
+    expect(effectOfY()).toBe("moves the reader");
+  } finally {
+    unmount();
+    threads.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -4702,6 +4735,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     markdown: "",
     token: "",
     version: null,
+    unsettled: true,
   });
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
@@ -4799,7 +4833,12 @@ function mockDocumentColumnReads(rows: readonly InboxRow[]) {
     mockAskReads(rows),
     mockIssueReads(),
     getArtifact,
-    spyOn(api, "getArtifactText").mockResolvedValue({ markdown: "", token: "", version: null }),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "",
+      version: null,
+      unsettled: true,
+    }),
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue(
       rows.map((row) => ({ ...row, last_reply: null }))
@@ -4971,6 +5010,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     markdown: "",
     token: "",
     version: null,
+    unsettled: true,
   });
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(

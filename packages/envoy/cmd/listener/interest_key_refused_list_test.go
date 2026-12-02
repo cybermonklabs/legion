@@ -113,7 +113,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	}
 	listed := []string{ordinary, readableLegacy, unreadableLegacy, invalidKey}
 	for _, id := range listed {
-		testwait.Until(t, fmt.Sprintf("the session cache to hold the %d-byte session %.16s", len(id), id), func() (error, bool) {
+		_ = testwait.Until(t, fmt.Sprintf("the session cache to hold the %d-byte session %.16s", len(id), id), func() (error, bool) {
 			_, err := sessions.Get(id)
 			return err, err == nil
 		})

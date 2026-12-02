@@ -312,6 +312,7 @@ func TestLegionAgentRoutesIgnoreAProjectKey(t *testing.T) {
 // project has stated none, then the flag it last stated. A listing whose entries are of two
 // projects answers each entry its own project's flag.
 func TestLegionAgentReadsAnswerTheirProjectsAnsweringFlag(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	other := strings.NewReplacer(`"legion_project":"infra"`, `"legion_project":"other"`, "legion-infra-", "legion-other-").
 		Replace(legionEntry("ses-other", "INFRA-448", "reviewer", "2026-10-26T04:00:00Z"))
@@ -363,6 +364,7 @@ func TestLegionAgentReadsAnswerTheirProjectsAnsweringFlag(t *testing.T) {
 // project's flag rather than infra's: the flag is the token's own project's, whichever entries the
 // read holds.
 func TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 	// Each role token read, and how many entries its read holds.
@@ -410,10 +412,17 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 		t.Cleanup(client.Close)
 		return client
 	}
-	before := newLegionListener(t, connect())
+	client := connect()
+	before := newLegionListener(t, client)
 	stored := before.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 
 	server.Stop(t)
+	// A read sent before the client sees the stop goes out on the dead link and waits out
+	// legionagents.ReadTimeout for the same 503.
+	testwait.Until(t, "the client to see the stopped server", func() (string, bool) {
+		status := client.Conn.Status()
+		return status.String(), status != natsgo.CONNECTED
+	})
 	recorder := before.do(t, http.MethodGet, "/v1/legion/agents/sessions/ses-tester", "")
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 		t.Fatalf("a read with NATS down = %d %s, want a 503 to retry", recorder.Code, recorder.Body.String())

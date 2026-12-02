@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -158,6 +159,18 @@ type CIVerifyRequest struct {
 	Stream   int64
 }
 
+// CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
+// check run or a suite that has not finished, quiet long enough that the webhook of its end may be
+// lost, which it asks Dispatch's CI verify loop to read from GitHub whole; and the KV revision of
+// the request as the loop read it, which the loop deletes it at once it has answered
+// (cistore.Writer.DoneReading), and when the bucket stored it, which tells a head a pull request
+// moved on from after the listener asked from one its row has not learned yet.
+type CIReadRequest struct {
+	Head     CIHead
+	Revision uint64
+	Created  time.Time
+}
+
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
 // aggregator.
 type CIObservation struct {
@@ -169,9 +182,15 @@ type CIObservation struct {
 	CheckName  string
 	CheckRunID uint64
 	SuiteID    string
-	URL        string
-	Status     string
-	Conclusion string
+	// SuiteListsNoPullRequest says GitHub's check suite object carried a pull_requests list and it
+	// was empty: GitHub names no pull request on a fork's suite, and names its pull request on the
+	// suite of a head in the pull request's own repository. A suite object with no such list, and
+	// every check run, leave it false. The CI store holds a workflow run waiting for approval only
+	// on such a suite (cistore's suiteHolds).
+	SuiteListsNoPullRequest bool
+	URL                     string
+	Status                  string
+	Conclusion              string
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
@@ -300,6 +319,9 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		}
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
+		if listed, ok := object["pull_requests"].([]any); ok {
+			obs.SuiteListsNoPullRequest = len(listed) == 0
+		}
 		obs.ObservedAt = text("updated_at")
 		if obs.SuiteID == "" {
 			return CIObservation{}, false
@@ -643,6 +665,7 @@ var githubEventKinds = map[string]string{
 	"issue_comment":               "comment",
 	"pull_request_review":         "review",
 	"pull_request_review_comment": "comment",
+	"merge_group":                 "merge_group",
 }
 
 // githubJobKind is the kind a finished Actions job on the default branch, of a run with no pull
@@ -1092,7 +1115,12 @@ func githubPayload(event string, body map[string]any) string {
 			// a state in the action: a label, an edit, a lock and every other action can come after
 			// a close, so Dispatch stores the state from this field (delivery's
 			// recordPullRequestHead).
-			"state":            nestedString(body, "pull_request", "state"),
+			"state": nestedString(body, "pull_request", "state"),
+			// draft is GitHub's draft flag, and stack_read says this listener read the pull request's
+			// stack (below): Dispatch's merge window takes a payload without them for an older
+			// listener's, which leaves the draft unknown and the stack as it was.
+			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
+			"stack_read":       "true",
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
@@ -1103,6 +1131,29 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at": nestedString(body, "pull_request", "updated_at"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
+		// GitHub puts a stack object in the event of a pull request in a stack; with none, the pull
+		// request is in no stack, which stack_read above lets a reader tell from an older listener.
+		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
+			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
+			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
+			data["stack_position"] = nestedNumberString(body, "pull_request", "stack", "position")
+			data["stack_size"] = nestedNumberString(body, "pull_request", "stack", "size")
+		}
+	case "merge_group":
+		// A merge group GitHub asks checks of, or destroys, for Dispatch's merge window; its other
+		// actions are published nowhere.
+		if action != "checks_requested" && action != "destroyed" {
+			return ""
+		}
+		data = map[string]string{
+			"kind":     "merge_group",
+			"action":   action,
+			"repo":     repo,
+			"head_sha": nestedString(body, "merge_group", "head_sha"),
+			"head_ref": nestedString(body, "merge_group", "head_ref"),
+			"base_sha": nestedString(body, "merge_group", "base_sha"),
+			"base_ref": nestedString(body, "merge_group", "base_ref"),
+		}
 	case "issues":
 		issueBody := nestedString(body, "issue", "body")
 		data = map[string]string{
@@ -1803,124 +1854,4 @@ func shortSHA(sha string) string {
 func boolValue(value any) bool {
 	flag, _ := value.(bool)
 	return flag
-}
-
-type GhostWisprEnvelopeInput struct {
-	EventType string
-	Delivery  string
-	Body      map[string]any
-	EventID   string
-	TraceID   string
-}
-
-var ghostWisprTopicSegmentSanitizer = strings.NewReplacer(
-	".", "_",
-	" ", "_",
-	"\n", "_",
-	"\r", "_",
-	"\t", "_",
-	">", "_",
-	"*", "_",
-	"/", "_",
-)
-
-// GhostWisprEnvelope normalizes a Ghost Wispr webhook event into an Envoy envelope.
-// Returns a single envelope (no fan-out — Ghost Wispr events are 1:1).
-func GhostWisprEnvelope(input GhostWisprEnvelopeInput) Envelope {
-	eventType := normalizeGhostWisprEventType(input.EventType)
-	sessionID := ghostWisprTopicSessionID(input.Body)
-	kind := ghostWisprKind(eventType)
-	topic := GhostWisprSubject(sessionID, kind)
-	return Envelope{
-		EventID:        input.EventID,
-		Source:         "ghostwispr",
-		SourceEventID:  input.Delivery,
-		Topic:          topic,
-		DedupeKey:      "ghostwispr." + input.Delivery,
-		IssuedAt:       NowMillis(),
-		PayloadSummary: ghostWisprSummary(eventType, input.Body),
-		Payload:        ghostWisprPayload(eventType, input.Body),
-		TraceID:        input.TraceID,
-	}
-}
-
-// ghostWisprKind maps Ghost Wispr event types to NATS topic kinds.
-func ghostWisprKind(eventType string) string {
-	switch normalizeGhostWisprEventType(eventType) {
-	case "session_started":
-		return "session.started"
-	case "session_ended":
-		return "session.ended"
-	case "summary_ready":
-		return "summary.ready"
-	default:
-		return normalizeGhostWisprEventType(eventType)
-	}
-}
-
-// ghostWisprSummary builds a concise prose summary of the Ghost Wispr event.
-func ghostWisprSummary(eventType string, body map[string]any) string {
-	normalizedEventType := normalizeGhostWisprEventType(eventType)
-	summary := fmt.Sprintf("ghostwispr %s for session %s", normalizedEventType, ghostWisprSummarySessionID(body))
-	if title := nestedString(body, "payload", "title"); title != "" {
-		summary += ": " + first(title, 80)
-	}
-	return OneLineSummary(summary)
-}
-
-// ghostWisprPayload builds the envelope payload from the body's payload object: the session id,
-// its times and links, its title and its duration for every event type, and the summary fields
-// for summary_ready. payloadJSON drops a field the unit did not send. A current unit sends no
-// title or summary text, because the stream keeps an envelope for its whole retention window and
-// no deletion on the unit can recall it, so a reader fetches the current text through the links;
-// an older unit's still pass.
-func ghostWisprPayload(eventType string, body map[string]any) string {
-	normalizedEventType := normalizeGhostWisprEventType(eventType)
-	data := map[string]string{"event_type": normalizedEventType}
-	data["session_id"] = ghostWisprSummarySessionID(body)
-	data["started_at"] = nestedString(body, "payload", "started_at")
-	data["ended_at"] = nestedString(body, "payload", "ended_at")
-	data["drive_folder_url"] = nestedString(body, "payload", "drive_folder_url")
-	data["session_url"] = nestedString(body, "payload", "session_url")
-	data["title"] = nestedString(body, "payload", "title")
-	data["duration"] = nestedNumberString(body, "payload", "duration")
-	data["created_at"] = stringValue(body["created_at"])
-	if normalizedEventType == "summary_ready" {
-		data["status"] = nestedString(body, "payload", "status")
-		if summary := nestedString(body, "payload", "summary"); summary != "" {
-			capped, truncated := capBody(summary)
-			data["summary"] = capped
-			if truncated {
-				data["body_truncated"] = "true"
-			}
-		}
-		data["summary_preset"] = nestedString(body, "payload", "summary_preset")
-		data["summary_model"] = nestedString(body, "payload", "summary_model")
-		data["timestamp"] = nestedString(body, "payload", "timestamp")
-		data["version"] = nestedNumberString(body, "payload", "version")
-		data["payload_type"] = nestedString(body, "payload", "type")
-	}
-	return payloadJSON(data)
-}
-
-func ghostWisprSummarySessionID(body map[string]any) string {
-	return strings.TrimSpace(nestedString(body, "payload", "session_id"))
-}
-
-func ghostWisprTopicSessionID(body map[string]any) string {
-	sessionID := ghostWisprSummarySessionID(body)
-	if sessionID == "" {
-		return "unknown"
-	}
-	sessionID = ghostWisprTopicSegmentSanitizer.Replace(sessionID)
-	sessionID = strings.Trim(sessionID, "_")
-	if sessionID == "" {
-		return "unknown"
-	}
-	return sessionID
-}
-
-func normalizeGhostWisprEventType(eventType string) string {
-	eventType = strings.TrimSpace(strings.ToLower(eventType))
-	return strings.ReplaceAll(eventType, ".", "_")
 }

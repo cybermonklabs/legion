@@ -49,7 +49,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -328,8 +330,10 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
-	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on; nil is the wall clock
-	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound.
+	// Clock is what NarrowingCheckBudget and NarrowingCheckMint run on, and what Create stamps a
+	// pending request's deadline from, PendingTTL past its present; nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
+	// as to read that deadline exactly.
 	Clock clock.Clock
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
@@ -337,8 +341,15 @@ type Machine struct {
 	NarrowingChecks *ratelimit.Limit
 	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
 	// the service a pod whose projected token proved it runs as that account proves, when its
-	// launcher's service is that one (requester).
+	// launcher's service is that one, or a service whose ServiceEnrollers entry lists that one
+	// (serviceOf).
 	ServicesByAccount map[string]string
+	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a launcher logs in as, answering
+	// the services whose pods it enrols beside its own. A pod whose launcher's service is E asks
+	// as the service S that ServicesByAccount binds its account to where S is E or this lists E=S
+	// (serviceOf), and never as E when S is another service. It is read on every call, as
+	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
+	ServiceEnrollers map[string][]string
 	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
 	// deployment maps to a person, answering that person's login. A pod enrollment's operator
 	// is the person its pod acts for only while this map still names that person for the
@@ -349,16 +360,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
-	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
-	// service a machine whose Google identity token the exchange took proves, when its launcher
-	// credential's service is that one (requester). It is read on every call, so an account
-	// dropped from the setting stops its machines' service secrets at their next one.
-	VMServicesByAccount map[string]string
-	// VMPersonsByAccount is each fleet's person, keyed by its Google service account's email
-	// (BROKER_VM_EXCHANGE_ACCOUNTS' person, an entry that names none left out): whose Dispatch
-	// Inbox lists a request one of its machines' own sessions makes for a shared human-tier
-	// secret (responsiblePerson). It grants nothing: a machine's session acts for no person.
-	VMPersonsByAccount map[string]string
+	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
+	// identity provider writes it (the identity registry): a machine's own session proves the
+	// service Exchange lists its account for (serviceOf), names the projects and the person its
+	// entry maps that account to (credentialProjects, responsiblePerson), and a pod the projects
+	// its account's entry maps. Every read is on every call, so an account dropped from the
+	// setting stops its machines' service secrets at their next one.
+	Subjects identity.Subjects
 	// Assignees names a Dispatch issue's assignee, whose Inbox lists a request a Legion pod makes
 	// for a shared human-tier secret when its claim names that issue (claimAssignee); nil reads
 	// nothing, and such a request is listed for everyone. cmd/cipherd wires the judge's read of
@@ -459,6 +467,14 @@ type Machine struct {
 	// rather than on every poll (leaveOut).
 	leftOutMu sync.Mutex
 	leftOut   map[string]time.Time
+	// permissionsLeftOut is, by GitHub profile name and then by account, each entry of the
+	// profile's permissions this machine has logged as left out of a release
+	// (ProfilePermissionLeftOutMessage) and not since as no longer left out
+	// (ProfilePermissionNoLongerLeftOutMessage), sorted, so each of the two lines marks a change
+	// and not a release (noteLeftOut). Releases run at once, so the lock guards it. A broker
+	// process starts with none.
+	permissionsLeftOutMu sync.Mutex
+	permissionsLeftOut   map[string]map[string][]string
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
 	// deterministically move the request to another enrollment in that window, which is where an
@@ -562,17 +578,12 @@ type enrollmentRow struct {
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
-// for a machine's own session), its service, and the names that person withheld from it
-// (RevokeByApprover's withhold). Its service is its launcher credential's only
-// when the account the enrollment recorded still proves it: `BROKER_SERVICES` for a pod's
-// verified service account, `BROKER_VM_SERVICES` for the Google account a machine's credential
-// subject names (exchange.ReadSubject). A machine login's service name is the machine's own
-// claim, which anyone signed in to Dispatch may approve, so the account is what proves the
-// service. Any other session has none.
+// for a machine's own session), its service (serviceOf), and the names that person withheld from
+// it (RevokeByApprover's withhold).
 // A pod acts for its enrollment's operator only while `BROKER_POD_OPERATORS` (PodOperators)
 // still maps the account the enrollment recorded to that same person (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
-// above. A pod whose login carried no person acts for no person.
+// serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
 // was made for, which the approval record, the grant log and the grant list's selection read;
 // mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
@@ -603,22 +614,39 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	var service string
-	if e.Subject != nil && e.Service != nil {
-		switch e.Kind {
-		case "pod":
-			if bound, ok := m.ServicesByAccount[*e.Subject]; ok && bound == *e.Service {
-				service = *e.Service
-			}
-		case "session":
-			if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-				if bound, ok := m.VMServicesByAccount[read.Account]; ok && bound == *e.Service {
-					service = *e.Service
-				}
+	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+}
+
+// serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
+// and the answer line of a github_app field names (logGitHubAppAnswer).
+// A pod's service is the one `BROKER_SERVICES` binds the verified service account the enrollment
+// recorded to, and only while that service is its launcher credential's, or one
+// `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher credential's service
+// (enroll.PodService, the rule that decides which pods a login launches): a pod a legion-daemon
+// login enrolled under legion-daemon=legion-worker asks as legion-worker, never as
+// legion-daemon. A machine's session's service is its launcher credential's only while
+// `BROKER_VM_SERVICES` lists the account its credential subject names (Subjects' ReadSubject,
+// and the service Exchange lists that account for) for that service. A machine login's service
+// name is the machine's own claim, which anyone signed in to Dispatch may approve, so the account
+// is what proves the service. Any other session has none, and neither does a pod whose account
+// is bound to no service, or to one that is neither its launcher credential's nor listed for it,
+// nor an enrollment with no recorded subject or no launcher service.
+func (m *Machine) serviceOf(e enrollmentRow) string {
+	if e.Subject == nil || e.Service == nil {
+		return ""
+	}
+	switch e.Kind {
+	case "pod":
+		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
+		return service
+	case "session":
+		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
+			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
+				return *e.Service
 			}
 		}
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: service, Withheld: withheld, Restricted: e.Restricted}), nil
+	return ""
 }
 
 // restrictedOperator reports whether Dispatch calls the person e was made for (its operator, the
@@ -816,7 +844,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 		if len(req.Secrets) > 0 {
 			profile = req.Secrets[0].Name
 		}
-		logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
+		m.logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
 	}
 	return req, err
 }
@@ -1051,7 +1079,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = time.Now().Add(m.PendingTTL)
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
 		pending, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {
@@ -2167,9 +2195,14 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 			// no connection to write on, so the row is written in a transaction of its own
 			// either way: the row is the one write a run that asked the model must keep.
 			_ = tx.Rollback(ctx)
-			if tx, err = m.Store.Pool.Begin(ctx); err != nil {
+			// tx takes the new transaction only once it began: the deferred Rollback reads
+			// tx, and a Begin that fails (ctx spent while the read waited) answers none, which
+			// that Rollback would call through and panic on.
+			next, err := m.Store.Pool.Begin(ctx)
+			if err != nil {
 				return JudgedLog{}, err
 			}
+			tx = next
 		case landed:
 			return JudgedLog{Write: JudgedAlreadyApplied}, nil
 		default:
@@ -2498,7 +2531,7 @@ const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_pr
 // the join below is what keeps that order while reading the enrollment's id off the request: it
 // locks the enrollment alone (for share of e) and takes no lock on the request. Taking no lock on
 // the request is what lets the request move between the two reads. An adoption holds the
-// predecessor's enrollment row for update while it moves the requests off it (enroll.adopt), and
+// predecessor's enrollment row for update while it moves the requests off it (enroll.Service.adopt), and
 // when it commits Postgres rechecks the row this statement locked, never the request row the join
 // read beside it, so the join answers with the predecessor — live, or ended and dormant — though
 // the request hangs off it no longer. So the second read, under a snapshot of its own, reads the
@@ -2592,7 +2625,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// pending request, and kept for the session's next box (enroll.endEnrollment) — is the one
 	// this carry is for, and a grant may land on it: an approval given while the box is gone is
 	// the order dispatch://INFRA-1167 reports, the next enrollment of that session name adopts
-	// the grant with the request (enroll.adopt), the carry sweep revokes it if nobody comes back
+	// the grant with the request (enroll.Service.adopt), the carry sweep revokes it if nobody comes back
 	// (enroll.Service.EndCarried), and a person's revoke of the machine login or the sign-in
 	// reaches it as it reaches any grant (endCredential). The third is a row whose lease has
 	// lapsed and against which no end is written yet, the window between the lapse and the sweep
@@ -3162,10 +3195,11 @@ func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
 }
 
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is
-// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts,
-// which the policy's version does not cover (policy.Set.ServiceOwned). The version does not cover
-// BROKER_POD_OPERATORS either, which decides whom a person's pod acts for. personPodGrant opens
-// the same re-check for each grant such a pod holds.
+// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts and
+// BROKER_SERVICE_ENROLLERS' pairs (Machine.requester), which the policy's version does not cover
+// (policy.Set.ServiceOwned). The version does not cover BROKER_POD_OPERATORS either, which decides
+// whom a person's pod acts for. personPodGrant opens the same re-check for each grant such a pod
+// holds.
 func anyServiceOwned(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.ServiceOwned(g.name) })
 }

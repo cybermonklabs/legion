@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The member kinds Dispatch answers for a person.
@@ -84,11 +85,46 @@ const KeptAnswerTTL = time.Hour
 
 // RelayedReadBound is how long a member-kind read made for a route Dispatch's server relays may
 // run: Dispatch waits 5 seconds for the broker's whole answer (internal/dispatch/cipher's
-// defaultTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
+// CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
 // read with it (context.WithTimeout), and takes a read it cut short as one Dispatch did not answer.
 const RelayedReadBound = 2 * time.Second
+
+// ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
+// internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
+// does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and
+// the step that rests on it, a transaction most often. It ends limit after now, or reserve before
+// ctx's own deadline, whichever comes first (ReadDeadline): a zero limit ends it at the reserve
+// alone, and a ctx with no deadline gets the limit alone, or is answered as it is for a zero limit.
+// A ctx with no more time left than reserve is answered a context that has already ended, so the
+// read answers at once. A read it ends is one Dispatch did not answer (Unanswered), which a Client
+// given a Keeper answers from what it kept, as it does during an outage, and the request goes on
+// with reserve left. The caller calls the CancelFunc once the read returns. The token exchange's
+// reads run under it (internal/cipher/oauth's exchangeReadLimit and exchangeReadReserve, whose
+// doc says why their values fit its route's bound).
+func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ReadDeadline(ctx, limit, reserve)
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+// ReadDeadline is when ReadContext's context for ctx, limit and reserve ends, and false for a ctx
+// with no deadline and a zero limit, which ReadContext answers as it is.
+func ReadDeadline(ctx context.Context, limit, reserve time.Duration) (time.Time, bool) {
+	var deadline time.Time
+	if limit > 0 {
+		deadline = time.Now().Add(limit)
+	}
+	if bound, ok := ctx.Deadline(); ok {
+		if last := bound.Add(-reserve); deadline.IsZero() || last.Before(deadline) {
+			deadline = last
+		}
+	}
+	return deadline, !deadline.IsZero()
+}
 
 // requestTimeout bounds one call to Dispatch, the dial included.
 const requestTimeout = 10 * time.Second
@@ -110,6 +146,10 @@ const (
 	// hold with, beside its 404; a 404 with any other code is no answer about a project.
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
+
+// program is the name every call gives in its User-Agent, before the broker's build
+// (Client.Commit).
+const program = "envoy-broker-project-access"
 
 var (
 	// ErrProjectNotFound is a project Dispatch does not hold.
@@ -388,6 +428,13 @@ type Access interface {
 
 // Client asks Dispatch's routes at one base URL, presenting the broker's own account token.
 type Client struct {
+	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
+	// call names in its User-Agent, `envoy-broker-project-access/<commit>`
+	// (dispatchread.Reader.Get), so Dispatch's access log tells this check's calls from
+	// other callers'; empty names `(devel)`, a build that holds none. It is set before the first
+	// call and never after.
+	Commit string
+
 	read dispatchread.Reader
 	now  func() time.Time
 
@@ -420,10 +467,18 @@ type cachedAnswer struct {
 // New is a client of Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL), presenting account
 // (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call, through the broker's one read of
 // Dispatch (dispatchread). A nil httpClient is http.DefaultClient; each call is bounded by its own
-// 10 s whatever the client.
+// 10 s on the real clock whatever the client.
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
+	return NewOn(nil, baseURL, account, httpClient)
+}
+
+// NewOn is New whose calls' requestTimeout is armed on clk, and a nil clk is the real clock
+// (dispatchread.NewOn). The clock is there for a test that keeps a hanging call in flight while
+// the row runs: it passes a clocktest.Fake it never moves, rather than letting the wall clock's
+// ten seconds settle the call. Production passes none: its clients come from New.
+func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return &Client{
-		read:     dispatchread.New(baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
+		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
 		now:      time.Now,
 		answers:  map[accessKey]cachedAnswer{},
 		people:   map[string]cachedPerson{},
@@ -623,7 +678,7 @@ func (c *Client) sweepLocked() {
 // any other code is Dispatch's answer. Every other status, a transport failure and a body it
 // could not read or decode are errors naming what failed and never the token.
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) (int, error) {
-	answer, err := c.read.Get(ctx, path, query)
+	answer, err := c.read.Get(ctx, c.Commit, path, query)
 	if err != nil {
 		return 0, err
 	}

@@ -28,10 +28,11 @@ import (
 // writeRouteRig is a listener's stores and /v1 routes on a bus reached through the relay
 // TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget freezes.
 type writeRouteRig struct {
-	relay    *listenerRelay
-	registry *store.Registry
-	sessions *session.SessionRegistry
-	mux      *http.ServeMux
+	relay     *listenerRelay
+	registry  *store.Registry
+	sessions  *session.SessionRegistry
+	consumers *sessionDelivery
+	mux       *http.ServeMux
 }
 
 func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
@@ -52,7 +53,7 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
 		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,
 	}), "test-machine", logging.New("test"))
-	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, mux: mux}
+	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
 }
 
 // observedSessionLeaderRead delegates to the real bucket through the frozen relay.
@@ -75,10 +76,13 @@ func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key st
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-func observeSessionLeaderRead(t *testing.T, sessions *session.SessionRegistry, key string) <-chan context.Context {
+// observeSessionLeaderRead returns the context of a leader read of key through sessions' bucket
+// handle as that read starts; a read that starts while an earlier one is still unread is not
+// reported. delivery is as swapSessionHandle takes it.
+func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
 	t.Helper()
 	started := make(chan context.Context, 1)
-	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
 		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
 	})
 	return started
@@ -257,7 +261,7 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				// bucket in the background after the handler answers.
 				var leaderRead <-chan context.Context
 				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
-					leaderRead = observeSessionLeaderRead(t, rig.sessions, target)
+					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
 				}
 				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
 					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
@@ -265,6 +269,11 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				if _, cached := rig.registry.Cached(target); cached != row.cached {
 					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
 				}
+				// The control DELETE of a session answers before its consumer delete runs
+				// (deleteAfterAnswer), and that delete's calls go through the relay with a bound
+				// on fake, so one still running at the freeze would stall until the rig's cleanup
+				// waits it out (awaitConsumerDeletesAtEnd). It ends here, on the bus that answers.
+				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
 
 				rig.relay.arm(target, 1)
 				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
@@ -324,8 +333,7 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			if freeze.callerEndsWrite {
 				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
 				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
-				// INFRA-3149 allows the 500 ms deadline if every placement gives the same
-				// named 503: dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f.
+				// The 500 ms deadline is allowed because every placement gives the same named 503.
 				// The caller may expire before the write. Check the response first and log
 				// whether the relay swallowed the write without waiting for that event.
 				clk = clock.Real()

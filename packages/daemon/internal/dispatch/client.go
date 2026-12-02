@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
@@ -20,15 +23,22 @@ import (
 
 const requestTimeout = 10 * time.Second
 
+// unstampedUserAgent is the User-Agent of a client given no release (Release).
+const unstampedUserAgent = "legion-daemon/(devel)"
+
 const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
 	baseURL    string
+	userAgent  string
 	timeout    time.Duration
 	httpClient *http.Client
 	// session is the session every write names as its actor (WritesAs). It is empty for a client
 	// made with no option, whose writes name the session of the key's project (DaemonSession).
 	session string
+	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
+	// detail (Logs).
+	log *slog.Logger
 }
 
 type Option func(*HTTPClient)
@@ -40,11 +50,36 @@ func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
 }
 
+// Release makes every request of the client name release, the build the daemon runs, in its
+// User-Agent (`legion-daemon/<release>`), so Dispatch's access log tells the daemon's calls from
+// other clients. An empty release names none, and the client keeps `legion-daemon/(devel)`,
+// as a client made without this option does.
+func Release(release string) Option {
+	return func(c *HTTPClient) {
+		if release != "" {
+			c.userAgent = "legion-daemon/" + release
+		}
+	}
+}
+
+// Logs makes the client log through log: the Warn line IssueRow and IssueChildren log before each
+// read of an issue's detail. A nil log names none, and the client keeps slog.Default(), as a
+// client made without this option does.
+func Logs(log *slog.Logger) Option {
+	return func(c *HTTPClient) {
+		if log != nil {
+			c.log = log
+		}
+	}
+}
+
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
+		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
 		httpClient: &http.Client{Transport: transport},
+		log:        slog.Default(),
 	}
 	for _, option := range options {
 		option(c)
@@ -87,9 +122,9 @@ func firstRequest(r *http.Request) *http.Request {
 	return r
 }
 
-// ListIssues reads GET /api/v1/issues?project=<project>. Dispatch accepts one status filter, so
-// the client filters the complete ordered list itself. This retains Dispatch's rank order for any
-// requested status subset.
+// ListIssues reads GET /api/v1/issues?project=<project>: every issue of the project, in the order
+// Dispatch lists them (by lifecycle status, then rank). It keeps those whose status is one of
+// statuses, every issue where statuses is empty, and keeps that order.
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
@@ -110,32 +145,171 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 				continue
 			}
 		}
-		issues = append(issues, IssueSummary{
-			Key:          issue.Key,
-			Title:        issue.Title,
-			Status:       issue.Status,
-			Parent:       issue.Parent,
-			Rank:         issue.Rank,
-			Priority:     issue.Priority,
-			Resolved:     resolvedPriority(issue.ResolvedPriority, issue.PriorityFrom),
-			HandedOver:   CarriesLegionLabel(issue.Labels),
-			Labels:       issue.Labels,
-			LastSeq:      issue.LastSeq,
-			ResolvedRepo: deref(issue.ResolvedRepo),
-			BlockedBy:    issue.BlockedBy,
-			ClaimedBy:    issue.Claim.holder(),
-			ClaimUnread:  issue.Claim.unread(),
-		})
+		issues = append(issues, issue.summary())
 	}
 	return issues, nil
 }
 
-func (c *HTTPClient) GetIssue(ctx context.Context, key string) (Issue, error) {
+// ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
+// ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
+// Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
+// an issue among them (intake.DispatchArtifact.MayQueueHandover). A listing row carries no
+// document, ask or child of its issue, where the issue's detail carries each version of each of
+// its documents, so this read does not grow with one issue's history. Dispatch matches the label
+// without case, as CarriesLegionLabel does.
+func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("project", project)
+	query.Set("label", LegionLabel)
+	query["status"] = ParkedStatuses
+
+	var response []issueSummaryResponse
+	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
+		return nil, err
+	}
+	issues := make([]IssueSummary, len(response))
+	for i, issue := range response {
+		issues[i] = issue.summary()
+	}
+	return issues, nil
+}
+
+// IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
+// requestTimeout, and the caller's context bounds them all.
+func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	var response issueResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key), nil, &response); err != nil {
+	if _, err := c.readIssue(ctx, key, issueReads[:], issueRowFallback, &response); err != nil {
 		return Issue{}, err
 	}
 	return response.issue(), nil
+}
+
+// IssueChildren is Client.IssueChildren over HTTP, its reads made as IssueRow makes its own.
+func (c *HTTPClient) IssueChildren(ctx context.Context, key string) ([]IssueChild, error) {
+	var response struct {
+		// Children is nil where the answer has no `children` member, and a slice, empty for an
+		// issue with no child, where it has one.
+		Children *[]IssueChild `json:"children"`
+	}
+	path, err := c.readIssue(ctx, key, childrenReads[:], issueChildrenFallback, &response)
+	if err != nil {
+		return nil, err
+	}
+	if response.Children == nil {
+		return nil, fmt.Errorf("Dispatch's answer of GET %s has no children member", path)
+	}
+	return *response.Children, nil
+}
+
+// issueRowFallback and issueChildrenFallback are the Warn lines IssueRow and IssueChildren log
+// before each read they make past their first (readIssue).
+const (
+	issueRowFallback      = "Dispatch does not serve the issue row read; reading the issue's whole detail"
+	issueChildrenFallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
+)
+
+// readIssue makes reads of the issue key in their order and decodes into into the answer of the
+// last read it makes, whose path it returns with that read's error. It moves to the next read
+// only on a refusal issueReadNotServed names, and logs fallback before it, with the issue, the
+// refusal and the read it makes next; it returns every other answer of a read as it is.
+func (c *HTTPClient) readIssue(ctx context.Context, key string, reads []issueRead, fallback string, into any) (string, error) {
+	escaped := url.PathEscape(key)
+	path := reads[0].path(escaped)
+	for _, next := range reads[1:] {
+		err := c.request(ctx, http.MethodGet, path, nil, into)
+		refusal, notServed := issueReadNotServed(err)
+		if !notServed {
+			return path, err
+		}
+		path = next.path(escaped)
+		c.log.Warn(fallback, "issue", key, "refused", refusalName(refusal), "read", http.MethodGet+" "+path)
+	}
+	return path, c.request(ctx, http.MethodGet, path, nil, into)
+}
+
+// issueRead is one read IssueRow or IssueChildren makes of an issue: the route its key follows,
+// and the query after the key.
+type issueRead struct{ route, query string }
+
+func (r issueRead) path(escaped string) string { return r.route + escaped + r.query }
+
+// issueReads are the reads IssueRow makes of one issue, in its order: the row alone, then the
+// /api/v2 detail, which every Dispatch that serves /api/v2 answers, then the /api/v1 detail, for a
+// Dispatch with no /api/v2. The /api/v2 detail comes before the /api/v1 detail because it reads an
+// issue with many documents in a fraction of the /api/v1 detail's time.
+var issueReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts"},
+	{route: "/api/v2/issues/"},
+	{route: "/api/v1/issues/"},
+}
+
+// childrenReads are the reads IssueChildren makes of one issue, in IssueRow's order, each one
+// asking for the children: the /api/v2 reads answer them only where include=children asks for
+// them, and the /api/v1 detail lists them unasked.
+var childrenReads = [...]issueRead{
+	{route: "/api/v2/issues/", query: "?exclude=artifacts&include=children"},
+	{route: "/api/v2/issues/", query: "?include=children"},
+	{route: "/api/v1/issues/"},
+}
+
+// IssueResults reads GET /api/v1/issues/{key}/results, with no query: Dispatch's computed state of
+// each check of the issue's Verification document, at what Dispatch compares each check with.
+func (c *HTTPClient) IssueResults(ctx context.Context, key string) (IssueResults, error) {
+	return c.issueResults(ctx, key, "")
+}
+
+// IssueResultsAt reads GET /api/v1/issues/{key}/results?at=<commit>: the same states, each check
+// compared with the one commit alone. A read that names no commit is refused before it is sent.
+func (c *HTTPClient) IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error) {
+	if commit == "" {
+		return IssueResults{}, fmt.Errorf("read the results of %s at a commit: no commit is named", key)
+	}
+	return c.issueResults(ctx, key, commit)
+}
+
+// issueResults is the results read of key, at commit where one is named.
+func (c *HTTPClient) issueResults(ctx context.Context, key, commit string) (IssueResults, error) {
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/results"
+	if commit != "" {
+		path += "?" + url.Values{"at": {commit}}.Encode()
+	}
+	var response IssueResults
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return IssueResults{}, err
+	}
+	if response.Issue != key {
+		return IssueResults{}, fmt.Errorf("read the results of %s: Dispatch answered the results of %q", key, response.Issue)
+	}
+	return response, nil
+}
+
+// issueReadNotServed is IssueRow's rule: whether err is Dispatch refusing a read of one issue as a
+// read it does not serve, and that refusal. Such a refusal is a Dispatch *Error whose status is a
+// 4xx other than a 404 IssueNotFound, a 408 and a 429: a 400 QUERY_KEY_UNKNOWN from a Dispatch
+// older than the row read, a router's 404 for a path it does not serve, a codeless 4xx from a
+// proxy, and a 401 or a 403 the row read gives a credential. A 404 IssueNotFound is the issue
+// missing, and a 5xx, a 408 and a 429 (httpoutage.Is) say to come back later, as a transport
+// failure and a deadline do: another read does not answer any of them.
+func issueReadNotServed(err error) (*Error, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		return nil, false
+	}
+	switch {
+	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
+		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+		return nil, false
+	}
+	return refusal, true
+}
+
+// refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
+// its code, or its status alone where Dispatch's answer carried no code.
+func refusalName(refusal *Error) string {
+	if refusal.Code == "" {
+		return strconv.Itoa(refusal.Status)
+	}
+	return strconv.Itoa(refusal.Status) + " " + refusal.Code
 }
 
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether
@@ -159,27 +333,15 @@ func deref(value *string) string {
 	return *value
 }
 
-// SetStatus updates an issue through PATCH /api/v1/issues/{key} and returns the issue as Dispatch
-// answers the write: as the write left it, at the sequence of the event the write made
-// (issue.updated, or issue.closed for done). Dispatch appends that event for every status it is
-// sent, the issue's own status included.
-func (c *HTTPClient) SetStatus(ctx context.Context, key, status string) (Issue, error) {
-	var response issueResponse
-	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), daemonWrite{
-		Status: status,
-		Actor:  c.actor(key),
-	}, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
-}
-
-// SetStatusAt is SetStatus fenced on the issue's sequence as the caller read it
-// (expected_sequence), as HandOver fences its own write: Dispatch refuses the write with
-// ISSUE_CHANGED when anything was recorded on the issue since that read, rather than writing over
-// it. Every event moves the sequence, the daemon's own messages among them, so a refusal says only
-// that the read is stale: the caller reads the issue again and decides from what it then shows
-// (the outbox's status row).
+// SetStatusAt updates an issue's status through PATCH /api/v1/issues/{key}, fenced on the issue's
+// sequence as the caller read it (expected_sequence), as HandOver fences its own write: Dispatch
+// refuses the write with ISSUE_CHANGED when anything was recorded on the issue since that read,
+// rather than writing over it. Every event moves the sequence, the daemon's own messages among
+// them, so a refusal says only that the read is stale: the caller reads the issue again and decides
+// from what it then shows (the outbox's status row), or answers its own caller so (the routes that
+// write a status for a caller). It returns the issue as Dispatch answers the write: as the write
+// left it, at the sequence of the event the write made (issue.updated, or issue.closed for done).
+// Dispatch appends that event for every status it is sent, the issue's own status included.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	var response issueResponse
 	if err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), daemonWrite{
@@ -218,6 +380,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 		Steps: steps,
 		Actor: c.actor(project),
 	}, nil)
+}
+
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session   *string    `json:"session"`
+	WrittenAt *time.Time `json:"written_at"`
+	Revision  *int64     `json:"revision"`
+}
+
+// PutProjectController sends the daemon's current binding and its durable revision.
+// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
+// Dispatch can retain a different binding or revision when it ignores a stale publication.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+	var stored ProjectControllerRecord
+	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
+		Session  *string `json:"session"`
+		Revision int64   `json:"revision"`
+		Actor    actor   `json:"actor"`
+	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		return ProjectControllerRecord{}, err
+	}
+	return stored, nil
 }
 
 // PutDesignGates publishes the document each of the issue's design-gate steps records onto its
@@ -543,8 +727,9 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 }
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
-// the issue carrying it, and what the document is on that issue: its primary flag, its role and
-// its slug, which is how a design-gate step finds the document it binds to.
+// with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
+// it, and what the document is on that issue: its primary flag, its role and its slug, which is
+// how a design-gate step finds the document it binds to.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {
@@ -566,6 +751,8 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Primary:       response.Primary,
 		Role:          response.Role,
 		Slug:          response.Slug,
+		CurrentSHA256: response.Approval.CurrentSHA256,
+		DigestOwed:    response.Approval.DigestOwed,
 	}
 	if response.Approval.At != nil {
 		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
@@ -793,6 +980,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 		return fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

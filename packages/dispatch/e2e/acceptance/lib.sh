@@ -209,7 +209,9 @@ hold_roles() {
 # production's fleet serves a commit that carries MERGE_SHA. A look that cannot measure prints why
 # on stderr and exits 2, as a refusal above does; a look that waits prints its line on stdout and
 # exits 3. `fleet_commit` reads the caller's `base` and `work`, `carries` its `merge` (MERGE_SHA,
-# checked) and `work`, and `access_log` its `work` and LOGGING_PROJECT.
+# checked) and `work`, `container_log`, through which `access_log` reads, its `work` and
+# LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
+# `fleet_waits` its `fleet`, `since_s` and `since` as the caller leaves them.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -279,14 +281,90 @@ carries() {
   esac
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, from `gcloud logging read` into $work/log. A read that
-# fails ends the look, which cannot measure.
-access_log() {
+# container_log [FLAG...] TERM...: the entries of production's container logs in Dispatch's
+# namespace that each TERM of a Logging filter matches as well, from `gcloud logging read` with each
+# FLAG (each starts with `--`, as `--format=...`) into $work/log. A read that fails ends the look,
+# which cannot measure.
+container_log() {
   local filter
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
   printf -v filter '%s AND ' 'resource.type="k8s_container"' \
-    'resource.labels.namespace_name="dispatch"' 'textPayload:"msg=\"dispatch: request\""' "$@"
-  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" --format='value(textPayload)' \
+    'resource.labels.namespace_name="dispatch"' "$@"
+  gcloud logging read "${filter% AND }" --project "$LOGGING_PROJECT" "${flags[@]}" \
     >"$work/log" 2>"$work/gcloud" </dev/null ||
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
+}
+
+# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
+# TERM of a Logging filter matches as well, into $work/log (container_log).
+access_log() {
+  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+}
+
+# announcement: the server's newest announcement of a build in production's container logs over
+# the 7 days before now, the entry's own time and its line. The server writes that line once, when
+# every live server process serves one build
+# (packages/envoy/internal/dispatch/startup/started.go). Sets `announced`, the commit the line's
+# `commit` field names, empty where the log holds no such line or the line names no commit; and
+# `announced_s`, the entry's time in seconds since the epoch, a fraction of a second counted as a
+# whole one, so that three hours from it are never less than three hours of the build, and 0 where
+# the line names another commit than the fleet's, whose time no look reads.
+announcement() {
+  local time='' line='' whole fraction
+  local msg='msg="dispatch: every live server process serves one build; announced it"'
+  local commit_field=' commit=([0-9a-f]{40}) '
+  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
+  announced='' announced_s=0
+  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
+    "textPayload:\"${msg//\"/\\\"}\""
+  IFS=$'\t' read -r time line <"$work/log" || true
+  line=" $line "
+  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
+  announced="${BASH_REMATCH[1]}"
+  [[ "$announced" == "$fleet" ]] || return 0
+  [[ "$time" =~ $entry_time ]] ||
+    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
+  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+  whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
+  epoch whole
+  announced_s="$epoch_s"
+  [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+# fleet_since NOW: sets `since_s`, the start of a look's three hours, in seconds since the epoch;
+# `since`, that time as a look prints it; and `earlier_s`, the moment FLEET_SINCE names where
+# FLEET_COMMIT is the fleet's commit, and 0 otherwise. `since_s` is the time of the server's
+# newest announcement (`announcement`) where that names the fleet's commit, the moment the fleet
+# began to serve it; else the FLEET_SINCE an earlier look named where FLEET_COMMIT is the fleet's
+# commit, so a deploy between two looks starts the three hours over; else NOW.
+# shellcheck disable=SC2034 # $since_s, $since and $earlier_s are this function's answer, read by
+# its caller
+fleet_since() {
+  earlier_s=0
+  if [[ -n "${FLEET_SINCE:-}" && "${FLEET_COMMIT:-}" == "$fleet" ]]; then
+    epoch FLEET_SINCE
+    earlier_s="$epoch_s" since_s="$epoch_s" since="$FLEET_SINCE"
+  else
+    since_s="$1" since="$(stamp "$1")"
+  fi
+  announcement
+  if [[ "$announced" == "$fleet" ]]; then
+    since_s="$announced_s" since="$(stamp "$announced_s")"
+  fi
+}
+
+# fleet_waits NOW WAIT: where WAIT seconds from `since_s` are still to come at NOW, the look ends
+# on the line that names what the next look takes, and waits (exit 3). It reads `fleet`, `since_s`
+# and `since` as its caller leaves them: the priorities look raises them to `earlier_s` between
+# `fleet_since` and this call.
+fleet_waits() {
+  local at="$1" wait_s="$2"
+  ((at < since_s + wait_s)) || return 0
+  printf "production's fleet serves %s, and its three hours start at %s: read again at or after %s with FLEET_SINCE=%s FLEET_COMMIT=%s\n" \
+    "$fleet" "$since" "$(stamp $((since_s + wait_s)))" "$since" "$fleet"
+  exit 3
 }

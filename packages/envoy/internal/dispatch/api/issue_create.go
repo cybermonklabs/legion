@@ -14,11 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -35,20 +35,20 @@ func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err 
 	}
 	var value int
 	if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
-		return nil, true, errorf(http.StatusBadRequest, "INVALID_PRIORITY", "priority must be an integer from 0 to 3 or null")
+		return nil, true, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
 	}
 	return &value, true, nil
 }
 
-// issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues answers an
-// unforced create whose title overlaps an existing issue's.
+// issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues and POST
+// /api/v2/issues answer an unforced create whose title overlaps an existing issue's.
 type issueDuplicateError struct {
 	Candidates []model.DuplicateCandidate `json:"candidates"`
 	Code       string                     `json:"code"`
 	Error      string                     `json:"error"`
 }
 
-// createIssueInput is the body of POST /api/v1/issues.
+// createIssueInput is the body of POST /api/v1/issues and of POST /api/v2/issues (createIssueV2).
 type createIssueInput struct {
 	// Project is required of every create, an import of an external owner/repo#n included:
 	// Dispatch finds no project from a repository. Title is not required of a caller: an import
@@ -70,6 +70,7 @@ type createIssueInput struct {
 	Assignee   json.RawMessage `json:"assignee"`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
+	DueDate    json.RawMessage `json:"due_date"`
 	Actor      *model.Actor    `json:"actor"`
 }
 
@@ -79,26 +80,31 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.createIssueFrom(w, r, input)
+}
+
+// createIssueFrom is the create both versions of POST issues make of the body each has read.
+func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, err)
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	actor := caller.actor
 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	advances, err := normalizeIssueAdvances(input.Advances)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
@@ -114,13 +120,13 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		// no project from a repository. The refusal comes before the scope check and before the
 		// ref is resolved, so a create that names no project reads nothing and writes nothing.
 		if input.Project == "" {
-			writeError(w, "INVALID_ISSUE", http.StatusBadRequest, "project is required when external is set")
+			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
 		var err error
 		externalRepo, externalNumber, err = externalRef(input.External)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -143,11 +149,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if !found || !access.CredentialCovers(access.Credential{Listed: []string{callerProject}}, input.Project, private) {
-			s.writeHandlerError(w, pgx.ErrNoRows)
+			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
 	}
@@ -159,7 +165,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// the reads under the locks ask again, the final check.
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, blockers, parentKey); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -170,14 +176,13 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
 				select project_key from issues where key = $1
 			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			if existingProject != input.Project {
 				writeError(
 					w,
-					"EXTERNAL_PROJECT_MISMATCH",
-					http.StatusBadRequest,
+					r, apicode.ExternalProjectMismatch,
 					fmt.Sprintf(
 						"%s is already linked to %s of project %s, so it cannot be imported into project %s",
 						input.External,
@@ -192,7 +197,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if input.Title == "" {
@@ -200,45 +205,42 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !projectKeyPattern.MatchString(input.Project) {
-		writeError(w, "INVALID_ISSUE", http.StatusBadRequest, projectKeyProblem("project", input.Project))
+		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
 		return
 	}
 	if input.Title == "" {
-		writeError(w, "INVALID_ISSUE", http.StatusBadRequest, "title is required")
+		writeError(w, r, apicode.InvalidIssue, "title is required")
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
 	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, "title", length, contracts.IssueTitleMax)
+		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
 	labels, err := normalizeIssueLabels(input.Labels)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	priority, _, err := parseIssuePriority(input.Priority)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A create that names priority 0 makes its new issue's own priority P0, which needs the p0
-	// scope (p0_scope.go): a priority the issue's parent has is none of the new issue's own. The
-	// check is here, after the answer for an external ref Dispatch already imported, which makes
+	// A create that names priority 0 makes its new issue's own priority P0. It needs
+	// the p0 scope or the written project's controller authority (p0_scope.go).
+	// Check after answering an external ref Dispatch already imported, which makes
 	// no new issue and changes no priority, and before the near-copy gate, which writes a
 	// near_copy_checks row at its 409, and before everything else the create writes.
-	if err := refuseP0WithoutScope(caller.credential, priority, nil); err != nil {
-		s.writeHandlerError(w, err)
+	if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A create with no priority of its own under a parent that reads P0 makes its new issue P0 by
-	// the priority it takes from that parent, which needs the p0 scope unless the writer's session
-	// is the parent's architect (refuseNewChildP0WithoutScope). It is asked here first, on the
-	// pool, after the scoped caller's read of its parent above and before the near-copy gate, so a
-	// refused create writes no near_copy_checks row; the check in the transaction below decides.
+	// A create that inherits P0 also permits the parent's architect. Ask first on the
+	// pool, before the near-copy gate; only the check in the transaction grants authority.
 	if parentKey != "" && priority == nil {
-		if err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, parentKey); err != nil {
-			s.writeHandlerError(w, err)
+		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -247,20 +249,25 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// PATCH clears an issue's assignee.
 	assignee, _, err := s.parseIssueAssignee(r.Context(), input.Assignee)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	components, componentsProvided, err := parseIssueComponents(input.Components)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	repo, _, err := parseIssueRepo(input.Repo, "INVALID_ISSUE")
+	repo, _, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	repo = s.renamedRepo(repo)
+	dueDate, _, err := parseIssueDueDate(input.DueDate)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -294,7 +301,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		if parentKey != "" {
 			chain, err := refs.IssueAncestors(r.Context(), s.deps.Store.Pool, parentKey)
 			if err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			ancestors = append([]string{parentKey}, chain...)
@@ -307,9 +314,10 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
-				WriteJSON(w, http.StatusConflict, issueDuplicateError{
+				code, status := refusalPair(r, apicode.PossibleDuplicate)
+				WriteJSON(w, status, issueDuplicateError{
 					Candidates: outcome.Refuse,
-					Code:       "POSSIBLE_DUPLICATE",
+					Code:       code,
 					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
 				})
 				return
@@ -333,7 +341,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -344,18 +352,36 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// dependency lock the write takes too.
 	if len(blockers) > 0 || parentKey != "" {
 		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
+	var parentProject string
 	var parentAssignee *string
+	boardParent := ""
 	if parentKey != "" {
-		var parentProject string
 		parentProject, parentAssignee, err = readCreateParent(r.Context(), tx, callerProject, parentKey)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	// Take the project owner lock before authorizing against its controller row. A
+	// publication or clear takes these locks in the same order.
+	var number int
+	var artifactID string
+	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	p0Role, err := refuseP0WithoutScope(r.Context(), tx, caller, input.Project, priority, nil)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if parentKey != "" {
 		// The p0 check of a new issue with no priority under a P0 parent again, under the
 		// dependency lock that every write of a priority or a parent takes, so the chain above
 		// the parent is the one this create commits under: this is the check that decides. Like
@@ -363,8 +389,9 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		// runs (refuseSpecWriter), so a session that is no architect of the parent meets the p0
 		// refusal.
 		if priority == nil {
-			if err := refuseNewChildP0WithoutScope(r.Context(), tx, caller, parentKey); err != nil {
-				s.writeHandlerError(w, err)
+			p0Role, err = refuseNewChildP0WithoutScope(r.Context(), tx, caller, input.Project, parentKey)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
 		}
@@ -374,50 +401,36 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		// default.
 		if parentProject != input.Project {
 			parentAssignee = nil
+		} else {
+			boardParent = parentKey
 		}
 		if err := refuseParentTooDeep(r.Context(), tx, "", parentKey); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		// The check of who writes the spec of an issue Legion runs, on the new row as the create
 		// leaves it: its labels, and its parent's chain, whose architects pass. A parent of another
 		// project ends that chain at the new row, so the check judges the new issue as a root of
-		// its own project, which it does not judge. It runs before the project's owner lock and the
-		// spec's document call, and before the create's first write.
+		// its own project, which it does not judge. This runs before the first write.
 		if err := refuseSpecWriter(r.Context(), tx, writer, specWrite{
 			act: specWriteCreate, under: parentKey, labels: labels, project: input.Project,
 		}); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	// The project's owner lock comes before its row's update: every writer of a projects row
-	// takes it first (an event append, the default assignee's and the default repository's PUTs,
-	// the gated steps' publish), so none of them holds the row while it waits on the lock this
-	// create holds.
-	//
 	// The create's read phase (INFRA-636): the spec's parse, render and encoding (SeedText), its
 	// task count, its reference index and the advice all run here, before the update of the
 	// project's next_number - the create's first write, which every later statement follows - so
-	// none of that work holds the transaction's id. The issue's key is read now, in the statement
-	// after the lock: next_number is written by an issue create alone, under the project's owner
-	// lock this one holds, so the update below takes exactly this number. The spec's id is taken
-	// in the same read, before its row is written (gen_random_uuid assigns no transaction id), so
-	// the document's writes, which name it, are queued here with its version, its task count and
-	// its index, and run in the write phase after the artifact's insert. An issue created without
+	// none of that work holds the transaction's id. The read above took the next number
+	// under the project owner lock and the spec's id before either row is written.
+	// The spec's writes are queued here with its version, its task count and its index,
+	// and run in the write phase after the artifact's insert. An issue created without
 	// a spec gets an empty primary document.
-	var number int
-	var artifactID string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
 	key := fmt.Sprintf("%s-%d", input.Project, number)
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The spec's row and its node are dated with one time read from the database's clock under
@@ -426,7 +439,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	specRef := graphstore.ArtifactRefKey(key, input.Project, "", "spec")
 	createdAt, err := graphstore.StatementTime(r.Context(), tx, graphstore.KindArtifact, specRef)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var markdown string
@@ -454,12 +467,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	})
 	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The spec is a stored text, so its display tree is stored once this transaction commits
@@ -471,12 +484,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
 	// The count is queued after the version's insert, so it names that version (LEGION-542).
 	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var parentRef *string
@@ -486,7 +499,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// A new issue is in triage (the column's default), and its row - its labels and its parent -
 	// is not written yet (writeAdviceBefore).
 	advice := s.writeAdviceBefore(
-		r.Context(), tx, "POST /api/v1/issues", key, actor, model.IssueStatusTriage,
+		r.Context(), tx, routeName(r.Context()), key, actor, model.IssueStatusTriage,
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels}, adviceAsks{},
 	)
 
@@ -502,11 +515,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		-- chain's last step always lands and this statement reads no other table for it.
 		returning next_number - 1, default_assignee
 	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if written != number {
-		s.writeHandlerError(w, fmt.Errorf("project %s numbered issue %d under its owner lock, not the %d it read", input.Project, written, number))
+		s.writeHandlerError(w, r, fmt.Errorf("project %s numbered issue %d under its owner lock, not the %d it read", input.Project, written, number))
 		return
 	}
 	// The project's stored default is the chain's last step, and this update already holds the
@@ -516,16 +529,15 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
 	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 
-	lastRank, err := lastProjectRank(r.Context(), tx, input.Project, "")
+	issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	issueRank := rank.Between(lastRank, "")
 	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
 	// against it (createParentConflict). A create holds no owner lock of its parent, so the
 	// parent's row is read `for share`, as the statement just before the insert. A close of the
@@ -537,11 +549,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `
 			select title, status from issues where key = $1 for share
 		`, parentKey).Scan(&parentTitle, &parentStatus); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
-			s.writeHandlerError(w, conflict)
+			s.writeHandlerError(w, r, conflict)
 			return
 		}
 	}
@@ -561,28 +573,28 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo)
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
 		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, time.Now().UTC()); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	if componentsProvided {
 		if err := writeIssueComponents(r.Context(), tx, key, input.Project, *components); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -593,16 +605,16 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
 		`, key, s.deps.Renames.CanonicalURL(externalURL(externalRepo, externalNumber))); err != nil {
 			if !isUniqueViolation(err) {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
 			if err != nil {
-				s.writeHandlerError(w, err)
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
@@ -614,34 +626,35 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
 	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	issue, err := s.loadIssue(r.Context(), tx, key)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A new issue changed every field it holds a value in, measured from an issue with none.
 	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	payload.Forced = outcome.Forced
+	payload.P0Role = p0Role
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
 	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
 	// comes before the event.
 	event, err := s.queueStampedEvent(ledger, issueOwner(key).event("issue.created", actor, payload), "artifact", artifactID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// What the spec's block index stated, and what the issue's and the spec's node write stated,
@@ -652,7 +665,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	nearCopyRecord.issue = key
@@ -667,12 +680,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// create's transaction id. Every other row is written after the commit.
 	if recordInTx {
 		if err := s.writeNearCopyCheck(r.Context(), tx, nearCopyRecord, outcome.Check); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A seeded spec never passed through a live edit, so nothing has queued the document
@@ -853,7 +866,7 @@ func (s *server) respondWithExistingExternalIssue(
 ) {
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer adviceReadTx.Rollback(r.Context())
@@ -862,19 +875,19 @@ func (s *server) respondWithExistingExternalIssue(
 	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
 		select status from issues where key = $1
 	`, []any{existingKey}, &existingStatus); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	existing, err := s.loadIssue(r.Context(), adviceReadTx, existingKey)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	advice := s.writeAdvice(
-		r.Context(), adviceReadTx, "POST /api/v1/issues", existingKey, actor, adviceAsks{}, existingStatus, "", false,
+		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{

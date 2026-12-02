@@ -6,15 +6,7 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import {
-  act,
-  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for an Escape that ends an IME composition, which user-event has no form for
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -25,6 +17,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -34,7 +27,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
-import { refreshQueries } from "../../api/query-refresh";
+import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import type {
   Actor,
   ArchitectureSource,
@@ -50,8 +43,10 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
-import { linkText, pageFailedText, pageHeaderControl, pageInkText } from "../../theme/classes";
+import { pageFailedText, pageHeaderControl } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
+import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
@@ -64,9 +59,10 @@ import {
   priorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -104,6 +100,7 @@ import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
   CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
   issueStatusWord,
   NODE_TYPE_NAMES,
   STATE_LINES,
@@ -979,9 +976,12 @@ test("Escape in the blocked-by box closes its editor and goes no further", async
   }
 });
 
-// An Escape that ends an IME composition gives up what the reader was composing, and the
-// blocked-by editor closed on it, with the list typed into it. The editor leaves that press alone,
-// unmarked, as the page's other editors do, and a plain Escape still closes it.
+// An Escape that ends an IME composition - marked `isComposing`, or sent unmarked with keyCode 229
+// after the composition's end, as Safari sends it (WebKit bug 165004) - gives up what the reader
+// was composing, and the blocked-by editor closed on it, with the list typed into it. The editor
+// leaves the marked press alone, unmarked, as the page's other editors do, and marks Safari's
+// taken, so no enclosing Escape takes it either (`BlockedByControl.tsx`); a plain Escape still
+// closes it.
 test("an Escape that ends an IME composition leaves the blocked-by editor open with its list", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
@@ -995,25 +995,28 @@ test("an Escape that ends an IME composition leaves the blocked-by editor open w
     const keys = await screen.findByLabelText<HTMLInputElement>("Issues CORE-1 waits on");
     await user.click(keys);
     await user.paste("CORE-2");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(keys, { isComposing: true, key: "Escape" });
-    expect(
-      screen.queryByLabelText("Issues CORE-1 waits on"),
-      "an Escape that ended an IME composition closed the blocked-by editor"
-    ).toBe(keys);
-    expect(keys.value, "an Escape that ended an IME composition threw the typed list away").toBe(
-      "CORE-2"
+    pressAsInputMethod(keys, "Escape", {
+      beforePlain: () => {
+        expect(
+          screen.queryByLabelText("Issues CORE-1 waits on"),
+          "an Escape that ended an IME composition closed the blocked-by editor"
+        ).toBe(keys);
+        expect(
+          keys.value,
+          "an Escape that ended an IME composition threw the typed list away"
+        ).toBe("CORE-2");
+      },
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByLabelText("Issues CORE-1 waits on"),
+        "Escape left the blocked-by editor open"
+      ).not.toBeInTheDocument()
     );
-
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByLabelText("Issues CORE-1 waits on"),
-      "Escape left the blocked-by editor open"
-    ).not.toBeInTheDocument();
     expect(
       escapes.taken,
-      "the editor marked the Escape that ended a composition taken, or left a plain one unmarked"
-    ).toEqual([false, true]);
+      "the editor marked an Escape pressed in a composition taken, or left Safari's or a plain one unmarked"
+    ).toEqual([false, true, true]);
   } finally {
     escapes.stop();
     unmount();
@@ -3505,7 +3508,8 @@ test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blo
       expect(titleReads(titles, waiter)).toBe(1);
       expect(listReads()).toBe(1);
       expect(api.listProjects).toHaveBeenCalledTimes(1);
-      expect(client.isFetching()).toBe(0);
+      // The live Legion query waits on /ws/live, which this setup never opens: reads alone settle.
+      expect(client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
     });
     await focusPastStaleness(client);
     await waitFor(() => expect(getMyState).toHaveBeenCalledTimes(2));
@@ -3658,7 +3662,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
     ).not.toBeInTheDocument();
     view.unmount();
 
-    // A value for each of the eight properties the menu lists: the components are the parent's.
+    // A value for each of the nine properties the menu lists: the components are the parent's.
     getIssue.mockResolvedValue({
       ...issue,
       advances: [{ id: "PRI-7", inherited: false }],
@@ -3671,6 +3675,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
         reason: null,
         inherited_from: "CORE-2",
       },
+      due_date: "2026-12-03",
       labels: ["bug"],
       parent: "CORE-2",
       repo: "acme/widgets",
@@ -3763,6 +3768,7 @@ const orphan: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: null,
   repo: "acme/widgets",
@@ -3820,6 +3826,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3896,6 +3903,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3983,6 +3991,7 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -4049,6 +4058,7 @@ const advancesOnly: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: "CORE-2",
   repo: "acme/widgets",
@@ -5100,6 +5110,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     route: "role:legion-controller-core",
@@ -5205,6 +5216,191 @@ test("Add lists Repository on a row that inherits its repository and presses its
     unmount();
     getReferences.mockRestore();
     priorities.mockRestore();
+    restore();
+  }
+});
+
+/** The name of the text the Due date row draws in its box's place for `day`, or for none. */
+function dueDateTextName(day: string | null): string {
+  return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
+}
+
+// The due date is a row of Development beside the issues this one waits on: directly before
+// Blocked by, so that Blocked by and Blocks stay together, with a shape for its name as every
+// row of Details has, and the issue's day as its value.
+test("Development draws Due date directly before Blocked by", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
+  const { unmount } = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    expect(row.nextElementSibling, "Due date is not drawn directly before Blocked by").toBe(
+      detailsRow(PROPERTY_LABELS.blocked_by)
+    );
+    expect(
+      row.firstElementChild?.querySelector("svg"),
+      "the Due date row draws no shape beside its name"
+    ).not.toBeNull();
+    expect(
+      within(row).getByRole("button", { name: dueDateTextName("2026-12-03") })
+    ).toHaveTextContent("2026-12-03");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// An issue with no due date has no value for it, so Add lists it; its row reads "None", a button
+// whose press draws the date box in its place. Add presses that "None", which opens the box with
+// the focus in it, rather than drawing a second box.
+test("Add lists Due date on an issue without one and presses None, which opens the box", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // A value for every property Add lists but the due date.
+  getIssue.mockResolvedValue({
+    ...advancesOnly,
+    advances: [{ id: "PRI-7", inherited: false }],
+    due_date: null,
+  });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    await waitFor(() => expect(priorities).toHaveBeenCalled());
+    const none = within(detailsRow(PROPERTY_LABELS.due_date)).getByRole("button", {
+      name: dueDateTextName(null),
+    });
+    expect(none, "the empty Due date row does not read None").toHaveTextContent(
+      CONTROL_LABELS.none
+    );
+    expect(
+      screen.queryByLabelText(dueDateControlName("CORE-1")),
+      "the empty Due date row draws its box before None is pressed"
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add lists other than Due date for an issue with a value for every other property"
+    ).toEqual([PROPERTY_LABELS.due_date]);
+    await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.due_date }));
+    const box = await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await waitFor(() =>
+      expect(box, "the menu's Due date put no focus in the date box").toHaveFocus()
+    );
+    expect(none, "the menu's Due date left None drawn beside the box").not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is said in the row in the
+// page's own sentence, not in Dispatch's message, which names the field by its wire token, and
+// with no Retry, since the same day sent again would be refused again. The row draws the day
+// Dispatch last confirmed, none, again.
+test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const reason = 'due_date must be a day written YYYY-MM-DD (got "2026-12-10")';
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: reason }))
+  );
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    expect(await screen.findByLabelText(dueDateControlName("CORE-1"))).toHaveFocus();
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    const alert = await within(row).findByRole("alert");
+    expect(alert.textContent, "the row does not say the page's sentence for the refusal").toBe(
+      DUE_DATE_REFUSALS.input
+    );
+    expect(alert, "the refusal is not in the page's colour for what failed").toHaveClass(
+      pageFailedText
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: dueDateTextName(null) })).toHaveTextContent(
+        CONTROL_LABELS.none
+      )
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
+// its day as text, with no box and nothing that would open one; and a day still out as the issue
+// closes is refused with no Retry, which Dispatch would refuse again.
+test("a closed issue's due date row offers no box and no Retry", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...closedIssue, due_date: "2026-12-03" });
+  let view = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const closedRow = detailsRow(PROPERTY_LABELS.due_date);
+    expect(closedRow).toHaveTextContent("2026-12-03");
+    expect(within(closedRow).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+    expect(
+      within(closedRow).queryByRole("button"),
+      "a closed issue's Due date row draws a control"
+    ).toBeNull();
+    view.unmount();
+
+    const reason = "CORE-1 is closed; reopen it first";
+    const saving = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementationOnce(() => saving.promise);
+    getIssue.mockResolvedValue(issue);
+    view = renderDetails();
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+
+    // The issue closes while the write is out, and Dispatch refuses the write for it.
+    drawIssue(getIssue, view.queryClient, closedIssue);
+    saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
+
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    await waitFor(() =>
+      expect(
+        within(row).queryByRole("alert")?.textContent,
+        "the Due date row does not say why Dispatch refused the day"
+      ).toBe(reason)
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal of a due date on a closed issue offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    expect(within(row).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });

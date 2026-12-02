@@ -12,8 +12,8 @@ import (
 // A registration the listener answers during a NATS reconnect fails by name. The leader read
 // for principal admission fails at once, before any consumer call, and the server never comes
 // back, so the row runs on the listener build the package's other process tests share
-// (cmdtest.Build) with the production route budget. TestReconnectRouteBudgetsFitTheClientAttempt
-// checks that budget against the client's attempt (R14 of dispatch://INFRA-3589).
+// (cmdtest.Build) with the production route budget.
+// TestReconnectRouteBudgetsFitTheClientAttempt checks that budget against the client's attempt.
 func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (

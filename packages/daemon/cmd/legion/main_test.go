@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,8 +17,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -26,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testparallel"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -47,11 +50,40 @@ import (
 const testMainEnv = "LEGION_CMD_TEST_MAIN"
 
 // testCurlEnv names, to this package's test binary run as `legion` (TestMain), the stand-in curl
-// the leak guard's curl reads run (leakguardCurl). A run that names none has leakguardtest.NoCurl,
-// a path with no file, and so has every guard of this binary's own process unless its test sets
-// leakguardCurl: no guard here runs the system's /usr/bin/curl (INFRA-3904). The `legion` these
-// tests build links the same path (legionBuild).
+// the leak guard's curl reads run (leakguardCurl), and the curl probe of the record of a TLS
+// handshake timeout (tlsTimeoutCurl). A run that names none has leakguardtest.NoCurl, a path with
+// no file, for both, and so has every guard and record of this binary's own process unless its
+// test sets leakguardCurl: no guard here runs the system's /usr/bin/curl (INFRA-3904). The `legion`
+// these tests build links the same path (legionBuild).
 const testCurlEnv = "LEGION_CMD_TEST_CURL"
+
+// testTLSStampsEnv and testTLSBoundEnv name, to this package's test binary run as `legion`
+// (TestMain), the directory the record of a TLS handshake timeout keeps its stamps in
+// (tlsTimeoutStampDir) and the bound of its probes, a Go duration (tlsTimeoutBound). A run that
+// names no stamps directory has tlsTimeoutStamps, a path with no directory, and so has every
+// record of this binary's own process: no record of these tests keeps a stamp of the machine's or
+// probes a host a test did not name, api.github.com among them, which the guard's reads of the
+// rows that stand in gh's TLS handshake timeout would otherwise probe. Only this test binary reads
+// them; the legion binary has none.
+const (
+	testTLSStampsEnv = "LEGION_CMD_TEST_TLS_STAMPS"
+	testTLSBoundEnv  = "LEGION_CMD_TEST_TLS_BOUND"
+)
+
+// tlsTimeoutStamps is where no record of these tests keeps a stamp: a path with no directory,
+// which the record cannot make, so it records nothing (tlstimeout.Recorder.Record).
+const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
+
+// noRoleState is the role state volume base directory (ghRoleStateBase) of every run of `legion`
+// these tests make that names none: a path with no directory, which no keep writes under, so no
+// run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
+const noRoleState = "/nonexistent/legion-test-names-no-role-state"
+
+// testRoleStateEnv names, to this package's test binary run as `legion` (TestMain), the role
+// state volume base directory (ghRoleStateBase) the leak guard keeps private and internal
+// visibility answers under and `legion gh` its copies of gh's help. Only this test binary reads
+// the variable; the legion binary has none.
+const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
 
 // cmdTestParallelism is how many of this package's tests run at once when the command line names
 // no -parallel. Every test calls t.Parallel as its first statement but those that change something
@@ -88,6 +120,9 @@ func TestMain(m *testing.M) {
 	// No guard of this binary reads through the system's curl (leakguardtest.NoCurl); a run as
 	// `legion` whose test names a stand-in takes it below.
 	leakguardCurl = leakguardtest.NoCurl
+	// No record of a TLS handshake timeout runs the system's curl or keeps a stamp either
+	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
+	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
 	if os.Getenv(testMainEnv) == "1" {
 		// A test's stand-in shared check is no copy of the pinned one, so the test names the
 		// public_leak_check.py its stand-in carries as the one the read rule was proven against
@@ -95,11 +130,34 @@ func TestMain(m *testing.M) {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
 		}
-		// A test's stand-in curl for the guard's curl reads, which reach no network. Only this
-		// test binary reads the variable; the legion binary has none, and its guards run the
-		// system's own curl.
+		// A test's stand-in curl for the guard's curl reads and for the curl probe of the record of
+		// a TLS handshake timeout, which reach no network. Only this test binary reads the
+		// variable; the legion binary has none, and its guards and records run the system's own
+		// curl.
 		if curl := os.Getenv(testCurlEnv); curl != "" {
-			leakguardCurl = curl
+			leakguardCurl, tlsTimeoutCurl = curl, curl
+		}
+		// A test's stamps directory and bound for the record of a TLS handshake timeout. Only
+		// this test binary reads the variables; the legion binary has none.
+		if stamps := os.Getenv(testTLSStampsEnv); stamps != "" {
+			tlsTimeoutStampDir = stamps
+		}
+		if value := os.Getenv(testTLSBoundEnv); value != "" {
+			bound, err := time.ParseDuration(value)
+			if err != nil || bound <= 0 {
+				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testTLSBoundEnv, value)
+				os.Exit(2)
+			}
+			tlsTimeoutBound = bound
+		}
+		// A test's role state directory, where the guard keeps private and internal visibility
+		// answers and `legion gh` its copies of gh's help. Only this test binary reads the
+		// variable; the legion binary has none. Where unset, it is noRoleState, so no child
+		// process reaches the pod's real /var/run/legion/state.
+		if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
+			ghRoleStateBase = roleState
+		} else {
+			ghRoleStateBase = noRoleState
 		}
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
@@ -125,8 +183,31 @@ func TestMain(m *testing.M) {
 		// The environment these tests hand gh beside ghChildEnviron's allowlist
 		// (testGhChildEnviron); the legion binary has no such hook.
 		ghChildTestEnviron = testGhChildEnviron(os.Environ())
+		// How often a test's `legion gh` call writes its line while it runs, short enough that a
+		// test sees one mid-call. Only this test binary reads the variable; the legion binary's
+		// is ghCallReportEvery's own.
+		if every := os.Getenv(testGhCallReportEveryEnv); every != "" {
+			d, err := time.ParseDuration(every)
+			if err != nil || d <= 0 {
+				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testGhCallReportEveryEnv, every)
+				os.Exit(2)
+			}
+			ghCallReportEvery = d
+		}
+		// The one shim a test's `legion gh` writes its line on: the stand-in whose pid the test
+		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
+		// pod a test runs in. The legion binary's is ghRoleShim.
+		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		// A test's `legion gh` that can make no pipe to read gh's output through. Only this test
+		// binary reads the variable.
+		if os.Getenv(testGhNoPipeEnv) != "" {
+			ghPipe = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no pipe, as the test asks") }
+		}
 		main()
 	}
+	// A test server's Close leaves alone the connections of every request this process sends on
+	// http.DefaultTransport (sharedTransport). A run as `legion`, above, keeps the default as it is.
+	http.DefaultTransport = sharedTransport{http.DefaultTransport}
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.
 	if err := flag.Set("test.parallel", strconv.Itoa(cmdTestParallelism)); err != nil {
@@ -213,6 +294,60 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	testparallel.Require(t, ".")
 }
 
+// A request on http.DefaultTransport keeps its connection when another server of this process
+// closes. These tests run legion's commands in this process, in parallel beside many test servers,
+// and some commands send on http.DefaultTransport: Dispatch clients made with no base transport
+// (dispatch.BearerTransport), githubrest's process-wide client and the broker trade of `legion
+// controller start` (cipherclient.HTTPClient). httptest.Server.Close also closes the idle
+// connections of http.DefaultTransport (net/http/httptest's Server.Close), and a request that is
+// about to reuse one of them then fails with "http: CloseIdleConnections called". That instant is
+// too short for a test to meet at will, so this test holds what the failure needs: after another
+// server's Close, the next request goes out on the connection the first one left open, not on a
+// new one. Each answer is a 204, which has no body, so the connection is idle again before the
+// request returns. TestMain's sharedTransport is what keeps the connection open.
+func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var from []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		from = append(from, r.RemoteAddr)
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	get := func() {
+		t.Helper()
+		response, err := http.DefaultClient.Get(server.URL)
+		if err != nil {
+			t.Fatalf("GET %s: %v", server.URL, err)
+		}
+		_ = response.Body.Close()
+	}
+
+	get()
+	// Another test's server, as that test ends.
+	httptest.NewServer(http.NotFoundHandler()).Close()
+	get()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(from) != 2 || from[0] != from[1] {
+		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
+	}
+}
+
+// sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
+// transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
+// connections of http.DefaultTransport only when it has a CloseIdleConnections method
+// (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
+// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
+// *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
+// internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
+// variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
+// when it loads a GDCH or an X.509 workload credential, which no test here does.
+type sharedTransport struct{ http.RoundTripper }
+
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
 // their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
 // removes both afterwards. The removal is deferred, so it also runs when the setup below panics.
@@ -243,6 +378,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(buildDir)
 	legionBuildDir = buildDir
+	roleStateDir, err := os.MkdirTemp("", "legion-test-role-state")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(roleStateDir)
+	ghRoleStateBase = roleStateDir
 	return m.Run()
 }
 
@@ -1865,31 +2007,40 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 // printed as the state shows it (api.PluginSourceOf, read from the rule, never written out here),
 // and a made-up user name, password and signature in a private tarball URL's userinfo and query
 // are not printed. When worker_backends runs any role on Claude Code, the line gains one sentence
-// naming those roles, whose plugin is the worker image's and never an install.
+// naming those roles, whose plugin is the worker image's and never an install: Legion's phase
+// workers in the order the workflow reaches them, then each role of the deployment in the file's
+// order.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 	legionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
+	const checkerRole = "roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
 	// Built from its parts, so that no source line holds a URL with a password.
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
 	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct{ name, extra, legion, envoy, want string }{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "",
+	for _, tc := range []struct{ name, extra, legion, envoy, roles, want string }{
+		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "",
+		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "", "",
 			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1",
+		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1",
+		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1", "",
 			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "",
+		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "", "",
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "",
+		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "", "",
 			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
 				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
+		{"a role of the deployment on Claude Code is named", checkerRole + "worker_backends: {implementer: claude, checker: claude}\n", "", "",
+			"roles.checker: type testing, model checker-model, App review, prompt <dir>/checker.md\n",
+			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
+				"a daemon that knows none relaunches no process on another plugin contract" +
+				". Claude Code runs implementer, checker, whose plugin is the worker image's: " +
+				"a plugin-contract change for such a role is answered by a new image, not by an install.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
@@ -1897,11 +2048,15 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
 
 			config := kubernetesCheckConfig(t, tc.extra)
+			dir := filepath.Dir(config)
+			if err := os.WriteFile(filepath.Join(dir, "checker.md"), []byte("You check the change.\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			secretsGap := "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
-			want := demoCheckConfigOK + secretsGap + defaultCacheLine + tc.want
+			want := demoCheckConfigOK + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
@@ -1980,6 +2135,38 @@ func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
 	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+}
+
+// `legion config check` prints, right after its OK line, the warning boot logs of an operator pod
+// volume named as the slot volume of an agent an issue's plan can name beside its role's own, and
+// exits 0, since this release takes the volume; a volume no agent of a plan can collide with is
+// taken with no warning, and a volume named as the slot volume of a role is refused, exit 1.
+func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	legionState(t)
+	secretsGap := "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
+	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
+	pod := func(name string) string {
+		return "    pod:\n      volumes:\n        - {name: " + name + ", config_map: {name: legion-operator-cache}}\n"
+	}
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
+	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
+	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+	out.Reset()
+	errb.Reset()
+	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
+	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+	out.Reset()
+	errb.Reset()
+	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
+	if want := "legion config check: runtime.kubernetes.pod.volumes[0].name gh-implementer is a volume Legion puts in every pod\n"; code != 1 || out.Len() != 0 || errb.String() != want {
+		t.Fatalf("a volume of a role's slot: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
 }
 
@@ -2073,7 +2260,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "stop", "--config", config}, &out, &errb)
 			if want := "legion stop: unknown key at line "; code != 1 || !strings.HasPrefix(errb.String(), want) ||
-				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit)\n") {
+				!strings.HasSuffix(errb.String(), ", whose name has no key's shape (lower-case letters, digits and _, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits)\n") {
 				t.Fatalf("legion stop = %d, stderr %q, want 1 and the unknown key named by its line", code, errb.String())
 			}
 			for i := 0; i+10 <= len(credential); i++ {

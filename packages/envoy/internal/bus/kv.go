@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
@@ -73,7 +75,9 @@ type KeyValue struct {
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
 // server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
 // start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
-// costs is counted in that function's doc.
+// costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
+// the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
+// nats.go still reads a deadline, and on the wall clock for a connection no client owns.
 const RequestTimeout = 10 * time.Second
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
@@ -85,6 +89,14 @@ const RequestTimeout = 10 * time.Second
 // gives it the run's context, so a lookup sent on a connection that then drops ends the hook at
 // the drop. An open while the bus reconnects fails as ErrReconnecting: a wait that ends first
 // (Bounded), or a lookup nats.go refused (namedJetStream).
+//
+// A lookup the server refuses under the connection's grant ends with that refusal as soon as the
+// server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
+// ErrPublishDenied and the subject, `bus: NATS denied the publish to
+// "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
+// bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
+// - the listener's task relay, which reads a bucket only some listener users may read - names the
+// subject the grant is missing.
 func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) (KeyValue, error) {
 	js = readsRefusals(conn, namedJetStream(conn, js))
 	kv, _, err := Bounded(ctx, conn, func() (nats.KeyValue, error) { return js.KeyValue(bucket) })
@@ -147,7 +159,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	request := "KV_" + kv.Bucket() + " handle open"
 	owner := clientOwning(conn)
 	if owner != nil && owner.streamMessageReads {
-		kv, err = newStreamMessageReads(conn, kv)
+		kv, err = newStreamMessageReads(owner, conn, kv)
 		if err != nil {
 			return KeyValue{}, err
 		}
@@ -155,7 +167,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// The open is one STREAM.INFO of the bucket's stream, read for the server's refusal as every
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	open := func() (jetstream.KeyValue, error) {
-		ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, RequestTimeout)
 		defer cancel()
 		return refusedBy(owner, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.KeyValue, error) {
 			return js.KeyValue(ctx, kv.Bucket())
@@ -167,7 +179,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	}
 	var watch jetstream.KeyValue
 	if created {
-		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), bucketMissing, open)
+		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), BucketMissing, open)
 	} else {
 		watch, err = open()
 	}
@@ -510,7 +522,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), RequestTimeout)
 	defer cancel()
 	stream, streamErr := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	if streamErr != nil {
@@ -906,7 +918,7 @@ type StreamState struct {
 // own reads, however short, so this read bounds itself. A stream that is gone is
 // nats.ErrStreamNotFound, however the jetstream package names it.
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())

@@ -149,6 +149,15 @@ func (p *liveProof) log() *slog.Logger {
 	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
+// turnStartRecorded is whether the store holds a start of token's turn at or after since, the
+// moment a fake agent took just before it wrote that turn's agent_start. The store keeps
+// LastTurnStart to the microsecond, so since is read at that precision too: a start stamped in
+// the same microsecond is not taken for an earlier one. A read that fails answers false.
+func (p *liveProof) turnStartRecorded(token claim.Token, since time.Time) bool {
+	held, found, err := p.st.ReadClaim(context.Background(), token)
+	return err == nil && found && !held.LastTurnStart.Before(since.Truncate(time.Microsecond))
+}
+
 // evidenceFile opens path, a file of the run's evidence, to append to, and closes it when the test
 // ends: the daemon's own log, and the log of the Dispatch a driver starts beside it.
 func evidenceFile(t *testing.T, path string) *os.File {
@@ -219,7 +228,7 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	p.t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue),
+		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue), "head_repo": liveRepo,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
@@ -227,6 +236,47 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), number)
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
+}
+
+// livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
+// action, the pull request numbered number from issue's branch into base, titled title, at head,
+// GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
+// for any other event), and, for a synchronize made by a named account, that account (sender) and
+// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
+// named none before it relayed one.
+type livePullRequestEvent struct {
+	action                   string
+	number                   int
+	issue, head, base, title string
+	updated                  time.Time
+	merge                    string
+	before, sender           string
+}
+
+// publishPullRequest publishes event under eventID, as Envoy relays a GitHub pull-request event
+// (intake's decodePullRequest reads it), and answers the published message for a caller that
+// waits for the daemon to apply it (waitProcessed).
+func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID string) string {
+	p.t.Helper()
+	fields := map[string]string{
+		"action": event.action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(event.number),
+		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue), "head_repo": liveRepo,
+		"title":      event.title,
+		"url":        "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(event.number),
+		"updated_at": event.updated.Format(time.RFC3339),
+	}
+	if event.merge != "" {
+		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
+	}
+	if event.sender != "" {
+		fields["before"], fields["sender"] = event.before, event.sender
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
+	}
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
+	return p.publish(subject, "github", eventID, string(payload))
 }
 
 // admit seeds issues, in order, into the next free admission slots in tx. Slot indexes are unique
@@ -293,19 +343,25 @@ func (p *liveProof) architectNotices(key, kind string) []listenerPublish {
 	}
 	var got []listenerPublish
 	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var payload struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			p.t.Fatalf("decode the notice payload %q: %v", published.Payload, err)
-		}
-		if payload.Kind == kind {
-			published.Payload = payload.Reason
+		if noticeKind, reason := decodeNotice(p.t, published.Payload); noticeKind == kind {
+			published.Payload = reason
 			got = append(got, published)
 		}
 	}
 	return got
+}
+
+// decodeNotice is the kind and the reason of payload, a notice as the outbox publishes it.
+func decodeNotice(t testing.TB, payload string) (kind, reason string) {
+	t.Helper()
+	var notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+		t.Fatalf("decode the notice payload %q: %v", payload, err)
+	}
+	return notice.Kind, notice.Reason
 }
 
 // waitArchitectNotices polls until the daemon has told key's architect count notices of kind, and

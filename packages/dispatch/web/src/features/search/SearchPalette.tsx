@@ -1,6 +1,7 @@
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
   type KeyboardEvent,
@@ -21,46 +22,47 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  backdrop50,
   badgeLow,
-  borderDefault,
-  card,
-  inputClasses,
-  kbdHint,
   searchHitBg,
   searchHitText,
   selectedCardBg,
   selectedCardBorder,
-  surfaceMutedBg,
   textMutedOnSelectedCard,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
+import {
+  backdrop50,
+  borderDefault,
+  card,
+  inputClasses,
+  kbdHint,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { referenceTriggerProps } from "../refs/RefPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  type DispatchReferenceRoute,
-  nodeRouteFromHref,
-} from "../refs/routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
+import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
 import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
+import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
 import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
@@ -100,10 +102,16 @@ interface ProjectRow {
   project: Project;
 }
 
+/** A hit, with what the bar reports of it when it is opened (`reportOpenedHit`): the record id
+ *  of the answer it was listed from, undefined for an answer of a build before the record, and
+ *  its rank in that answer - its 1-based place in the answer's `results` plus the answer's
+ *  `offset`, not its place on screen, which the groups by owner reorder. */
 interface ResultRow {
   id: string;
   kind: "result";
+  rank: number;
   result: SearchResult;
+  searchId: string | undefined;
 }
 
 /** An item the person opened lately, which the bar lists back while its box is empty. */
@@ -485,7 +493,7 @@ function SearchNarrowing({
               onKeyDown={(event) => {
                 // An Enter that ends or moves an input method's composition is the composition's
                 // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
+                if (event.key === "Enter" && !inputMethodKey(event)) {
                   event.preventDefault();
                   takeAuthor();
                 }
@@ -583,6 +591,7 @@ function PaletteDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
   // What the bar will act on, in the words the chip says it in: the line above the box, the
   // two keys that move it, and what each offer acts on at the level they have left it at.
@@ -602,6 +611,8 @@ function PaletteDialog({
   // close, so pressing it twice still opens and closes.
   useKeymap(DIALOG_SCOPE, [
     {
+      // The focus goes back to whatever opened the bar.
+      effect: "moves the reader",
       id: "search-close",
       inEditable: true,
       keys: "$mod+k",
@@ -641,7 +652,7 @@ function PaletteDialog({
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
   // neither, so the bar marks no operator and says nothing about meaning search.
   const operators = searchOperators(search.data?.query?.operators);
-  const degraded = search.data?.degraded !== undefined;
+  const degraded = search.data?.degraded;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
@@ -685,16 +696,35 @@ function PaletteDialog({
       : [];
   // The hits answer the query in the box, so a query still in flight shows none: the message
   // below the list says which of "type more", "searching", "failed" and "nothing" it is. A
-  // refresh that fails keeps the answer the query already has, and so do the hits.
+  // refresh that fails keeps the answer the query already has, and so do the hits. Each row
+  // carries what opening it reports: the record id of the answer the list shows, of whichever
+  // tier, and the hit's rank in that answer, read from its place in `results` rather than in
+  // its group.
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
-  const hitGroups = showHits
-    ? groups.map(({ owner, results: ownerResults }) => ({
-        owner,
-        rows: ownerResults.map(
-          (result): ResultRow => ({ id: optionId(result), kind: "result", result })
-        ),
-      }))
-    : [];
+  const shown = showHits ? search.data : undefined;
+  // Each hit's place in `results`, its first where it is there twice, as `indexOf` finds it, read
+  // once here rather than searched for again for every row.
+  const placeOf = new Map<SearchResult, number>();
+  for (const [place, result] of results.entries()) {
+    if (!placeOf.has(result)) {
+      placeOf.set(result, place);
+    }
+  }
+  const hitGroups =
+    shown === undefined
+      ? []
+      : groups.map(({ owner, results: ownerResults }) => ({
+          owner,
+          rows: ownerResults.map(
+            (result): ResultRow => ({
+              id: optionId(result),
+              kind: "result",
+              rank: shown.offset + (placeOf.get(result) ?? -1) + 1,
+              result,
+              searchId: shown.search_id,
+            })
+          ),
+        }));
   // Words the search answered and matched nothing with: the bar offers them as a new issue,
   // under the rows this page can do and the projects they name, and never above them - the
   // offer is the last thing left when nothing else answers.
@@ -805,7 +835,8 @@ function PaletteDialog({
       return;
     }
     const keepInView = () => {
-      document.getElementById(shownId)?.scrollIntoView({ block: "nearest" });
+      const highlighted = document.getElementById(shownId);
+      if (highlighted !== null) placeInView(highlighted, { block: "nearest" });
     };
     keepInView();
     const list = listRef.current;
@@ -833,6 +864,18 @@ function PaletteDialog({
     if (row.kind === "action") {
       onAction(row.action.run);
     } else {
+      // A hit opened is reported before the bar navigates and closes, through the sender that
+      // outlives the bar, so its one retry a second later is still sent once the bar is gone.
+      // An answer that carried no record id has no search to report it under.
+      if (row.kind === "result" && row.searchId !== undefined) {
+        reportOpenedHit({
+          id: row.result.id,
+          kind: row.result.kind,
+          login: signedInLogin(queryClient),
+          rank: row.rank,
+          searchId: row.searchId,
+        });
+      }
       navigate(
         row.kind === "project"
           ? buildProjectPath({ kind: "project", project: row.project.key })
@@ -859,7 +902,7 @@ function PaletteDialog({
     // A key that is part of an input method's composition, or the one that ends it
     // (`inputMethodKey`), is the composition's, and its default stays the browser's: it moves no
     // highlight, moves no chip (Tab, Backspace) and picks no row.
-    if (inputMethodKey(event.nativeEvent)) {
+    if (inputMethodKey(event)) {
       return;
     }
     if (scope.handleKey(event)) {
@@ -1103,8 +1146,9 @@ function PaletteDialog({
               data-testid="search-degraded"
               role="status"
             >
-              Searching words only: meaning search is not running, so a hit that uses other words
-              may be missing.
+              Searching words only: meaning search{" "}
+              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
+              hit that uses other words may be missing.
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit

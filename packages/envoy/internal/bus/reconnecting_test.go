@@ -148,7 +148,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 // The control: while the connection is up, the same call under a live ctx starts and is answered,
 // so a call that started under an ended ctx would be seen.
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
-	// Serial (busTestParallelism): its connected rows' reads have a wall-clock bound, ConnLockWait.
+	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
 	client, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -238,13 +238,15 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	t.Cleanup(cancel)
 	opt := nats.Context(ctx)
 	rows := []struct {
+		name    string
 		subject string
 		read    func() error
 	}{
-		{"STREAM.INFO." + Stream, func() error { _, err := js.StreamInfo(Stream, opt); return err }},
-		{"INFO", func() error { _, err := js.AccountInfo(opt); return err }},
-		{"STREAM.MSG.GET." + Stream, func() error { _, err := js.GetLastMsg(Stream, "test", opt); return err }},
-		{"CONSUMER.INFO." + Stream + ".test", func() error { _, err := js.ConsumerInfo(Stream, "test", opt); return err }},
+		{"StreamInfo", "STREAM.INFO." + Stream, func() error { _, err := js.StreamInfo(Stream, opt); return err }},
+		{"AccountInfo", "INFO", func() error { _, err := js.AccountInfo(opt); return err }},
+		{"GetLastMsg", "STREAM.MSG.GET." + Stream, func() error { _, err := js.GetLastMsg(Stream, "test", opt); return err }},
+		{"GetMsg", "STREAM.MSG.GET." + Stream, func() error { _, err := js.GetMsg(Stream, 1, opt); return err }},
+		{"ConsumerInfo", "CONSUMER.INFO." + Stream + ".test", func() error { _, err := js.ConsumerInfo(Stream, "test", opt); return err }},
 	}
 	requests := make(chan string, len(rows))
 	silent := testnats.Connect(t, testnats.URL(t))
@@ -264,8 +266,9 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	for _, row := range rows {
 		answer := make(chan error, 1)
 		go func() { answer <- row.read() }()
-		if got, want := testwait.Receive(t, "the silent subscriber to receive "+row.subject, requests), prefix+"."+row.subject; got != want {
-			t.Fatalf("the silent subscriber received %q, want %q", got, want)
+		want := prefix + "." + row.subject
+		if got := testwait.Receive(t, "the silent subscriber to receive "+row.name+" on "+want, requests); got != want {
+			t.Fatalf("%s: the silent subscriber received %q, want %q", row.name, got, want)
 		}
 		rowAnswers = append(rowAnswers, answer)
 	}
@@ -273,9 +276,9 @@ func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
 	hold.HoldReconnectUntilEnded(t, conn)
 	cancel()
 	for i, answer := range rowAnswers {
-		what := rows[i].subject + " to answer after cancellation during the held handshake"
+		what := rows[i].name + " to answer after cancellation during the held handshake"
 		if err := testwait.Receive(t, what, answer); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrReconnecting) {
-			t.Errorf("%s answered %v, want ErrReconnecting wrapping %v", rows[i].subject, err, context.Canceled)
+			t.Errorf("%s answered %v, want ErrReconnecting wrapping %v", rows[i].name, err, context.Canceled)
 		}
 	}
 	testnats.RequireLockHeld(t, conn)

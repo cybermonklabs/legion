@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,12 +51,16 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 		source   string
 		store    string
 	}{
-		{"gcp", "https://secrets.internal.example/", Settings{Store: gcp.Name, GCPProject: "000000000000"},
+		{"gcp", "https://secrets.internal.example/", Settings{Store: gcp.Name, Fields: map[string]string{"gcp_project": "000000000000"}},
 			"the broker AGENT_SECRETS_URL names (GCP Secret Manager)", "GCP Secret Manager project 000000000000"},
-		{"aws", "http://127.0.0.1:13380", Settings{Store: aws.Name, AWSAccountID: "111122223333", AWSRegion: "us-east-1"},
+		{"aws", "http://127.0.0.1:13380", Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333 in us-east-1"},
-		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{AWSAccountID: "111122223333"},
+		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{Fields: map[string]string{"aws_account_id": "111122223333"}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333"},
+		// The memory store's line keeps main's word, "(memory)", which main printed for it as for
+		// any store it did not know; its store name adds the file the settings name.
+		{"memory", "http://127.0.0.1:13380", Settings{Store: "memory", Fields: map[string]string{"memory_secrets_file": "/tmp/memory-secrets.json"}},
+			"the broker AGENT_SECRETS_URL names (memory)", "memory file /tmp/memory-secrets.json"},
 		{"a store this release does not know", "http://127.0.0.1:13380", Settings{Store: "vault"},
 			"the broker AGENT_SECRETS_URL names (vault)", "vault"},
 	} {
@@ -112,8 +117,8 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 		line     string
 	}{
 		{"gcp", &fakeSettings, prefix + " (GCP Secret Manager)\n"},
-		{"aws", &Settings{Store: aws.Name, AWSAccountID: "111122223333", AWSRegion: "us-east-1"}, prefix + " (AWS Secrets Manager)\n"},
-		{"a broker from before the store field", &Settings{AWSAccountID: "111122223333", AWSRegion: "us-east-1"}, prefix + " (AWS Secrets Manager)\n"},
+		{"aws", &Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
+		{"a broker from before the store field", &Settings{Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
 		{"a store this release does not know", &Settings{Store: "vault"}, prefix + " (vault)\n"},
 		{"no settings route", nil, prefix + "\n"},
 	} {
@@ -412,7 +417,7 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 		source   string
 	}{
 		{"gcp", &fakeSettings, "the broker AGENT_SECRETS_URL names (GCP Secret Manager)"},
-		{"aws", &Settings{Store: aws.Name, AWSAccountID: "111122223333", AWSRegion: "us-east-1"}, "the broker AGENT_SECRETS_URL names (AWS Secrets Manager)"},
+		{"aws", &Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, "the broker AGENT_SECRETS_URL names (AWS Secrets Manager)"},
 		{"a store this release does not know", &Settings{Store: "vault"}, "the broker AGENT_SECRETS_URL names (vault)"},
 		{"no settings route", nil, "the broker AGENT_SECRETS_URL names"},
 	} {
@@ -638,6 +643,7 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 	dial := func(errno syscall.Errno) error {
 		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
 	}
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, row := range []struct {
 		name    string
 		err     error
@@ -652,6 +658,8 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 		{"host unreachable", dial(syscall.EHOSTUNREACH), "nothing answered at secrets.internal.example: no connection could be made", answered},
 		{"any other dial failure", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("socket: too many open files")}, "no connection could be made", answered},
 		{"timed out", context.DeadlineExceeded, "did not answer in time", answered},
+		{"read timed out", readTimeout, "did not answer in time", answered},
+		{"read timed out wrapped by the transport's read loop", fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout), "did not answer in time", answered},
 		{"an HTTP answer to HTTPS", tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}, answered, ""},
 		{"an HTTP answer to HTTPS, as net/http reports it", http.ErrSchemeMismatch, answered, ""},
 		{"an untrusted certificate", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, answered, ""},
@@ -689,7 +697,7 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 // cache planted in the test process's own home and state directory, as on a developer's machine
 // where someone ran `agent-secrets login`: the binary runAgentSecrets starts reads none of them.
 func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, t.Setenv at source_test.go:742).
+	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, t.Setenv at source_test.go:754).
 	binary := buildAgentSecrets(t)
 	socket, _ := fakeHelper(t, helper.Response{
 		Code:  helper.CodeSign,

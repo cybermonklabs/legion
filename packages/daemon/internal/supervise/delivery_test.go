@@ -103,12 +103,12 @@ func TestARetiredLooksTaskLeavesItsLookOnTheClaimUntilAnotherLooksTask(t *testin
 	look := CheckLook{Look: 2, OpenedAt: opened}
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "Production check of LEGION-209.", Generation: 7, CheckLook: look})
-	if p := h.pending(); p.CheckLook != look {
-		t.Fatalf("the queued delivery carries look %+v, want the start's %+v", p.CheckLook, look)
+	h.must(RequestDeliver{Claim: testToken, Task: "Production check of LEGION-209.", Generation: 7, CheckLook: look, LookID: "LOOKIDOFLOOKTWO"})
+	if p := h.pending(); p.CheckLook != look || p.LookID != "LOOKIDOFLOOKTWO" {
+		t.Fatalf("the queued delivery carries look %+v and look id %q, want the start's %+v and %q", p.CheckLook, p.LookID, look, "LOOKIDOFLOOKTWO")
 	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.CheckLook != look {
-		t.Fatalf("the stored delivery is %+v, want it to carry %+v: a restart reads the look back", stored, look)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.CheckLook != look || stored.LookID != "LOOKIDOFLOOKTWO" {
+		t.Fatalf("the stored delivery is %+v, want it to carry %+v and look id %q: a restart reads the look back", stored, look, "LOOKIDOFLOOKTWO")
 	}
 	h.must(StreamTurnStart{Claim: testToken})
 	if got := h.claim().ServingCheck(); got != look {
@@ -964,7 +964,7 @@ func TestALateForeignTurnResendsTheTaskUnlessTheIssueLeftThePhase(t *testing.T) 
 			// The issue is in the task's phase while it is delivered; by the time the late turn
 			// ends the daemon may have advanced past it.
 			holds := true
-			h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+			h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 			c := queuedClaim()
 			if err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
@@ -2161,7 +2161,7 @@ func TestDroppingATaskForItsPhaseAlsoDropsTheQuestionARestartLeft(t *testing.T) 
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(testToken, h.conn)
-	h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return false, nil }
+	h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	h.start(restored)
 
 	// The issue has left the phase the restored task was queued for: it is dropped.
@@ -2197,7 +2197,7 @@ func TestDroppingATaskAsksWhetherTheAgentIsStillInATurn(t *testing.T) {
 	}
 	h.conns.Register(testToken, h.conn)
 	h.conn.SetStreaming(true) // the agent is in a turn an earlier daemon saw start
-	h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return false, nil }
+	h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 	h.start(restored)
 
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})

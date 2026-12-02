@@ -231,7 +231,9 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // earlier forward under msgID through publishPastInProcess, inside the forward's own timeout on clk: it
 // sends the forward again until the stream acknowledges it as that earlier forward's duplicate,
 // so every caller - a role send, a role-lane delivery and a kept-lane walk - takes that refusal
-// one way, as one forward, and none counts it a forward that failed.
+// one way, as one forward, and none counts it a forward that failed. The pause between those sends
+// is waited on the real clock (clock.Real), whatever clk is, so a forward whose window a test
+// holds on a fake clock is still sent again between the stream's refusals until the test ends it.
 func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		deadline := clk.Now().Add(timeout)
@@ -244,7 +246,7 @@ func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, 
 			defer cancel()
 			ctx, cancelShown := clock.WithShownDeadline(ctx)
 			defer cancelShown()
-			return publishPastInProcess(ctx, func() (bus.StoredAck, error) {
+			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
 					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now())); err != nil {

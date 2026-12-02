@@ -17,16 +17,15 @@ import (
 type HandlerOption func(*handlerWaits)
 
 type handlerWaits struct {
-	slackAnswer, slackRoom, ghostWisprRoom time.Duration
-	slackClock                             clock.Clock
+	slackAnswer, slackRoom time.Duration
+	slackClock             clock.Clock
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
 	waits := handlerWaits{
-		slackAnswer:    SlackAnswerBudget,
-		slackRoom:      SlackRoomWait,
-		ghostWisprRoom: GhostWisprRoomWait,
-		slackClock:     clock.Real(),
+		slackAnswer: SlackAnswerBudget,
+		slackRoom:   SlackRoomWait,
+		slackClock:  clock.Real(),
 	}
 	for _, opt := range opts {
 		opt(&waits)
@@ -50,11 +49,6 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackRoom = wait }
 }
 
-// WithGhostWisprRoomWait sets how long a Ghost Wispr handler waits for room in the shared body budget.
-func WithGhostWisprRoomWait(wait time.Duration) HandlerOption {
-	return func(w *handlerWaits) { w.ghostWisprRoom = wait }
-}
-
 // Publisher publishes a webhook's envelopes, each within the context its handler gives it, which
 // carries the request's own end and the route's budget for its caller
 // (*bus.Client.PublishEachWithin, which also keeps the bus's own five-second bound). It calls
@@ -76,8 +70,8 @@ func BodyTooLarge(limit int64) string {
 }
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
-// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). Slack and Ghost
-// Wispr deliveries log it on every attempt; a GitHub delivery logs it once (failedDeliveries).
+// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
+// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).
 func deliveryFailed(w http.ResponseWriter, action string, err error) {
 	result, status, answer := failureOutcome(err)
 	log.Print(failureLine(action, result, err))

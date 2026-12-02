@@ -33,6 +33,48 @@ func clientOf(server *projectaccesstest.Server) *projectaccess.Client {
 	return projectaccess.New(server.URL, server.Account, nil)
 }
 
+// TestTheReadNamesItself: every call names the project-access check and the broker's build in
+// its User-Agent, so Dispatch's access log tells the check's calls from other callers'; a
+// broker whose build names no commit sends `(devel)`. The calls stay on /api/v1.
+func TestTheReadNamesItself(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ commit, want string }{
+		{commit, "envoy-broker-project-access/" + commit},
+		{"", "envoy-broker-project-access/(devel)"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []string
+			recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				sent = append(sent, r.URL.Path+" "+r.UserAgent())
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasPrefix(r.URL.Path, "/api/v1/access/person") {
+					_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"project":"PRIV","visibility":"private","owner":"carol@example.com","person":"carol@example.com","member_kind":"full","visible":true,"repositories":[]}`))
+			}))
+			t.Cleanup(recorder.Close)
+			client := projectaccess.New(recorder.URL, projectaccesstest.StaticAccount("token"), nil)
+			client.Commit = tc.commit
+			if _, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.MemberKind(t.Context(), "carol@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			want := []string{"/api/v1/access/projects/PRIV " + tc.want, "/api/v1/access/person " + tc.want}
+			if !reflect.DeepEqual(sent, want) {
+				t.Fatalf("the client asked %q, want %q", sent, want)
+			}
+		})
+	}
+}
+
 // TestAccessReadsTheK3Answer: every field of Dispatch's answer reaches Answer, for a person the
 // project's list names and for one it does not. The answer names no repositories, as Dispatch's
 // does not (GET /api/v1/access/projects/{key}).
@@ -950,4 +992,83 @@ func TestARefusalIsErrBrokerRefusedWhateverItsBody(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve: ReadContext ends one read of Dispatch at
+// its own limit after now, or its reserve before the caller's deadline, whichever comes first; at
+// the reserve alone for a zero limit; at the limit alone for a caller with no deadline; and not at
+// all for a caller with no deadline and a zero limit, whose context it answers as it is. A caller
+// with no more time left than the reserve is answered a context that has already ended, and a
+// member-kind read under it, against a Dispatch that never answers, answers at once as one Dispatch
+// did not answer (Unanswered), the read that joins the person's shared call and the one asked
+// afresh (AskedNow) alike.
+//
+// Control: ReadDeadline ignoring the caller's deadline; the rows naming one fail.
+func TestAReadUnderABoundedRouteEndsAtItsLimitOrItsReserve(t *testing.T) {
+	const limit, reserve = 3 * time.Second, 2 * time.Second
+	far, near := time.Now().Add(time.Hour), time.Now().Add(4*time.Second)
+	for _, c := range []struct {
+		name  string
+		route time.Time // the caller's deadline, zero for none
+		limit time.Duration
+		// atLimit is a read that ends limit after it is made; else it ends at end, zero for never.
+		atLimit bool
+		end     time.Time
+	}{
+		{name: "a caller with time to spare ends at the limit", route: far, limit: limit, atLimit: true},
+		{name: "a caller near its deadline ends at the reserve", route: near, limit: limit, end: near.Add(-reserve)},
+		{name: "a zero limit ends at the reserve alone", route: far, end: far.Add(-reserve)},
+		{name: "a caller with no deadline ends at the limit alone", limit: limit, atLimit: true},
+		{name: "a caller with no deadline and a zero limit is not ended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			if !c.route.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, c.route)
+				defer cancel()
+			}
+			before := time.Now()
+			read, cancel := projectaccess.ReadContext(ctx, c.limit, reserve)
+			defer cancel()
+			after := time.Now()
+			got, ended := read.Deadline()
+			switch {
+			case c.atLimit && (!ended || got.Before(before.Add(c.limit)) || got.After(after.Add(c.limit))):
+				t.Fatalf("ReadContext ends at %v (%t), want %v after it was made", got, ended, c.limit)
+			case !c.atLimit && c.end.IsZero() && (ended || read != ctx):
+				t.Fatalf("ReadContext ends at %v (%t), want the caller's own context, which ends never", got, ended)
+			case !c.atLimit && !c.end.IsZero() && (!ended || !got.Equal(c.end)):
+				t.Fatalf("ReadContext ends at %v (%t), want %v, the reserve before the caller's deadline", got, ended, c.end)
+			}
+			if deadline, ok := projectaccess.ReadDeadline(ctx, c.limit, reserve); ok != ended || ended && !c.atLimit && !deadline.Equal(got) {
+				t.Fatalf("ReadDeadline = %v, %t; want ReadContext's own end, %v, %t", deadline, ok, got, ended)
+			}
+		})
+	}
+
+	t.Run("a caller with no more time left than the reserve reads nothing", func(t *testing.T) {
+		ctx, cancelRoute := context.WithTimeout(t.Context(), time.Second)
+		defer cancelRoute()
+		client := projectaccess.New(projectaccesstest.NewSilent(t), projectaccesstest.StaticAccount("token"), nil)
+		for _, read := range []struct {
+			name string
+			ctx  func(context.Context) context.Context
+		}{
+			{"the read that joins the person's call", func(ctx context.Context) context.Context { return ctx }},
+			{"the read asked afresh", projectaccess.AskedNow},
+		} {
+			bounded, cancel := projectaccess.ReadContext(ctx, limit, reserve)
+			if err := bounded.Err(); !errors.Is(err, context.DeadlineExceeded) {
+				cancel()
+				t.Fatalf("ReadContext with 1s left and a 2s reserve answered a context whose error is %v, want one already ended (context.DeadlineExceeded)", err)
+			}
+			start := time.Now()
+			_, err := client.MemberKind(read.ctx(bounded), "carol@example.com")
+			cancel()
+			if took := time.Since(start); !projectaccess.Unanswered(err) || took > time.Second {
+				t.Fatalf("%s under an ended ReadContext = %v after %v, want at once a failure Unanswered reads as Dispatch not answering", read.name, err, took)
+			}
+		}
+	})
 }

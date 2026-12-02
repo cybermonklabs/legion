@@ -113,6 +113,7 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
 // This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &bytes.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()

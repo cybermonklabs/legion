@@ -73,6 +73,7 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 	}
 	c.queue = append(c.queue, own)
 	s.combineMu.Unlock()
+	s.queueChanged(key)
 	if !writer {
 		var outcome combineOutcome
 		select {
@@ -88,6 +89,7 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 			s.combineMu.Lock()
 			s.passLeadLocked(key, c, own)
 			s.combineMu.Unlock()
+			s.queueChanged(key)
 			return false, err
 		}
 	}
@@ -104,17 +106,21 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 // answered cause changed nothing it can report, so it reports none.
 func (s *Store) leave(key string, c *keyCombiner, own *pendingMutation, cause error) (bool, error) {
 	s.combineMu.Lock()
-	defer s.combineMu.Unlock()
 	select {
 	case outcome := <-own.done:
 		if !outcome.lead {
+			s.combineMu.Unlock()
 			return outcome.changed, outcome.err
 		}
 		s.passLeadLocked(key, c, own)
-		return false, cause
 	default:
+		c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == own })
 	}
-	c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == own })
+	s.combineMu.Unlock()
+	// queueHook hears of this now that combineMu is let go, whether or not the queue changed: a
+	// caller still queued, or named the next writer, left it, but one whose mutation writeBatch had
+	// already taken into the batch being written was not in it, and the queue is as it was.
+	s.queueChanged(key)
 	return false, cause
 }
 
@@ -135,6 +141,15 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	delete(s.combiners, key)
 }
 
+// queueChanged runs queueHook, when a test set one, with key, whose queue a caller may just have
+// joined or left. The queue need not have changed (leave), so whoever the hook tells reads the
+// queue again rather than taking the call for a change. Its callers do not hold combineMu.
+func (s *Store) queueChanged(key string) {
+	if s.queueHook != nil {
+		s.queueHook(key)
+	}
+}
+
 // writeBatch writes every mutation queued for the record in one compare-and-swap within ctx, tells
 // each queued caller the outcome, and hands the writer's role to the first caller that queued
 // since. It reports and hands over even when the write panics, so no queued caller waits forever.
@@ -145,6 +160,7 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
 	s.combineMu.Unlock()
+	s.queueChanged(key)
 	// written is the write's own outcome, which every caller's answer is taken from.
 	var written error
 	defer func() {

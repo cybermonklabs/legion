@@ -50,7 +50,11 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 	}
 	recorder := httptest.NewRecorder()
 	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
-	// Clear the hook before rig.stop starts the delete goroutine, which can also repair.
+	// The hook is this rig's own, and goes off here, before the stop below: that stop answers
+	// before its delete of the session's consumer, whose repair runs on a goroutine of its own and
+	// reads the hook (deleteAfterAnswer, repairRegistered). Set back here it is ordered before that
+	// goroutine starts; set back in a cleanup it was written while the delete could still read it:
+	// a data race.
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if !advanced.Load() {
