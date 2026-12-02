@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -77,7 +78,7 @@ func driftReasonsOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runti
 }
 
 // operatorVolume is an operator's own volume (runtime.kubernetes.pod.volumes), and operatorMount a
-// mount of it: what an operator adds to every pod Legion runs, and two of the five keys a pod's
+// mount of it: what an operator adds to every pod Legion runs, and two of the keys a pod's
 // recorded shape holds.
 var (
 	operatorVolume = corev1.Volume{Name: "operator-extra", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -276,7 +277,9 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 // encode the same, since Go sorts a map's keys; a quantity the operator spelled 8192Mi encodes as
 // the 8Gi another deployment wrote, since a resource.Quantity carries its own canonical spelling;
 // and one configuration encodes the same every time it is asked. Equal shapes are read as no
-// drift, whichever spelling each side was written in.
+// drift, whichever spelling each side was written in. A role the deployment defines is no part of
+// the shape: a runtime that defines one encodes what the release before the roles of a deployment
+// did.
 func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	t.Parallel()
 	spelled := func(cpu, memory, storage, disk string, keys ...corev1.ResourceName) *Runtime {
@@ -327,6 +330,41 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 	}}}
 	if drifted := podShapeDrift(built, podShape(otherwise, issuePod{}, nil)); len(drifted) > 0 {
 		t.Errorf("podShapeDrift = %q, want nothing: the same amounts spelled otherwise are the same configuration", drifted)
+	}
+
+	// A runtime whose deployment defines a role of its own records the shape the release before
+	// the roles of a deployment wrote, byte for byte: a role added to the deployment moves no pod's
+	// recorded shape, so it has no Sandbox decoded and no shape drift read, and the roles a pod was
+	// built with are read off the live pod alone (rolesDrift).
+	opts := testOptions()
+	withChecker(&opts)
+	deployed, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := json.Marshal(struct {
+		Image     string                      `json:"image"`
+		Resources corev1.ResourceRequirements `json:"resources"`
+		Volumes   []corev1.Volume             `json:"volumes,omitempty"`
+		Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
+		Disk      string                      `json:"disk"`
+	}{deployed.image, deployed.resources.Issue, deployed.pod.Volumes, deployed.pod.VolumeMounts, deployed.volumeSize.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := podShape(deployed, issuePod{}, nil); got != string(before) {
+		t.Errorf("the shape of a runtime whose deployment defines the checker = %s, want the release before's %s", got, before)
+	}
+	// A recorded shape that holds a key no field of podShapeRecord reads, such as `roles`, decodes,
+	// and reads as no drift: neither one that breaks nor a shape that cannot be read.
+	withRoles := &sandbox{Spec: sandboxSpec{PodTemplate: podTemplate{Metadata: podMetadata{Annotations: map[string]string{
+		podShapeAnnotation: strings.TrimSuffix(string(before), "}") + `,"roles":["checker"]}`,
+	}}}}}
+	if drifted := podShapeDrift(withRoles, podShape(deployed, issuePod{}, nil)); len(drifted) > 0 {
+		t.Errorf("podShapeDrift of a shape that still records the checker = %+v, want no reason", drifted)
+	}
+	if podImageDrift(withRoles, podShape(deployed, issuePod{}, nil)) {
+		t.Error("podImageDrift of a shape that still records the checker = true, want false: its image is the configured one")
 	}
 }
 
@@ -428,9 +466,10 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 }
 
 // A Sandbox whose stored template records no shape was written before this release, so there is
-// nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is.
-// A moved reservation, operator volume or mount, or disk size on it is no drift — a guess there
-// would replace pods no operator changed — and a moved image is.
+// nothing to say what its pod was built from: it is compared by image alone, exactly as a pod is,
+// and by the roles its launcher names against the roles it is read for, here the tester's
+// (rolesDrift). A moved reservation, operator volume or mount, or disk size on it is no drift — a
+// guess there would replace pods no operator changed — and a moved image is.
 func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
