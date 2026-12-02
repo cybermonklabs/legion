@@ -112,7 +112,7 @@ func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queu
 	printIndex, stopped := 0, false
 	for finished := range results {
 		if stopped {
-			continue
+			continue // Drain the workers without recording unfinished checks.
 		}
 		pending[finished.index] = finished
 		for done, ok := pending[printIndex]; ok; done, ok = pending[printIndex] {
