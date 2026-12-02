@@ -79,11 +79,13 @@ func statesClaim(c supervise.Claim) bool {
 // queueClaimState queues, in tx, the state event of the write of claim c over stored, the row the
 // write replaced (lockedClaim), and answers whether it queued one. The event names the claim with
 // its role when the write moved its state, from the stored state, null where the store held no
-// row yet, to c's; and it names the phase, from null to unrecorded, when the write is the first to
-// list an issue the daemon holds no record of (storedClaim.unlisted), which the route serves at
-// unrecorded from then on. A write that moved neither queues nothing; so a later claim write of
-// that issue names the claim alone, since the route served its phase at unrecorded already. The
-// row is due at once, as the role-holder publication beside it is (putClaim).
+// row yet, to c's; it names the claim's hold with its role when the write moved its hold
+// (supervise.StandingHold: "operator" or "controller" while suspended and holding, null
+// otherwise); and it names the phase, from null to unrecorded, when the write is the first to list
+// an issue the daemon holds no record of (storedClaim.unlisted), which the route serves at
+// unrecorded from then on. A write that moved none of them queues nothing; so a later claim write
+// of that issue names only what it moved, since the route served its phase at unrecorded already.
+// The row is due at once, as the role-holder publication beside it is (putClaim).
 func queueClaimState(ctx context.Context, tx pgx.Tx, state *statePublication, c supervise.Claim, stored storedClaim) (bool, error) {
 	var changes []stateevent.FieldChange
 	if stored.unlisted {
@@ -91,6 +93,9 @@ func queueClaimState(ctx context.Context, tx pgx.Tx, state *statePublication, c 
 	}
 	if c.State != stored.state {
 		changes = append(changes, stateevent.FieldChange{Field: stateevent.FieldClaim, Role: c.Role, Old: claimStateValue(stored.state), New: claimStateValue(c.State)})
+	}
+	if oldHold, newHold := supervise.StandingHold(stored.state, stored.suspendedBy), supervise.StandingHold(c.State, c.SuspendedBy); newHold != oldHold {
+		changes = append(changes, stateevent.FieldChange{Field: stateevent.FieldHold, Role: c.Role, Old: claimHoldValue(oldHold), New: claimHoldValue(newHold)})
 	}
 	if len(changes) == 0 {
 		return false, nil
@@ -100,6 +105,15 @@ func queueClaimState(ctx context.Context, tx pgx.Tx, state *statePublication, c 
 		return false, fmt.Errorf("queue the state change of %s: %w", c.Issue, err)
 	}
 	return true, nil
+}
+
+// claimHoldValue is a claim's hold as a state event carries it: "operator", "controller", or null
+// when no hold stands.
+func claimHoldValue(hold supervise.SuspendSource) json.RawMessage {
+	if hold == "" {
+		return stateevent.Null
+	}
+	return encodedString(string(hold))
 }
 
 // claimStateValue is a claim's state as a state event carries it: the state string the route

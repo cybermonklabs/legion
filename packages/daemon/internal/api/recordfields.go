@@ -115,7 +115,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UncertainStreak", Column: ColumnOperator, Keys: []string{"uncertainStreak"},
 		Reason: "the run of uncertain process reports, which an operator reads in the listing and no role acts on"},
 	{Field: "SuspendedBy", Column: ColumnOperator, Keys: []string{"suspendedBy"},
-		Reason: "packages/contracts/src/legion-api.ts states that a session-facing schema must never carry the suspender, and a test holds it there"},
+		Reason: "packages/contracts/src/legion-api.ts states that a session-facing schema must never carry the suspender, and a test holds it there; the state serves only the hold it makes, operator or controller (ClaimView.Hold, supervise.StandingHold)"},
 	{Field: "SuspensionHeld", Column: ColumnOperator, Keys: []string{"suspensionHeld"},
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "SuspensionHeldBy", Column: ColumnOperator, Keys: []string{"suspensionHeldBy"},

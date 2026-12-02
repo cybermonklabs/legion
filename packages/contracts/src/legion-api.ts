@@ -288,13 +288,21 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-/** `api.ClaimView` — `session` is empty until the claim's agent registers one, `locator` is
- * absent while no process runs (queued, suspended, failed, retired), `capabilities` is absent
- * until a session of the claim reports on `claims/ready` (the controller's never does), and
- * `failure` is absent for a claim the daemon holds no cause and sentence for. */
+/** Who holds a suspension over a claim (`supervise.SuspendSource.Holds`): an operator or the
+ * project's controller. */
+export const LEGION_CLAIM_HOLDS = ["operator", "controller"] as const;
+const legionClaimHold = z.enum(LEGION_CLAIM_HOLDS);
+
+/** `api.ClaimView` — `session` is empty until the claim's agent registers one, `hold` is present
+ * (`operator` or `controller`) while the claim is suspended and its suspension source holds
+ * against daemon rules, `locator` is absent while no process runs (queued, suspended, failed,
+ * retired), `capabilities` is absent until a session of the claim reports on `claims/ready` (the
+ * controller's never does), and `failure` is absent for a claim the daemon holds no cause and
+ * sentence for. */
 const legionClaimView = z.object({
   session: z.string().optional(),
   state: z.enum(LEGION_CLAIM_STATES),
+  hold: legionClaimHold.optional(),
   locator: legionLocator.optional(),
   capabilities: legionCapabilityReportView.optional(),
   /** The run of the last confirmed delivery this claim retired — the run it goes on working
@@ -1719,10 +1727,11 @@ export const LegionStateResponse = z.object({
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
 
-/** A claim as the observed view shows it: the `state` of the full state's claim view
- * (`legionClaimView`), and nothing else. */
+/** A claim as the observed view shows it: the `state` and optional `hold` of the full state's
+ * claim view (`legionClaimView`). */
 const legionObservedClaim = z.object({
   state: z.enum(LEGION_CLAIM_STATES),
+  hold: legionClaimHold.optional(),
 });
 
 /** `api.ObservedIssue` — one issue of the observed view: the members of the full state's issue
@@ -1765,21 +1774,24 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox.go`), each one Dispatch observes of an issue: its phase,
- * its tree, its admission slot, what it waits on from a person, and one role's claim. */
-const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim"] as const;
+ * its tree, its admission slot, what it waits on from a person, one role's claim, and that claim's
+ * hold. */
+const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "hold"] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
- * key of the tree's root, the slot's index, the `waitingOn` view, and the claim's state. */
+ * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
+ * claim's hold (`operator` or `controller`). */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
   slot: z.number().int().nonnegative(),
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
+  hold: legionClaimHold,
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim — and as `old` on the issue's first write. */
+ * none — no tree, no slot, no wait, no claim, no hold — and as `old` on the issue's first write. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -1787,11 +1799,12 @@ const legionStateValue = z
     legionStateFieldValues.slot,
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
+    legionStateFieldValues.hold,
   ])
   .nullable();
 
-/** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
- * names the claim's role, and a change of any other field names none. */
+/** One field a write moved, from `old` to `new`, each a value of that field. A `claim` or `hold`
+ * change names the claim's role, and a change of any other field names none. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
@@ -1800,11 +1813,13 @@ const legionStateChange = z
     new: legionStateValue,
   })
   .superRefine((change, ctx) => {
-    if ((change.role !== undefined) !== (change.field === "claim")) {
+    const namesRole = change.field === "claim" || change.field === "hold";
+    if ((change.role !== undefined) !== namesRole) {
       ctx.addIssue({
         code: "custom",
         path: ["role"],
-        message: "a claim change names its role, and a change of any other field names none",
+        message:
+          "a claim or hold change names its role, and a change of any other field names none",
       });
     }
     for (const side of ["old", "new"] as const) {
@@ -2348,8 +2363,9 @@ const legionSuspendedBy = z.enum([
  * `suspensionHeldBy` (while one is held) say who holds the suspension: `controller` for the
  * controller's own, which its `resume_agent` and the operator's resume lift; and `operator` for
  * the operator's, which only the operator lifts. These
- * routes are the one session-facing surface that names a suspender, since no plugin below
- * the agent-actions contract calls them; the state does not ("no session-facing response carries suspendedBy"
+ * routes are the one session-facing surface that names every suspender, since no plugin below
+ * the agent-actions contract calls them; the state names none but the two that hold, as a claim
+ * view's `hold` from the claim-hold entry on ("no session-facing response carries suspendedBy"
  * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no
  * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`), `state` among them,
  * though the daemon always writes it. The three enumerations are the entry's enumerated rows

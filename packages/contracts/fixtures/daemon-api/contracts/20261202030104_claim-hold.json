@@ -1,0 +1,74 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.hold",
+        "workers.*.claim.hold"
+      ],
+      "addValues": {
+        "architect.hold": [
+          "controller",
+          "operator"
+        ],
+        "workers.*.claim.hold": [
+          "controller",
+          "operator"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.hold",
+        "issues.*.workers.*.claim.hold"
+      ],
+      "addValues": {
+        "issues.*.architect.hold": [
+          "controller",
+          "operator"
+        ],
+        "issues.*.workers.*.claim.hold": [
+          "controller",
+          "operator"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.hold",
+      "values": [
+        "controller",
+        "operator"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.hold",
+      "values": [
+        "controller",
+        "operator"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.hold",
+      "values": [
+        "controller",
+        "operator"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.hold",
+      "values": [
+        "controller",
+        "operator"
+      ]
+    }
+  ]
+}

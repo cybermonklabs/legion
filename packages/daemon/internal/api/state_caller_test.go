@@ -1327,6 +1327,9 @@ func servedShape(want map[string]any, contract int) {
 		}
 		views := decodedClaimViews(issue)
 		for _, view := range views {
+			if contract < entryNumber(claimHoldContract) {
+				delete(view, "hold")
+			}
 			if contract < causeTimesContract {
 				delete(view, "lastDeathAt")
 				delete(view, "lastStartFailureAt")

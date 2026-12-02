@@ -739,6 +739,7 @@
       "architect": {
         "session": "ses_architect_218",
         "state": "suspended",
+        "hold": "operator",
         "pluginContract": 0,
         "updateState": "none"
       },

@@ -3517,11 +3517,16 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       delete issue.gatedSteps;
     }
   }
-  const withoutCauseTimes = (view: unknown): unknown => {
+  const withoutClaimAdditions = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
-    const { lastDeathAt: _deathAt, lastStartFailureAt: _startFailureAt, ...kept } = view;
+    const {
+      lastDeathAt: _deathAt,
+      lastStartFailureAt: _startFailureAt,
+      hold: _hold,
+      ...kept
+    } = view;
     return kept;
   };
   const narrowedIssues = Object.fromEntries(
@@ -3554,14 +3559,14 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         );
       }
       if (kept.architect !== undefined) {
-        narrowed.architect = withoutCauseTimes(kept.architect);
+        narrowed.architect = withoutClaimAdditions(kept.architect);
       }
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
             isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: withoutCauseTimes(worker.claim) }
+              ? { ...worker, claim: withoutClaimAdditions(worker.claim) }
               : worker,
           ])
         );
@@ -4687,4 +4692,66 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
   expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
+});
+
+// A claim's hold ("operator" or "controller") rides on the state lane as a `hold` change naming
+// the claim's role, and on each claim view of the state route and its observed view. A `hold`
+// change without a role or with a non-holding source is refused, and a claim view preserves `hold`
+// when present and refuses a non-holding source.
+test("a state message carries a hold change with its role, and claim views carry hold", () => {
+  for (const change of [
+    { field: "hold", role: "architect", old: null, new: "operator" },
+    { field: "hold", role: "implementer", old: null, new: "controller" },
+    { field: "hold", role: "architect", old: "operator", new: null },
+  ]) {
+    const msg = changeMessage(change);
+    expect(legionStateMessage.safeParse(msg).error?.issues ?? []).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(msg)).toEqual(msg);
+  }
+
+  // A hold change with no role, or with a non-holding source, is refused.
+  expect(
+    legionStateMessage.safeParse(changeMessage({ field: "hold", old: null, new: "operator" }))
+      .success
+  ).toBeFalse();
+  expect(
+    legionStateMessage.safeParse(
+      changeMessage({ field: "hold", role: "architect", old: null, new: "exit" })
+    ).success
+  ).toBeFalse();
+  expect(
+    legionStateMessage.safeParse(
+      changeMessage({ field: "hold", role: "architect", old: null, new: "daemon" })
+    ).success
+  ).toBeFalse();
+
+  // Claim views in LegionStateResponse and LegionObservedStateResponse preserve hold and refuse
+  // non-holding values.
+  const state = fixture("state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const arch = state.issues["LEGION-218"]?.architect;
+  if (arch === undefined) throw new Error("state fixture lacks LEGION-218 architect");
+  arch.hold = "operator";
+  expect(LegionStateResponse.parse(state).issues["LEGION-218"]?.architect?.hold).toBe("operator");
+  arch.hold = "controller";
+  expect(LegionStateResponse.parse(state).issues["LEGION-218"]?.architect?.hold).toBe("controller");
+  arch.hold = "exit";
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+
+  const observed = fixture("observed-state.json") as {
+    issues: Record<string, { architect?: Record<string, unknown> }>;
+  };
+  const obsArch = observed.issues["LEGION-218"]?.architect;
+  if (obsArch === undefined) throw new Error("observed fixture lacks LEGION-218 architect");
+  obsArch.hold = "operator";
+  expect(LegionObservedStateResponse.parse(observed).issues["LEGION-218"]?.architect?.hold).toBe(
+    "operator"
+  );
+  obsArch.hold = "controller";
+  expect(LegionObservedStateResponse.parse(observed).issues["LEGION-218"]?.architect?.hold).toBe(
+    "controller"
+  );
+  obsArch.hold = "daemon";
+  expect(LegionObservedStateResponse.safeParse(observed).success).toBeFalse();
 });

@@ -1200,8 +1200,13 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 // begun a turn, or made a call the daemon's stream saw — carries that step too (StepView), and a
 // claim the daemon holds a failure record for carries why it failed (ClaimFailureView).
 type ClaimView struct {
-	Session      string                `json:"session"`
-	State        string                `json:"state"`
+	Session string `json:"session"`
+	State   string `json:"state"`
+	// Hold is who holds a suspension over this claim (`operator` or `controller`) while its state
+	// is `suspended` and its suspension source holds against daemon rules
+	// (supervise.StandingHold), and absent otherwise. A caller whose contract is below
+	// claimHoldContract is served every claim view without it (shaping.go's withoutClaimHold).
+	Hold         string                `json:"hold,omitempty"`
 	Locator      *runtime.Locator      `json:"locator,omitempty"`
 	Capabilities *CapabilityReportView `json:"capabilities,omitempty"`
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim
@@ -1383,6 +1388,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:           c.Session,
 		State:             string(c.State),
+		Hold:              string(supervise.StandingHold(c.State, c.SuspendedBy)),
 		Locator:           c.Locator,
 		ServingGeneration: c.ServingGeneration,
 		PluginContract:    c.PluginContract,
@@ -2240,9 +2246,11 @@ type ObservedSlot struct {
 }
 
 // ObservedClaim is a claim as the observed view shows it: the state of the full view's claim
-// (ClaimView.State) and nothing else.
+// (ClaimView.State) and its hold while an operator or controller holds a suspension over it
+// (ClaimView.Hold).
 type ObservedClaim struct {
 	State string `json:"state"`
+	Hold  string `json:"hold,omitempty"`
 }
 
 // ObservedWorker is one entry of an observed issue's `workers`: the claim of the full view's entry
@@ -2265,12 +2273,12 @@ func observedOf(state State) ObservedState {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}
 		if issue.Architect != nil {
-			view.Architect = &ObservedClaim{State: issue.Architect.State}
+			view.Architect = &ObservedClaim{State: issue.Architect.State, Hold: issue.Architect.Hold}
 		}
 		if len(issue.Workers) > 0 {
 			view.Workers = make(map[claim.Role]ObservedWorker, len(issue.Workers))
 			for role, worker := range issue.Workers {
-				view.Workers[role] = ObservedWorker{Claim: ObservedClaim{State: worker.Claim.State}}
+				view.Workers[role] = ObservedWorker{Claim: ObservedClaim{State: worker.Claim.State, Hold: worker.Claim.Hold}}
 			}
 		}
 		observed.Issues[key] = view

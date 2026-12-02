@@ -51,25 +51,26 @@ type Change struct {
 // Field names one field of an issue that a state change can move.
 type Field string
 
-// The five fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them.
 const (
 	FieldPhase     Field = "phase"
 	FieldTree      Field = "tree"
 	FieldSlot      Field = "slot"
 	FieldWaitingOn Field = "waitingOn"
 	FieldClaim     Field = "claim"
+	FieldHold      Field = "hold"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldHold}
 
-// FieldChange is one field a write moved. Role names the claim's role on a claim change, and is
-// empty on a change of any other field. Old and New are the field's values before and after the
-// write, each encoded as the state route serves it at that issue: a phase string, a tree key, a
-// slot's index, the waitingOn object, a claim's state, or null where the issue holds none (and as
-// Old on the issue's first write). They are raw JSON so that a null stays null and a value is the
-// route's own encoding. A change carries both, so a nil value is refused: null is written as null
-// (Null).
+// FieldChange is one field a write moved. Role names the claim's role on a claim or hold change,
+// and is empty on a change of any other field. Old and New are the field's values before and after
+// the write, each encoded as the state route serves it at that issue: a phase string, a tree key, a
+// slot's index, the waitingOn object, a claim's state, a claim's hold ("operator" or "controller"),
+// or null where the issue holds none (and as Old on the issue's first write). They are raw JSON so
+// that a null stays null and a value is the route's own encoding. A change carries both, so a nil
+// value is refused: null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`
@@ -120,8 +121,8 @@ const Unrecorded phase.Phase = "unrecorded"
 // settings to their own schemas.
 
 // Validate refuses a change with no bare project key or no run (checkRow), of no issue key, that
-// names no field, or that names a field outside Fields, a claim change with no claim role, a role
-// on any other change, or an old or a new value that is no JSON value.
+// names no field, or that names a field outside Fields, a claim or hold change with no claim role,
+// a role on any other change, or an old or a new value that is no JSON value.
 func (c Change) Validate() error {
 	if err := checkRow(KindChange, c.Project, c.Run); err != nil {
 		return err
@@ -136,11 +137,12 @@ func (c Change) Validate() error {
 		if !slices.Contains(Fields, change.Field) {
 			return fmt.Errorf("a state change of %s names the field %q, which is none of %v", c.Issue, change.Field, Fields)
 		}
-		if change.Field == FieldClaim && !claim.IsRole(change.Role) {
-			return fmt.Errorf("a claim change of %s names the role %q, which is no role of a claim: a name of the role grammar other than the controller's and the sub-owner's", c.Issue, change.Role)
+		namedRole := change.Field == FieldClaim || change.Field == FieldHold
+		if namedRole && !claim.IsRole(change.Role) {
+			return fmt.Errorf("a %s change of %s names the role %q, which is no role of a claim: a name of the role grammar other than the controller's and the sub-owner's", change.Field, c.Issue, change.Role)
 		}
-		if change.Field != FieldClaim && change.Role != "" {
-			return fmt.Errorf("a %s change of %s names the role %q; only a claim change names one", change.Field, c.Issue, change.Role)
+		if !namedRole && change.Role != "" {
+			return fmt.Errorf("a %s change of %s names the role %q; only a claim or hold change names one", change.Field, c.Issue, change.Role)
 		}
 		if !json.Valid(change.Old) || !json.Valid(change.New) {
 			return fmt.Errorf("a %s change of %s carries an old or a new value that is no JSON value; write null as null", change.Field, c.Issue)

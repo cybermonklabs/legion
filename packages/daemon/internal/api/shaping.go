@@ -2184,6 +2184,15 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutClaimHold is the issue with no claim view carrying `hold`, the one key
+// claimHoldContract added to each claim view.
+func withoutClaimHold(issue Issue) (Issue, bool) {
+	return withEachClaimView(issue, func(view ClaimView) ClaimView {
+		view.Hold = ""
+		return view
+	})
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are

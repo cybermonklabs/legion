@@ -164,6 +164,17 @@ func (s SuspendSource) Holds() bool {
 	return s == SuspendedByOperator || s == SuspendedByController
 }
 
+// StandingHold is the hold that stands over a claim in state with source by: by while the claim is
+// suspended and by holds (Holds), the empty source otherwise. It is the one rule of the claim view's
+// `hold` (api.ClaimViewOf) and of the state lane's hold change (store's queueClaimState), so the
+// route and the lane give one value.
+func StandingHold(state ClaimState, by SuspendSource) SuspendSource {
+	if state == StateSuspended && by.Holds() {
+		return by
+	}
+	return ""
+}
+
 // RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
 // for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
 // park, a linger, a close), a root's exit, and one recorded before sources existed (unknown, or

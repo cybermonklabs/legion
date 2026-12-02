@@ -237,7 +237,7 @@ func assertMoved(t *testing.T, key string, got moved, want ...record.StateField)
 	for _, field := range change.Changes {
 		named = append(named, field.Field)
 		if field.Role != "" {
-			t.Fatalf("the %s change of %s names the role %q, want none: only a claim change names one", field.Field, key, field.Role)
+			t.Fatalf("the %s change of %s names the role %q, want none: only a claim or hold change names one", field.Field, key, field.Role)
 		}
 		from[field.Field], to[field.Field] = canonical(t, field.Old), canonical(t, field.New)
 	}
