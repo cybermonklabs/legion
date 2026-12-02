@@ -2,6 +2,7 @@ package sim
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -92,6 +93,9 @@ type ConflictDecision struct {
 	// was read against, "" for a question between two heads.
 	Head string `json:"head,omitempty"`
 	Base string `json:"base,omitempty"`
+	// Phase is the phase the issue stood in when the run answered the question, "" for a
+	// question between two heads, which is of no issue's phase.
+	Phase phase.Phase `json:"phase,omitempty"`
 	// Conflict is the answer and Source how the run reached it; Reason names what git's
 	// verdicts lacked, for a question the model decided or the paths alone answered.
 	Conflict bool           `json:"conflict"`
@@ -157,6 +161,48 @@ type ConflictModel struct {
 	Boot   *float64 `json:"boot,omitempty"`
 	// Phases is each phase the stretches ended in, with its own stretches, conflicts and term.
 	Phases map[phase.Phase]ConflictPhase `json:"phases,omitempty"`
+}
+
+// ConflictLoop is one conflict loop of a window's record, which a decision of R2 that finds a
+// conflict where the record held none adds to an issue's work: the lengths of the work
+// segments the issue ran between the send-back and its return into the phase the send-back
+// left, and the length of that returning segment. A draw takes one recorded loop whole, its
+// turns and all, so the loop a run adds is a loop the record shows and not a length of its own.
+type ConflictLoop struct {
+	Rework []Duration `json:"rework,omitempty"`
+	Return Duration   `json:"return"`
+}
+
+// Turns is how many work segments the loop took: its rework and the segment it returned in.
+func (l ConflictLoop) Turns() int { return len(l.Rework) + 1 }
+
+// Length is how long the whole loop took.
+func (l ConflictLoop) Length() time.Duration {
+	total := time.Duration(l.Return)
+	for _, each := range l.Rework {
+		total += time.Duration(each)
+	}
+	return total
+}
+
+// Duration is a time.Duration written in JSON as Go's duration text, so that a fitted model
+// reads as the lengths a person can check.
+type Duration time.Duration
+
+// Duration is d as a time.Duration.
+func (d Duration) Duration() time.Duration { return time.Duration(d) }
+
+// MarshalText writes d as time.Duration.String does.
+func (d Duration) MarshalText() ([]byte, error) { return []byte(time.Duration(d).String()), nil }
+
+// UnmarshalText reads text as time.ParseDuration does.
+func (d *Duration) UnmarshalText(text []byte) error {
+	parsed, err := time.ParseDuration(string(text))
+	if err != nil {
+		return fmt.Errorf("sim: read a length: %w", err)
+	}
+	*d = Duration(parsed)
+	return nil
 }
 
 // conflictBase is the phase the model's base term stands for: merging, where every stretch that
@@ -480,6 +526,67 @@ func WindowStretches(w window.Window) []ConflictStretch {
 	return out
 }
 
+// WindowLoops is every conflict loop of the window's own project, which a run draws the loop a
+// decision adds from (ConflictLoop): one for each backward move a conflict made inside the
+// window's own span, with the work segments the issue ran from that move until its return into
+// the phase the move left. A loop the window's span does not hold whole is left out, as a fit
+// reads that span alone (reading 10), and so is a move the issue never came back from.
+//
+// R5's forecast fits the same loops on the other windows and gives them to its runs
+// (Options.Loops); a run that is given none draws from the loops of its own window.
+func WindowLoops(w window.Window) []ConflictLoop {
+	var out []ConflictLoop
+	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
+		iss := w.Issues[key]
+		if iss.Project != w.Project {
+			continue
+		}
+		out = append(out, issueLoops(w, iss)...)
+	}
+	return out
+}
+
+// issueLoops is the conflict loops of one issue's record: for each backward move a conflict
+// made, the segments that began at or after it until the first that is of the phase the move
+// left, which is the segment the issue returned in.
+func issueLoops(w window.Window, iss *window.Issue) []ConflictLoop {
+	segments := slices.Clone(iss.Timeline.Segments)
+	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
+	var out []ConflictLoop
+	for _, move := range iss.Timeline.Moves {
+		from := phase.Phase(move.From)
+		if move.Cause != causeConflict || !phase.MovesBack(from, phase.Phase(move.To)) {
+			continue
+		}
+		if loop, whole := recordedLoop(w, segments, from, move.At); whole {
+			out = append(out, loop)
+		}
+	}
+	return out
+}
+
+// recordedLoop is the loop the conflict at the moment back opened: the lengths of the segments
+// from that moment until the issue returned into the phase in, and the length of the segment
+// it returned in. It is whole only where the window's own span holds every one of them.
+func recordedLoop(w window.Window, segments []window.WorkSegment, in phase.Phase, back time.Time) (ConflictLoop, bool) {
+	loop := ConflictLoop{}
+	for _, segment := range segments {
+		switch {
+		case segment.Start.Before(back):
+			continue
+		case segment.End.IsZero() || segment.Start.Before(w.From) || !segment.End.Before(w.To):
+			return ConflictLoop{}, false
+		}
+		length := Duration(segment.End.Sub(segment.Start))
+		if phase.Phase(segment.Phase) == in {
+			loop.Return = length
+			return loop, true
+		}
+		loop.Rework = append(loop.Rework, length)
+	}
+	return ConflictLoop{}, false
+}
+
 // issueStretches is the stretches of one issue's recorded work: a stretch opens when the issue
 // enters a phase in which its head can conflict with its base (stretchPhase) and ends at the
 // move that ends it (endsStretch); a hold inside it goes on with it, and a phase before testing
@@ -690,8 +797,12 @@ func (c *conflicts) report() ConflictReport {
 // decideRead answers the recorded read of a pull request's merge state that the run's work has
 // reached (R2): the record's own outcome where the rule moved neither the head nor the base,
 // git's verdict of that head against the base the branch stands at now, and otherwise the
-// model's draw.
-func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) {
+// model's draw. A run that takes its lengths and outcomes from the models asks the model
+// alone: a conflict is an outcome, and R5 takes none of the held-out window's own (reading 5).
+//
+// It then acts on the issue's work where the answer differs from the work the issue stands to
+// run (conflictWork), and answers whether that work moved, which asks for a pass.
+func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
 	pull := pullOf(repo, read.PullRequest)
@@ -702,25 +813,45 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) {
 	base := baseAt(repo, r.now)
 	decision := ConflictDecision{
 		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name,
-		PullRequest: read.PullRequest, Head: head, Base: baseSHA(repo, base),
+		PullRequest: read.PullRequest, Head: head, Base: baseSHA(repo, base), Phase: iss.standsAt(),
 	}
 	recordedHead := cmp.Or(read.HeadSHA, read.RecordedHead)
 	recordedBase := cmp.Or(read.BaseSHA, baseSHA(repo, baseAt(repo, read.At)))
-	if conflict, known := recordedOutcome(*read); known && head == recordedHead && decision.Base == recordedBase {
-		decision.At, decision.Conflict, decision.Source = read.At, conflict, FromRecord
-		r.conflicts.add(decision)
-		return
-	}
-	conflict, reason := gitVerdict(r.w, repo, pull, head, base)
-	if reason == "" {
+	recorded, known := recordedOutcome(*read)
+	switch conflict, reason := gitVerdict(r.w, repo, pull, head, base); {
+	case r.lengths != nil:
+		r.drawnConflict(iss, &decision, name, pull, head)
+	case known && head == recordedHead && decision.Base == recordedBase:
+		decision.At, decision.Conflict, decision.Source = read.At, recorded, FromRecord
+	case reason == "":
 		decision.Conflict, decision.Source = conflict, FromGitBase
-		r.conflicts.add(decision)
-		return
+	default:
+		decision.Reason = reason
+		r.drawnConflict(iss, &decision, name, pull, head)
 	}
-	merges, shares, boot := conflictFeatures(r.w, name, pull, head, iss.stretchFrom(r.now), r.now)
-	decision.Reason, decision.Source = reason, r.conflicts.source
-	decision.Conflict = r.conflicts.drawn(iss.standsAt(), merges, shares, boot)
 	r.conflicts.add(decision)
+	return r.conflictWork(iss, decision.Conflict)
+}
+
+// drawnConflict answers the decision from the run's conflict model, read over the stretch of
+// work the issue stands in.
+func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, name string, pull *window.PullRequest, head string) {
+	merges, shares, boot := conflictFeatures(r.w, name, pull, head, iss.stretchFrom(r.now), r.now)
+	decision.Source = r.conflicts.source
+	decision.Conflict = r.conflicts.drawn(decision.Phase, merges, shares, boot)
+}
+
+// conflictWork is what a conflict decision does to the issue's work (R2): where the run
+// answers clean and the work the issue stands to run holds a conflict loop, that loop — its
+// send-back and the rework it caused — is dropped; where the run answers a conflict and the
+// work holds none, a loop drawn from the fitted conflict loops is added, shaped by the rule's
+// conflict path. An answer the work already agrees with moves nothing. It answers whether the
+// work moved.
+func (r *run) conflictWork(iss *issueRun, conflict bool) bool {
+	if conflict {
+		return r.addConflictLoop(iss)
+	}
+	return r.dropConflictLoop(iss)
 }
 
 // recordedOutcome is the answer GitHub gave the record's own read: a head it could not merge,
@@ -790,7 +921,8 @@ func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullReque
 // request to of the repository name, at at: git's merge of the two heads where the window holds
 // it; a clean merge where git read the paths of both heads and they share none, which is what
 // the collection merges a pair by; and otherwise the model's draw, reading the merge of the one
-// as a merge of the other's base branch that shares a path with its head.
+// as a merge of the other's base branch that shares a path with its head. A run that takes its
+// lengths and outcomes from the models asks the model alone (reading 5).
 //
 // One pair of heads is asked once: a merge rule that asks it again, at this moment or a later
 // one, gets the answer the run already gave.
@@ -811,10 +943,12 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	decision := ConflictDecision{
 		At: at, Issue: one.Issue, Repo: name, PullRequest: pull, With: to, Head: head, Source: FromGitHeads,
 	}
+	// A run that takes its outcomes from the models reads no verdict of this window's own.
+	git := r.lengths == nil
 	switch verdict, held := pairVerdict(repo, pull, head, to, otherHead); {
-	case held:
+	case git && held:
 		decision.Conflict = verdict
-	case sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead)):
+	case git && sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead)):
 		decision.Reason = reasonNoShare
 	default:
 		in := conflictBase

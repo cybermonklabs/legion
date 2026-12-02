@@ -1,0 +1,157 @@
+{
+  "format": 1,
+  "project": "ACME",
+  "from": "2001-03-07T08:00:00Z",
+  "to": "2001-03-07T20:00:00Z",
+  "parts": [
+    {
+      "from": "2001-03-07T08:00:00Z",
+      "to": "2001-03-07T20:00:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "0000000000000000000000000000000000000000",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "caps": [{ "at": "2001-03-07T08:00:00Z", "cap": 2 }],
+  "tickInterval": "2h0m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-07T09:00:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-07T09:00:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-07T09:00:00Z", "rank": "a" }],
+      "timeline": {
+        "segments": [
+          { "phase": "planning", "start": "2001-03-07T09:00:00Z", "end": "2001-03-07T10:00:00Z", "endedBy": "move", "outcome": "planner_completed" },
+          { "phase": "implementing", "start": "2001-03-07T10:00:00Z", "end": "2001-03-07T11:30:00Z", "endedBy": "move", "outcome": "implementer_completed" },
+          { "phase": "reviewing", "start": "2001-03-07T11:30:00Z", "end": "2001-03-07T12:00:00Z", "endedBy": "move", "outcome": "review_approved" },
+          { "phase": "merging", "start": "2001-03-07T12:00:00Z", "end": "2001-03-07T12:40:00Z", "endedBy": "move", "outcome": "merged" }
+        ],
+        "turns": [
+          { "role": "planner", "generation": 1, "start": "2001-03-07T09:00:00Z", "end": "2001-03-07T10:00:00Z", "endedBy": "ended" },
+          { "role": "implementer", "generation": 1, "start": "2001-03-07T10:00:00Z", "end": "2001-03-07T11:30:00Z", "endedBy": "ended" }
+        ]
+      }
+    },
+    "ACME-2": {
+      "key": "ACME-2",
+      "project": "ACME",
+      "repo": "acme/repo-1",
+      "status": [{ "at": "2001-03-07T09:30:00Z", "status": "todo" }],
+      "labels": [{ "at": "2001-03-07T09:30:00Z", "labels": ["legion"] }],
+      "rank": [{ "at": "2001-03-07T09:30:00Z", "rank": "b" }],
+      "asks": [
+        { "id": "ask-1", "askedOf": "person-1", "opened": "2001-03-07T11:00:00Z", "answered": "2001-03-07T11:30:00Z" }
+      ],
+      "timeline": {
+        "segments": [
+          { "phase": "implementing", "start": "2001-03-07T10:00:00Z", "end": "2001-03-07T12:00:00Z", "endedBy": "move", "outcome": "implementer_completed" },
+          { "phase": "reviewing", "start": "2001-03-07T12:00:00Z", "end": "2001-03-07T12:30:00Z", "endedBy": "move", "outcome": "review_rejected" },
+          { "phase": "implementing", "start": "2001-03-07T12:30:00Z", "end": "2001-03-07T13:10:00Z", "endedBy": "move", "outcome": "implementer_completed" },
+          { "phase": "merging", "start": "2001-03-07T13:10:00Z", "end": "2001-03-07T13:40:00Z", "endedBy": "move", "outcome": "merged" }
+        ],
+        "moves": [
+          { "at": "2001-03-07T12:30:00Z", "from": "reviewing", "to": "implementing", "trigger": "review_rejected", "cause": "review_changes" }
+        ],
+        "turns": [
+          { "role": "implementer", "generation": 1, "start": "2001-03-07T10:00:00Z", "end": "2001-03-07T12:00:00Z", "endedBy": "ended" }
+        ]
+      }
+    }
+  },
+  "repositories": {
+    "acme/repo-1": {
+      "baseBranch": "main",
+      "baseCommits": [
+        { "sha": "c0", "at": "2001-03-07T09:00:00Z", "pathSet": -1 },
+        { "sha": "c1", "at": "2001-03-07T12:50:00Z", "pathSet": -1 }
+      ],
+      "queueSettings": [
+        {
+          "from": "2001-03-07T08:00:00Z",
+          "source": "history",
+          "params": {
+            "mergeMethod": "SQUASH",
+            "maxEntriesToBuild": 2,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 2,
+            "minEntriesToMergeWaitMinutes": 0,
+            "groupingStrategy": "ALLGREEN",
+            "checkResponseTimeoutMinutes": 60
+          }
+        }
+      ],
+      "mergeGroups": [
+        {
+          "pullRequest": 10,
+          "base": "main",
+          "baseSha": "c0",
+          "headBranch": "gh-readonly-queue/main/1",
+          "start": "2001-03-07T12:05:00Z",
+          "end": "2001-03-07T12:25:00Z",
+          "conclusion": "success"
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 10,
+          "issue": "ACME-1",
+          "base": "main",
+          "heads": [{ "sha": "h1", "at": "2001-03-07T11:30:00Z", "pathSet": -1 }],
+          "checks": [
+            { "name": "ci", "headSha": "h1", "conclusion": "success", "started": "2001-03-07T11:35:00Z", "ended": "2001-03-07T11:50:00Z" }
+          ],
+          "queueStays": [
+            { "entered": "2001-03-07T12:02:00Z", "exited": "2001-03-07T12:30:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "classifier" }
+          ]
+        },
+        {
+          "number": 20,
+          "issue": "ACME-2",
+          "base": "main",
+          "heads": [{ "sha": "h2", "at": "2001-03-07T13:00:00Z", "pathSet": -1 }],
+          "checks": [
+            { "name": "ci", "headSha": "h2", "conclusion": "failure", "started": "2001-03-07T13:12:00Z", "ended": "2001-03-07T13:24:00Z" }
+          ],
+          "queueStays": [
+            { "entered": "2001-03-07T13:12:00Z", "exited": "2001-03-07T13:26:00Z", "exitCause": "failed-checks", "exitCauseSource": "classifier" },
+            { "entered": "2001-03-07T13:30:00Z", "exited": "2001-03-07T13:38:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "classifier" }
+          ]
+        },
+        {
+          "number": 30,
+          "otherProject": true,
+          "base": "main",
+          "queueStays": [
+            { "entered": "2001-03-07T11:00:00Z", "exited": "2001-03-07T11:40:00Z", "merged": true, "exitCause": "merged", "exitCauseSource": "github" }
+          ]
+        }
+      ]
+    }
+  },
+  "signals": {
+    "recorded": {
+      "provider": [{ "from": "2001-03-07T08:00:00Z", "to": "2001-03-07T20:00:00Z" }],
+      "kills": [{ "from": "2001-03-07T08:00:00Z", "to": "2001-03-07T20:00:00Z" }]
+    },
+    "provider": [
+      { "minute": "2001-03-07T10:00:00Z", "uncached": 1200 },
+      { "minute": "2001-03-07T11:00:00Z", "uncached": 1800 }
+    ],
+    "kills": [{ "at": "2001-03-07T10:30:00Z", "pod": "legion-acme-acme-1", "role": "implementer", "pid": 11 }]
+  },
+  "validation": {
+    "removalReasons": [
+      {
+        "repo": "acme/repo-1",
+        "pr": 20,
+        "at": "2001-03-07T13:26:00Z",
+        "githubReason": "CHECKS_FAILED",
+        "githubClass": "failed-checks",
+        "classifierClass": "failed-checks"
+      }
+    ]
+  }
+}

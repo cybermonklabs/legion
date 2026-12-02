@@ -1,0 +1,159 @@
+package sim
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// This file is where a run takes each length and each outcome of the work from the models of
+// the spec's R5 rather than from the record (Options.Lengths): the length of each work
+// segment, the send-back that follows it, the stay of each pull request in a merge queue with
+// its outcome, the time a removed pull request takes to enter the queue again, and the time a
+// person takes to answer. A run that is given no models reads none of this, and keeps the
+// record's own lengths and outcomes (R2).
+
+// drawLengths gives each work segment of the run a length the models draw and the send-back
+// the models draw after it, in place of the record's own. The pieces of a stage then run back
+// to back: the record's own gaps between them are the waits the rule decides, and a forecast
+// takes none of them from the window it forecasts.
+func (r *run) drawLengths() {
+	if r.lengths == nil {
+		return
+	}
+	segment, sendBack := r.draws.of(DrawSegment), r.draws.of(DrawSendBack)
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		for _, stage := range iss.stages {
+			due := time.Duration(0)
+			for at := range stage.pieces {
+				each := &stage.pieces[at]
+				each.length = r.lengths.Segment(each.phase, segment)
+				each.back, each.backFrom = r.lengths.SendBack(each.phase, sendBack), each.phase
+				if each.back == "" {
+					each.backFrom = ""
+				}
+				each.due = due
+				due += each.length
+				r.drew[DrawnSegment]++
+				r.drew[DrawnSendBack]++
+			}
+		}
+		if len(iss.stages) > 0 {
+			iss.left = iss.stages[0].pieces[0].length
+		}
+	}
+}
+
+// drawAnswers gives each ask of the window the moment the models say a person answered it: its
+// own opening plus the time they draw. The record's own asks open the waits, which R5 takes
+// from the held-out window; only the time they wait is the models'.
+func (r *run) drawAnswers() {
+	if r.lengths == nil {
+		return
+	}
+	draw := r.draws.of(DrawAnswer)
+	r.answers = make(map[string][]time.Time, len(r.keys))
+	for _, key := range r.keys {
+		asks := r.w.Issues[key].Asks
+		if len(asks) == 0 {
+			continue
+		}
+		answered := make([]time.Time, len(asks))
+		for at, ask := range asks {
+			answered[at] = ask.Opened.Add(r.lengths.Answer(draw))
+			r.drew[DrawnAnswer]++
+		}
+		r.answers[key] = answered
+	}
+}
+
+// answeredAt is when the ask at place of the issue key was answered: the moment the models
+// drew where the run takes its lengths from them, and the record's own otherwise.
+func (r *run) answeredAt(key string, place int, ask window.Ask) time.Time {
+	if answers := r.answers[key]; place < len(answers) {
+		return answers[place]
+	}
+	return ask.Answered
+}
+
+// drawStay gives a pull request that has just entered a merge queue the outcome the models
+// draw in place of the record's own: how long it stays there, whether it merges and what
+// removed it. The merge rule then takes it out as it takes out any entry whose stay has run.
+func (r *run) drawStay(entry *queueEntry) {
+	if r.lengths == nil {
+		return
+	}
+	stays, merged, cause := r.lengths.Stay(entry.repo, entry.otherProject, r.draws.of(DrawStay))
+	r.drew[DrawnStay]++
+	entry.recExited, entry.merged, entry.cause = entry.entered.Add(stays), merged, cause
+	if merged {
+		entry.cause = ""
+	}
+}
+
+// reEnter puts a pull request the queue removed before the queue again, after the time the
+// models say it takes to come back: under the models a removed pull request comes back,
+// because its work has still to merge, and the run holds no other end for it. A time of none
+// is no re-entry, which keeps the run's clock moving. From that moment the issue whose work
+// it is counts it, as it counts a stay it has offered.
+func (r *run) reEnter(entry *queueEntry) {
+	if r.lengths == nil {
+		return
+	}
+	waits := r.lengths.ReEnter(entry.repo, r.draws.of(DrawStay))
+	r.drew[DrawnReEnter]++
+	if waits <= 0 {
+		return
+	}
+	again := &queueEntry{
+		repo: entry.repo, pullRequest: entry.pullRequest, issue: entry.issue,
+		otherProject: entry.otherProject, recEntered: entry.recEntered, counted: true,
+	}
+	if iss := r.issues[again.issue]; iss != nil {
+		iss.inQueue++
+	}
+	r.schedule(event{at: r.now.Add(waits), kind: PassMerge, repo: again.repo, enter: again})
+}
+
+// drawnFrom is each distribution the models gave the run a length or an outcome from, with
+// where its lengths came from and how many draws the run made (Report.Distributions), in the
+// order of drawnKinds. A run that drew nothing of a kind names it not.
+func (r *run) drawnFrom() []Distribution {
+	var out []Distribution
+	for _, kind := range drawnKinds {
+		draws := r.drew[kind]
+		if draws == 0 {
+			continue
+		}
+		out = append(out, Distribution{Name: string(kind), From: r.drawnSource(kind), Draws: draws})
+	}
+	return out
+}
+
+// drawnKinds is every kind of value a run takes from the models, in the order its output names
+// them.
+var drawnKinds = []Drawn{
+	DrawnSegment, DrawnSendBack, DrawnStay, DrawnReEnter, DrawnAnswer, DrawnConflictLoop,
+}
+
+// drawnSource is where the lengths of one kind came from: the models' own answer, and, for the
+// conflict loops, which a run with no models draws from its own window, the window's loops.
+func (r *run) drawnSource(kind Drawn) string {
+	if kind == DrawnConflictLoop && r.ownLoops {
+		return pluralLoops(len(r.loops)) + " of the window's own record"
+	}
+	if r.lengths == nil {
+		return pluralLoops(len(r.loops)) + " the models hold"
+	}
+	return r.lengths.From(kind)
+}
+
+// pluralLoops names a number of conflict loops.
+func pluralLoops(loops int) string {
+	if loops == 1 {
+		return "the one conflict loop"
+	}
+	return "the " + strconv.Itoa(loops) + " conflict loops"
+}

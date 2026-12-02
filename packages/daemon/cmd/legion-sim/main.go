@@ -66,6 +66,8 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		newBuildCommand(stdout),
 		newRunCommand(stdout, rules),
 		newScoreCommand(stdout),
+		newFitCommand(stdout),
+		newForecastCommand(stdout, rules),
 	)
 	root.SetOut(stdout)
 	root.SetErr(stderr)

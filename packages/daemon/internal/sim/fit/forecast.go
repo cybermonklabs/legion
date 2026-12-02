@@ -1,0 +1,448 @@
+package fit
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// This file is the forecast of the spec's R5: it runs a held-out window under the rule its
+// parts name and the settings of its queues in force, taking from that window only its
+// arrivals with their priorities and ranks, its dependencies and its queues' entries of other
+// projects, and every length and outcome from models fitted on other windows. It runs the
+// window once more with its recorded lengths and outcomes, so that a reader sees which part of
+// an error comes from the models and which from the rule.
+
+// The merge rule and the priority rule a forecast runs under: the rule that keeps each stay
+// the run's own models give it, and the line banded by priority, which the daemon's line is.
+const (
+	forecastMerge    = "recorded"
+	forecastPriority = "priority-first"
+)
+
+// smallError and largeError are the relative errors a cause is read by: a forecast misses a
+// measure where its relative error passes largeError, the bound of 30% that R7 reads a
+// signal's rate by, and a run keeps a measure where its relative error stands at or below
+// smallError, a tenth.
+const (
+	smallError = 0.1
+	largeError = 0.3
+)
+
+// Options is what a forecast takes: the held-out window with the name and the sha256 of its
+// file, the models fitted on the other windows, the seeds to run, the commit of the simulator
+// that runs it, and the registry the rules are picked from.
+type Options struct {
+	Window Window
+	Models Models
+	Seeds  []uint64
+	Commit string
+	Rules  *sim.Registry
+}
+
+// Row is one measure of R4 in the forecast: the record's own value, the forecast's mean over
+// the seeds with its 95% interval and the standard error of that mean, the error and the
+// relative error, and the value of the run with the window's recorded lengths and outcomes.
+type Row struct {
+	Measure       string  `json:"measure"`
+	Recorded      float64 `json:"recorded"`
+	Mean          float64 `json:"mean"`
+	Low           float64 `json:"low"`
+	High          float64 `json:"high"`
+	Interval      string  `json:"interval"`
+	StandardError float64 `json:"standardError"`
+	Error         float64 `json:"error"`
+	Relative      float64 `json:"relativeError"`
+	// WithRecorded is the mean of the run with the window's recorded lengths and outcomes,
+	// and RecordedRelative its own relative error.
+	WithRecorded     float64 `json:"withRecordedLengths"`
+	RecordedRelative float64 `json:"withRecordedLengthsRelativeError"`
+}
+
+// Miss is one of the five measures with the largest relative errors: the measure, its relative
+// error, the cause the evidence holds or the words "no cause found", and the assumptions of R3
+// that the miss puts in doubt.
+type Miss struct {
+	Measure     string  `json:"measure"`
+	Relative    float64 `json:"relativeError"`
+	Cause       string  `json:"cause"`
+	Assumptions []int   `json:"assumptions"`
+}
+
+// SignalRate is one signal of R11 with its recorded and its forecast rate and the error
+// between them, which R7 reads (reading 2 of the plan).
+type SignalRate struct {
+	Signal   string  `json:"signal"`
+	Unit     string  `json:"unit"`
+	Recorded float64 `json:"recorded"`
+	Forecast float64 `json:"forecast"`
+	Error    float64 `json:"error"`
+}
+
+// PhaseConflicts is the conflicts of one phase, as the record holds them and as the forecast
+// decided them.
+type PhaseConflicts struct {
+	Phase    phase.Phase `json:"phase"`
+	Recorded int         `json:"recorded"`
+	Forecast int         `json:"forecast"`
+}
+
+// Agreement is how far the reader's classifier agrees with GitHub's own removal reasons
+// (reading 8 of the plan), with the count of removals whose cause came from the classifier.
+type Agreement struct {
+	Reasons  int `json:"reasons"`
+	Agreed   int `json:"agreed"`
+	Removals int `json:"removals"`
+}
+
+// Result is a forecast of one held-out window, and the document a person reads of it (Write).
+type Result struct {
+	Window   string    `json:"window"`
+	SHA256   string    `json:"sha256"`
+	Project  string    `json:"project"`
+	From     time.Time `json:"from"`
+	To       time.Time `json:"to"`
+	Commit   string    `json:"commit"`
+	Manifest Manifest  `json:"manifest"`
+	Seeds    []uint64  `json:"seeds"`
+	// Rules is the rule of each kind the forecast ran under, and Settings each stretch of
+	// each queue's settings it ran under.
+	Rules    []sim.RuleUsed          `json:"rules"`
+	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
+	// Rows is every measure of R4, Largest the five with the largest relative errors,
+	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
+	// classifier's agreement with GitHub's reasons.
+	Conflicts []PhaseConflicts `json:"conflicts"`
+	Rows      []Row            `json:"rows"`
+	Largest   []Miss           `json:"largest"`
+	Signals   []SignalRate     `json:"signals"`
+	Agreement Agreement        `json:"agreement"`
+	// RanWithRecorded says the forecast also ran the window with its recorded lengths and
+	// outcomes, which every row's last value comes from.
+	RanWithRecorded bool `json:"ranWithRecordedLengths"`
+	// Distributions is each distribution the forecast drew a length or an outcome from.
+	Distributions []sim.Distribution `json:"distributions,omitempty"`
+}
+
+// Forecast runs the held-out window under the rule its parts name, taking every length and
+// outcome from the models, and answers the forecast of R5. It refuses models whose manifest
+// names the held-out window, and a window whose parts name no one rule.
+func Forecast(opts Options) (Result, error) {
+	if read, holds := opts.Models.Manifest.Holds(opts.Window); holds {
+		return Result{}, fmt.Errorf(
+			"fit: these models were fitted on %s, which is the window this forecast is of: no fit of a held-out window's forecast reads that window (R5)",
+			read.Name)
+	}
+	w := opts.Window.W
+	rule, err := ruleOf(w)
+	if err != nil {
+		return Result{}, err
+	}
+	seeds := opts.Seeds
+	if len(seeds) == 0 {
+		seeds = []uint64{1}
+	}
+	drawn := newLengths(opts.Models)
+	model := opts.Models.Conflicts
+	forecast, err := sim.RunSeeds(w, sim.Options{
+		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: forecastPriority,
+		Seeds: seeds, Conflicts: &model, Loops: loopsOf(opts.Models), Lengths: drawn,
+	})
+	if err != nil {
+		return Result{}, fmt.Errorf("fit: forecast %s: %w", opts.Window.Name, err)
+	}
+	recorded, err := sim.RunSeeds(w, sim.Options{
+		Rules: opts.Rules, Admission: rule, Merge: forecastMerge, Priority: forecastPriority, Seeds: seeds,
+	})
+	if err != nil {
+		return Result{}, fmt.Errorf("fit: run %s with its recorded lengths: %w", opts.Window.Name, err)
+	}
+
+	card := sim.Score(w)
+	out := Result{
+		Window: opts.Window.Name, SHA256: opts.Window.SHA256, Project: w.Project,
+		From: w.From, To: w.To, Commit: opts.Commit, Manifest: opts.Models.Manifest,
+		Seeds: seeds, Rules: forecast.Picked, Settings: forecast.QueueSettings,
+		Conflicts:       conflictsByPhase(w, forecast),
+		RanWithRecorded: true,
+		Distributions:   forecast.Distributions,
+	}
+	out.Rows = rowsOf(card, forecast, recorded)
+	out.Largest = largestOf(out.Rows, opts)
+	out.Signals = signalRates(w, card, forecast, opts.Models.Load)
+	out.Agreement = agreementOf(w)
+	return out, nil
+}
+
+// ruleOf is the one rule the window's parts name, which a forecast runs the window under, and
+// the refusal of a window whose parts name none or more than one.
+func ruleOf(w window.Window) (string, error) {
+	var names []string
+	for _, part := range w.Parts {
+		if part.Rule != "" && !slices.Contains(names, part.Rule) {
+			names = append(names, part.Rule)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "", fmt.Errorf("fit: the window's parts name no rule, and a forecast runs it under the rule its daemon ran (R5)")
+	case 1:
+		return names[0], nil
+	}
+	return "", fmt.Errorf("fit: the window's parts name more than one rule (%s), and a forecast runs one", strings.Join(names, ", "))
+}
+
+// rowsOf is one row for each measure of R4: the record's own value, the forecast's mean with
+// its interval and its error, and the value of the run with the window's recorded lengths.
+func rowsOf(card sim.Scorecard, forecast, recorded sim.Report) []Row {
+	means := summaries(forecast)
+	keeping := summaries(recorded)
+	rows := make([]Row, 0, len(means))
+	for _, measured := range sim.MeasuresOf(card) {
+		mean := means[measured.Name]
+		row := Row{
+			Measure: measured.Name, Recorded: measured.Value,
+			Mean: mean.Mean, Low: mean.Low, High: mean.High, StandardError: mean.StandardError,
+			Interval:     fmt.Sprintf("%s to %s", number(mean.Low), number(mean.High)),
+			WithRecorded: keeping[measured.Name].Mean,
+		}
+		row.Error = row.Mean - row.Recorded
+		row.Relative = relative(row.Error, row.Recorded, measured.Name)
+		row.RecordedRelative = relative(row.WithRecorded-row.Recorded, row.Recorded, measured.Name)
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// summaries is each measure of a run over its seeds, by the measure's name.
+func summaries(report sim.Report) map[string]sim.Summary {
+	out := make(map[string]sim.Summary, len(report.Measures))
+	for _, measure := range report.Measures {
+		out[measure.Measure] = measure
+	}
+	return out
+}
+
+// relative is the error over the recorded value's magnitude, with a floor of one unit of the
+// measure, so that measures in different units compare (reading 4 of the plan).
+func relative(err, recorded float64, name string) float64 {
+	return math.Abs(err) / max(math.Abs(recorded), unitOf(name))
+}
+
+// unitOf is one unit of the measure named: a hundredth of a share for the share of priority
+// taken, and one issue, one hour, one minute or one round for every other measure, each of
+// which the scorecard counts in whole units.
+func unitOf(name string) float64 {
+	if strings.Contains(name, "priorityTaken") {
+		return 0.01
+	}
+	return 1
+}
+
+// largestOf is the five measures with the largest relative errors, each with the cause the
+// evidence holds and the assumptions of R3 that the miss puts in doubt.
+func largestOf(rows []Row, opts Options) []Miss {
+	ranked := slices.Clone(rows)
+	slices.SortStableFunc(ranked, func(a, b Row) int {
+		switch {
+		case a.Relative > b.Relative:
+			return -1
+		case a.Relative < b.Relative:
+			return 1
+		}
+		return strings.Compare(a.Measure, b.Measure)
+	})
+	own := Fit([]Window{opts.Window}, opts.Commit)
+	out := make([]Miss, 0, 5)
+	for _, row := range ranked[:min(5, len(ranked))] {
+		out = append(out, Miss{
+			Measure:     row.Measure,
+			Relative:    row.Relative,
+			Cause:       causeOf(row, opts.Models, own),
+			Assumptions: assumptionsOf(row.Measure),
+		})
+	}
+	return out
+}
+
+// causeOf is the cause of one miss, named only where the evidence holds it: where the run with
+// the window's recorded lengths gives a small error and the forecast a large one, the cause is
+// the model whose fitted value differs most from the held-out window's own, named with both
+// values; where both runs miss, the cause is the rule's model; otherwise no cause is found.
+func causeOf(row Row, models, own Models) string {
+	switch {
+	case row.Relative > largeError && row.RecordedRelative <= smallError:
+		if worst, held := furthest(models.Manifest.Parameters, own.Manifest.Parameters); held {
+			return fmt.Sprintf("%s: its %s is %s on the windows the models were fitted on and %s on this window",
+				worst.model, worst.name, number(worst.fitted), number(worst.held))
+		}
+		return "the models, which hold no parameter this window gives a value for"
+	case row.Relative > largeError && row.RecordedRelative > largeError:
+		return "the rule's model: the run with the window's recorded lengths and outcomes misses the measure as well"
+	}
+	return "no cause found"
+}
+
+// differing is one parameter whose fitted value differs from the held-out window's own.
+type differing struct {
+	model, name  string
+	fitted, held float64
+	apart        float64
+}
+
+// furthest is the parameter of the models whose fitted value differs most, in share of its own
+// magnitude, from the same parameter fitted on the held-out window alone.
+func furthest(fitted, held []Parameter) (differing, bool) {
+	own := make(map[string]float64, len(held))
+	for _, each := range held {
+		own[each.Model+"/"+each.Name] = each.Value
+	}
+	var worst differing
+	found := false
+	for _, each := range fitted {
+		value, holds := own[each.Model+"/"+each.Name]
+		if !holds {
+			continue
+		}
+		apart := math.Abs(each.Value-value) / max(math.Abs(each.Value), math.Abs(value), 1e-9)
+		if !found || apart > worst.apart {
+			worst, found = differing{model: each.Model, name: each.Name, fitted: each.Value, held: value, apart: apart}, true
+		}
+	}
+	return worst, found
+}
+
+// assumptionsOf is the number of each assumption of R3 that the miss of the measure puts in
+// doubt: those that give a direction for the measure's own group, and, where no assumption
+// does, those that move every measure alike, so that each miss names at least one.
+func assumptionsOf(measure string) []int {
+	group := sim.GroupOf(measure)
+	var own, all []int
+	for _, each := range sim.Assumptions {
+		names, every := false, false
+		for _, direction := range each.Directions {
+			names = names || direction.Measure == group
+			every = every || direction.Measure == sim.EveryMeasure
+		}
+		switch {
+		case names:
+			own = append(own, each.Number)
+		case every:
+			all = append(all, each.Number)
+		}
+	}
+	if len(own) > 0 {
+		return own
+	}
+	return all
+}
+
+// conflictsByPhase is the conflicts of each phase the record holds and the forecast decided,
+// the forecast's from the run of its first seed, in the workflow's own order.
+func conflictsByPhase(w window.Window, forecast sim.Report) []PhaseConflicts {
+	counts := map[phase.Phase]*PhaseConflicts{}
+	count := func(in phase.Phase) *PhaseConflicts {
+		each, held := counts[in]
+		if !held {
+			each = &PhaseConflicts{Phase: in}
+			counts[in] = each
+		}
+		return each
+	}
+	for _, stretch := range sim.WindowStretches(w) {
+		if stretch.Conflict {
+			count(stretch.Phase).Recorded++
+		}
+	}
+	for _, decision := range forecast.Conflicts.Decisions {
+		if decision.Conflict && decision.Phase != "" {
+			count(decision.Phase).Forecast++
+		}
+	}
+	out := make([]PhaseConflicts, 0, len(counts))
+	for _, in := range orderedPhases(slices.Collect(maps.Keys(counts))) {
+		out = append(out, *counts[in])
+	}
+	return out
+}
+
+// signalRates is each signal of R11 with its recorded and its forecast rate: the uncached
+// input tokens and the memory guard's kills by the load models at the work the forecast has
+// in flight, the merge queues' wait and the share of slot-hours with no worker in a turn from
+// the measures themselves, and the asks a person is waited on, which the held-out window
+// gives and no model moves.
+func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load Load) []SignalRate {
+	hours := w.To.Sub(w.From).Hours()
+	means := summaries(forecast)
+	mean := func(name string) float64 { return means[name].Mean }
+	rates := make([]SignalRate, 0, len(signals.Names()))
+	add := func(name, unit string, recorded, got float64) {
+		rates = append(rates, SignalRate{Signal: name, Unit: unit, Recorded: recorded, Forecast: got, Error: got - recorded})
+	}
+	tokens, kills, asks := int64(0), 0, 0
+	for _, minute := range w.Signals.Provider {
+		if !w.From.After(minute.Minute) && minute.Minute.Before(w.To) {
+			tokens += minute.Uncached
+		}
+	}
+	for _, kill := range w.Signals.Kills {
+		if !w.From.After(kill.At) && kill.At.Before(w.To) {
+			kills++
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
+		for _, ask := range w.Issues[key].Asks {
+			if !w.From.After(ask.Opened) && ask.Opened.Before(w.To) {
+				asks++
+			}
+		}
+	}
+	flight := mean("inFlight.hours")
+	add(signals.Idle, "the share of slot-hours with no worker in a turn",
+		share(card.SlotHoursNoTurn, card.SlotHoursInTurn+card.SlotHoursNoTurn),
+		share(mean("slotHours.noTurn"), mean("slotHours.inTurn")+mean("slotHours.noTurn")))
+	add(signals.Queue, "the median minutes a pull request waits to merge",
+		meanOverQueues(w, func(repo string) float64 { return card.Queues[repo].ToMerge.MedianMinutes }),
+		meanOverQueues(w, func(repo string) float64 { return mean("queue[" + repo + "].toMerge.medianMinutes") }))
+	add(signals.Provider, "uncached input tokens an hour",
+		share(float64(tokens), hours), share(load.Tokens*flight*60, hours))
+	add(signals.Kills, "kills an hour",
+		share(float64(kills), hours), share(load.Kills*flight, hours))
+	add(signals.Approvals, "asks opened an hour",
+		share(float64(asks), hours), share(float64(asks), hours))
+	return rates
+}
+
+// meanOverQueues is the mean of a number read of each repository of the window that holds a
+// merge queue, and 0 for a window with none.
+func meanOverQueues(w window.Window, of func(repo string) float64) float64 {
+	total, queues := 0.0, 0
+	for _, name := range slices.Sorted(maps.Keys(w.Repositories)) {
+		total, queues = total+of(name), queues+1
+	}
+	return share(total, float64(queues))
+}
+
+// agreementOf is how far the reader's classifier agrees with GitHub's own removal reasons, and
+// how many removals of the window took the cause the classifier gave.
+func agreementOf(w window.Window) Agreement {
+	out := Agreement{Removals: sim.ClassifiedRemovals(w)}
+	if w.Validation == nil {
+		return out
+	}
+	for _, reason := range w.Validation.RemovalReasons {
+		out.Reasons++
+		if reason.GitHubClass == reason.ClassifierClass {
+			out.Agreed++
+		}
+	}
+	return out
+}

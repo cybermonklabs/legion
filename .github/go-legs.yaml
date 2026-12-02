@@ -63,6 +63,7 @@ packages/daemon:
       - cmd/legion-sim
       - internal/sim
       - internal/sim/collect
+      - internal/sim/fit
       - internal/sim/raw
       - internal/sim/queue
       - internal/sim/window

@@ -37,13 +37,18 @@ const (
 const ancestorLevels = 32
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
-// length the record gave it, the facts of the issue's work that fall inside it (marks), and
-// the send-back the record shows at its end.
+// length the record gave it, the moment it falls due at as an offset from the start of its
+// stage's work, the facts of the issue's work that fall inside it (marks), and the send-back
+// the record shows at its end.
 type piece struct {
 	phase    phase.Phase
 	recStart time.Time
 	recEnd   time.Time
 	length   time.Duration
+	// due is the offset from the start of the stage's work at which the piece falls due: the
+	// record's own offset, and the offset the work before it gives where a rule or a model
+	// has moved that work (run.shapeWork, run.placeConflictLoop).
+	due time.Duration
 	// back is the cause of the backward phase move the record shows at the end of the piece,
 	// and backFrom the phase that move left, "" for a piece no send-back follows: one round of
 	// a send-back loop, which runs until the issue comes back into that phase (run.openRound).
@@ -96,6 +101,12 @@ type issueRun struct {
 	ended   time.Time
 	ran     time.Duration
 	left    time.Duration
+	// heldEnd says the piece under way has run its length out but a rule holds its end: an
+	// open child holding the end of an acceptance (run.holdsAcceptance). deferred says a
+	// conflict the run decided waits for the round to end before its loop is added
+	// (slotRule.conflictDefersForRound).
+	heldEnd  bool
+	deferred bool
 	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
 	// stops the piece and the generation moves.
 	gen uint64
@@ -223,6 +234,9 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time) []*stage {
 			continue
 		}
 		each.recBase = each.pieces[0].recStart
+		for at := range each.pieces {
+			each.pieces[at].due = each.pieces[at].recStart.Sub(each.recBase)
+		}
 		worked = append(worked, each)
 	}
 	readSendBacks(in, worked)

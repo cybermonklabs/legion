@@ -307,6 +307,17 @@ const (
 	DrawConflict DrawKind = "conflict"
 	// DrawScenario is the run's draw of the work of an issue the record never started (R2).
 	DrawScenario DrawKind = "scenario"
+	// DrawLoop is the run's draw of the conflict loop a decision adds to an issue's work.
+	DrawLoop DrawKind = "loop"
+	// DrawSegment is the run's draw of a work segment's length from the models of R5.
+	DrawSegment DrawKind = "segment"
+	// DrawSendBack is the run's draw of the send-back that follows a work segment.
+	DrawSendBack DrawKind = "send-back"
+	// DrawStay is the run's draw of a stay in a merge queue and of the time a removed pull
+	// request takes to enter it again.
+	DrawStay DrawKind = "stay"
+	// DrawAnswer is the run's draw of the time a person takes to answer an ask.
+	DrawAnswer DrawKind = "answer"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -316,6 +327,11 @@ var streams = map[DrawKind]uint64{
 	DrawMerge:     0x6d65726765, // "merge"
 	DrawConflict:  0x636f6e666c, // "confl"
 	DrawScenario:  0x7363656e61, // "scena"
+	DrawLoop:      0x6c6f6f7073, // "loops"
+	DrawSegment:   0x7365676d74, // "segmt"
+	DrawSendBack:  0x73656e6462, // "sendb"
+	DrawStay:      0x73746179,   // "stay"
+	DrawAnswer:    0x616e737772, // "answr"
 }
 
 // draws is a run's sources, one for each kind of draw.

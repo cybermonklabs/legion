@@ -133,22 +133,24 @@ func drawnWork(donor *issueRun, arrive time.Time) []*stage {
 	return []*stage{drawn}
 }
 
-// distributions is each distribution the run drew a length from (Report.Distributions): the
-// work of the window's own issues, which the scenario draws the work of an issue the record
-// never started from.
+// distributions is each distribution the run drew a length or an outcome from
+// (Report.Distributions): the work of the window's own issues, which the scenario draws the
+// work of an issue the record never started from, and each kind of value the run took from
+// the models of R5 or from the window's own conflict loops (run.drawnFrom).
 func (r *run) distributions() []Distribution {
+	out := r.drawnFrom()
 	if r.drawn == 0 {
-		return nil
+		return out
 	}
 	of := "started"
 	if r.scenario == ScenarioDrawnDone {
 		of = "finished"
 	}
-	return []Distribution{{
+	return append(out, Distribution{
 		Name:  "the work of an issue the record never started",
 		From:  fmt.Sprintf("the recorded work of the %d issues of the window the record shows %s", r.donors, of),
 		Draws: r.drawn,
-	}}
+	})
 }
 
 // record puts where each issue of the run stands at the run's moment into its course, which the

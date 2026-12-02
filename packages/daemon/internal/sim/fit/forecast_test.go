@@ -1,0 +1,239 @@
+package fit
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fitted is the models of the two windows a forecast of the third reads.
+func fitted(t *testing.T) Models {
+	t.Helper()
+	return Fit([]Window{
+		fixture(t, "one", "2001-03-05", 0),
+		fixture(t, "two", "2001-03-06", 20),
+	}, "abc1234")
+}
+
+// forecastOf is the forecast of held out under models, over the seeds given.
+func forecastOf(t *testing.T, held Window, models Models, seeds []uint64) Result {
+	t.Helper()
+	got, err := Forecast(Options{Window: held, Models: models, Seeds: seeds, Commit: "abc1234"})
+	if err != nil {
+		t.Fatalf("Forecast: %v", err)
+	}
+	return got
+}
+
+// forecasts is the forecast mean of each measure of a result, by the measure's name.
+func forecasts(got Result) map[string]float64 {
+	means := make(map[string]float64, len(got.Rows))
+	for _, row := range got.Rows {
+		means[row.Measure] = row.Mean
+	}
+	return means
+}
+
+// TestAForecastRefusesModelsFittedOnItsWindow proves R5's rule that no fit of a held-out
+// window's forecast reads that window.
+func TestAForecastRefusesModelsFittedOnItsWindow(t *testing.T) {
+	t.Parallel()
+	models := fitted(t)
+	for _, each := range []struct {
+		name string
+		held Window
+	}{
+		{name: "the same name and the same sha256", held: fixture(t, "one", "2001-03-05", 0)},
+		{name: "the same sha256 under another name", held: Window{Name: "copy", SHA256: "one-sha"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Forecast(Options{Window: each.held, Models: models, Seeds: []uint64{1}})
+			if err == nil {
+				t.Fatal("the forecast read models fitted on its own window")
+			}
+			if !strings.Contains(err.Error(), "one") {
+				t.Errorf("the refusal does not name the window: %v", err)
+			}
+		})
+	}
+}
+
+// TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow proves R5: a forecast
+// reads from the held-out window its arrivals with their priorities and ranks, its
+// dependencies and its queues' entries of other projects, and every length and outcome from
+// the models. Replacing every length, outcome and turn inside the window moves no forecast;
+// replacing an arrival moves one.
+func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *testing.T) {
+	t.Parallel()
+	models := fitted(t)
+	seeds := []uint64{1, 2, 3}
+	was := forecasts(forecastOf(t, fixture(t, "three", "2001-03-07", 10), models, seeds))
+
+	replaced := fixture(t, "three", "2001-03-07", 10)
+	replaceWork(&replaced)
+	if got := forecasts(forecastOf(t, replaced, models, seeds)); !reflect.DeepEqual(got, was) {
+		for _, name := range sortedNames(was) {
+			if got[name] != was[name] {
+				t.Errorf("%s forecast %v after every length and outcome was replaced, want %v", name, got[name], was[name])
+			}
+		}
+	}
+
+	moved := fixture(t, "three", "2001-03-07", 10)
+	for at := range moved.W.Issues["ACME-2"].Status {
+		moved.W.Issues["ACME-2"].Status[at].At = moved.W.Issues["ACME-2"].Status[at].At.Add(3 * time.Hour)
+	}
+	for at := range moved.W.Issues["ACME-2"].Labels {
+		moved.W.Issues["ACME-2"].Labels[at].At = moved.W.Issues["ACME-2"].Labels[at].At.Add(3 * time.Hour)
+	}
+	if got := forecasts(forecastOf(t, moved, models, seeds)); reflect.DeepEqual(got, was) {
+		t.Error("a later arrival moved no forecast")
+	}
+}
+
+// replaceWork replaces every length, outcome and turn inside the window: each work segment
+// runs for a third of its recorded length and ends with another word, each send-back takes
+// another cause, each stay in a merge queue ends at another moment with another outcome, each
+// ask is answered at another moment, and each check and each merge group ends at another
+// moment with another result. Each segment keeps its start, which is where the work of the
+// issue stands in the order of its own work.
+func replaceWork(each *Window) {
+	for _, iss := range each.W.Issues {
+		for at := range iss.Timeline.Segments {
+			segment := &iss.Timeline.Segments[at]
+			segment.End = segment.Start.Add(segment.End.Sub(segment.Start) / 3)
+			segment.Outcome = "tester_failed"
+		}
+		for at := range iss.Timeline.Turns {
+			turn := &iss.Timeline.Turns[at]
+			turn.End = turn.Start.Add(turn.End.Sub(turn.Start) / 4)
+			turn.Role = "tester"
+		}
+		for at := range iss.Timeline.Moves {
+			iss.Timeline.Moves[at].Cause = "test_failed"
+			iss.Timeline.Moves[at].Trigger = "tester_failed"
+		}
+		for at := range iss.Timeline.MergeStateReads {
+			iss.Timeline.MergeStateReads[at].Mergeable = "CONFLICTING"
+			iss.Timeline.MergeStateReads[at].MergeState = "dirty"
+		}
+		for at := range iss.Asks {
+			ask := &iss.Asks[at]
+			ask.Answered = ask.Opened.Add(4 * time.Hour)
+		}
+	}
+	for _, repo := range each.W.Repositories {
+		for at := range repo.PullRequests {
+			pull := &repo.PullRequests[at]
+			for stay := range pull.QueueStays {
+				pull.QueueStays[stay].Exited = pull.QueueStays[stay].Entered.Add(97 * time.Minute)
+				pull.QueueStays[stay].Merged = !pull.QueueStays[stay].Merged
+				pull.QueueStays[stay].ExitCause = "head-pushed"
+			}
+			for check := range pull.Checks {
+				pull.Checks[check].Ended = pull.Checks[check].Started.Add(44 * time.Minute)
+				pull.Checks[check].Conclusion = "cancelled"
+			}
+		}
+		for at := range repo.MergeGroups {
+			group := &repo.MergeGroups[at]
+			group.End = group.Start.Add(51 * time.Minute)
+			group.Conclusion = "cancelled"
+		}
+	}
+}
+
+// sortedNames is the names of a map of measures in order, so that a failure reads the same way
+// each time.
+func sortedNames(means map[string]float64) []string {
+	names := make([]string, 0, len(means))
+	for name := range means {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TestTheForecastIsTheSameFromTheSameWindowsAndSeeds proves k15's premise: one held-out
+// window, one fit and one set of seeds give one forecast.
+func TestTheForecastIsTheSameFromTheSameWindowsAndSeeds(t *testing.T) {
+	t.Parallel()
+	seeds := []uint64{1, 2, 3, 4, 5}
+	first := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), seeds)
+	again := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), seeds)
+	if !reflect.DeepEqual(first, again) {
+		t.Error("two forecasts of one window under one fit and one set of seeds differ")
+	}
+}
+
+// TestTheForecastDocumentHoldsEveryRowTheCheckNames is the inventory of k5-forecast's negative
+// control: a document fails the check when it leaves out, for a measure of R4, the recorded
+// value, the forecast mean with its 95% interval or the error; when it leaves out the waits in
+// the admission line, the waits in each merge queue or the rebuilt groups; when it names fewer
+// than five measures with the largest errors, or one without its cause or the words "no cause
+// found" and the assumption of R3 that it puts in doubt; when it has no run with recorded
+// lengths and outcomes; or when the fit manifest of a held-out window's forecast names that
+// window.
+func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
+	t.Parallel()
+	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2, 3, 4, 5})
+	var doc strings.Builder
+	if err := got.Write(&doc); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	text := doc.String()
+
+	for _, measure := range []string{
+		"done", "waitOnlyForSlot.average", "startedWithoutSlot.average", "pastReview.holding.average",
+		"lineWait.firstStart.medianMinutes", "lineWait.return.medianMinutes", "priorityTaken",
+		"loops[conflict].rounds", "waits[blocker_done].count", "slotHours.inTurn", "inFlight.average",
+		"urgent.P0.issues", "queue[" + fixtureRepo + "].toMerge.medianMinutes",
+		"queue[" + fixtureRepo + "].toRemoval.medianMinutes", "queue[" + fixtureRepo + "].rebuiltGroups",
+	} {
+		if !strings.Contains(text, measure) {
+			t.Errorf("the document names no measure %q", measure)
+		}
+	}
+	for _, heading := range []string{
+		"## The measures", "## The five largest errors", "## The signals", "## The conflicts by phase",
+		"## The classifier", "## The fit", "| recorded | forecast mean | 95% interval | error | relative error | recorded lengths |",
+	} {
+		if !strings.Contains(text, heading) {
+			t.Errorf("the document holds no %q", heading)
+		}
+	}
+	if len(got.Largest) != 5 {
+		t.Errorf("the document names %d measures with the largest errors, want 5", len(got.Largest))
+	}
+	for _, miss := range got.Largest {
+		if miss.Cause == "" {
+			t.Errorf("%s has no cause and not the words \"no cause found\"", miss.Measure)
+		}
+		if len(miss.Assumptions) == 0 {
+			t.Errorf("%s names no assumption of R3 that it puts in doubt", miss.Measure)
+		}
+	}
+	if len(got.Signals) == 0 {
+		t.Error("the document gives no signal its recorded and forecast rate")
+	}
+	for _, row := range got.Rows {
+		if row.Interval == "" {
+			t.Errorf("%s has no 95%% interval", row.Measure)
+			break
+		}
+	}
+	if !got.RanWithRecorded {
+		t.Error("the forecast holds no run with the window's recorded lengths and outcomes")
+	}
+	for _, each := range got.Manifest.Windows {
+		if each.SHA256 == got.SHA256 {
+			t.Errorf("the fit manifest names the held-out window %s", each.Name)
+		}
+	}
+	if got.Agreement.Removals == 0 {
+		t.Error("the document counts no removal whose cause came from the classifier")
+	}
+}

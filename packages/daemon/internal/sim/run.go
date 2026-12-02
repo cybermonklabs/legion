@@ -37,6 +37,14 @@ type Options struct {
 	// R5's forecast fits on the other windows. A run that is given none fits the model on the
 	// window's own recorded conflicts (R2).
 	Conflicts *ConflictModel
+	// Loops is the conflict loops a decision that finds a conflict where the record held none
+	// draws the loop it adds from: the loops R5's forecast fits on the other windows. A run
+	// that is given none draws from the loops of its own window (WindowLoops).
+	Loops []ConflictLoop
+	// Lengths is where the run takes each length and each outcome of the work from in place
+	// of the record: the models R5's forecast fits on the other windows. A run that is given
+	// none keeps the record's own (R2).
+	Lengths Lengths
 }
 
 // Run runs the window w under the rules opts names and answers what became of each of its
@@ -155,6 +163,9 @@ type queueEntry struct {
 	// stay is the place of the stay in its queue's own record of them (queueRun.stays), from
 	// the moment the entry enters the queue in the run.
 	stay int
+	// counted says the issue whose work it is has counted the entry already, which a stay
+	// that enters the queue again after a removal is before it is offered (run.reEnter).
+	counted bool
 }
 
 // read is the entry as a merge rule reads it.
@@ -260,6 +271,27 @@ type run struct {
 	slowdown float64
 	flying   int
 	flights  []flightAt
+	// rule is the run's admission rule as the simulator's own value, and shaped says it is
+	// one: the loop reads the fields of that value that shape work rather than slots, and a
+	// rule of a caller's own, which holds none of them, shapes nothing.
+	rule   slotRule
+	shaped bool
+	// recorded is the rule each part of the window names, by the part's own name: the rule
+	// the record was written under, which the fields that shape recorded work act only where
+	// the run's own rule differs from.
+	recorded map[string]slotRule
+	// loops is the conflict loops a decision draws the loop it adds from, and ownLoops says
+	// they are the window's own rather than the models' (Options.Loops).
+	loops    []ConflictLoop
+	ownLoops bool
+	// lengths is where the run takes each length and outcome of the work from in place of the
+	// record, nil for a run that keeps the record's own, and drew how many draws it made of
+	// each kind (Report.Distributions).
+	lengths Lengths
+	drew    map[Drawn]int
+	// answers is the moment each ask of an issue was answered, by the issue's key, where the
+	// models give the time a person takes rather than the record.
+	answers map[string][]time.Time
 }
 
 // newRun reads w into the state a run runs over, under the rules and the options given.
@@ -285,11 +317,20 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
 	r.conflicts = newConflicts(w, opts.Conflicts, r.draws.of(DrawConflict))
+	r.rule, r.shaped = admission.(slotRule)
+	r.recorded = recordedRules(w, opts.Rules)
+	r.loops, r.ownLoops = opts.Loops, len(opts.Loops) == 0
+	if r.ownLoops {
+		r.loops = WindowLoops(w)
+	}
+	r.lengths, r.drew = opts.Lengths, map[Drawn]int{}
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
 		r.issues[key] = newIssueRun(w.Issues[key], r.end)
 	}
 	r.drawWork()
+	r.drawLengths()
+	r.drawAnswers()
 	for _, key := range r.keys {
 		for _, link := range w.Issues[key].Parents {
 			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
@@ -303,6 +344,9 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.readReady()
 	r.readReads()
 	r.readFilings()
+	// The facts of each issue's work are read into its stages first, so that work a rule
+	// orders again carries them with it (moveRetro).
+	r.shapeWork()
 	r.scheduleFacts()
 	return r
 }
@@ -310,12 +354,20 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 // readQueues reads each repository's merge queue stays: a stay of a pull request whose issue the
 // run runs is a fact of that issue's work, which moves with it, and every other stay enters at
 // the moment the record shows.
+//
+// A run that takes its outcomes from the models reads the first stay of each pull request of
+// its own project alone: the models give each stay its outcome, and a pull request they
+// remove enters the queue again at the moment they say (run.reEnter). Every stay of another
+// project's pull request is read, since R5 takes those entries from the held-out window.
 func (r *run) readQueues() {
 	for _, name := range r.repos {
 		queue := &queueRun{repo: name, merged: map[int]bool{}}
 		r.queues[name] = queue
 		for _, pull := range r.w.Repositories[name].PullRequests {
-			for _, stay := range pull.QueueStays {
+			for try, stay := range pull.QueueStays {
+				if r.lengths != nil && try > 0 && !pull.OtherProject {
+					break
+				}
 				entry := &queueEntry{
 					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
 					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
@@ -440,9 +492,9 @@ func (r *run) scheduleFacts() {
 		for _, rank := range iss.in.Rank {
 			r.schedule(event{at: rank.At, kind: PassPriority, issue: key})
 		}
-		for _, ask := range iss.in.Asks {
+		for place, ask := range iss.in.Asks {
 			r.schedule(event{at: ask.Opened, kind: PassWaitStart, issue: key})
-			r.schedule(event{at: ask.Answered, kind: PassWaitEnd, issue: key})
+			r.schedule(event{at: r.answeredAt(key, place, ask), kind: PassWaitEnd, issue: key})
 		}
 	}
 	for _, span := range r.w.DownSpans {
@@ -525,9 +577,9 @@ func (r *run) apply(ev event) bool {
 		if iss == nil || !r.placed(ev) {
 			return false
 		}
-		r.decideRead(iss, ev.read)
-		// The answer moves nothing an admission rule reads, so no pass follows it.
-		return false
+		// The answer moves nothing an admission rule reads, so a pass follows it only where
+		// the answer moved the issue's work (R2).
+		return r.decideRead(iss, ev.read)
 	case PassMerge:
 		queue := r.queues[ev.repo]
 		if queue == nil {
@@ -563,8 +615,11 @@ func (r *run) placed(ev event) bool {
 // pass runs one admission pass: the rule is given the cap and the P0 bound in force, the issues
 // holding a slot and the line of issues whose next start is due, in the priority rule's order,
 // and the run does what it answers, releases first. A down span of the daemon holds the pass
-// whole, so it holds every start the pass would make (assumption 18).
+// whole, so it holds every start the pass would make (assumption 18). The piece of work whose
+// end a rule held and holds no longer ends first, so that the pass reads where its issue
+// stands now (endHeldPieces).
 func (r *run) pass(kind PassKind) {
+	r.endHeldPieces()
 	if r.downAt(r.now) {
 		return
 	}
@@ -746,8 +801,8 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		}
 		return waitChildren, since
 	}
-	for _, ask := range iss.in.Asks {
-		if standing(ask.Opened, ask.Answered, r.now) {
+	for place, ask := range iss.in.Asks {
+		if standing(ask.Opened, r.answeredAt(iss.key, place, ask), r.now) {
 			return waitPerson, ask.Opened
 		}
 	}
@@ -847,11 +902,26 @@ func (r *run) startPiece(iss *issueRun) {
 // before the next piece are placed from its end, the round of the send-back loop the record
 // shows at its end is opened, and the next piece falls due at its own offset from the start of
 // the issue's work, or the issue's work is over.
+//
+// Two choices of the rule hold it back: a conflict the run decided in testing or reviewing
+// that waits for the round adds its loop here, before the piece ends, and an open child holds
+// the end of an acceptance under a rule that says so (holdsAcceptance), which leaves the piece
+// running until the last child closes.
 func (r *run) endPiece(iss *issueRun) {
 	stage := iss.current()
+	if r.holdsAcceptance(iss, stage.pieces[iss.piece]) {
+		iss.heldEnd = true
+		return
+	}
+	iss.heldEnd = false
+	if iss.deferred {
+		iss.deferred = false
+		r.placeConflictLoop(iss, r.now)
+	}
 	current := stage.pieces[iss.piece]
 	iss.running, iss.ended = false, r.now
 	iss.piece++
+	iss.ran = 0
 	r.openRound(iss, current)
 
 	var until time.Time
@@ -863,9 +933,16 @@ func (r *run) endPiece(iss *issueRun) {
 		r.leaveIfOver(iss)
 		return
 	}
-	following := stage.pieces[iss.piece]
+	r.nextPiece(iss)
+}
+
+// nextPiece puts the piece the issue stands at next before the loop: it falls due at its own
+// offset from the start of the issue's work, and at the run's own moment where that offset has
+// already passed.
+func (r *run) nextPiece(iss *issueRun) {
+	following := iss.current().pieces[iss.piece]
 	iss.left = following.length
-	iss.dueAt = iss.base.Add(following.recStart.Sub(stage.recBase))
+	iss.dueAt = iss.base.Add(following.due)
 	if iss.dueAt.Before(r.now) {
 		iss.dueAt = r.now
 	}
@@ -910,6 +987,10 @@ func (r *run) cutPiece(iss *issueRun) {
 // where the run's work puts them: at is the run's moment of from, and a fact before from is of
 // the stretch too where lowest says so, which the start of an issue's work reads the facts
 // before it by. A zero until is the stretch that runs on past the work's last piece.
+//
+// A run that takes its lengths from the models puts each fact at the start of the work that
+// holds it: how far into that work the record put it is a length of the window the forecast
+// is about, which R5 takes nothing of.
 func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, lowest bool) {
 	stage := iss.current()
 	if stage == nil {
@@ -922,7 +1003,10 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 		case !lowest && each.rec.Before(from):
 			continue
 		}
-		when := at.Add(each.rec.Sub(from))
+		when := at
+		if r.lengths == nil {
+			when = at.Add(each.rec.Sub(from))
+		}
 		if when.Before(at) {
 			when = at
 		}
@@ -971,9 +1055,10 @@ func (r *run) offerEntry(entry *queueEntry) {
 		return
 	}
 	queue.waiting = append(queue.waiting, entry)
-	if iss := r.issues[entry.issue]; iss != nil {
+	if iss := r.issues[entry.issue]; iss != nil && !entry.counted {
 		iss.inQueue++
 	}
+	entry.counted = true
 	r.stepQueue(queue)
 }
 
@@ -1035,6 +1120,7 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 		entry.entered = r.now
 		entry.wait = r.signals.queued(r.now)
 		entry.stay = len(queue.stays)
+		r.drawStay(entry)
 		queue.stays = append(queue.stays, Stay{Entered: r.now})
 		queue.entries = append(queue.entries, entry)
 		moved = true
@@ -1064,6 +1150,9 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		}
 		if iss := r.issues[entry.issue]; iss != nil {
 			iss.inQueue--
+			if !outcome.Merged {
+				r.reEnter(entry)
+			}
 			r.leaveIfOver(iss)
 		}
 		moved = true
