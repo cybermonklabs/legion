@@ -167,27 +167,16 @@ type Options struct {
 	// Conns is the directory of agent connections (the worker stream listener): a stop's graceful
 	// half and AdoptWorkingCopy go through it.
 	Conns runtime.Conns
-	// PaneUser is the Unix user this deployment's panes run as, as boot looked it up
-	// (paneuser.Lookup), and the zero Account where it names none. Every file and directory a
-	// pane reads is written with that user's group and the modes of the table of decision D14
-	// (paneuser.ModesFor), so a pane reads its own secrets, its gh bundle and the scripts its
-	// PATH leads with while no other user on the host does.
-	PaneUser paneuser.Account
-	// PaneSwitch is how an act the daemon may no longer make in its own process under a pane
-	// user is made as that user: one `legion worker-shim host` run through the operator's sudo
-	// rule (paneuser.NewSwitch). It is nil for a deployment that names no pane user, where
-	// every such act stays in this process.
-	PaneSwitch paneuser.Switch
-	// PaneSudo is the sudo a pane's own command switches user through, as boot resolved it
-	// (LEGION_SUDO_PATH, else the first sudo on the daemon's PATH past the launcher directory):
-	// the pane execs `<sudo> -n -E -H -u <PaneUser> -- <legion> worker-shim …` and the shim, the
-	// agent and every tool they run are that user's (shimShellCommand). It is "" for a
-	// deployment that names no pane user, and the pane's command then has no sudo part at all.
-	// An empty PaneSudo beside a PaneUser is no boot's: readTmux resolves a sudo wherever it
-	// reads a pane user, and the pane then runs as this process's own user, which is what a test
-	// standing in its own account for the pane user asks for (paneuser.NewSwitch says the same
-	// of its own sudo).
-	PaneSudo string
+	// PaneUser is the Unix user this deployment's panes run as, whole, as boot built it
+	// (paneuser.NewDeployment): the account boot looked up, the switch every act the daemon may
+	// no longer make in its own process runs through as that user, and the sudo a pane's own
+	// command switches to that user through (shimShellCommand). Every file and directory a pane
+	// reads is written with that user's group and modes (paneuser.Deployment.Modes), so a pane
+	// reads its own secrets, its gh bundle and the scripts its PATH leads with while no other
+	// user on the host does. Nil is a deployment that names no pane user, whose panes run as the
+	// daemon's own user with no sudo part in their command, and whose every such act stays in
+	// this process. New refuses a non-nil one that NewDeployment did not build.
+	PaneUser *paneuser.Deployment
 	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
 	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
 	// the daemon's PATH past its launcher directory, under the one rule the daemon's own git, jj
@@ -245,16 +234,12 @@ type Runtime struct {
 	// paneEnv with the daemon's own HOME, USER and LOGNAME (daemonClientEnvironment).
 	paneEnv map[string]string
 	environ []string
-	// paneUser is the Unix user this deployment's panes run as (Options.PaneUser), paneModes the
-	// mode and group every file and directory a pane reads is written with under it
-	// (paneuser.ModesFor), paneSudo the sudo a pane's command switches to that user through
-	// (Options.PaneSudo), and paneSwitch how an act the daemon may not make itself runs as that
-	// user (Options.PaneSwitch). The zero Account, the zero Modes, no sudo and a nil switch are
-	// a deployment whose panes run as the daemon's own user.
-	paneUser   paneuser.Account
-	paneModes  paneuser.Modes
-	paneSudo   string
-	paneSwitch paneuser.Switch
+	// pane is the Unix user this deployment's panes run as (Options.PaneUser): its account, the
+	// modes every file and directory a pane reads is written with, the sudo a pane's command
+	// switches to it through and the switch an act the daemon may not make itself runs through.
+	// Nil is a deployment whose panes run as the daemon's own user, and each of the four is then
+	// the daemon's own (paneuser.Deployment).
+	pane *paneuser.Deployment
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
 	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which carries no
@@ -353,10 +338,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
-	case opts.PaneSudo != "" && opts.PaneUser == (paneuser.Account{}):
-		return nil, errors.New("tmux runtime: a sudo for the pane's command and no pane user: a pane switches to another Unix user only where the deployment names one (runtime.tmux.pane_user)")
-	case opts.PaneSudo != "" && !filepath.IsAbs(opts.PaneSudo):
-		return nil, fmt.Errorf("tmux runtime: the sudo a pane's command switches user through is %q, which is no absolute path", opts.PaneSudo)
+	case opts.PaneUser != nil && (opts.PaneUser.Account() == (paneuser.Account{}) || opts.PaneUser.Switch() == nil):
+		return nil, errors.New("tmux runtime: a pane user with no account and no switch: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all")
 	}
 	takeOver := ""
 	if opts.TakeOver == TakeOverKubernetes {
@@ -374,7 +357,7 @@ func New(opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tmux runtime: resolve the legion binary panes run: %w", err)
 	}
-	paneEnv := PaneUserEnvironment(environ, opts.StateDir, opts.PaneUser)
+	paneEnv := PaneUserEnvironment(environ, opts.PaneUser.Account())
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
 		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {
@@ -384,7 +367,7 @@ func New(opts Options) (*Runtime, error) {
 	// The names the operator gave, under the one rule the daemon's boot ran before it built this
 	// runtime (daemon's readTmux): a runtime built by anything else — a test, the skill-scenario
 	// rig — is held to it here, over the keys this directory actually holds.
-	if err := CheckOperatorNames(environ, opts.StateDir, opts.PaneUser, opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
 		return nil, err
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)
@@ -431,10 +414,7 @@ func New(opts Options) (*Runtime, error) {
 		commandTimeout:          opts.CommandTimeout,
 		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
-		paneUser:                opts.PaneUser,
-		paneModes:               paneuser.ModesFor(opts.PaneUser),
-		paneSudo:                opts.PaneSudo,
-		paneSwitch:              opts.PaneSwitch,
+		pane:                    opts.PaneUser,
 		ownEnviron:              environ,
 		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,

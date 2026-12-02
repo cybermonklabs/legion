@@ -33,10 +33,10 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
 		var began []string
-		acts := newPaneActs(sayingSwitch{lines: []string{
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
 			`{"kind":"step","text":"Not A Step"}`,
 			`{"kind":"done","workspace":{"dir":"` + rig.workspace.Dir + `","clone":"` + rig.workspace.Clone + `","repo":"acme/widgets","bookmark":"legion/demo-1","default_branch":"main"}}`,
-		}}, rig.tools, "")
+		}}), rig.tools, "")
 		_, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 			Steps: workspace.NewStepsReportedTo(func(name string) { began = append(began, name) }),
@@ -52,9 +52,9 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 	t.Run("a done line naming another workspace", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		acts := newPaneActs(sayingSwitch{lines: []string{
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
 			`{"kind":"done","workspace":{"dir":"/etc/legion","clone":"/etc","repo":"acme/widgets","bookmark":"legion/demo-1","default_branch":"main"}}`,
-		}}, rig.tools, "")
+		}}), rig.tools, "")
 		made, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 		})
@@ -69,10 +69,10 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 	t.Run("a clone line naming a path outside the state directory's clones", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		acts := newPaneActs(sayingSwitch{lines: []string{
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
 			`{"kind":"clone","text":"/etc"}`,
 			`{"kind":"done"}`,
-		}}, rig.tools, "")
+		}}), rig.tools, "")
 		var wrote []string
 		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) })
 		if err == nil || !strings.Contains(err.Error(), "clone") {

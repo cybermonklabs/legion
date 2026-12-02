@@ -77,7 +77,7 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	modes := paneuser.ModesFor(account)
 	r := newRig(t, func(o *Options) {
 		var environ []string
-		for name, value := range PaneUserEnvironment(o.Environ, o.StateDir, account) {
+		for name, value := range PaneUserEnvironment(o.Environ, account) {
 			environ = append(environ, name+"="+value)
 		}
 		host, err := paneuser.NewSwitch(account, environ, sudo, legion)
@@ -89,11 +89,11 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 		// rule names one binary, and `sudo -u <pane user> -- <any other legion>` is refused
 		// before the shim starts. It is built from this checkout, as the rig's copy is.
 		o.Executable = func() (string, error) { return legion, nil }
-		o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, host
+		o.PaneUser = paneUserOf(t, account, host, sudo)
 	})
 	// The state directory, its secrets and the panes' own, each at the mode and group the table
 	// of decision D14 gives it, as boot makes them.
-	if err := paneuser.PrepareStateDir(r.stateDir, modes); err != nil {
+	if err := paneuser.PrepareStateDir(r.stateDir, modes, StateDirLayout(r.stateDir), quietLog()); err != nil {
 		t.Fatalf("prepare the state directory under the pane user: %v", err)
 	}
 	// The worker stream socket the pane's shim dials, which the daemon's own listener gives the

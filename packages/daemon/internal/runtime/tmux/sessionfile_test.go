@@ -397,7 +397,7 @@ func TestThePanesOwnDataDirectories(t *testing.T) {
 		account := thisAccount(t)
 		account.Home = t.TempDir()
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
-			o.PaneUser, o.PaneEnv = account, map[string]string{"XDG_DATA_HOME": data}
+			o.PaneUser, o.PaneEnv = paneUserOf(t, account, &recordingSwitch{}, ""), map[string]string{"XDG_DATA_HOME": data}
 		})
 		if dirs := f.PaneDataDirs(implementer, runtime.BackendOmp); !slices.Equal(dirs, []string{account.Home, data}) {
 			t.Errorf("the pane's data directories = %q, want %s and %s", dirs, account.Home, data)

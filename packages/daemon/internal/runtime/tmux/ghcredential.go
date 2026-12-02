@@ -125,7 +125,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := ghconfig.WriteBundle(root, bundle, r.paneModes)
+		changed, err := ghconfig.WriteBundle(root, bundle, r.pane.Modes())
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -57,7 +58,7 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			modes := paneuser.ModesFor(paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
-			if err := paneuser.PrepareStateDir(stateDir, modes); err != nil {
+			if err := paneuser.PrepareStateDir(stateDir, modes, tmux.StateDirLayout(stateDir), quietLogger()); err != nil {
 				t.Fatalf("the boot's PrepareStateDir: %v", err)
 			}
 			// A directory of the daemon's own, outside the state directory, as the daemon's home

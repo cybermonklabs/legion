@@ -61,15 +61,15 @@ type Image struct {
 	// Chromium. The daemon's probe Sandbox never sets it, so a Sandbox pod's image is always
 	// checked for the browser.
 	SkipBrowser bool
-	// Switch runs every command of a check as the Unix user a deployment's panes run as, in a
-	// `legion worker-shim host run` of its own (runWithin), and is nil where the deployment
-	// names no pane user, which runs each command in this process as it always has. Only the
-	// daemon's boot gate sets it (internal/daemon's prepareTmux): the capability reads it makes
-	// — the model-fallback read and each role's overlays — start the Oh My Pi a pane starts,
-	// which under a pane user resolves that user's profile, plugins and sessions and may write
-	// in none of the daemon's own directories. `legion probe-image` sets none: it runs inside
-	// the worker image, where there is one user.
-	Switch paneuser.Switch
+	// PaneUser is the Unix user a deployment's panes run as, whose switch runs every command of
+	// a check as that user, in a `legion worker-shim host run` of its own (runWithin); nil where
+	// the deployment names no pane user, which runs each command in this process as it always
+	// has. Only the daemon's boot gate sets it (internal/daemon's prepareTmux): the capability
+	// reads it makes — the model-fallback read and each role's overlays — start the Oh My Pi a
+	// pane starts, which under a pane user resolves that user's profile, plugins and sessions and
+	// may write in none of the daemon's own directories. `legion probe-image` sets none: it runs
+	// inside the worker image, where there is one user.
+	PaneUser *paneuser.Deployment
 	// cuts counts the commands the end of the caller's context stopped, or kept from starting
 	// (ran.cut), so CheckImage, which sets it on its own copy, tells a row whose check that end cut
 	// from one its own commands decided. A copy of the Image keeps the same count; nil counts
@@ -629,7 +629,7 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 	return img.runWithin(ctx, commandTimeout, name, args...)
 }
 
-// runWithin is run with budget in place of commandTimeout. Under a pane user (img.Switch) the
+// runWithin is run with budget in place of commandTimeout. Under a pane user (img.PaneUser) the
 // command runs as that user, in a helper of its own, and the two paths answer alike
 // (runAsThePaneUser). What ended the command is read from the run itself: whether the end of its
 // attempt's context signalled its process group (killed), and
@@ -643,7 +643,7 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 func (img Image) runWithin(ctx context.Context, budget time.Duration, name string, args ...string) ran {
 	attempt, cancel := context.WithTimeoutCause(ctx, budget, errCommandTimeout)
 	defer cancel()
-	if img.Switch != nil {
+	if img.PaneUser != nil {
 		return img.counted(img.runAsThePaneUser(attempt, budget, name, args))
 	}
 	cmd := exec.CommandContext(attempt, name, args...)
@@ -695,7 +695,7 @@ func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration,
 	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
 	var answer paneuser.RunAnswer
 	answered := false
-	hosted := img.Switch.Host(attempt, paneuser.OpRun, asked, func(line []byte) error {
+	hosted := img.PaneUser.Switch().Host(attempt, paneuser.OpRun, asked, func(line []byte) error {
 		if answered {
 			return errors.New("the run answered more than one line")
 		}

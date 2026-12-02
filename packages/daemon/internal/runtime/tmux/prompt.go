@@ -55,8 +55,8 @@ type shimCommand struct {
 // the marker runs the very tmux whose server the daemon drives, whatever the pane's own PATH
 // leads with.
 //
-// sudo and paneUser are the deployment's pane user and the sudo boot resolved (Options.PaneSudo,
-// Options.PaneUser), and the shell then execs `<sudo> -n -E -H -u <paneUser> --` before the
+// sudo and paneUser are the sudo boot resolved and the name of the deployment's pane user
+// (Options.PaneUser), and the shell then execs `<sudo> -n -E -H -u <paneUser> --` before the
 // shim, so the shim, the agent and every tool they run are that user's. An empty sudo is a
 // deployment whose panes run as the daemon's own user, and the command has no sudo part.
 // `-n` because the daemon answers no password prompt, `-E` because the pane environment the

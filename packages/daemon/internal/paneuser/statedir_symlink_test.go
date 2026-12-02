@@ -28,7 +28,7 @@ func TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
-			if err := PrepareStateDir(stateDir, modes); err != nil {
+			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 				t.Fatalf("the first boot's PrepareStateDir: %v", err)
 			}
 			// A directory of the daemon's own, outside the state directory, as the daemon's home
@@ -52,7 +52,7 @@ func TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			}
 
 			// The next boot. Whether it refuses or goes on is the daemon's to decide.
-			_ = PrepareStateDir(stateDir, modes)
+			_ = PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot())
 
 			if mode, group := modeOn(t, daemons), gidOn(t, daemons); mode != beforeMode || group != beforeGroup {
 				t.Errorf("a boot with %s a symlink to %s made that directory %04o of group %d, from %04o of group %d: the pane user's group now writes in a directory of the daemon's own",

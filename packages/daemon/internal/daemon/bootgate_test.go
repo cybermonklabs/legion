@@ -1361,7 +1361,7 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	// project, the lane, the credential the gateway bills and the person who owns the spend.
 	const operator = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 	block := &config.Tmux{PaneEnv: map[string]string{runtime.SpendAttributesVariable: operator}}
-	env, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", block, paneuser.Account{})
+	env, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, "", block, paneuser.Account{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1375,7 +1375,7 @@ func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	}
 	// An operator who sets no attributes leaves the gate told none, rather than an empty variable
 	// invented for it.
-	bare, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, t.TempDir(), "", nil, paneuser.Account{})
+	bare, err := gateEnvironment([]string{"HOME=" + t.TempDir()}, "", nil, paneuser.Account{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1514,7 +1514,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		f := newFakeOmp(t, "yes")
 		gate, logged := gateUnder(t, f, contractCurrent)
 		helper := &theHelpersWork{t: t}
-		gate.host = helper
+		gate.pane = paneUserOf(t, rigPaneUser, helper)
 
 		if err := gate.verify(context.Background()); err != nil {
 			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
@@ -1537,7 +1537,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		gate, logged := gateUnder(t, f, contractCurrent)
 		const refusal = "boot gate: pi-legion is installed but Oh My Pi did not load it"
 		helper := &theHelpersWork{t: t, refusal: refusal, logs: []string{"boot gate: the probe is on its second attempt"}}
-		gate.host = helper
+		gate.pane = paneUserOf(t, rigPaneUser, helper)
 
 		err := gate.verify(context.Background())
 		if err == nil || err.Error() != refusal {
@@ -1567,7 +1567,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		}
 		image := capabilities.Image{
 			Launch: shellprefix.Word(omp), Env: []string{"PATH=" + os.Getenv("PATH"), "PI_CONFIG_FILES=" + overlay},
-			WorkDir: where, Switch: helper,
+			WorkDir: where, PaneUser: paneUserOf(t, rigPaneUser, helper),
 		}
 
 		state, err := capabilities.ReadModelFallback(context.Background(), image)
@@ -1603,7 +1603,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 			"TMPDIR=" + filepath.Join(daemonHome, "tmp"),
 			"PATH=" + os.Getenv("PATH"),
 		}
-		env, err := gateEnvironment(daemons, t.TempDir(), "", nil, account)
+		env, err := gateEnvironment(daemons, "", nil, account)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1611,12 +1611,14 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		if err := execfile.Write(omp, []byte("#!/bin/sh\necho '{\"value\":true}'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// The gate and the image the daemon builds from that one environment (prepareTmux).
+		// The gate and the image the daemon builds from that one environment and the one pane
+		// user (prepareTmux).
+		pane := paneUserOf(t, account, helper)
 		gate := pluginGate{
 			env: env, workDir: where, invocation: shellprefix.Word(omp), contract: 3,
-			timeout: time.Minute, log: quietLogger(), host: helper,
+			timeout: time.Minute, log: quietLogger(), pane: pane,
 		}
-		image := capabilities.Image{Launch: shellprefix.Word(omp), Env: environPairs(env), WorkDir: where, Switch: helper}
+		image := capabilities.Image{Launch: shellprefix.Word(omp), Env: environPairs(env), WorkDir: where, PaneUser: pane}
 
 		// The gate reads the plugins of the profile the pane user's own home holds, and says so
 		// when there are none: a gate told the daemon's home looks for the plugins in a

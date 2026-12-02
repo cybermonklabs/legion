@@ -108,7 +108,7 @@ func newPaneUserRuntime(t *testing.T, host *paneUserSessions, log *slog.Logger) 
 	account.Home = t.TempDir()
 	f := newFakeServerRuntimeWith(t, staticCredential, log, func(o *Options) {
 		o.Environ = append(slices.Clone(o.Environ), "HOME="+filepath.Join(o.StateDir, "daemon-home"))
-		o.PaneUser, o.PaneSwitch = account, host
+		o.PaneUser = paneUserOf(t, account, host, "")
 	})
 	return &paneUserRuntime{fakeServerRuntime: f, account: account, host: host}
 }

@@ -173,6 +173,10 @@ func ReviewGitEnv(pairs [][2]string) []string {
 // state directory.
 func ReviewGitDir(stateDir string) string { return filepath.Join(stateDir, "review-git") }
 
+// ReviewGitBin is the directory under dir, a reviewer's git directory (ReviewGitDir), that the
+// shim InstallReviewGit writes stands in.
+func ReviewGitBin(dir string) string { return filepath.Join(dir, "bin") }
+
 // ReviewGit is a tmux reviewer's git: Bin, the directory whose git is the shim InstallReviewGit
 // wrote.
 type ReviewGit struct {
@@ -194,7 +198,7 @@ type ReviewGit struct {
 // made again here for the launch that runs before a boot made them, and for a deployment that
 // names no pane user, whose shim is the 0700 it has always been.
 func InstallReviewGit(dir string, modes paneuser.Modes) (ReviewGit, error) {
-	git := ReviewGit{Bin: filepath.Join(dir, "bin")}
+	git := ReviewGit{Bin: ReviewGitBin(dir)}
 	for _, made := range []string{dir, git.Bin} {
 		if err := modes.MakeDir(made, modes.Dir()); err != nil {
 			return ReviewGit{}, fmt.Errorf("make the reviewer's git directory: %w", err)

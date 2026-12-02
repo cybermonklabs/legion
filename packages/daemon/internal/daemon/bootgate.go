@@ -166,18 +166,18 @@ type pluginGate struct {
 	// stdin is each probe's standard input; nil is /dev/null. When it is a terminal this process
 	// holds the foreground of, each attempt runs as the terminal's foreground job, and its stderr
 	// is also copied to echo, so a launch prefix's prompt is seen and can be answered (terminalJob).
-	// A gate that runs as the pane user (host) has neither: nothing of the helper's is a terminal.
+	// A gate that runs as the pane user (pane) has neither: nothing of the helper's is a terminal.
 	stdin io.Reader
 	echo  io.Writer
-	// host runs the whole gate as the Unix user a deployment's panes run as, where the
-	// deployment names one (verifyAsThePaneUser), and is nil for every gate that runs in this
-	// process: a daemon with no pane user, the image probe and the controller probe. The gate
-	// it is set on is never run here at all — the manifest, the links and the profile it would
-	// read are that user's — so env, workDir, invocation, prefix, timeout, contract and
+	// pane is the Unix user a deployment's panes run as, whose switch runs the whole gate as that
+	// user where the deployment names one (verifyAsThePaneUser), and is nil for every gate that
+	// runs in this process: a daemon with no pane user, the image probe and the controller probe.
+	// The gate it is set on is never run here at all — the manifest, the links and the profile it
+	// would read are that user's — so env, workDir, invocation, prefix, timeout, contract and
 	// roleReferences travel to the helper, which builds the gate again from them
 	// (paneuser.GateRequest, VerifyBootGate). The other fields are the image probe's and the
 	// controller probe's, and neither of those runs as another user.
-	host paneuser.Switch
+	pane *paneuser.Deployment
 	// name begins the gate's own errors: "controller probe" for ProbeController; empty is the boot
 	// gate's, which the image probe also is.
 	name string
@@ -208,8 +208,8 @@ type pluginGate struct {
 // than under some launch's issue. The call stands here, adding no attribute of its own, so that a
 // pane and the gate compose the one variable through the one function and cannot drift; an
 // operator who sets none leaves the gate told none, rather than an empty variable invented for it.
-func gateEnvironment(environ []string, stateDir, providerEnvDir string, block *config.Tmux, account paneuser.Account) (map[string]string, error) {
-	env := tmux.PaneUserEnvironment(environ, stateDir, account)
+func gateEnvironment(environ []string, providerEnvDir string, block *config.Tmux, account paneuser.Account) (map[string]string, error) {
+	env := tmux.PaneUserEnvironment(environ, account)
 	if block != nil {
 		maps.Copy(env, block.PaneEnv)
 		if len(block.PiConfigFiles) > 0 {
@@ -258,7 +258,7 @@ func (g pluginGate) label() string {
 // manifest, the links it resolves and the Oh My Pi it runs — belongs to that user, so it runs
 // there instead (verifyAsThePaneUser) and this process reads nothing of a pane's.
 func (g pluginGate) verify(ctx context.Context) error {
-	if g.host != nil {
+	if g.pane != nil {
 		return g.verifyAsThePaneUser(ctx)
 	}
 	lane, err := g.lane()
@@ -303,7 +303,7 @@ func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	if !g.roleReferences.Zero() {
 		asked.RoleReferences = g.roleReferences.Encode()
 	}
-	_, err := PaneAct(ctx, g.host, paneuser.OpGate, asked, PaneAnswers{Log: func(line string) { g.log.Info(line) }})
+	_, err := PaneAct(ctx, g.pane.Switch(), paneuser.OpGate, asked, PaneAnswers{Log: func(line string) { g.log.Info(line) }})
 	return err
 }
 

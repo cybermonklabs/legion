@@ -65,7 +65,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			// the test process's own.
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-			o.paneAccount = account
+			o.paneUser = paneUserOf(t, account, &paneUserSwitch{})
 			_, err = prepare(cfg, quietLogger(), o)
 			if err == nil {
 				t.Fatal("the boot took a state directory whose clones, workspaces and review clones belong to another user than the pane user")
@@ -73,7 +73,7 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			for _, want := range []string{
 				"runtime.tmux.pane_user is legion-pane",
 				tc.names(located, review),
-				"chown -R legion-pane: " + filepath.Join(workspace.CloneRoot(cfg.StateDir), "*") + " " + filepath.Join(cfg.StateDir, "workspaces", "*") + " " + filepath.Join(workspace.ReviewRoot(cfg.StateDir), "*"),
+				"chown -R legion-pane: " + filepath.Join(workspace.CloneRoot(cfg.StateDir), "*") + " " + filepath.Join(workspace.WorkspaceRoot(cfg.StateDir), "*") + " " + filepath.Join(workspace.ReviewRoot(cfg.StateDir), "*"),
 			} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal is %q, and it does not name %q", err, want)
@@ -131,7 +131,7 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	o.paneAccount = account
+	o.paneUser = paneUserOf(t, account, &paneUserSwitch{})
 	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("the boot after the remedy, which left every row the daemon's own: %v", err)
 	}

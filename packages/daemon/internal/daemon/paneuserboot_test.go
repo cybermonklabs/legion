@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -28,7 +27,7 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 	// process may give a file away only to a group it is itself in, and this pod has one user.
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	o.paneAccount = account
+	o.paneUser = paneUserOf(t, account, &paneUserSwitch{})
 	if _, err := prepare(cfg, quietLogger(), o); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -42,10 +41,10 @@ func TestAPaneUserBootGivesTheStateDirectoryToTheGroup(t *testing.T) {
 		{"the secrets directory", runtime.SecretsDir(cfg.StateDir), 0o2750},
 		{"the launcher directory", workerbin.LauncherDir(cfg.StateDir), 0o2750},
 		{"the reviewer's git directory", workspace.ReviewGitDir(cfg.StateDir), 0o2750},
-		{"the directory the reviewer's git shim stands in", filepath.Join(workspace.ReviewGitDir(cfg.StateDir), "bin"), 0o2750},
+		{"the directory the reviewer's git shim stands in", workspace.ReviewGitBin(workspace.ReviewGitDir(cfg.StateDir)), 0o2750},
 		{"the panes' own state directory", paneuser.PaneStateDir(cfg.StateDir), 0o2770},
 		{"the provisioning credentials' directory", paneuser.CredentialsDir(cfg.StateDir), 0o2770},
-		{"the workspace layout", filepath.Join(cfg.StateDir, "workspaces"), 0o2770},
+		{"the workspace layout", workspace.WorkspaceRoot(cfg.StateDir), 0o2770},
 		{"the clone layout", workspace.CloneRoot(cfg.StateDir), 0o2770},
 		{"the review clone layout", workspace.ReviewRoot(cfg.StateDir), 0o2770},
 	} {

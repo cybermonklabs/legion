@@ -366,7 +366,7 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 // they travel in its request; without one they are resolved only where the search needs them,
 // which is a recorded path that is not there (sessionFileOf).
 func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest, launchSessions func() ([]paneuser.SearchedDir, error)) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
-	if r.paneSwitch == nil {
+	if r.pane == nil {
 		return findSession(wanted.Recorded, wanted.DirsOnly, wanted.ID, launchSessions)
 	}
 	if wanted.Dirs, err = launchSessions(); err != nil {
@@ -374,7 +374,7 @@ func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSess
 	}
 	var answer paneuser.FindSessionAnswer
 	answered := false
-	if err := r.paneSwitch.Host(ctx, paneuser.OpFindSession, wanted, func(line []byte) error {
+	if err := r.pane.Switch().Host(ctx, paneuser.OpFindSession, wanted, func(line []byte) error {
 		if answered {
 			return errors.New("the find-session helper answered more than once, and one search answers one line")
 		}
@@ -429,7 +429,7 @@ func (r *Runtime) carrySession(ctx context.Context, source, id string, mine []pa
 	if sessions == "" {
 		return "", errors.New("the pane's own sessions directory is not among the directories the search named, so there is nowhere to carry the session to")
 	}
-	return SendSession(ctx, r.paneSwitch, paneuser.CarrySessionRequest{
+	return SendSession(ctx, r.pane.Switch(), paneuser.CarrySessionRequest{
 		Dir:      filepath.Join(sessions, filepath.Base(filepath.Dir(source))),
 		Name:     filepath.Base(source),
 		Modified: info.ModTime(),
@@ -551,7 +551,7 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 // the state directory and move with neither user's home: a launch of either carries nothing and
 // searches nothing here.
 func (r *Runtime) sessionsOfTheDaemonsOwnPanes(backend runtime.Backend, workDir string) ([]paneuser.SearchedDir, error) {
-	if r.paneSwitch == nil || backend != runtime.BackendOmp {
+	if r.pane == nil || backend != runtime.BackendOmp {
 		return nil, nil
 	}
 	// The environment a pane of this deployment was given while it ran as this daemon's own
@@ -592,7 +592,7 @@ func (r *Runtime) sessionsOfTheDaemonsOwnPanes(backend runtime.Backend, workDir 
 // same rule: a recorded file under none of them was recorded before the deployment named a pane
 // user, which is the file D16 carries (launch).
 func (r *Runtime) PaneDataDirs(token claim.Token, backend runtime.Backend) []string {
-	if r.paneUser == (paneuser.Account{}) {
+	if r.pane == nil {
 		return nil
 	}
 	env := r.paneEnvironment()

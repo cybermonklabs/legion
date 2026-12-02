@@ -282,13 +282,14 @@ type overrides struct {
 	// proof over localRuntime, through its daemonOverrides) names the legion it built
 	// (buildProofLegion).
 	paneLegion string
-	// paneAccount is the Unix user this boot's panes run as, in place of the account readTmux
-	// looked up from runtime.tmux.pane_user (paneuser.Lookup). The zero Account, in production,
-	// is that account. A test host has one user, and Lookup refuses the daemon's own and every
-	// name it has no account for, so a test whose boot must write what it writes under a pane
-	// user names an account of its own, whose group is the test process's: a process may give a
-	// file away only to a group it is itself in.
-	paneAccount paneuser.Account
+	// paneUser is the pane user this boot's panes run as, in place of the one readTmux built from
+	// runtime.tmux.pane_user (tmuxReads.pane); nil, in production, is that one. A test host has
+	// one user, and paneuser.Lookup refuses the daemon's own and every name it has no account
+	// for, so a test whose boot must write what it writes under a pane user builds the whole value
+	// production builds (paneuser.NewDeployment) over an account of its own, whose group is the
+	// test process's — a process may give a file away only to a group it is itself in — and a
+	// switch standing in for the helper.
+	paneUser *paneuser.Deployment
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
@@ -1807,13 +1808,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	// The pane user's modes, which every writer of a file or a directory a pane reads is handed
 	// (paneuser.Modes): the zero Modes where the deployment names none, under which each writes
 	// exactly the owner-only modes it always has. This is the boot's one maker of the
-	// directories the table of decision D14 names.
-	if o.paneAccount != (paneuser.Account{}) {
-		reads.tmux.paneUser = o.paneAccount
+	// directories a pane reaches, each named by the package that owns it (tmux.StateDirLayout).
+	if o.paneUser != nil {
+		reads.tmux.pane = o.paneUser
 	}
 	warnWhatEveryPaneReaches(cfg, reads, log)
-	paneModes := paneuser.ModesFor(reads.tmux.paneUser)
-	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, log); err != nil {
+	paneModes := reads.tmux.pane.Modes()
+	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.New(cfg.StateDir)
@@ -1889,7 +1890,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 // the daemon on the bus. It is logged with a pane user or without one, since giving the panes a
 // user of their own takes nothing away from the agent that holds the seed.
 func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
-	if cfg.Runtime.Name != "kubernetes" && reads.tmux.paneUser == (paneuser.Account{}) {
+	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
 		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
 	}
 	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {
@@ -1904,11 +1905,11 @@ func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logg
 // Launcher for each backend readBoot resolved (tmuxReads.launches); the gate and the model-fallback
 // read are Oh My Pi's, since the architect runs on it alone (runtime.Backends).
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken string, reads tmuxReads, p *plan) error {
-	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, reads.paneUser); err != nil {
+	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, reads.pane); err != nil {
 		return err
 	}
 	path, _ := environLookup(o.environment())("PATH")
-	p.paneActs = newPaneActs(reads.host, p.tools, path)
+	p.paneActs = newPaneActs(reads.pane, p.tools, path)
 	invocation := reads.launches[runtime.BackendOmp].invocation
 	p.newRuntime, p.gate = o.runtime, o.gate
 	p.stream = "unix://" + filepath.Join(cfg.StateDir, streamSocket)
@@ -1937,7 +1938,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		return err
 	}
 	if p.newRuntime == nil {
-		env, err := gateEnvironment(os.Environ(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux, reads.paneUser)
+		env, err := gateEnvironment(os.Environ(), providerEnvDir, cfg.Runtime.Tmux, reads.pane.Account())
 		if err != nil {
 			return err
 		}
@@ -1947,7 +1948,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		// the state directory the pane user writes, and the state directory itself it may pass
 		// through and not list (departure P6 of the plan of dispatch://INFRA-3930).
 		probesIn := cfg.StateDir
-		if reads.host != nil {
+		if reads.pane != nil {
 			probesIn = paneuser.PaneStateDir(cfg.StateDir)
 		}
 		gate := pluginGate{
@@ -1959,11 +1960,11 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			retry:          bootprobe.Daemon,
 			contract:       api.DaemonAPIVersion(),
 			roleReferences: p.roleReferences,
-			host:           reads.host,
+			pane:           reads.pane,
 			log:            log,
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
-			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, Switch: reads.host}
+			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
 		// plugin gate's slower load probes.
 		p.gate = func(ctx context.Context) error {
@@ -1980,7 +1981,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], reads.tmuxPath, o.environment(), reads.paneUser, reads.sudo, reads.host, p.repositories.servesRepository, p.installed, p.left,
+		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, reads, p.repositories.servesRepository, p.installed, p.left,
 			p.deploymentApps, log)
 	}
 	return nil
@@ -2081,24 +2082,23 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // be that of a run that finished up to appauth's finishedRunKeep before) and no repository list
 // bounds, and over served, the rename rule's answer of whether a repository is served
 // (repositories.servesRepository), with gh, the real gh boot resolved
-// (daemonTools), the one each pane's `legion gh` runs, and the repository each claim's issue
-// works (claimRepository over the workflow's repository), which an adopted pane's gh bundle is
-// built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon with no GitHub
-// Apps hands the runtime none, and its panes hold no gh files. deployed is plan.deploymentApps.
-// The private server's environment is scrubbed before anything is launched on it.
+// (daemonTools, reads.tools), the one each pane's `legion gh` runs, and the repository each
+// claim's issue works (claimRepository over the workflow's repository), which an adopted pane's
+// gh bundle is built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon
+// with no GitHub Apps hands the runtime none, and its panes hold no gh files. deployed is
+// plan.deploymentApps. The private server's environment is scrubbed before anything is launched
+// on it.
 //
-// account, sudo and host are the pane user boot read, the sudo a pane's own command switches to
-// it through and the switch every act the daemon may no longer make itself runs through
-// (tmuxReads), each the zero value for a deployment that names no pane user. The sudo and
-// tmuxPath, the tmux every command of the runtime runs and every pane's marker command names
-// (resolveTmux), are handed over here beside the worker stream, rather than in tmuxOptions,
-// because each is boot's own read of this host and no part of the configuration.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh, tmuxPath string, environ []string, account paneuser.Account, sudo string, host paneuser.Switch, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
+// reads is what boot read of this host for the runtime (readTmux): the daemon's own
+// environment, the tmux every command of the runtime runs and every pane's marker command names
+// (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
+// hands all of them over in one place.
+func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
 	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, environ, account, host, log)
-		opts.StreamAddress, opts.Conns, opts.PaneSudo, opts.TmuxPath = streamAddress, listener, sudo, tmuxPath
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
+		opts.StreamAddress, opts.Conns = streamAddress, listener
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
@@ -2107,7 +2107,7 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
 			// record — so the addressing is this runtime's one reader of it.
-			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
+			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 		}
@@ -2148,24 +2148,22 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	}
 }
 
-// tmuxOptions translates the configuration and the environment boot read into the tmux runtime's
-// Options, all but the worker
-// stream and the GitHub credential function, which boot hands the factory: the `runtime.tmux`
-// block's pane variables, Oh My Pi overlays and take_over among them, each role's own overlays
-// (role_config_files), every declared experiment's arms (experiment.DeclaredVariants), and the
-// checker of the deployment's shared leak check (leak_check), which every pane is told. account
-// is the Unix user the panes run as where the deployment names one (paneuser.Lookup) and the
-// zero Account where it names none, which is what every file a launch writes is given the group
-// and the modes of (paneuser.ModesFor); host is the switch every act the daemon may no longer
-// make in its own process runs through under that user, and nil without one.
+// tmuxOptions translates the configuration and what boot read of this host into the tmux
+// runtime's Options, all but the worker stream and the GitHub credential function, which boot
+// hands the factory: the `runtime.tmux` block's pane variables, Oh My Pi overlays and take_over
+// among them, each role's own overlays (role_config_files), every declared experiment's arms
+// (experiment.DeclaredVariants), and the checker of the deployment's shared leak check
+// (leak_check), which every pane is told.
 //
-// environ is the daemon's own environment as boot read it (overrides.environment()), which every
-// pane inherits less the names Legion owns and, under a pane user, less the names of the
-// daemon's own account (tmux.PaneUserEnvironment): the runtime reads the environment readBoot
-// checked, never this process's own, so a test and a daemon are told the same thing. The tmux
-// the runtime runs is no part of this: boot resolved it from that same environment (resolveTmux)
-// and tmuxRuntime hands it over beside the sudo.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, environ []string, account paneuser.Account, host paneuser.Switch, log *slog.Logger) tmux.Options {
+// reads is what readTmux read, handed over whole here: the pane user (tmuxReads.pane, nil where
+// the deployment names none), whose group and modes every file a launch writes is given and
+// whose switch every act the daemon may no longer make in its own process runs through; the tmux
+// the runtime runs, which boot resolved from the daemon's environment (resolveTmux); and that
+// environment itself (overrides.environment()), which every pane inherits less the names Legion
+// owns and, under a pane user, less the names of the daemon's own account
+// (tmux.PaneUserEnvironment): the runtime reads the environment readBoot checked, never this
+// process's own, so a test and a daemon are told the same thing.
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -2181,9 +2179,9 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
-		PaneUser:                account,
-		PaneSwitch:              host,
-		Environ:                 environ,
+		PaneUser:                reads.pane,
+		TmuxPath:                reads.tmuxPath,
+		Environ:                 reads.environ,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -2259,12 +2257,14 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 // EPERM — and a `repos/github.com` of that user's is an entry the next boot renames aside,
 // stranding every clone under it. One level below each row is where the helper's own directories
 // start: the owner of a shared clone (workspace.CloneRoot), of an issue's workspace
-// (workspace.Location) and of a reviewer's own clone (workspace.ReviewLocation).
-func refuseWhatThePaneUserDoesNotOwn(stateDir string, account paneuser.Account) error {
-	if account == (paneuser.Account{}) {
+// (workspace.WorkspaceRoot, workspace.Location) and of a reviewer's own clone
+// (workspace.ReviewLocation).
+func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment) error {
+	if pane == nil {
 		return nil
 	}
-	clones, workspaces := workspace.CloneRoot(stateDir), filepath.Join(stateDir, "workspaces")
+	account := pane.Account()
+	clones, workspaces := workspace.CloneRoot(stateDir), workspace.WorkspaceRoot(stateDir)
 	reviews := workspace.ReviewRoot(stateDir)
 	below := func(row string) string { return filepath.Join(row, "*") }
 	for _, found := range []struct {

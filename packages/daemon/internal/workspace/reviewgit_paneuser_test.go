@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -22,7 +23,7 @@ func TestTheReviewersGitIsInstalledForThePaneUsersGroup(t *testing.T) {
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	modes := paneuser.ModesFor(account)
 	stateDir := t.TempDir()
-	if err := paneuser.PrepareStateDir(stateDir, modes); err != nil {
+	if err := paneuser.PrepareStateDir(stateDir, modes, []paneuser.LayoutDir{{Path: ReviewGitDir(stateDir)}, {Path: ReviewGitBin(ReviewGitDir(stateDir))}}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("the boot's PrepareStateDir: %v", err)
 	}
 

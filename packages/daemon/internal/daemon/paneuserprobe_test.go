@@ -85,7 +85,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	// The daemon's own environment, as boot read it. LEDGER_ENDPOINT is the operator's own
 	// variable, which every pane carries and sudo must not drop.
 	environ := []string{"PATH=/usr/bin:/bin", "LEDGER_ENDPOINT=https://ledger.example"}
-	paneEnv := tmux.PaneUserEnvironment(environ, dir, account)
+	paneEnv := tmux.PaneUserEnvironment(environ, account)
 
 	write := func(name string) string {
 		t.Helper()
@@ -302,7 +302,9 @@ func TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys(t *testing.T) {
 				cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			}
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-			o.paneAccount = tc.paneUser
+			if tc.paneUser != (paneuser.Account{}) {
+				o.paneUser = paneUserOf(t, tc.paneUser, &paneUserSwitch{})
+			}
 			var logged syncBuffer
 			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {
 				t.Fatalf("prepare: %v", err)
@@ -361,7 +363,7 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 		}
 	}
 	environ := []string{"PATH=" + os.Getenv("PATH"), "LEDGER_ENDPOINT=https://ledger.example"}
-	paneEnv := tmux.PaneUserEnvironment(environ, dir, account)
+	paneEnv := tmux.PaneUserEnvironment(environ, account)
 	host, err := paneuser.NewSwitch(account, environPairs(paneEnv), sudo, legion)
 	if err != nil {
 		t.Fatalf("the switch of the pane user %s: %v", account.Name, err)

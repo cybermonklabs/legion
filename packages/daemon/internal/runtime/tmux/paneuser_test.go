@@ -39,6 +39,44 @@ func (s *recordingSwitch) Host(_ context.Context, op string, _ any, _ func(line 
 	return nil
 }
 
+// paneUserOf is the pane user of a deployment whose panes run as account, built whole as boot
+// builds it (paneuser.NewDeployment), with host standing in for the helper every act runs
+// through and sudo the sudo a pane's own command switches through: "" runs the pane as this
+// process's own user, which is what a row that stands its own account in for the pane user asks
+// for.
+func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch, sudo string) *paneuser.Deployment {
+	t.Helper()
+	pane, err := paneuser.NewDeployment(account, host, sudo)
+	if err != nil {
+		t.Fatalf("the pane user %s: %v", account.Name, err)
+	}
+	return pane
+}
+
+// quietLog is a logger that keeps nothing, for a row that reads no line of it.
+func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// New takes the pane user whole or not at all: a Deployment that paneuser.NewDeployment did
+// not build has no account and no switch, and a runtime built over it would read its panes as
+// running as a pane user while every act stayed in this process. A nil one is the daemon's own
+// user.
+func TestNewRefusesAPaneUserItWasNotHandedWhole(t *testing.T) {
+	opts := tmuxPathOptions(t.TempDir(), "/usr/bin/tmux")
+	opts.PaneUser = &paneuser.Deployment{}
+	const want = "tmux runtime: a pane user with no account and no switch: paneuser.NewDeployment builds the pane user whole, and a deployment that names none has no pane user at all"
+	if _, err := New(opts); err == nil || err.Error() != want {
+		t.Errorf("New over a pane user built in part = %v, want %q", err, want)
+	}
+	opts.PaneUser = nil
+	if _, err := New(opts); err != nil {
+		t.Errorf("New with no pane user: %v", err)
+	}
+	opts.PaneUser = paneUserOf(t, thisAccount(t), &recordingSwitch{}, "/usr/bin/sudo")
+	if _, err := New(opts); err != nil {
+		t.Errorf("New over a whole pane user: %v", err)
+	}
+}
+
 // thisAccount is the Unix account the test itself runs as, standing in for the operator's pane
 // user: this pod has one user, and what the walk reads is the modes and the group, which hold
 // whoever the account names. The live run that uses a second user is the Job's
@@ -149,7 +187,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 	t.Run("argv", func(t *testing.T) {
 		account := thisAccount(t)
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
-			o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, &recordingSwitch{}
+			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
 		})
 		spec := f.spec(t, claim.RoleTester)
 		if _, err := f.Spawn(context.Background(), spec); err != nil {
@@ -189,7 +227,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 	t.Run("environment", func(t *testing.T) {
 		account := thisAccount(t)
 		stateDir := t.TempDir()
-		if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account)); err != nil {
+		if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account), StateDirLayout(stateDir), quietLog()); err != nil {
 			t.Fatalf("prepare the state directory under a pane user: %v", err)
 		}
 		// The daemon's own account, as the operator's shell gave it to the daemon: the three
@@ -207,7 +245,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 			o.StateDir = stateDir
 			o.Environ = append(slices.Clone(o.Environ), daemonsOwn...)
-			o.PaneUser, o.PaneSudo, o.PaneSwitch = account, sudo, &recordingSwitch{}
+			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
 		})
 		// What every pane inherits beneath its own -e pairs, and what the scrub puts on the
 		// private server's tables, so it is read here as the runtime holds it.
@@ -255,7 +293,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		account := thisAccount(t)
 		stateDir := t.TempDir()
 		var modes paneuser.Modes = paneuser.ModesFor(account)
-		if err := paneuser.PrepareStateDir(stateDir, modes); err != nil {
+		if err := paneuser.PrepareStateDir(stateDir, modes, StateDirLayout(stateDir), quietLog()); err != nil {
 			t.Fatalf("prepare the state directory under a pane user: %v", err)
 		}
 		host := &recordingSwitch{}
@@ -270,7 +308,7 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		}
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 			o.StateDir, o.ProviderEnvDir = stateDir, providerEnvDir
-			o.PaneUser, o.PaneSwitch = account, host
+			o.PaneUser = paneUserOf(t, account, host, "")
 		})
 		spec := f.spec(t, claim.RoleTester)
 		givePaneUserTheWorkspace(t, stateDir, spec.Issue)

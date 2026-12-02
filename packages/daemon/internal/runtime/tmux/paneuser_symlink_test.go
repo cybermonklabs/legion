@@ -26,12 +26,12 @@ import (
 func TestALaunchUnderAPaneUserChangesNothingAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	account := thisAccount(t)
 	stateDir := t.TempDir()
-	if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account)); err != nil {
+	if err := paneuser.PrepareStateDir(stateDir, paneuser.ModesFor(account), StateDirLayout(stateDir), quietLog()); err != nil {
 		t.Fatalf("prepare the state directory under a pane user: %v", err)
 	}
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 		o.StateDir = stateDir
-		o.PaneUser, o.PaneSwitch = account, &recordingSwitch{}
+		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "")
 	})
 	spec := f.spec(t, claim.RoleTester)
 	// A deployment that configures no repository: the issue is worked under

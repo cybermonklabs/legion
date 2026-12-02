@@ -406,6 +406,10 @@ func CloneRoot(stateDir string) string {
 	return filepath.Join(stateDir, "repos", "github.com")
 }
 
+// WorkspaceRoot is the directory under stateDir that holds every issue's workspace, each at
+// <owner>/<name>/<issue> below it (Location).
+func WorkspaceRoot(stateDir string) string { return filepath.Join(stateDir, "workspaces") }
+
 // Location is the deterministic workspace location Provision creates for one issue, and the shared
 // clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
 // issue is refused: joined under the repository's workspaces directory it names that directory,
@@ -424,7 +428,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 		return Workspace{}, fmt.Errorf("workspace issue must be a single path component")
 	}
 	return Workspace{
-		Dir:      filepath.Join(stateDir, "workspaces", repository.Owner(), repository.Name(), strings.ToLower(issue)),
+		Dir:      filepath.Join(WorkspaceRoot(stateDir), repository.Owner(), repository.Name(), strings.ToLower(issue)),
 		Bookmark: Bookmark(issue),
 		Clone:    filepath.Join(CloneRoot(stateDir), repository.Owner(), repository.Name()),
 		Repo:     repository,

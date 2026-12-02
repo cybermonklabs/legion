@@ -41,8 +41,12 @@ const ClaudeMCPServer = claudelaunch.MCPServer
 // for the claim token, under the state directory but outside its secrets, so it outlives every
 // launch of the claim and no secret pruning removes it.
 func ClaudeConfigDir(stateDir string, token claim.Token) string {
-	return filepath.Join(stateDir, "claude", string(token))
+	return filepath.Join(ClaudeConfigRoot(stateDir), string(token))
 }
+
+// ClaudeConfigRoot is the directory under stateDir that holds every claim's own Claude Code
+// directory (ClaudeConfigDir).
+func ClaudeConfigRoot(stateDir string) string { return filepath.Join(stateDir, "claude") }
 
 // writeClaudeMCPConfig writes the pane's MCP configuration (claudelaunch.MCPConfig) into
 // configDir and returns its path. The pane's Claude Code reads it off the daemon's own disk,

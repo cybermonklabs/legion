@@ -189,7 +189,7 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
-		if err := r.paneModes.MakeDir(dir, r.paneModes.SharedDir()); err != nil {
+		if err := r.pane.Modes().MakeDir(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -199,7 +199,7 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		return "", err
 	}
 	if spec.Repository.IsZero() {
-		if err := r.paneModes.MakeDir(dir, r.paneModes.SharedDir()); err != nil {
+		if err := r.pane.Modes().MakeDir(dir, r.pane.Modes().SharedDir()); err != nil {
 			return "", fmt.Errorf("the workspace: %w", err)
 		}
 		return dir, nil
@@ -231,7 +231,7 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 // which the daemon reads from here).
 func WorkspaceDir(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	if repository.IsZero() {
-		return filepath.Join(stateDir, "workspaces", issue), nil
+		return filepath.Join(workspace.WorkspaceRoot(stateDir), issue), nil
 	}
 	working, err := workspace.Location(stateDir, repository, issue)
 	if err != nil {
@@ -310,7 +310,7 @@ type PaneInputs struct {
 // directory and not write in it (departure P5); "" where it names no pane user, under which a
 // pane is told the daemon's own state directory, as every pane was told it before.
 func (r *Runtime) paneStateDir() string {
-	if r.paneUser == (paneuser.Account{}) {
+	if r.pane == nil {
 		return ""
 	}
 	return paneuser.PaneStateDir(r.stateDir)
@@ -669,7 +669,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		own = pane
 		sessions := []paneuser.SearchedDir{{Dir: pane, What: thePanesOwnSessions}}
-		if backend != runtime.BackendOmp || r.paneSwitch != nil {
+		if backend != runtime.BackendOmp || r.pane != nil {
 			return sessions, nil
 		}
 		older, err := legacySessionsDir(env, r.stateDir, workDir)
@@ -720,7 +720,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	// every directory itself — and for every path that is no session of this daemon's own
 	// panes, which it never opens (theDaemonsOwnPaneSession).
 	carry := func(source, id string) (string, error) {
-		if r.paneSwitch == nil {
+		if r.pane == nil {
 			return "", nil
 		}
 		mine, err := ownPanes()
@@ -790,7 +790,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			skipped        []string
 			err            error
 		)
-		if r.paneSwitch != nil {
+		if r.pane != nil {
 			var mine []paneuser.SearchedDir
 			if mine, err = ownPanes(); err == nil {
 				var left string
@@ -839,10 +839,10 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, err
 	}
 	files := secretFiles(r.stateDir, spec)
-	if err := runtime.WriteSecretFiles(r.stateDir, files, r.paneModes); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, r.pane.Modes()); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.paneModes)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, r.pane.Modes())
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -857,14 +857,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	// directory, and boot refuses one that does not, the pane variable's included (daemon's
 	// readTmux, CheckLauncherFirst).
 	path := launchPath(spec.Env["PATH"], cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), r.paneEnv["PATH"], workerbin.LauncherDir(r.stateDir))
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.paneModes}, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
-		sudo: r.paneSudo, paneUser: r.paneUser.Name, inner: inner,
+		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
 	// The check is resolved here, once per launch, in the daemon's own environment, because a
 	// pane can resolve none of the three places itself (resolveLeakCheck). A machine that carries
@@ -954,14 +954,14 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 		// directory, which GH_CONFIG_DIR still names so no gh configuration elsewhere is read in
 		// its place, is left an empty 0700 directory (ghconfig.EmptyBundle), so no token an
 		// earlier launch wrote outlives this one.
-		if err := ghconfig.EmptyBundle(credential.root, r.paneModes); err != nil {
+		if err := ghconfig.EmptyBundle(credential.root, r.pane.Modes()); err != nil {
 			return "", fmt.Errorf("spawn %s: empty the github credential: %w", spec.Claim, err)
 		}
 		r.log.Info("tmux runtime: no GitHub owner to act for; the controller's gh acts as nobody", "claim", spec.Claim)
 		return "", nil
 	}
 	bundle := credential.bundle
-	if _, err := ghconfig.WriteBundle(credential.root, bundle, r.paneModes); err != nil {
+	if _, err := ghconfig.WriteBundle(credential.root, bundle, r.pane.Modes()); err != nil {
 		return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
 	written := bundle.Dirs[bundle.Default]

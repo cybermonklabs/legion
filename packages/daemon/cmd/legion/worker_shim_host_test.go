@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
@@ -521,7 +522,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	theDaemonsKeys := []string{"LEGION_POSTGRES_DSN", "PGPASSWORD", "NATS_DAEMON_NKEY_SEED"}
 
 	var paneEnviron []string
-	for name, value := range tmux.PaneUserEnvironment(theDaemonsOwn, stateDir, account) {
+	for name, value := range tmux.PaneUserEnvironment(theDaemonsOwn, account) {
 		paneEnviron = append(paneEnviron, name+"="+value)
 	}
 	slices.Sort(paneEnviron)
@@ -1481,7 +1482,7 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 	// The directories of the layout are the boot's and the daemon's, as they are on a daemon's
 	// host (paneuser.PrepareStateDir, internal/daemon's ensureLayout and ensureReviewLayout),
 	// and the clone, the workspace and the review clone below them are the helper's.
-	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account)); err != nil {
+	if err := paneuser.PrepareStateDir(rig.stateDir, paneuser.ModesFor(account), tmux.StateDirLayout(rig.stateDir), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("prepare the state directory: %v", err)
 	}
 	repo := ghrepo.MustParse("acme/widgets")

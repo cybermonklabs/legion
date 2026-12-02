@@ -75,8 +75,8 @@ func readProviderKeyNames(dir string) ([]string, error) {
 }
 
 // everyPaneCarries is every name a pane of this daemon holds whatever the operator writes: the
-// daemon's own environment a pane inherits (PaneUserEnvironment of environ, stateDir and the
-// account the panes run as) and the names the runtime gives a pane a value of its own
+// daemon's own environment a pane inherits (PaneUserEnvironment of environ and the account the
+// panes run as) and the names the runtime gives a pane a value of its own
 // (VariablesTheRuntimeSets, and the gh names it sets to the empty value, EmptiedGHVariables —
 // the lists the deployment guide's `runtime.tmux` table is written
 // from, read here rather than written out a second time). Under a pane user the names of the
@@ -86,9 +86,9 @@ func readProviderKeyNames(dir string) ([]string, error) {
 // DISPATCH_URL and DISPATCH_TOKEN_FILE are the runtime's only where the deployment configured
 // Dispatch (dispatchConfigured): a daemon with no dispatch_url tells a pane neither, so neither
 // is a name every pane carries.
-func everyPaneCarries(environ []string, stateDir string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
+func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfigured bool) map[string]bool {
 	carries := map[string]bool{}
-	for name := range PaneUserEnvironment(environ, stateDir, account) {
+	for name := range PaneUserEnvironment(environ, account) {
 		carries[name] = true
 	}
 	for _, name := range slices.Concat(VariablesTheRuntimeSets, EmptiedGHVariables) {
@@ -107,8 +107,8 @@ func everyPaneCarries(environ []string, stateDir string, account paneuser.Accoun
 // (`runtime.tmux.pane_env`, Options.PaneEnv). The daemon runs it from its own boot reads, so a
 // check refuses what boot refuses, in the same words, before an operator starts a daemon that
 // will not start; the runtime runs it again at construction, over the names it read from the
-// directory itself. environ is the daemon's own environment, stateDir its state directory and
-// account the Unix user the panes run as, the zero Account being no pane user.
+// directory itself. environ is the daemon's own environment and account the Unix user the panes
+// run as, the zero Account being no pane user.
 //
 // A provider key must name a variable no pane already carries (everyPaneCarries), and whose
 // `<NAME>_FILE` pointer no pane carries either: the shim refuses to start over a key its own
@@ -135,8 +135,8 @@ func everyPaneCarries(environ []string, stateDir string, account paneuser.Accoun
 // The loader refuses what it can see without a runtime, in its own words (config's readPaneEnv
 // and checkTmuxProviderKeyNames); this refuses that again and the rest. A refusal names the
 // variable and why, never its value.
-func CheckOperatorNames(environ []string, stateDir string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
-	carries := everyPaneCarries(environ, stateDir, account, dispatchConfigured)
+func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
+	carries := everyPaneCarries(environ, account, dispatchConfigured)
 	for _, name := range providerKeys {
 		switch why := runtime.PaneVariableRefusal(name, ""); {
 		case why != "":
@@ -323,8 +323,8 @@ var paneUserAccountNames = []string{"HOME", "USER", "LOGNAME"}
 // environment tables, where every pane opened afterwards inherits it. The daemon's own tmux
 // clients run under it less those three (daemonClientEnvironment): they are the daemon's own
 // processes, not the pane's.
-func PaneUserEnvironment(environ []string, stateDir string, account paneuser.Account) map[string]string {
-	env := PaneEnvironment(environ, stateDir)
+func PaneUserEnvironment(environ []string, account paneuser.Account) map[string]string {
+	env := PaneEnvironment(environ, "")
 	if account == (paneuser.Account{}) {
 		return env
 	}

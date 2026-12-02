@@ -10,12 +10,28 @@ import (
 	"testing"
 )
 
-// paneWritableRows are the directories of PrepareStateDir's table that stand inside a directory
+// paneWritableRows are the directories of the boot's layout that stand inside a directory
 // the pane user writes: `<state_dir>/panes` and `<state_dir>/repos` are 02770 of that user's
 // group with no sticky bit (Modes.SharedDir), so that user may rename away the name the daemon
 // made under one of them and put an entry of its own there. Every other row stands directly in
 // `<state_dir>`, which is 0710 and nobody's to write but the daemon.
 var paneWritableRows = []string{filepath.Join("panes", "credentials"), filepath.Join("repos", "github.com")}
+
+// testLayout is the part of the boot's layout (internal/runtime/tmux's StateDirLayout) the rows
+// of this package read: the two directories the pane user writes in and the two the daemon
+// makes in them. This package is a leaf and imports none of the packages that own the names, so
+// they are written here.
+func testLayout(stateDir string) []LayoutDir {
+	return []LayoutDir{
+		{Path: PaneStateDir(stateDir), PaneWrites: true},
+		{Path: CredentialsDir(stateDir), PaneWrites: true},
+		{Path: filepath.Join(stateDir, "repos"), PaneWrites: true},
+		{Path: filepath.Join(stateDir, "repos", "github.com"), PaneWrites: true},
+	}
+}
+
+// quietBoot is a boot's logger that keeps nothing, for a row that reads no line of it.
+func quietBoot() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 // asideName is the shape of the name a boot renames a pane's entry to: `<name>.pane-<UTC time>`.
 var asideName = regexp.MustCompile(`\.pane-[0-9]{8}T[0-9]{6}Z$`)
@@ -38,7 +54,7 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			root := t.TempDir()
 			stateDir := filepath.Join(root, "state")
-			if err := PrepareStateDir(stateDir, modes); err != nil {
+			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 				t.Fatalf("the first boot's PrepareStateDir: %v", err)
 			}
 			// A directory of the daemon's own, outside the state directory, as the daemon's home
@@ -61,7 +77,7 @@ func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T)
 			}
 			logs := &bytes.Buffer{}
 
-			err := PrepareStateDir(stateDir, modes, bootLogger(logs))
+			err := PrepareStateDir(stateDir, modes, testLayout(stateDir), bootLogger(logs))
 
 			if err != nil {
 				t.Fatalf("the boot over the pane user's symlink at %s refused: %v; a pane cannot stop a boot", swapped, err)
@@ -97,7 +113,7 @@ func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
 		t.Run(below, func(t *testing.T) {
 			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 			stateDir := filepath.Join(t.TempDir(), "state")
-			if err := PrepareStateDir(stateDir, modes); err != nil {
+			if err := PrepareStateDir(stateDir, modes, testLayout(stateDir), quietBoot()); err != nil {
 				t.Fatalf("the first boot's PrepareStateDir: %v", err)
 			}
 			// What the pane user does between two boots: the name the daemon made, gone, and a
@@ -118,7 +134,7 @@ func TestABootRenamesAPaneUsersOwnDirectoryAsideAndMakesItsOwn(t *testing.T) {
 			t.Cleanup(func() { daemonUID = own })
 			logs := &bytes.Buffer{}
 
-			err := PrepareStateDir(stateDir, modes, bootLogger(logs))
+			err := PrepareStateDir(stateDir, modes, testLayout(stateDir), bootLogger(logs))
 
 			if err != nil {
 				t.Fatalf("the boot over the pane user's own directory at %s refused: %v; a pane cannot stop a boot", swapped, err)

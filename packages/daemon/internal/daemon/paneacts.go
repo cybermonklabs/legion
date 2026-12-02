@@ -28,9 +28,9 @@ import (
 // daemon's, and the token travels on the one pipe between them, never in the helper's argv or its
 // environment.
 type paneActs struct {
-	// host is the switch every act runs through under a pane user, and nil without one, which is
-	// every act in this process.
-	host paneuser.Switch
+	// pane is the Unix user the panes run as, whose switch every act runs through, and nil
+	// without a pane user, which is every act in this process.
+	pane *paneuser.Deployment
 	// tools is the git and jj boot resolved, each by its absolute path: what an act runs here,
 	// and what the helper is told to run there, since the PATH a pane gets leads with the
 	// launcher directory, whose git and jj are the agents' wrappers.
@@ -40,10 +40,10 @@ type paneActs struct {
 	path string
 }
 
-// newPaneActs is the acts of a daemon whose panes run as the Unix user host switches to, or of
-// one with no pane user at all (a nil host), which makes every act in its own process.
-func newPaneActs(host paneuser.Switch, tools map[string]string, path string) paneActs {
-	return paneActs{host: host, tools: tools, path: path}
+// newPaneActs is the acts of a daemon whose panes run as the Unix user pane, or of one with no
+// pane user at all (a nil pane), which makes every act in its own process.
+func newPaneActs(pane *paneuser.Deployment, tools map[string]string, path string) paneActs {
+	return paneActs{pane: pane, tools: tools, path: path}
 }
 
 // runner is how an act made in this process runs git and jj: the tools boot resolved, on the PATH
@@ -62,7 +62,7 @@ func (a paneActs) runner() workspace.Runner {
 // own per provision, and the state directory itself where there is no pane user, which is where
 // the daemon has always made it.
 func (a paneActs) credentialDir(stateDir string) string {
-	if a.host == nil {
+	if a.pane == nil {
 		return stateDir
 	}
 	return paneuser.CredentialsDir(stateDir)
@@ -79,7 +79,7 @@ func (a paneActs) credentialDir(stateDir string) string {
 // the act answers that workspace or it is refused, so the directory the daemon hands its caller,
 // and starts panes in, is one it named itself and never one a helper chose.
 func (a paneActs) Provision(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-	if a.host == nil {
+	if a.pane == nil {
 		return workspace.Provision(ctx, a.runner(), request)
 	}
 	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
@@ -99,7 +99,7 @@ func (a paneActs) Provision(ctx context.Context, request workspace.Request) (wor
 	if source, ok := request.Source.(workspace.GitHubSource); ok {
 		asked.CredentialDir, answers.Token = source.Credentials(), source.Mint()
 	}
-	if _, err := PaneAct(ctx, a.host, paneuser.OpWorkspace, asked, answers); err != nil {
+	if _, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers); err != nil {
 		return workspace.Workspace{}, err
 	}
 	return located, nil
@@ -113,7 +113,7 @@ func (a paneActs) Provision(ctx context.Context, request workspace.Request) (wor
 // (workspace.OriginWithToken), and a request that names another kind of origin mints nothing, so
 // such a fetch fails there rather than reach GitHub as nobody.
 func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewRequest) error {
-	if a.host == nil {
+	if a.pane == nil {
 		return workspace.ProvisionReviewClone(ctx, a.runner(), request)
 	}
 	asked := paneuser.WorkspaceRequest{
@@ -126,7 +126,7 @@ func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewR
 	if !request.Origin.IsZero() {
 		asked.OriginURL, asked.CredentialDir, answers.Token = request.Origin.URL, request.Origin.Credentials(), request.Origin.Mint()
 	}
-	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace, asked, answers)
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
 	return err
 }
 
@@ -134,10 +134,10 @@ func (a paneActs) ProvisionReview(ctx context.Context, request workspace.ReviewR
 // the shared clone: under a pane user the helper takes and lets go of that same lock over the
 // pipe, since it is the daemon's.
 func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
-	if a.host == nil {
+	if a.pane == nil {
 		return workspace.Remove(ctx, a.runner(), working, store)
 	}
-	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store})
 	return err
@@ -150,10 +150,10 @@ func (a paneActs) Remove(ctx context.Context, working workspace.Workspace, store
 // below it are that user's, which the daemon may not delete, so the helper removes it; a
 // directory that is not there is nothing to remove, here and there.
 func (a paneActs) RemoveReview(ctx context.Context, dir string) error {
-	if a.host == nil {
+	if a.pane == nil {
 		return workspace.RemoveReviewClone(dir)
 	}
-	_, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveReview, Tools: a.tools, Review: dir},
 		PaneAnswers{})
 	return err
@@ -163,10 +163,10 @@ func (a paneActs) RemoveReview(ctx context.Context, dir string) error {
 // it needs none (workspace.Unprovisioned). It is one act, and so one helper, because its three
 // reads are one question and every one of them belongs to whoever owns the workspace.
 func (a paneActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
-	if a.host == nil {
+	if a.pane == nil {
 		return workspace.Unprovisioned(ctx, a.runner(), working)
 	}
-	line, err := PaneAct(ctx, a.host, paneuser.OpWorkspace,
+	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{})
 	return line.Reason, err
@@ -177,10 +177,10 @@ func (a paneActs) Unprovisioned(ctx context.Context, working workspace.Workspace
 // pane user the whole of it runs in the helper: the clones are that user's, and a clone the daemon
 // cannot enter answers no configuration key.
 func (a paneActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote func(clone string)) error {
-	if a.host == nil {
+	if a.pane == nil {
 		return ConfigureCloneCredentials(ctx, a.runner(), stateDir, wrote)
 	}
-	_, err := PaneAct(ctx, a.host, paneuser.OpConfigureCredential,
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpConfigureCredential,
 		paneuser.ConfigureCredentialRequest{StateDir: stateDir, Tools: a.tools},
 		PaneAnswers{Wrote: wrote, CloneRoot: workspace.CloneRoot(stateDir)})
 	return err
@@ -198,11 +198,11 @@ func (a paneActs) ConfigureCloneCredential(ctx context.Context, stateDir string,
 // fails no provision: an agent whose workspace has no index reads the source instead, as it does
 // where the host has no codegraph at all.
 func (a paneActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
-	if a.host == nil {
+	if a.pane == nil {
 		workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
 		return nil
 	}
-	_, err := PaneAct(ctx, a.host, paneuser.OpWarmCodegraph,
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
 		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir)},
 		PaneAnswers{})
 	return err

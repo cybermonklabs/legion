@@ -45,7 +45,7 @@ func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 		environ = append(environ, name+"="+value)
 	}
 	rt := r.newRuntime(func(o *Options) {
-		o.Environ, o.PaneUser = environ, account
+		o.Environ, o.PaneUser = environ, paneUserOf(t, account, &recordingSwitch{}, "")
 	})
 	if account.Home == home {
 		t.Fatalf("the pane user's home is the daemon's own %s, so this row proves nothing", home)

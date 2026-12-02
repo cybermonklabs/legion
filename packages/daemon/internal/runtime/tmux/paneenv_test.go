@@ -159,11 +159,11 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 // a daemon whose environment is empty, no pane user, Dispatch configured, and the provider keys
 // the caller names. refusedProviderKeys is the same rule over provider key names alone.
 func refusedPaneVariables(env map[string]string, providerKeys []string) error {
-	return CheckOperatorNames(nil, "", paneuser.Account{}, env, providerKeys, true)
+	return CheckOperatorNames(nil, paneuser.Account{}, env, providerKeys, true)
 }
 
 func refusedProviderKeys(names ...string) error {
-	return CheckOperatorNames(nil, "", paneuser.Account{}, nil, names, true)
+	return CheckOperatorNames(nil, paneuser.Account{}, nil, names, true)
 }
 
 // A provider key is refused at boot — by `legion config check` and by the runtime's own
@@ -210,7 +210,7 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 		{name: "the home of no pane user", key: "HOME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckOperatorNames(environ, "/var/lib/legion", tc.account, tc.paneEnv, []string{tc.key}, true)
+			err := CheckOperatorNames(environ, tc.account, tc.paneEnv, []string{tc.key}, true)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckOperatorNames = %v, want no refusal", err)
@@ -235,10 +235,10 @@ func TestPaneVariablesOfThePaneUsersAccountAreRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			paneEnv := map[string]string{name: "/srv/panes"}
 			want := "tmux runtime: pane variable " + name + " is one the runtime sets on every pane itself"
-			if err := CheckOperatorNames(nil, "/var/lib/legion", account, paneEnv, nil, true); err == nil || err.Error() != want {
+			if err := CheckOperatorNames(nil, account, paneEnv, nil, true); err == nil || err.Error() != want {
 				t.Errorf("CheckOperatorNames under a pane user = %v, want %q", err, want)
 			}
-			if err := CheckOperatorNames(nil, "/var/lib/legion", paneuser.Account{}, paneEnv, nil, true); err != nil {
+			if err := CheckOperatorNames(nil, paneuser.Account{}, paneEnv, nil, true); err != nil {
 				t.Errorf("CheckOperatorNames with no pane user = %v, want no refusal", err)
 			}
 		})

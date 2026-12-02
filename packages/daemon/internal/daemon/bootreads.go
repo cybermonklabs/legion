@@ -268,19 +268,23 @@ func (c natsConnection) log(log *slog.Logger) {
 }
 
 // tmuxReads is what a daemon on this host needs that readBoot reads: a launch for each harness its
-// roles run on (resolveLaunchers), the tmux every pane runs in (resolveTmux), and the host's git
-// and jj its own provisioning runs (daemonTools), which no pane is told; and, where the
-// deployment names a pane user, that user's account and the sudo every act as it runs through.
+// roles run on (resolveLaunchers), the tmux every pane runs in (resolveTmux), the host's git and
+// jj its own provisioning runs (daemonTools), which no pane is told, and the daemon's own
+// environment these were read from; and, where the deployment names a pane user, that user
+// whole.
 type tmuxReads struct {
 	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
 	tmuxPath string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
 	tools    map[string]string               // nil without a repository
-	paneUser paneuser.Account                // the zero Account where the deployment names no pane user
-	sudo     string                          // the sudo every helper runs through, "" with no pane user
-	// host is how every act the daemon may no longer make in its own process is made as the pane
-	// user (paneuser.NewSwitch over the pane user's own environment and that sudo), which boot
-	// builds once here and hands the runtime (tmux.Options.PaneSwitch); nil with no pane user.
-	host paneuser.Switch
+	// environ is the daemon's own environment readTmux read (overrides.environment), which the
+	// runtime builds every pane's out of (tmux.Options.Environ).
+	environ []string
+	// pane is the pane user (paneuser.NewDeployment): the account boot looked up, the sudo every
+	// pane's command switches to it through, and the switch every act the daemon may no longer
+	// make in its own process runs through, built over the pane user's own environment and that
+	// sudo. Boot builds it once here and hands it to the runtime, the pane acts, the boot gate and
+	// the capability reads; nil where the deployment names no pane user.
+	pane *paneuser.Deployment
 }
 
 // readTmux is tmux's share of readBoot: the daemon's own PATH and the PATH of
@@ -323,7 +327,7 @@ type tmuxReads struct {
 // overlays readable (paneUserProbe). Under a pane user that second run replaces
 // checkRoleConfigFiles, whose read is the daemon user's own and so answers for the wrong user.
 func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool) (tmuxReads, error) {
-	var r tmuxReads
+	r := tmuxReads{environ: environ}
 	var err error
 	lookup := environLookup(environ)
 	path, _ := lookup("PATH")
@@ -340,14 +344,16 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 			}
 		}
 	}
+	var account paneuser.Account
+	var sudo string
 	if paneUser != "" {
-		if r.paneUser, err = paneuser.Lookup(paneUser); err != nil {
+		if account, err = paneuser.Lookup(paneUser); err != nil {
 			return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user: %w", err)
 		}
-		if r.sudo, err = resolveSudo(lookup, cfg.StateDir, r.paneUser.Name); err != nil {
+		if sudo, err = resolveSudo(lookup, cfg.StateDir, account.Name); err != nil {
 			return tmuxReads{}, err
 		}
-		if err := refuseOutsideThePaneUsersGroup(r.paneUser); err != nil {
+		if err := refuseOutsideThePaneUsersGroup(account); err != nil {
 			return tmuxReads{}, err
 		}
 	}
@@ -355,13 +361,13 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	if err := tmux.CheckOperatorNames(environ, cfg.StateDir, r.paneUser, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
 		return tmuxReads{}, err
 	}
-	if r.paneUser == (paneuser.Account{}) {
+	if paneUser == "" {
 		if err := checkRoleConfigFiles(cfg); err != nil {
 			return tmuxReads{}, err
 		}
@@ -374,18 +380,22 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 			return tmuxReads{}, err
 		}
 	}
-	if r.paneUser == (paneuser.Account{}) {
+	if paneUser == "" {
 		return r, nil
 	}
 	legion, err := os.Executable()
 	if err != nil {
-		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", r.paneUser.Name, err)
+		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
 	}
-	paneUserEnv := tmux.PaneUserEnvironment(environ, cfg.StateDir, r.paneUser)
-	if r.host, err = paneuser.NewSwitch(r.paneUser, environPairs(paneUserEnv), r.sudo, legion); err != nil {
-		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", r.paneUser.Name, err)
+	paneUserEnv := tmux.PaneUserEnvironment(environ, account)
+	host, err := paneuser.NewSwitch(account, environPairs(paneUserEnv), sudo, legion)
+	if err != nil {
+		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
 	}
-	probe := paneUserProbe{host: r.host, account: r.paneUser, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile}
+	if r.pane, err = paneuser.NewDeployment(account, host, sudo); err != nil {
+		return tmuxReads{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
+	}
+	probe := paneUserProbe{host: host, account: account, cfg: cfg, paneEnv: paneUserEnv, lookup: lookup, readProc: os.ReadFile}
 	if err := probe.run(context.Background()); err != nil {
 		return tmuxReads{}, err
 	}

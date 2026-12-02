@@ -310,7 +310,7 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 // repository its path names (workspace.Location: <state>/workspaces/<owner>/<name>/<issue>).
 // Kubernetes pods provision their own, so a daemon on that runtime has none.
 func issueWorkspaces(stateDir, issue string) (map[string]string, error) {
-	dirs, err := filepath.Glob(filepath.Join(stateDir, "workspaces", "*", "*", strings.ToLower(issue)))
+	dirs, err := filepath.Glob(filepath.Join(workspace.WorkspaceRoot(stateDir), "*", "*", strings.ToLower(issue)))
 	if err != nil {
 		return nil, fmt.Errorf("list the workspaces of %s: %w", issue, err)
 	}

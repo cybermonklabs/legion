@@ -1,11 +1,12 @@
 // Package paneuser is the Unix user a tmux pane runs as. Where a deployment gives its panes a
-// user of their own, boot looks that account up once (Lookup) and hands it to every rule that
-// depends on whose user a pane is: the names every pane carries hold the account's own HOME,
-// USER and LOGNAME under one (tmux.CheckOperatorNames), every file and directory a pane reads is
-// given that user's group (Modes), and every act the daemon may no longer make itself goes
-// through a Switch, which runs it as that user. The package is a leaf — the account, the modes
-// and the switch, and nothing that reads a configuration or a runtime — so the daemon, its
-// configuration and the tmux runtime can each name it without importing one another.
+// user of their own, boot looks that account up once (Lookup), builds the switch to it, and hands
+// the whole of it (Deployment) to every rule that depends on whose user a pane is: the names every
+// pane carries hold the account's own HOME, USER and LOGNAME under one (tmux.CheckOperatorNames),
+// every file and directory a pane reads is given that user's group (Modes), and every act the
+// daemon may no longer make itself goes through a Switch, which runs it as that user. The package
+// is a leaf — the account, the modes and the switch, and nothing that reads a configuration or a
+// runtime — so the daemon, its configuration and the tmux runtime can each name it without
+// importing one another.
 package paneuser
 
 import (

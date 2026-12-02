@@ -43,11 +43,28 @@ func (s *paneUserSwitch) took() []string {
 	return append([]string(nil), s.ops...)
 }
 
+// rigPaneUser is the account the rows of the inventory stand in for the operator's pane user.
+// No act a row makes gives a file to its group: every one goes through the switch.
+var rigPaneUser = paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/home/legion-pane"}
+
+// paneUserOf is the pane user of a deployment whose panes run as account, built whole as readTmux
+// builds it (paneuser.NewDeployment): host stands in for the helper every act runs through, and
+// the sudo is one an operator's rule admits, which nothing a row runs reaches.
+func paneUserOf(t *testing.T, account paneuser.Account, host paneuser.Switch) *paneuser.Deployment {
+	t.Helper()
+	pane, err := paneuser.NewDeployment(account, host, "/usr/bin/sudo")
+	if err != nil {
+		t.Fatalf("the pane user %s: %v", account.Name, err)
+	}
+	return pane
+}
+
 // paneUserRig is what one row of the inventory drives: a state directory with a shared clone and
 // an issue's workspace in it, the recording git, jj and Oh My Pi the daemon would run itself, and
 // the switch every act must go through instead.
 type paneUserRig struct {
 	host      *paneUserSwitch
+	pane      *paneuser.Deployment
 	acts      paneActs
 	stateDir  string
 	tools     map[string]string
@@ -88,14 +105,15 @@ func newPaneUserRig(t *testing.T) *paneUserRig {
 	if err := os.WriteFile(rig.overlay, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rig.acts = newPaneActs(rig.host, rig.tools, "/usr/local/bin:/usr/bin")
-	rig.image = capabilities.Image{Launch: rig.tools["omp"], Env: []string{"PATH=" + bin}, WorkDir: stateDir, Switch: rig.host}
+	rig.pane = paneUserOf(t, rigPaneUser, rig.host)
+	rig.acts = newPaneActs(rig.pane, rig.tools, "/usr/local/bin:/usr/bin")
+	rig.image = capabilities.Image{Launch: rig.tools["omp"], Env: []string{"PATH=" + bin}, WorkDir: stateDir, PaneUser: rig.pane}
 	return rig
 }
 
 // outbox is the outbox the production closures of a daemon under a pane user are built in, and
 // outboxOf the same one of a daemon whose acts are the ones given: a deployment with no pane
-// user hands newPaneActs a nil switch, and every act of it runs in this process.
+// user hands newPaneActs no pane user, and every act of it runs in this process.
 func (r *paneUserRig) outbox(t *testing.T) *outbox {
 	t.Helper()
 	return r.outboxOf(t, r.acts)
@@ -244,7 +262,7 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig := newPaneUserRig(t)
 		gate := pluginGate{
 			env: map[string]string{"PATH": filepath.Dir(rig.tools["omp"])}, workDir: rig.stateDir,
-			invocation: rig.tools["omp"], contract: 1, timeout: time.Minute, log: quietLogger(), host: rig.host,
+			invocation: rig.tools["omp"], contract: 1, timeout: time.Minute, log: quietLogger(), pane: rig.pane,
 		}
 		_ = gate.verify(ctx)
 		rig.held(t, "gate")
@@ -271,15 +289,14 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the runtime searches a recorded session", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/home/legion-pane"}
-		cfg := config.Config{StateDir: rig.stateDir, Runtime: config.Runtime{Tmux: &config.Tmux{PaneUser: account.Name}}}
-		opts := tmuxOptions(cfg, "legion", nil, "", "", nil, account, rig.host, quietLogger())
-		if opts.PaneUser != account || opts.PaneSwitch == nil {
-			t.Errorf("the runtime is told pane user %+v and switch %v, want %+v and the daemon's switch", opts.PaneUser, opts.PaneSwitch, account)
+		cfg := config.Config{StateDir: rig.stateDir, Runtime: config.Runtime{Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
+		opts := tmuxOptions(cfg, "legion", nil, "", "", tmuxReads{pane: rig.pane}, quietLogger())
+		if opts.PaneUser.Account() != rigPaneUser || opts.PaneUser.Switch() == nil {
+			t.Errorf("the runtime is told pane user %+v and switch %v, want %+v and the daemon's switch", opts.PaneUser.Account(), opts.PaneUser.Switch(), rigPaneUser)
 		}
-		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", nil, paneuser.Account{}, nil, quietLogger())
-		if none.PaneSwitch != nil {
-			t.Errorf("a deployment with no pane user gives the runtime a switch: %v", none.PaneSwitch)
+		none := tmuxOptions(config.Config{StateDir: rig.stateDir}, "legion", nil, "", "", tmuxReads{}, quietLogger())
+		if none.PaneUser != nil {
+			t.Errorf("a deployment with no pane user gives the runtime a pane user: %v", none.PaneUser)
 		}
 	})
 }
