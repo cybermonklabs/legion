@@ -90,16 +90,20 @@ const (
 	gvisor  = "gvisor"
 )
 
-// A microVM pod's placement (placement): GKE Sandbox's microVM RuntimeClass, which adds the
-// node affinity and the toleration of the sandbox's own nodes (sandbox.gke.io/runtime) to the pod
-// at admission, on the nodes of the ComputeClass the pod names by computeClassKey. That key is the
-// node label of a custom ComputeClass and the key of the taint GKE puts on the class's nodes,
+// A microVM pod's placement (placement): the RuntimeClass the microvm block names
+// (MicroVM.RuntimeClass), which adds the node affinity and the toleration of the
+// sandbox's own nodes (sandbox.gke.io/runtime) to the pod at admission, on the nodes of the
+// ComputeClass the pod names by computeClassKey. That key is the node label of a custom
+// ComputeClass and the key of the taint GKE puts on the class's nodes,
 // `cloud.google.com/compute-class=<class>:NoSchedule`, which the pod tolerates itself: GKE's pages
 // say the RuntimeClass adds the sandbox's own toleration, and not that anything adds the class's.
-const (
-	microVMRuntimeClass = "microvm"
-	computeClassKey     = "cloud.google.com/compute-class"
-)
+const computeClassKey = "cloud.google.com/compute-class"
+
+// kataDefaultMemoryAnnotation is the pod annotation by which a microVM pod, an issue's or the
+// controller's, asks its Kata hypervisor for the guest memory, in MiB, that the guest boots with
+// before its container's limit is added (MicroVM.DefaultMemory). podTemplate sets it on a microVM
+// pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
+const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
 // doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
 // Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
@@ -329,11 +333,37 @@ func legionVolumeNames(exchange bool) []string {
 		names = append(names, agentSecretsExchangeVolume)
 	}
 	for _, role := range launcherRoles {
-		names = append(names, roleVolume("launcher", role), roleVolume("private", role), roleVolume(stateVolume, role), roleVolume(ghVolume, role),
-			roleVolume(agentSecretsKeyVolume, role))
+		for _, prefix := range slotVolumePrefixes {
+			names = append(names, roleVolume(prefix, role))
+		}
 	}
 	slices.Sort(names)
 	return names
+}
+
+// slotVolumePrefixes are the prefixes of the volumes Legion gives each slot of a pod, each named
+// roleVolume(prefix, slot): its launcher token, private, state and gh directories, and its key
+// directory where the pod enrolls with the secrets broker.
+var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
+
+// agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
+// for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
+// of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
+// and "" where name has no such form. No check at the daemon's boot can know the plans that come
+// later, so an operator's volume of that form could take the name of that agent's slot volume at a
+// pod's build (PodVolumeWarnings). A name of an agent no plan can name, such as `cache`, which is
+// no role, collides with nothing.
+func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) {
+	for _, prefix := range slotVolumePrefixes {
+		agent, ok := strings.CutPrefix(name, prefix+"-")
+		if !ok {
+			continue
+		}
+		if _, numbered := claim.NumberedAgentRole(agent, roles); numbered {
+			return prefix, claim.Agent(agent)
+		}
+	}
+	return "", ""
 }
 
 // legionMountPaths are where Legion mounts a volume in the containers the operator's mounts join,
@@ -1216,7 +1246,8 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // later keeps the pod tells its role the entries the pod was made with that it can be shown to
 // hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
 // carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
-// carry exactly the labels a gVisor pod's do.
+// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
+// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1247,13 +1278,14 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	labels := r.labels(l)
-	if l.microVM != nil {
-		labels[labelSandbox] = string(SandboxMicroVM)
-	}
 	annotations := map[string]string{
 		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
 		podShapeAnnotation: r.podShapes[l.shapeKey()],
 		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+	}
+	if l.microVM != nil {
+		labels[labelSandbox] = string(SandboxMicroVM)
+		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -2327,12 +2359,13 @@ func (r *Runtime) tolerations() []corev1.Toleration {
 // gVisor pod's are every other pod's (the repository cache pods' and the image probe's, which run
 // in gVisor whatever the sandbox block says): gVisor, under the operator's selector and
 // tolerations alone (nodeSelector, tolerations), on the cluster's general nodes. A microVM pod
-// (launch.microVM), an issue's or the controller's, runs under microVMRuntimeClass on the nodes of
-// its ComputeClass: its selector is the gVisor pod's with computeClassKey set to that class, in
-// place of any class the operator's selector names, and its tolerations are the gVisor pod's, less
-// any the operator gave of computeClassKey, which tolerates the class being replaced, then the
-// taint GKE puts on that class's nodes. The RuntimeClass adds the sandbox's own selector and
-// toleration at admission.
+// (launch.microVM), an issue's or the controller's, runs under the microvm block's RuntimeClass
+// (MicroVM.RuntimeClass) on the
+// nodes of its ComputeClass: its selector is the gVisor pod's with computeClassKey set to that
+// class, in place of any class the operator's selector names, and its tolerations are the gVisor
+// pod's, less any the operator gave of computeClassKey, which tolerates the class being replaced,
+// then the taint GKE puts on that class's nodes. The RuntimeClass adds the sandbox's own selector
+// and toleration at admission.
 func (r *Runtime) placement(l launch) (runtimeClass string, selector map[string]string, tolerations []corev1.Toleration) {
 	selector, tolerations = r.nodeSelector(), r.tolerations()
 	if l.microVM == nil {
@@ -2347,7 +2380,7 @@ func (r *Runtime) placement(l launch) (runtimeClass string, selector map[string]
 	tolerations = append(tolerations, corev1.Toleration{
 		Key: computeClassKey, Operator: corev1.TolerationOpEqual, Value: class, Effect: corev1.TaintEffectNoSchedule,
 	})
-	return microVMRuntimeClass, selector, tolerations
+	return l.microVM.RuntimeClass, selector, tolerations
 }
 
 // restrictedContainer is the Pod Security "restricted" container context
