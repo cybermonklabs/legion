@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // TestTheHelpersBrokerCallsFollowNoRedirect: every call the helper makes to the broker carries
@@ -57,7 +58,7 @@ func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				b := &Broker{URL: cipheraddr.New(broker.URL), OperatorFile: operatorFile(t, "ada@example.com"), HTTP: httpClient}
+				b := &Broker{URL: cipheraddr.New(broker.URL), OperatorFile: operatorFile(t, "ada@example.com"), HTTP: httpClient, Clock: clocktest.New(time.Now())}
 				t.Cleanup(b.Close)
 				ctx := context.Background()
 
@@ -106,7 +107,7 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 	login := func(t *testing.T, address string) error {
 		t.Helper()
 		before := asked.Load()
-		b := &Broker{URL: cipheraddr.New(address), OperatorFile: operatorFile(t, "ada@example.com"), HTTP: srv.Client()}
+		b := &Broker{URL: cipheraddr.New(address), OperatorFile: operatorFile(t, "ada@example.com"), HTTP: srv.Client(), Clock: clocktest.New(time.Now())}
 		t.Cleanup(b.Close)
 		_, err := b.Login(context.Background(), "helper-host")
 		if err == nil {
