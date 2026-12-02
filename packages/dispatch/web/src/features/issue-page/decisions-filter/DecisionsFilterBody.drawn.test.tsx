@@ -2806,21 +2806,20 @@ test("an entry's words are drawn whole, with no cut", async () => {
 // Design part 5.6: the header counts each part of root R2 that the view draws, with singular and
 // plural words, each count a link that jumps to its part; a part the view does not draw is not
 // counted, an empty issue draws no header, and a part on in `?state=` narrows the header and says
-// what is shown inside it.
+// what is shown inside it. The jump goes through readers-place.ts's placeInView, which measures
+// the browser's own `scrollIntoView({ block: "start" })` and scrolls the page by (0, dy).
+// happy-dom lays nothing out, so the two parts the case jumps to stand where `groupTops` says.
 test("the header counts each drawn part as a link to it, omits empty parts and narrows with ?state=", async () => {
   const user = userEvent.setup();
-  const scrolled: { readonly block?: ScrollLogicalPosition; readonly group: string | null }[] = [];
-  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element,
-    options?: boolean | ScrollIntoViewOptions
+  const groupTops: Readonly<Record<string, number>> = { agents: 900, yours: 400 };
+  const real = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    scrolled.push({
-      ...(typeof options === "object" && options?.block !== undefined
-        ? { block: options.block }
-        : {}),
-      group: this.getAttribute("data-group"),
-    });
+    const top = groupTops[this.getAttribute("data-group") ?? ""];
+    return top === undefined ? real.call(this) : new DOMRect(0, top, 600, 100);
   });
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
   try {
     const view = renderBody(wholeIssue());
     const header = view.container.querySelector("[data-view-header]");
@@ -2833,7 +2832,7 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
     const yoursGroup = view.container.querySelector('[data-group="yours"]');
     expect(yoursLink.getAttribute("href")).toBe(`#${yoursGroup?.id}`);
     await user.click(yoursLink);
-    expect(scrolled).toEqual([{ block: "start", group: "yours" }]);
+    expect(scrollBy.mock.calls).toEqual([[0, 400]]);
     expect(focusedRow(view)).toBe(D("kept"));
 
     // Clicking the folded foot's link brings the foot's group to the top and focuses its control.
@@ -2842,7 +2841,7 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
     );
     if (agentsLink === null) throw new Error("no header link for agents");
     await user.click(agentsLink);
-    expect(scrolled.at(-1)).toEqual({ block: "start", group: "agents" });
+    expect(scrollBy.mock.calls.at(-1)).toEqual([0, 900]);
     expect(document.activeElement).toBe(footControlOf(view));
     view.unmount();
 
@@ -2882,7 +2881,8 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
     expect(empty.container.querySelector("[data-view-header]")).toBeNull();
     empty.unmount();
   } finally {
-    scrollIntoView.mockRestore();
+    scrollBy.mockRestore();
+    boxes.mockRestore();
   }
 });
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
+import { whereTheReaderIs } from "../doc/readers-place";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
@@ -299,7 +300,7 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
       publishPlace(
         placeOnScreen({
           addressed: aimed.current,
-          atEnd: window.scrollY + window.innerHeight >= scrollHeight - 1,
+          atEnd: whereTheReaderIs(null) + window.innerHeight >= scrollHeight - 1,
           shown: rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : [])),
         })
       );

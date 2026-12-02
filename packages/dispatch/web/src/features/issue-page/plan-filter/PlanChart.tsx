@@ -472,6 +472,7 @@ export function PlanChart({
     // after Escape the same Tab goes back to the row under either drawing.
     treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
     {
+      effect: "moves the reader",
       id: "tree-next",
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
@@ -484,6 +485,7 @@ export function PlanChart({
     },
     {
       // Up from the page itself goes to the first step, as down does.
+      effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
@@ -496,6 +498,7 @@ export function PlanChart({
       when: () => reading() && items().length > 0,
     },
     {
+      effect: "moves the reader",
       id: "tree-first",
       keys: "Home",
       label: "Move to the first row",
@@ -507,6 +510,7 @@ export function PlanChart({
       when: () => at(items()) !== -1,
     },
     {
+      effect: "moves the reader",
       id: "tree-last",
       keys: "End",
       label: "Move to the last row",
@@ -519,7 +523,9 @@ export function PlanChart({
     },
     {
       // Right opens the row the reader is on in place, as a press does, which is the WAI-ARIA
-      // tree pattern's rule for the key on a closed row.
+      // tree pattern's rule for the key on a closed row. The opened step draws its words under
+      // the row, which moves the reader, as the outline's unfold does.
+      effect: "moves the reader",
       id: "tree-unfold",
       keys: "ArrowRight",
       label: "Open the focused step in place",
@@ -528,6 +534,9 @@ export function PlanChart({
       when: () => onRow() !== undefined,
     },
     {
+      // The step's words go from under the row, which moves the reader, as the outline's fold
+      // does.
+      effect: "moves the reader",
       id: "tree-fold",
       keys: "ArrowLeft",
       label: "Close the focused step",
@@ -541,6 +550,7 @@ export function PlanChart({
       // key reaches it; Enter on the link it left the focus on is the browser's own. The link is
       // focused as the outline's f focuses one, letting the browser bring it on screen, so a row
       // the reader scrolled away does not keep its link off screen.
+      effect: "moves the reader",
       id: "tree-link",
       keys: "f",
       label: "Move to the next link on the focused row",
@@ -560,6 +570,7 @@ export function PlanChart({
       // Enter on a row goes to its task in the conversation, where it is edited: the chart
       // draws each step and edits none. A cycle's row goes to the task it stands for. On a link
       // inside the row Enter is the link's own.
+      effect: "moves the reader",
       id: "tree-edit",
       keys: "Enter",
       label: "Go to the focused step in the conversation",
@@ -577,6 +588,7 @@ export function PlanChart({
       // chart, once the page has cleared its words filter, which comes first in the key table's
       // order. An opened row closes first (the tree's own `onKeyDown`). The outline's own
       // Escape, under its id (`useTreeKeymap.ts`'s `tree-leave`).
+      effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",
       label: "Leave the control, then the tree",

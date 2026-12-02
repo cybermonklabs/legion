@@ -14,6 +14,7 @@ import { createPath, parsePath, useLocation, useNavigate } from "react-router-do
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
+import { placeInView } from "../../doc/readers-place";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
@@ -114,7 +115,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
       requestAnimationFrame(() => {
         const group = document.querySelector<HTMLElement>(line.target);
         if (group === null) return;
-        group.scrollIntoView({ block: "start" });
+        placeInView(group, { block: "start" });
         const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
         row?.focus({ preventScroll: true });
       });

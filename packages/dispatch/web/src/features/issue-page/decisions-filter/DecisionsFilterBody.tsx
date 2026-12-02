@@ -27,6 +27,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { placeInView } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -825,7 +826,7 @@ export function DecisionsFilterBody({
   const jumpToPart = (part: IndexedPart): void => {
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
-    group.scrollIntoView({ block: "start" });
+    placeInView(group, { block: "start" });
     const row = group.querySelector<HTMLElement>("[data-node-row]");
     if (row !== null) row.focus({ preventScroll: true });
     else if (part === "agents") footControl.current?.focus({ preventScroll: true });

@@ -386,8 +386,10 @@ function watchScrolls(): {
   };
 }
 
-/** The scroll that puts the page at its top as a view opens (`useOpensAtTop`). */
-const AT_TOP = { behavior: "instant", top: 0 } as const;
+/** The scroll that puts the page at its top as a view opens (`useOpensAtTop`), which goes
+ *  through readers-place.ts's putTheBoxAt: instant, as nothing in the app asks for a smooth
+ *  scroll. */
+const AT_TOP = { top: 0 } as const;
 
 // A view opens at the top of the page (part N's R1: "a press that turns a view on scrolls the page
 // 0 px"): the window keeps its place as the stage swaps one view for another, so the stage puts

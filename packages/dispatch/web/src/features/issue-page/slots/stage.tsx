@@ -10,6 +10,7 @@ import {
 import { useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
+import { putTheBoxAt } from "../../doc/readers-place";
 import { focusOnDocument } from "../../shell/roving";
 import { ThreeThingsAbove } from "../contents-frame";
 import { DocumentStages } from "../document-stage";
@@ -354,7 +355,7 @@ export function ViewStage({
 function useOpensAtTop(opens: boolean): void {
   const atTop = useRef(opens);
   useLayoutEffect(() => {
-    if (atTop.current) window.scrollTo({ behavior: "instant", top: 0 });
+    if (atTop.current) putTheBoxAt(null, 0);
   }, []);
 }
 

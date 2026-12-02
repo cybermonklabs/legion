@@ -113,6 +113,7 @@ const ENTRIES = "[data-index-entry], [data-contents-entry]";
 function centre(scroller: HTMLElement, entry: HTMLElement): void {
   const box = scroller.getBoundingClientRect();
   const line = entry.getBoundingClientRect();
+  // The pane's or the sheet's own scroll box, not the page: the entry centred in it.
   scroller.scrollTop += line.top - box.top - (scroller.clientHeight - line.height) / 2;
 }
 

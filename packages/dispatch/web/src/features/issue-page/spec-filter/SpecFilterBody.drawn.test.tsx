@@ -2600,22 +2600,19 @@ test("a statement or a decision's line a key moves the focus to is brought on sc
     issueTree([statement("r1"), statement("r2"), decisionNode("d1")]),
     [decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r2"))] })]
   );
-  // `scrollBy`'s first overload takes a number; the body calls the one that takes options.
-  const scrolledBy = (): unknown[] => scrolls.mock.calls.map((call): unknown => call[0]);
+  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy):
+  // each call's dy.
+  const scrolledBy = (): unknown[] => scrolls.mock.calls.map((call): unknown => call[1]);
   try {
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(scrolledBy(), "a statement on screen was scrolled").toEqual([]);
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
-    expect(scrolledBy(), "the statement above the window stays there").toContainEqual({
-      top: -40 - 8,
-    });
+    expect(scrolledBy(), "the statement above the window stays there").toContainEqual(-40 - 8);
     scrolls.mockClear();
     await user.keyboard("w");
     expect(document.activeElement).toBe(lineOf(view, "r2", "decisions-md#b-d1"));
-    expect(scrolledBy(), "the line above the window stays there").toContainEqual({
-      top: -10 - 8,
-    });
+    expect(scrolledBy(), "the line above the window stays there").toContainEqual(-10 - 8);
   } finally {
     view.unmount();
     read.mockRestore();
@@ -2638,9 +2635,10 @@ function layOutPage(
   ) {
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });
+  // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
   const scrolls = spyOn(window, "scrollBy").mockImplementation(
-    (options?: number | ScrollToOptions) => {
-      if (typeof options === "object") scroll?.(options.top ?? 0);
+    (_x?: number | ScrollToOptions, y?: number) => {
+      if (typeof y === "number") scroll?.(y);
     }
   );
   return {
@@ -2650,8 +2648,8 @@ function layOutPage(
       boxes.mockRestore();
       sizes.restore();
     },
-    // `scrollBy`'s first overload takes a number; the body calls the one that takes options.
-    scrolledBy: (): unknown[] => scrolls.mock.calls.map((call): unknown => call[0]),
+    // Each call's dy, as above.
+    scrolledBy: (): unknown[] => scrolls.mock.calls.map((call): unknown => call[1]),
   };
 }
 
@@ -2688,9 +2686,9 @@ test("a drag over an unfocused statement's words gives it the focus and moves no
     expect(first).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(tall).toHaveFocus();
-    expect(page.scrolledBy(), "the later key did not place the tall statement").toContainEqual({
-      top: -200 - 8,
-    });
+    expect(page.scrolledBy(), "the later key did not place the tall statement").toContainEqual(
+      -200 - 8
+    );
   } finally {
     view.unmount();
     read.mockRestore();
@@ -2821,7 +2819,7 @@ test("a page that grows above a held statement keeps the statement where it stan
     expect(
       page.scrolledBy(),
       "the hold left the statement where the page's growth pushed it"
-    ).toEqual([{ top: 120 }]);
+    ).toEqual([120]);
   } finally {
     view.unmount();
     read.mockRestore();
@@ -2855,16 +2853,14 @@ test("a hold keeps the row where the reader left it when the page scrolls it of 
     act(() => window.dispatchEvent(new Event("scroll")));
     contentTop += 120;
     page.resize(document.body);
-    expect(page.scrolledBy(), "the page's scroll changed the target of the hold").toEqual([
-      { top: 70 },
-    ]);
+    expect(page.scrolledBy(), "the page's scroll changed the target of the hold").toEqual([70]);
     expect(contentTop - scroll).toBe(225);
 
     // The first correction hit the end of the page. More content below the row gives it room.
     limit = 200;
     page.resize(document.body);
     expect(contentTop - scroll).toBe(200);
-    expect(page.scrolledBy()).toEqual([{ top: 70 }, { top: 25 }]);
+    expect(page.scrolledBy()).toEqual([70, 25]);
   } finally {
     view.unmount();
     read.mockRestore();
@@ -2898,15 +2894,13 @@ test("a placing after the press counts as where the held statement stands", asyn
     await waitFor(() => expect(pressed.className).toContain(pageFocusedRow));
     expect(top).toBe(8);
     page.resize(document.body);
-    expect(page.scrolledBy(), "the hold scrolled the page back over the placing").toEqual([
-      { top: -23 },
-    ]);
+    expect(page.scrolledBy(), "the hold scrolled the page back over the placing").toEqual([-23]);
     top += 40;
     page.resize(document.body);
     expect(
       page.scrolledBy(),
       "the hold left the placed statement where the page's growth pushed it"
-    ).toEqual([{ top: -23 }, { top: 40 }]);
+    ).toEqual([-23, 40]);
   } finally {
     view.unmount();
     read.mockRestore();

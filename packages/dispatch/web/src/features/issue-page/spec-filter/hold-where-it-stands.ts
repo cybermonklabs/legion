@@ -1,14 +1,16 @@
 import type { RefObject } from "react";
 
+import { moveTheScroll } from "../../doc/readers-place";
 import { abortOnReaderAct } from "../reader-acts";
 
 /**
  * Holds `item`, the statement, the other row or the decision's line of the Spec view's tree
  * that a key or a press left the focus in, where it stands on screen while the page grows: each
  * time the page's size changes - a read drawing rows above it, a document mounting beside the
- * tree - the page is scrolled by as far as the item has moved, so it stands where it stood. A
- * decision's line is held by its own box (`pressed-words.ts`'s `DECISION_BOX`), not by the
- * statement it stands under, so the line stays where the reader focused it.
+ * tree - what carries the item, the page on the issue page, is scrolled by as far as the item has
+ * moved, so it stands where it stood. A decision's line is held by its own box
+ * (`pressed-words.ts`'s `DECISION_BOX`), not by the statement it stands under, so the line stays
+ * where the reader focused it.
  *
  * The hold reads the item's top after the act's placing. A key's hold starts at keyup, after
  * the browser has scrolled any focused link into view. For a press that takes focus in a
@@ -47,7 +49,7 @@ export function holdWhereItStands(
     }
     const moved = item.getBoundingClientRect().top - stood;
     if (moved === 0) return;
-    window.scrollBy({ top: moved });
+    moveTheScroll(item, moved);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => {

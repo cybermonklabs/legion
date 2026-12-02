@@ -393,6 +393,7 @@ function useScrollerPlace(
         ...scroller.querySelectorAll<HTMLElement>("[data-index-entry], [data-contents-entry]"),
       ];
       const at = marked === null ? -1 : entries.indexOf(marked);
+      // The pane's or the sheet's own scroll box, not the page: Contents opens its list in it.
       scroller.scrollTop = openingScroll({
         current: at < 0 ? undefined : at,
         entries: entries.map((entry) => spanIn(scroller, entry)),
@@ -406,6 +407,7 @@ function useScrollerPlace(
       return;
     }
     if (marked === null) return;
+    // The pane's or the sheet's own scroll box, not the page: the current mark's entry kept in it.
     scroller.scrollTop = keptInView({
       cover: (head ?? 0) + (heading ?? 0),
       entry: spanIn(scroller, marked),
