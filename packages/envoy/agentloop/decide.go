@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // decidePath is the path a decision is posted to, under the endpoint's base URL.
@@ -151,8 +154,9 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		return DecideResult{}, fmt.Errorf("agentloop: the %s endpoint: %w", SystemOne, shownFailure(req.Model.Endpoint.BaseURL, err))
 	}
 	post.Header.Set("Content-Type", "application/json")
-	// A decision carries no schema, so its transport never warns and is given no logger.
-	client := newModelTransport(req.Model.Endpoint, nil, nil).client()
+	// A decision carries no schema, so its transport never warns and is given no logger. Its
+	// retry runs on the wall clock, and its call's context reports the deadline the retry reads.
+	client := newModelTransport(req.Model.Endpoint, nil, nil, clock.Real(), time.Time{}).client()
 
 	resp, err := client.Do(post)
 	var raw []byte
