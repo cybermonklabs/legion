@@ -2006,15 +2006,17 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 //
-// A CI message carries what its body names as fields too, written from the one value the body is
-// written from, so a role reads each as a value and not only inside a sentence: a settlement's
-// message (workflow's settlementMessage) names the pull request, the head the settlement stands
-// for, each check as name=word in name order (Checks) and each commit status as context=state in
-// context order (Statuses); the implementer's message of a failed CI job (workflow's
-// ciFailureMessage) names the pull request, the head, the check and its job's case. No other
-// message carries them. A release before these keys decodes a role message strictly
-// (DisallowUnknownFields), so the way back of 20261121074614_phase_verdict_gone deletes them from
-// each queued role message before that release boots.
+// A CI message names, beside its body, the values its body is written from: the pull request and
+// the head it is of, and either the one check whose CI job failed there and the job's case (Check,
+// CICase) or a settlement's checks as name=word in name order (Checks) and its commit statuses as
+// context=state in context order (Statuses), as workflow's settlementMessage writes them for a
+// settlement. The outbox publishes the body alone (internal/daemon's outbox.roleMessage), so no
+// role receives a field: the fields keep those values on the queued row, where
+// validateOutboxPayload holds them to a pull request and a head and to one kind of message, and
+// where a reader of the outbox reads each without parsing the sentence. Every other role message
+// carries none of them. A release before these fields decodes a role message strictly
+// (DisallowUnknownFields) and fails at every attempt a queued row that carries one, so a rollback
+// to it takes them off each queued role message first.
 type RoleMessage struct {
 	Role        string            `json:"role"`
 	Body        string            `json:"body"`
