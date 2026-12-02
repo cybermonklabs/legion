@@ -56,6 +56,8 @@ type Proxy struct {
 	// atGate holds, by the client's address, each connection whose client-to-server reader waits at
 	// a freeze's gate: that reader reads nothing more of its client until Restore (gatedReaders).
 	atGate map[string]bool
+	// hold is nil while no reply is held, and the hold HoldReplyTo armed from then until Restore.
+	hold *replyHold
 }
 
 // ProxyOption configures a Proxy.
@@ -177,8 +179,94 @@ func (p *Proxy) FreezeServerReplies() {
 	}
 }
 
-// Restore ends a Cut, a Freeze and a FreezeServerReplies: the proxy accepts and relays connections
-// again, the bytes a freeze held move on, and server replies resume.
+// HoldReplyTo holds the answer to a client's request to subject until Restore, and keeps the
+// connection open: the request reaches the server and the server answers it, while the answer, and
+// everything the server sends that connection after it, waits in the proxy, as on a network that
+// delays a connection's packets. The proxy reads both directions of each relayed connection as NATS
+// protocol (protocolStream), so a control line split across two reads is read whole: each publish
+// a client makes to subject (PUB or HPUB) is read for its reply subject before the proxy writes it
+// on, so the reply is known before the server can answer it, and the first chunk from the server
+// that finishes the control line of a message to a reply its connection published (MSG or HMSG) is
+// held, with every later chunk of that connection, so the client has none of that message. Chunks
+// before it, and every other connection, move as before. The returned channel is closed once the
+// proxy holds such an answer. A test uses it when a request must be in flight, published and not
+// yet answered, at a moment the test chooses. One hold is armed at a time: a second HoldReplyTo
+// before Restore releases what the first holds and arms its own.
+func (p *Proxy) HoldReplyTo(subject string) <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.hold != nil {
+		close(p.hold.release)
+	}
+	p.hold = &replyHold{
+		publish:        []byte("PUB " + subject + " "),
+		headersPublish: []byte("HPUB " + subject + " "),
+		replies:        map[net.Conn]map[string]bool{},
+		held:           make(chan struct{}),
+		release:        make(chan struct{}),
+	}
+	return p.hold.held
+}
+
+// replyHold is a HoldReplyTo armed until Restore. The proxy's mu guards it.
+type replyHold struct {
+	// publish and headersPublish begin the control line of a publish to the hold's subject,
+	// without headers and with them.
+	publish, headersPublish []byte
+	// replies holds, by the client's end of each relayed connection, the reply subjects of the
+	// publishes to the subject that client made while the hold was armed.
+	replies map[net.Conn]map[string]bool
+	// held is closed, and holding set, once the proxy holds an answer to one of them.
+	held    chan struct{}
+	holding bool
+	// release is closed when the hold ends, and lets every chunk it holds move on.
+	release chan struct{}
+}
+
+// record notes the reply subject of line, a control line client wrote, when it is a publish to
+// the hold's subject with a reply: PUB <subject> <reply> <size>, or
+// HPUB <subject> <reply> <header size> <total size>.
+func (h *replyHold) record(client net.Conn, line []byte) {
+	var fields int
+	switch {
+	case bytes.HasPrefix(line, h.publish):
+		fields = 4
+	case bytes.HasPrefix(line, h.headersPublish):
+		fields = 5
+	default:
+		return
+	}
+	// A publish with no reply has a field fewer.
+	if parts := bytes.Fields(line); len(parts) == fields {
+		if h.replies[client] == nil {
+			h.replies[client] = map[string]bool{}
+		}
+		h.replies[client][string(parts[2])] = true
+	}
+}
+
+// messageLine and headersMessageLine begin the control line of a message the server delivers,
+// without headers and with them; the message's subject follows.
+var (
+	messageLine        = []byte("MSG ")
+	headersMessageLine = []byte("HMSG ")
+)
+
+// answers reports whether line, a control line the server wrote to client, is a message whose
+// subject is a reply client published.
+func (h *replyHold) answers(client net.Conn, line []byte) bool {
+	rest, ok := bytes.CutPrefix(line, messageLine)
+	if !ok {
+		if rest, ok = bytes.CutPrefix(line, headersMessageLine); !ok {
+			return false
+		}
+	}
+	subject, _, _ := bytes.Cut(rest, []byte(" "))
+	return h.replies[client][string(subject)]
+}
+
+// Restore ends a Cut, a Freeze, a FreezeServerReplies and a HoldReplyTo: the proxy accepts and
+// relays connections again, the bytes a freeze or a hold held move on, and server replies resume.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -190,6 +278,10 @@ func (p *Proxy) Restore() {
 	if p.serverGate != nil {
 		close(p.serverGate)
 		p.serverGate = nil
+	}
+	if p.hold != nil {
+		close(p.hold.release)
+		p.hold = nil
 	}
 }
 
@@ -279,6 +371,11 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
 	}
+	// client is the client's end of the connection, the one a hold records its replies under.
+	client := src
+	if serverToClient {
+		client = dst
+	}
 	go func() {
 		defer close(queue)
 		buffer := make([]byte, proxyReadBuffer)
@@ -302,6 +399,8 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			}
 		}
 	}()
+	// stream reads this direction as NATS protocol for a hold (holdReplies).
+	stream := protocolStream{fromServer: serverToClient}
 	for c := range queue {
 		// A chunk read with no latency arms no timer: it is due as it is read.
 		if !c.due.IsZero() {
@@ -310,6 +409,12 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			}
 		}
 		p.pass(serverToClient, "")
+		if release := p.holdReplies(client, &stream, c.data); release != nil {
+			select {
+			case <-release:
+			case <-p.ctx.Done():
+			}
+		}
 		if _, err := dst.Write(c.data); err != nil {
 			// The reader ends once src is closed below.
 			break
@@ -317,6 +422,75 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	}
 	_ = src.Close()
 	for range queue {
+	}
+}
+
+// holdReplies reads data, the next chunk one direction of client's connection writes on, through
+// stream, that direction's protocolStream, for the armed HoldReplyTo. From the client it records
+// the reply subject of each publish to the hold's subject; from the server it returns the channel
+// the hold's end closes when data finishes the control line of a message to a reply client
+// published, and nil otherwise, as it does while no hold is armed. The stream is read outside the
+// proxy's lock, which guards only the hold: every relayed connection reads each of its chunks
+// here, and holding the lock through a read would make each connection's relay wait on the others.
+func (p *Proxy) holdReplies(client net.Conn, stream *protocolStream, data []byte) <-chan struct{} {
+	p.mu.Lock()
+	hold := p.hold
+	p.mu.Unlock()
+	switch {
+	case hold == nil:
+		stream.lines(data, nil)
+		return nil
+	case !stream.fromServer:
+		stream.lines(data, func(line []byte) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			hold.record(client, line)
+		})
+		return nil
+	}
+	answered := false
+	stream.lines(data, func(line []byte) {
+		if answered {
+			return
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		answered = hold.answers(client, line)
+	})
+	if !answered {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !hold.holding {
+		hold.holding = true
+		close(hold.held)
+	}
+	return hold.release
+}
+
+// lines reads piece, the stream's next bytes, as wrote does, and calls line with each control line
+// piece finishes, the start an earlier piece left included, so a line split across two pieces is
+// read whole and a message's payload is never read as a line. With line nil it only reads. line is
+// given the stream's own buffer, and keeps nothing of it.
+func (p *protocolStream) lines(piece []byte, line func([]byte)) {
+	for len(piece) > 0 && p.broken == nil {
+		if p.payload > 0 {
+			taken := min(p.payload, len(piece))
+			p.payload -= taken
+			piece = piece[taken:]
+			continue
+		}
+		rest, whole := p.read(piece)
+		piece = rest
+		if !whole {
+			return
+		}
+		if line != nil {
+			line(p.line)
+		}
+		p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+		p.line = p.line[:0]
 	}
 }
 
@@ -360,7 +534,8 @@ func (p *Proxy) gatedReaders() map[string]bool {
 	return maps.Clone(p.atGate)
 }
 
-// close stops listening, closes every relayed connection and releases every copy a freeze holds.
+// close stops listening, closes every relayed connection and releases every copy a freeze or a
+// hold holds.
 func (p *Proxy) close() {
 	p.closing.Do(func() {
 		p.stop()
