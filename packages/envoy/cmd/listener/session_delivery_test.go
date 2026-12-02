@@ -70,6 +70,8 @@ func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, obse
 	}
 	t.Cleanup(observer.Close)
 	delivery.relay = &recordingRelay{}
+	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
+	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "test-machine", harness.config.logger)

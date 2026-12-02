@@ -25,7 +25,6 @@ import (
 // row per permission tests it.
 type permissionRow struct{ store, call, permission string }
 
-// permissionRows are every permission the forms' calls need, once each, with a call that needs it.
 var permissionRows = []permissionRow{
 	{"gcp", "ListSecrets", "secretmanager.secrets.list"},
 	{"gcp", "GetSecret", "secretmanager.secrets.get"},
@@ -55,9 +54,6 @@ func refusedWords(t *testing.T, row permissionRow, planted string) string {
 	return err.Error()
 }
 
-// TestEachCallsRefusalNamesItsPermission: a refusal that names a permission some call the forms
-// make needs prints that permission, and nothing else of the store's message. Control: a
-// permission no call needs, in the same shape, prints as not named.
 func TestEachCallsRefusalNamesItsPermission(t *testing.T) {
 	t.Parallel()
 	planted := "hunter2pw-" + "permcall-" + "3a9e"

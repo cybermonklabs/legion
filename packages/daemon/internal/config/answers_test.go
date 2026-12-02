@@ -256,7 +256,7 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 		{
 			name:    "tmux postgres, a conversation_store",
 			body:    minimalFile + tmuxPostgresStore + answersBlock(anthropicByFile, opusPrice, daemonDSNFile),
-			refusal: "answers.conversation_store is not used under runtime tmux: the daemon reads every conversation from the database runtime.tmux.session_dsn_file names, where its panes keep them; remove it",
+			refusal: "answers.conversation_store is not used under runtime tmux: the daemon reads every conversation from the database runtime.tmux.session_dsn_file names; remove it",
 		},
 		{
 			name: "tmux files named, no conversation_store",
