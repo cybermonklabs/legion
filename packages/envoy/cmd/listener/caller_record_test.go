@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const (
@@ -62,11 +63,17 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 				if row.dpop {
 					req = brokerTokenRequest(t, caller, http.MethodPost, route.path, brokerSample, callerTestBody)
 				} else {
-					req = postJSON(route.path, callerTestBody)
+					path := route.path
+					if row.credential == "shared_token" {
+						// This is still the same mux segment and must use the canonical route.
+						path = strings.Replace(path, "/messages/", "/%6dessages/", 1)
+					}
+					req = postMessageCallerJSON(path, callerTestBody)
 					if row.bearer != "" {
 						req.Header.Set("Authorization", "Bearer "+row.bearer)
 					}
 				}
+				req.RemoteAddr = callerTestPeer
 				// The role is not accepted from these senders. On publish, the topic is invalid;
 				// a verified broker token is refused first because the body names a different session.
 				status, outcome := http.StatusBadRequest, "invalid_request"
@@ -74,6 +81,7 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 					status, outcome = http.StatusForbidden, "capability_refused"
 				}
 				want := map[string]any{
+					"route":      route.path,
 					"credential": row.credential, "principal": row.principal, "status": float64(status), "outcome": outcome,
 					"source": "agent", "source_session": "ses_claimed_in_body", "event_id": "",
 				}
@@ -92,27 +100,47 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 	t.Parallel()
 	const shared = "rejected-caller-token-not-for-the-log"
 	const heldToken = "held-caller-token-not-for-the-log"
+	const unknownToken = "unknown-caller-token-not-for-the-log"
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	held := sessionAnswer("ses_held_caller_record", "held-caller@example.com", caller.JKT())
 	held.Held = true
 	broker.Says(heldToken, held)
 	auth := listenerAPIAuth{token: shared, brokers: listenerBrokerTokens(t, broker)}
+	unavailable := listenerAPIAuth{brokers: listenerBrokerTokensOver(t, "http://"+testport.Refused(t), &spentProofsInMemory{})}
+	edge := edgeLBAuth(auth.brokers, nil)
 
 	rows := []struct {
-		name, bearer, body, contentType string
-		starting, held                  bool
-		status                          int
-		outcome, credential             string
+		name, bearer, brokerToken, body, contentType string
+		host, peer                                   string
+		auth                                         listenerAPIAuth
+		starting                                     bool
+		status                                       int
+		outcome, credential                          string
 	}{
-		{name: "startup", bearer: shared, starting: true, status: http.StatusServiceUnavailable, outcome: "starting"},
-		{name: "wrong bearer", bearer: "bad-caller-token-not-for-the-log", status: http.StatusUnauthorized, outcome: "auth_refused"},
-		{name: "held broker token", held: true, status: http.StatusUnauthorized, outcome: "auth_refused"},
-		{name: "wrong content type", bearer: shared, contentType: "text/plain", status: http.StatusUnsupportedMediaType, outcome: "auth_refused"},
-		{name: "malformed JSON", bearer: shared, body: strings.TrimSuffix(callerTestBody, "}"), status: http.StatusBadRequest, outcome: "invalid_request", credential: "shared_token"},
+		{name: "startup", auth: auth, bearer: shared, starting: true, status: http.StatusServiceUnavailable, outcome: "starting"},
+		{name: "wrong bearer", auth: auth, bearer: "bad-caller-token-not-for-the-log", status: http.StatusUnauthorized, outcome: "auth_refused"},
+		{name: "held broker token", auth: auth, brokerToken: heldToken, status: http.StatusUnauthorized, outcome: "auth_refused"},
+		{name: "wrong content type", auth: auth, bearer: shared, contentType: "text/plain", status: http.StatusUnsupportedMediaType, outcome: "invalid_request"},
+		{name: "host refused by open listener", host: "unserved.example", status: http.StatusMisdirectedRequest, outcome: "invalid_request"},
+		{name: "invalid edge forwarding", auth: edge, peer: "35.191.7.7:40001", status: http.StatusBadRequest, outcome: "invalid_request"},
+		{name: "broker unreachable", auth: unavailable, brokerToken: unknownToken, status: http.StatusServiceUnavailable, outcome: "auth_unavailable"},
+		{name: "malformed JSON", auth: auth, bearer: shared, body: strings.TrimSuffix(callerTestBody, "}"), status: http.StatusBadRequest, outcome: "invalid_request", credential: "shared_token"},
 	}
 	seen := make(map[string]bool)
 	for _, route := range callerTestRoutes {
+		wantBeforeDecode := func(status int, outcome, credential string) map[string]any {
+			want := map[string]any{
+				"route": route.path, "credential": credential, "principal": "", "status": float64(status), "outcome": outcome,
+				"source": "", "source_session": "", "event_id": "",
+			}
+			if route.line == "listener send" {
+				want["role"], want["target_session"] = "", ""
+			} else {
+				want["topic"] = ""
+			}
+			return want
+		}
 		for _, row := range rows {
 			t.Run(route.line+"/"+row.name, func(t *testing.T) {
 				body := row.body
@@ -120,32 +148,69 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 					body = callerTestBody
 				}
 				var req *http.Request
-				if row.held {
-					req = brokerTokenRequest(t, caller, http.MethodPost, route.path, heldToken, body)
+				if row.brokerToken != "" {
+					req = brokerTokenRequest(t, caller, http.MethodPost, route.path, row.brokerToken, body)
 				} else {
-					req = postJSON(route.path, body)
-					req.Header.Set("Authorization", "Bearer "+row.bearer)
+					req = postMessageCallerJSON(route.path, body)
+					if row.bearer != "" {
+						req.Header.Set("Authorization", "Bearer "+row.bearer)
+					}
+				}
+				if row.host != "" {
+					req.Host = row.host
+				}
+				req.RemoteAddr = callerTestPeer
+				if row.peer != "" {
+					req.RemoteAddr = row.peer
 				}
 				if row.contentType != "" {
 					req.Header.Set("Content-Type", row.contentType)
 				}
-				want := map[string]any{
-					"credential": row.credential, "principal": "", "status": float64(row.status), "outcome": row.outcome,
-					"source": "", "source_session": "", "event_id": "",
-				}
-				if route.line == "listener send" {
-					want["role"], want["target_session"] = "", ""
-				} else {
-					want["topic"] = ""
-				}
-				assertMessageCallerRecord(t, req, route.line, auth, row.starting, seen, want)
+				assertMessageCallerRecord(t, req, route.line, row.auth, row.starting, seen, wantBeforeDecode(row.status, row.outcome, row.credential))
 			})
 		}
+		t.Run(route.line+"/broker rate limited", func(t *testing.T) {
+			limited := edgeLBAuth(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), nil)
+			request := func() *http.Request {
+				req := brokerTokenRequest(t, caller, http.MethodPost, route.path, unknownToken, callerTestBody)
+				req.RemoteAddr = callerTestPeer
+				return req
+			}
+			// The fixture allows two checks from the same address before it refuses the next.
+			for range 2 {
+				response, _, _ := serveMessageCallerRequest(request(), limited, false)
+				if response.Code != http.StatusUnauthorized {
+					t.Fatalf("first two broker checks: got %d, want 401: %s", response.Code, response.Body)
+				}
+			}
+			assertMessageCallerRecord(t, request(), route.line, limited, false, seen, wantBeforeDecode(http.StatusTooManyRequests, "auth_rate_limited", ""))
+		})
+		t.Run(route.line+"/escaped slash reaches v1 catch-all", func(t *testing.T) {
+			path := strings.Replace(route.path, "/messages/", "/messages%2F", 1)
+			req := postMessageCallerJSON(path, callerTestBody)
+			req.RemoteAddr = callerTestPeer
+			req.Header.Set("Authorization", "Bearer "+shared)
+			response, logs, met := serveMessageCallerRequest(req, auth, false)
+			if response.Code != http.StatusNotFound || strings.TrimSpace(response.Body.String()) != `{"error":"not found"}` {
+				t.Fatalf("%s answered %d %s, want v1's 404", path, response.Code, response.Body)
+			}
+			if series := requestSeries(t, met); len(series) != 1 || series[[2]string{"shared_token", "/v1/"}] != 1 {
+				t.Errorf("request was not counted under the v1 catch-all: %v", series)
+			}
+			if lines := messageCallerLines(logs); strings.TrimSpace(lines) != "" {
+				t.Error("the v1 catch-all emitted a message caller record")
+			}
+		})
 	}
 }
 
-func assertMessageCallerRecord(t *testing.T, req *http.Request, line string, auth listenerAPIAuth, starting bool, seen map[string]bool, want map[string]any) {
-	t.Helper()
+func postMessageCallerJSON(path, body string) *http.Request {
+	req := postJSON(path, body)
+	req.Host = "127.0.0.1:9020"
+	return req
+}
+
+func serveMessageCallerRequest(req *http.Request, auth listenerAPIAuth, starting bool) (*httptest.ResponseRecorder, *logtest.Buffer, *metrics.Registry) {
 	logs := &logtest.Buffer{}
 	auth.logger = logging.NewWithWriter("test", logs)
 	met := metrics.New()
@@ -153,24 +218,34 @@ func assertMessageCallerRecord(t *testing.T, req *http.Request, line string, aut
 	gate := newStartingGate("v1", auth.logger)
 	auth.route = gate.route
 	if !starting {
-		mux := http.NewServeMux()
-		d := &listenerDeps{}
-		mux.HandleFunc(sendRoute, sendHandler(d, auth.logger))
-		mux.HandleFunc(publishRoute, publishHandler(d, auth.logger))
-		gate.open(mux)
+		routes := http.NewServeMux()
+		registerV1Routes(routes, &listenerDeps{}, "test", auth.logger)
+		gate.open(routes)
 	}
-	req.Host = "127.0.0.1:9020"
-	req.RemoteAddr = callerTestPeer
 	req.Header.Set("X-Forwarded-For", "203.0.113.252")
 	req.Header.Set("X-Request-ID", callerTestID)
+	mux := http.NewServeMux()
+	v1 := v1API(auth, gate)
+	mux.Handle("/v1", v1)
+	mux.Handle("/v1/", v1)
 	response := httptest.NewRecorder()
-	v1API(auth, gate).ServeHTTP(response, req)
+	mux.ServeHTTP(response, req)
+	return response, logs, met
+}
+
+// Take only caller records. The startup gate and auth keep their diagnostic logs.
+func messageCallerLines(logs *logtest.Buffer) string {
+	return logs.Lines(`"msg":"listener send"`) + "\n" + logs.Lines(`"msg":"listener publish"`)
+}
+
+func assertMessageCallerRecord(t *testing.T, req *http.Request, line string, auth listenerAPIAuth, starting bool, seen map[string]bool, want map[string]any) {
+	t.Helper()
+	response, logs, met := serveMessageCallerRequest(req, auth, starting)
 	if float64(response.Code) != want["status"] {
 		t.Fatalf("%s answered %d, want %v: %s", req.URL.Path, response.Code, want["status"], response.Body)
 	}
-	// Take only caller records. The startup gate and auth keep their diagnostic logs.
-	rec := soleRecord(t, logs.Lines(`"msg":"listener send"`)+"\n"+logs.Lines(`"msg":"listener publish"`))
-	want["msg"], want["route"], want["peer"] = line, req.URL.Path, callerTestPeer
+	rec := soleRecord(t, messageCallerLines(logs))
+	want["msg"], want["peer"] = line, req.RemoteAddr
 	assertRecordFields(t, rec, want)
 	id, _ := rec["request_id"].(string)
 	if id == "" || id == callerTestID || seen[id] {
@@ -190,7 +265,7 @@ func assertMessageCallerRecord(t *testing.T, req *http.Request, line string, aut
 		if len(series) != 0 {
 			t.Errorf("unadmitted request was counted: %v", series)
 		}
-	} else if len(series) != 1 || series[[2]string{credential, req.URL.Path}] != 1 {
+	} else if len(series) != 1 || series[[2]string{credential, want["route"].(string)}] != 1 {
 		t.Errorf("metric labels do not match the caller record: %v", series)
 	}
 }

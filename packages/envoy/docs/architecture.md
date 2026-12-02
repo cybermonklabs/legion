@@ -389,8 +389,21 @@ An unconfirmed forward whose window ends while it is still in process is `earlie
 A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
-The caller record includes refusals before the message handler, such as an authentication failure or a closed starting gate.
-These requests name no admitting credential or verified principal.
+
+Only requests for the send and publish routes get caller records. The record uses the canonical
+route when a request escapes a byte within a path segment. An escaped slash is not a separator.
+
+Responses before the message handler name no admitting credential or verified principal:
+
+| Outcome | Response before the handler |
+| --- | --- |
+| `invalid_request` | 400 for invalid edge forwarding, 415 for missing or invalid JSON content type, or 421 for a Host the listener does not serve |
+| `auth_refused` | 401 or 403 when authentication does not admit the caller |
+| `auth_unavailable` | 503 when the listener cannot complete credential verification |
+| `auth_rate_limited` | 429 when the broker token check reaches its rate limit |
+| `starting` | 503 from the closed startup gate, which also logs the refusal separately |
+| `pre_handler_response` | Any other status before the handler, recorded without assigning an authentication failure |
+
 The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
 No other line of the listener carries that field.
 

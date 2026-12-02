@@ -186,11 +186,11 @@ type roleSend struct {
 	// send's own rather than the envelope's, so no copy the listener forwards and no answer it
 	// writes carries it.
 	keep bool
-	// handoff is nil when the request left the choice to the listener. A false value always
-	// opts out; a true value asks for a hand-off if the stopped agent is eligible (noHolder).
-	handoff *bool
-	arrived time.Time
-	holder  string
+	// handoffAsked is nil when the request left the choice to the listener. A false value opts
+	// out. A true value asks for a hand-off if the stopped agent is eligible (noHolder).
+	handoffAsked *bool
+	arrived      time.Time
+	holder       string
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -419,11 +419,10 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // send's keep flag asks for it, by the keep that hands the lane to whoever holds the role now
 // after a leader resolution of its own (handOverKeptRole), so a session that took the role
 // receives it at once. The confirmation is asked only of a message the hand-off can take at all
-// (legionHandoff.mayHandOff: this listener has a hand-off, the body did not opt out, the source is
-// not envoy, and the role is a Legion workflow role's), and only once the role's project is found
-// to answer, before the registry is scanned for the role's newest session (answeringAgent, which
-// asks it as the target's confirmMiss), so a publish that can never be handed off, a plain Envoy
-// role's among them, and one to a role whose project does not answer pay no read for it.
+// (legionHandoff.mayHandOff): the listener has a hand-off, the target did not opt out, the
+// source is not envoy, and the role belongs to a Legion workflow. The project must also answer.
+// Then answeringAgent asks confirmMiss before it scans the registry for the role's newest
+// session. A publish that cannot be handed off pays no read for confirmation.
 //
 // A role the registry holds no entry for, and one whose project does not answer, hand off
 // nothing, so the message is kept below as it was before the hand-off existed (INFRA-514).
@@ -480,28 +479,25 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	keepable := s.keep && roleKeepable(result)
-	tryHandoff := true
-	if s.handoff != nil {
-		tryHandoff = *s.handoff
-	} else if s.d.keepRoleWithoutSourceSession && keepable && s.keepTellsNobody() {
-		tryHandoff = false
+	tellsNobody := keepable && s.keepTellsNobody()
+	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
+	if s.handoffAsked != nil {
+		optedOut = !*s.handoffAsked
 	}
-	if tryHandoff {
-		handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
-			roleToken: s.role, confirmMiss: s.missConfirmed,
-		}, s.record, s.sender, &s.item)
-		switch {
-		case err != nil:
-			s.refused(err)
-			return
-		case handed != nil:
-			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: handed.TargetSession, Duplicate: duplicate, Warnings: s.warnings})
-			s.holder = handed.TargetSession
-			s.settle(sendHandedOff)
-			return
-		}
+	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
+	}, s.record, s.sender, &s.item)
+	switch {
+	case err != nil:
+		s.refused(err)
+		return
+	case handed != nil:
+		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: handed.TargetSession, Duplicate: duplicate, Warnings: s.warnings})
+		s.holder = handed.TargetSession
+		s.settle(sendHandedOff)
+		return
 	}
-	refuseNoSourceSession := keepable && !s.d.keepRoleWithoutSourceSession && s.keepTellsNobody()
+	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	if keepable && !refuseNoSourceSession {
 		if refusal := keptLaneRefusal(*s.d.delivery, s.role); refusal != nil {
 			s.keepNotSent(refusal)
@@ -597,7 +593,7 @@ func (s *roleSend) missConfirmed() bool {
 // 202 rather than 200, so a sender tells the three answers of a role send apart by status alone:
 // 200, the message is with a live holder; 202, no live session holds the role and the message
 // waits on the role's kept lane until kept_until; 404, nothing was kept and the sender's own
-// fallback must run, as decided on 2026-10-31. A send that names no source session is answered
+// fallback must run. A send that names no source session is answered
 // 202 only if the compatibility setting allows it (noHolder) or it delivers a Dispatch post,
 // whose copy's end is told to Dispatch (bus.KeptCopyDispatchDelivery).
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
@@ -812,22 +808,21 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // sendToRole delivers a role message through the publish route, answering through record. request
 // is the body the route read, and its keep, handoff and expects_reply fields, which are this
 // send's own and travel on no copy the listener forwards or keeps, are read here. The first
-// resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
-// sendRequestBudget of arrived as GET /v1/roles/<role> reads it, and gives that route's answers: a
-// role with no live holder - no claim, or a claim whose holder is not live - is kept for the
-// role's next live holder and answered 202 while the request's keep field asks for it, true when
-// it set none (roleKeepable), else 404 unclaimed or holder_lapsed (noHolder), which a send that
-// names no source session and delivers no Dispatch post (keepTellsNobody) also gets, read from the
-// buckets' leaders (resolve), unless the daemon of the role's newest Legion session takes it first
-// (handOffToLegion), which the request's "handoff": false turns off (optedOutOfHandoff); and for a
-// resolution that failed the lookup's 503 or 500 (unresolved). The first attempt forwards to that
-// holder without reading the claim again; every other attempt resolves the holder again, so a
-// holder that relaunched under a new session between attempts gets the next one. On those
-// attempts an unclaimed role is answered as the first resolution answers it, since the claim
-// itself is gone; a holder that stopped answering keeps its claim and fails that attempt only, as
-// a read that failed does, so a holder that comes back inside the window still gets the message,
-// and a send whose window ends on such attempts is a 504 that kept nothing: the sender is told the
-// send failed for the holder its first resolution read live.
+// resolution reads the holder within sendRequestBudget of arrived (resolve). A publish that asks
+// to be kept but names no source session and delivers no Dispatch post reads from the buckets'
+// leaders. Other publishes read as GET /v1/roles/<role> does. A failed resolution gets that
+// lookup's 503 or 500 (unresolved). If there is no live holder, noHolder tries a hand-off unless
+// the request opts out or the compatibility setting keeps a publish that would tell nobody and
+// the request did not ask for a hand-off. If nothing is handed off, the listener answers 202
+// when it keeps the message. When nothing is kept it normally answers 404 with unclaimed or
+// holder_lapsed, except for a keep the bus refused before sending it (keepNotSent).
+// The first delivery attempt forwards to the holder without reading the claim again. A later
+// attempt resolves the holder again, so a holder that relaunched under a new session gets the
+// next attempt. An unclaimed role is answered as the first resolution answers it. A holder that
+// stopped answering keeps its claim and fails only that attempt, as a failed read does. A holder
+// that comes back inside the window can still get the message. If the window ends on such
+// attempts, the listener answers 504, naming the holder its first resolution found live, and
+// keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
 // (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout, for the
@@ -854,7 +849,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
-		handoff: request.Handoff, arrived: arrived, warnings: warnings}
+		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later

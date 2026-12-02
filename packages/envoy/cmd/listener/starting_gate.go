@@ -12,13 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// startingGate answers 503 "service starting" until open hands it the mux to serve, and logs each
-// request it refuses: that line is the listener's only record of a caller it turned away while it
-// started. main builds each gate's mux only once every dependency of its handlers is open, so a
-// request never reaches a handler over a dependency that is not there. The two list reads, GET
-// /v1/sessions and GET /v1/interests/, get the refilling answer the routes give while their copies
-// cannot be served (writeListRefilling), since before /v1 opens no copy has been read: a caller
-// reads one answer for "the list is not ready" whether the gate or the route gives it.
+// startingGate answers 503 "service starting" until open hands it the mux to serve. It logs every
+// refusal. Send and publish refusals also get caller records. main builds each gate's mux only
+// after all its handlers' dependencies open, so a handler never runs without a dependency. The
+// two list reads, GET /v1/sessions and GET /v1/interests/, get the refilling answer the routes give
+// while their copies cannot be served (writeListRefilling). A caller reads one answer for "the
+// list is not ready" whether the gate or the route gives it.
 type startingGate struct {
 	name   string
 	logger *logging.Logger

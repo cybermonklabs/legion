@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,12 +24,15 @@ import (
 type requestOutcome string
 
 const (
-	outcomeAccepted       requestOutcome = "accepted"
-	outcomeInvalidRequest requestOutcome = "invalid_request"
-	outcomeTooLarge       requestOutcome = "too_large"
-	outcomeAuthRefused    requestOutcome = "auth_refused"
-	outcomeStarting       requestOutcome = "starting"
-	outcomeBusUnavailable requestOutcome = "bus_unavailable"
+	outcomeAccepted           requestOutcome = "accepted"
+	outcomeInvalidRequest     requestOutcome = "invalid_request"
+	outcomeTooLarge           requestOutcome = "too_large"
+	outcomeAuthRefused        requestOutcome = "auth_refused"
+	outcomeAuthUnavailable    requestOutcome = "auth_unavailable"
+	outcomeAuthRateLimited    requestOutcome = "auth_rate_limited"
+	outcomePreHandlerResponse requestOutcome = "pre_handler_response"
+	outcomeStarting           requestOutcome = "starting"
+	outcomeBusUnavailable     requestOutcome = "bus_unavailable"
 	// outcomeNoLiveSession belongs to the send route alone: the session registry holds no entry
 	// of the target within the gone horizon and the known-session store no record of it, so
 	// nothing of it is live and nothing of it is known. outcomeSessionStopped is that route's 409
@@ -79,8 +83,8 @@ const (
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
 	// session, resolved a role, reported a wake or stored anything, so no other record holds the
-	// message. It is not the 429 apiauth.go answers a broker token's check with, whose reason is
-	// rate_limited: this one is about how fast a session sends, not about its credential.
+	// message. It is not outcomeAuthRateLimited, which is for checking a broker token rather
+	// than sending a message.
 	outcomeSenderRateLimited requestOutcome = "sender_rate_limited"
 	// outcomeNotInProject belongs to the publish route of an edge listener alone: a topic that is
 	// no role subject of the token's projects, refused 403 topic_not_published (project_scope.go,
@@ -164,7 +168,10 @@ func beginMessageRoute(w http.ResponseWriter, r *http.Request, logger *logging.L
 func recordMessageRequests(logger *logging.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := r.URL.Path
-		if route != sendRoute && route != publishRoute {
+		// ServeMux splits the escaped path before decoding each segment. A decoded
+		// route with an escaped slash is not the same route.
+		if (route != sendRoute && route != publishRoute) ||
+			(r.URL.RawPath != "" && strings.Count(r.URL.EscapedPath(), "/") != strings.Count(route, "/")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -175,14 +182,22 @@ func recordMessageRequests(logger *logging.Logger, next http.Handler) http.Handl
 		if rec.logged {
 			return
 		}
-		if answer.status == 0 {
-			answer.status = http.StatusOK // net/http's implicit answer on return
+		status := answer.status
+		if status == 0 {
+			status = http.StatusOK // net/http's implicit answer on return
 		}
-		outcome := outcomeAuthRefused
-		if rec.credential != "" {
-			outcome = outcomeInvalidRequest // mux answered after admission, without entering the route
+		outcome := outcomePreHandlerResponse
+		switch status {
+		case http.StatusBadRequest, http.StatusUnsupportedMediaType, http.StatusMisdirectedRequest:
+			outcome = outcomeInvalidRequest
+		case http.StatusUnauthorized, http.StatusForbidden:
+			outcome = outcomeAuthRefused
+		case http.StatusServiceUnavailable:
+			outcome = outcomeAuthUnavailable
+		case http.StatusTooManyRequests:
+			outcome = outcomeAuthRateLimited
 		}
-		rec.write(answer.status, outcome)
+		rec.write(status, outcome)
 	})
 }
 
