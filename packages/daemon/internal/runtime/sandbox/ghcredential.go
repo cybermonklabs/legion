@@ -163,7 +163,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		// no Secret in an old pod, and a dropped role's GitHub lease should expire without another
 		// mint.
 		repo, named := fetchRepository(pod)
-		configuredRoles := kind.roles(r)
+		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
 			if !slices.Contains(configuredRoles, role) {
 				continue

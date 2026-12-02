@@ -586,7 +586,7 @@ func jjStartingWith[T any](items []T, id func(T) string, short string) []T {
 // the push's command would still be under jjArgMax bytes once each revision argument has the
 // words the step may give it after that rewrite (checkArgMax); where it would not, it rewrites
 // nothing. It calls metaedit once at most for each role with such commits, in claim.Roles' order
-// and then each other role of the table, a role the deployment defines, by name (authorOrder):
+// and then each other role of the table, a role the deployment defines, by name (claim.InRoleOrder):
 // a call runs jj's metaedit in as many parts as keep each command under jjArgMax bytes, and again
 // over the commits left, if any, after a refusal it resolves (metaedit). It reads the set again
 // before each call after its first, from what the dry run's new commits stand for after the one
@@ -625,7 +625,7 @@ func (s *jjStep) setAuthors(heads []string) error {
 		return err
 	}
 	first := true
-	for _, role := range authorOrder(roles) {
+	for _, role := range legionclaim.InRoleOrder(slices.Collect(maps.Keys(roles))) {
 		if !first {
 			var now []string
 			for _, tip := range tips {
@@ -650,24 +650,6 @@ func (s *jjStep) setAuthors(heads []string) error {
 		first = false
 	}
 	return nil
-}
-
-// authorOrder is the roles of roles in the order setAuthors rewrites them: Legion's six in
-// claim.Roles' order, then each other role, a role the deployment defines that the table carries
-// (LEGION_ROLE_IDENTITIES holds one for each role of the deployment with an App), by name.
-func authorOrder(roles map[legionclaim.Role]bool) []legionclaim.Role {
-	var order []legionclaim.Role
-	for _, role := range legionclaim.Roles {
-		if roles[role] {
-			order = append(order, role)
-		}
-	}
-	for _, role := range slices.Sorted(maps.Keys(roles)) {
-		if !legionclaim.IsBuiltin(role) {
-			order = append(order, role)
-		}
-	}
-	return order
 }
 
 // jjSetCommit is one commit of the set the push sends, as the step follows it.

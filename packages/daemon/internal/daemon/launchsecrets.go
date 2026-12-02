@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -81,9 +80,9 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 // behind its `<NAME>_FILE` pointer alone (a tmux pane would refuse every launch; a pod's shim skips
 // the key). Under runtime: kubernetes, the operator's pod and provider keys are then held to the
 // Sandbox runtime's own refusals (sandbox.CheckPod), over the roles the runtime would run: the
-// issue roles of the deployment (sandbox.IssueRoles over deploymentApps), then the controller;
-// the exchange identity's names are among them only where runtime.kubernetes.agent_secrets names
-// an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker. CheckPod
+// issue roles of the deployment (config.Config.IssueRoles), and the controller, which CheckPod
+// adds; the exchange identity's names are among them only where runtime.kubernetes.agent_secrets
+// names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker. CheckPod
 // refuses a provider key named DISPATCH_TOKEN or DISPATCH_TOKEN_FILE with or without
 // dispatch_token_broker, and under it gives the broker's reason: a shared Dispatch token. A pod
 // it takes can still hold a volume that the daemon takes and warns of (sandbox.PodVolumeWarnings,
@@ -98,17 +97,17 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	if cfg.Runtime.Kubernetes == nil {
 		return nil, nil
 	}
-	roles := append(sandbox.IssueRoles(deploymentApps(cfg.Roles)), claim.RoleController)
 	audience := ""
 	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
 		audience = broker.ExchangeAudience
 	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
+	roles := cfg.IssueRoles()
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
 		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
 		return nil, err
 	}
-	return sandbox.PodVolumeWarnings(pod, cfg.IssueRoles()), nil
+	return sandbox.PodVolumeWarnings(pod, roles), nil
 }
 
 // environLookup is os.LookupEnv over environ, the daemon's environment or a test's.

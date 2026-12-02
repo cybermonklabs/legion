@@ -16,7 +16,7 @@ import (
 
 // RoleConfigRoles are Legion's roles `role_config_files` may name, in claim.Roles' order (the
 // default steps' order): every issue role, then the controller, which only `controller: daemon`
-// launches. The key may also name each role of `roles` (Config.roleConfigRoles).
+// launches. The key may also name each role of `roles` (Config.OverlayRoles).
 var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 
 // readRoleConfigFiles is `role_config_files`: a mapping of a role (RoleConfigRoles, or a role of
@@ -28,8 +28,7 @@ var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 // holds PI_CONFIG_FILES' separator `:` or repeats another of the role's are each refused naming
 // the entry: a relative path would resolve against wherever the role's Oh My Pi starts, which is
 // no file of the operator's. Whether a name is a role, Legion's or one of `roles`, is
-// checkDeploymentRoleKeys', once every key it judges is read: it is the one refusal of a name
-// that is none.
+// checkDeploymentRoleKeys', once both keys are read: it is the one refusal of a name that is none.
 func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -102,7 +101,7 @@ func readOverlayFiles(value *yaml.Node, key, reader, owner string) ([]string, er
 // the image probe reads every role's overlays in the mounts a role sees.
 func checkRoleConfigFiles(cfg Config) error {
 	everyRole := operatorOverlays(cfg)
-	for _, role := range cfg.roleConfigRoles() {
+	for _, role := range cfg.OverlayRoles() {
 		files := cfg.RoleConfigFiles[role]
 		if len(files) == 0 {
 			continue

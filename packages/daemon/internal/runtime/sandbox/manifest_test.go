@@ -398,7 +398,7 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 				podShapeAnnotation:         podShape(r, l.kind, l.microVM),
 				contractAnnotation:         strconv.Itoa(testContracts.Daemon),
 				leakCheckerAnnotation:      testLeakCheck.ManifestSHA256,
-				settingsOverlaysAnnotation: noOverlaysRecord(l.kind.roles(r)),
+				settingsOverlaysAnnotation: noOverlaysRecord(l.kind.roles(r.issueRoles)),
 			}
 			if l.microVM != nil {
 				want[kataDefaultMemoryAnnotation] = "256"

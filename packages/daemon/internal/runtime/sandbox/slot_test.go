@@ -32,9 +32,10 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
 	// take the role cut to fit.
 	long := strings.Repeat("r", 32)
-	roles := append(slices.Clone(claim.Roles), claim.Role(long), claim.RoleController)
+	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
+	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
-		return CheckPod(operatorVolumePod(name), roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 	}
 	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "gh-" + long} {
 		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"

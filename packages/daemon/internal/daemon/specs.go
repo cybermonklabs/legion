@@ -43,17 +43,23 @@ type specs struct {
 	stateDir string
 	project  string
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and copies every copy of an instructions file, which SpawnSpec
-	// reads again before it builds a launch (instructionsCopies.refresh), so an edited file
-	// reaches the next launch. Boot always sets copies; it is nil only in a test whose specs
-	// literal leaves it out, and such a specs launches on whatever the copies hold.
+	// configuration names none, and copies every copy of an instructions file and of a role's
+	// prompt file, which SpawnSpec reads again before it builds a launch
+	// (instructionsCopies.refresh), so an edited file reaches the next launch. Boot always sets
+	// copies; it is nil only in a test whose specs literal leaves it out, and such a specs launches
+	// on whatever the copies hold.
 	instructions string
 	copies       *instructionsCopies
 	secrets      map[string]string
 	prompts      *prompts.Composer
-	// roles are the roles the deployment defines (config.Config.Roles), in the file's order:
-	// each launches with its own prompt file (prompts.ComposeStep) and its model, and the owner's
-	// addressing lists them in this order. Nil is a deployment that defines none.
+	// roleOf is the role of the deployment named name, and whether `roles` defines one
+	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
+	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
+	// literal leaves it out, and such a specs knows no role of the deployment.
+	roleOf func(name claim.Role) (config.Role, bool)
+	// roles are the roles the deployment defines (config.Config.Roles), in the file's order, which
+	// the owner's addressing lists in this order (DeploymentRolesFragment). Nil is a deployment that
+	// defines none.
 	roles []config.Role
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
@@ -251,15 +257,23 @@ func (s specs) launchBackend(role claim.Role) (runtime.Backend, string, error) {
 // which decide both the overlays each runtime names last in PI_CONFIG_FILES
 // (runtime.SpawnSpec.Variants) and the instructions its prompt ends with. It is the one launch
 // that may stamp an issue key into its commits too (issueTrailer), since it is the one that
-// works a repository.
+// works a repository. It looks the claim's role up in `roles` once (roleOf): a role the
+// deployment defines runs its prompt's copy and its model, and any other role, which `roles` never
+// names, has the zero role, whose model "" is the profile's own (runtime.SpawnSpec.Model).
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	promptPaths, err := s.rolePromptPaths(c)
+	var role config.Role
+	defined := false
+	if s.roleOf != nil {
+		role, defined = s.roleOf(c.Role)
+	}
+	promptPaths, err := s.rolePromptPaths(c, defined)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
 	spec := runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
+		Model:   role.Model,
 	}
 	// One read of the record, for the repository the launch works, its default branch and the
 	// correction the next task names beside it (addressingFragment): the three are of one row,
@@ -333,17 +347,17 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Variants, spec.Prompt.VariantInstructionsPaths = arms.Variants, arms.Instructions
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
-	// failed mint of it fails the launch. The identity of each role of claim.Roles and of each role
-	// the deployment defines is the table the push step of `legion jj` reads to set the author of a
-	// commit a push sends from the role its Legion-Role trailer names, where the step's rules let it
+	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
+	// defines — is the table the push step of `legion jj` reads to set the author of a commit a push
+	// sends from the role its Legion-Role trailer names, where the step's rules let it
 	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
 	// may be another role's App. The table is built with the claim's own identity for its own App's
 	// roles and with one resolution of the other App's (roleIdentities); when the other App's
 	// identity cannot be resolved, the launch goes on with a table of its own App's roles alone, and
 	// a commit whose trailer names a role left out keeps its author. A launch whose context ended
 	// during that resolution fails, as one whose context ended during the claim's own mint does:
-	// that is no failure of the other App.
-	// The controller's launch (controllerSpawnSpec) asks for no identity and carries no table.
+	// that is no failure of the other App. The controller's launch (controllerSpawnSpec) asks for no
+	// identity and carries no table.
 	if s.identity != nil {
 		id, err := s.identity(ctx, c.Role, spec.Repository)
 		if err != nil {
@@ -361,11 +375,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// stall limits are merged after the fork, onto every launch (SpawnSpec).
 	maps.Copy(spec.Env, reviewerEnv)
 	passthrough(spec.Env, refusalCooldownVariables...)
-	// A role the deployment defines runs the model its settings give it; Legion's roles name none
-	// and run the profile's own (runtime.SpawnSpec.Model).
-	if role, defined := s.roleOf(c.Role); defined && claim.IsDeploymentRole(c.Role) {
-		spec.Model = role.Model
-	}
 	return spec, nil
 }
 
@@ -415,25 +424,19 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 
 // roleIdentities is the table of every role's identity a launch of c carries
 // (runtime.RoleIdentitiesVariable), given own, c's own identity: Legion's roles and each role the
-// deployment defines (s.deployed), by the App each acts as (appauth.AppRoleFor). A role of c's own
-// App takes own, since one App commits as one identity, and asks nothing more. The other App's
-// roles take that App's identity, resolved once for all of them (otherAppIdentity). When it cannot
-// be resolved, the table leaves them out and the daemon logs one warning naming c, that App and
-// the error, so a failed mint of one App's lease fails no launch of the other App's role, and the
-// push step leaves the author of a commit whose trailer names a role left out as it is. A
-// resolution that failed once ctx had ended is the launch's own end rather than the other App's
-// failure: it is the error, and nothing is logged.
+// deployment defines (s.deployed). A role of c's own App takes own, since one App commits as one
+// identity, and asks nothing more. The other App's roles take that App's identity, resolved once
+// for all of them (otherAppIdentity). When it cannot be resolved, the table leaves them out and
+// the daemon logs one warning naming c, that App and the error, so a failed mint of one App's
+// lease fails no launch of the other App's role, and the push step leaves the author of a commit
+// whose trailer names a role left out as it is. A resolution that failed once ctx had ended is the
+// launch's own end rather than the other App's failure: it is the error, and nothing is logged.
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
 	app, err := appauth.AppRoleFor(c.Role, s.deployed)
 	if err != nil {
 		return nil, err
 	}
-	roles := slices.Clone(claim.Roles)
-	for _, role := range slices.Sorted(maps.Keys(s.deployed)) {
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
+	roles := claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(s.deployed)))
 	identities := make(map[claim.Role]runtime.GitIdentity, len(roles))
 	var others []claim.Role
 	otherApp := appauth.Implement
@@ -679,11 +682,13 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 }
 
 // rolePromptPaths keeps an explicit operator prompt as a narrow test override. Every ordinary
-// claim uses the role prompts daemon boot snapshotted below its state directory (prompts.New):
-// Legion's roles their composed parts (prompts.Composer.Compose), a role the deployment defines
-// its own prompt file between the headless mechanics and Legion's worker part
-// (prompts.Composer.ComposeStep). A role neither names is refused, with no prompt.
-func (s specs) rolePromptPaths(c supervise.Claim) ([]string, error) {
+// claim uses role prompts below the daemon's state directory: a role the deployment defines
+// (defined) the daemon's copy of its prompt file (config.RolePromptCopy, which boot writes and
+// each launch reads again first: instructionsCopies) between the headless mechanics and Legion's
+// worker part (prompts.Composer.ComposeStep), and every other role the parts boot snapshotted
+// (prompts.New), composed for it (prompts.Composer.Compose), which refuses a role that is none of
+// Legion's.
+func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error) {
 	override := rolePromptPath(s.stateDir, c.Token)
 	if _, err := os.Stat(override); err == nil {
 		return []string{override}, nil
@@ -693,28 +698,14 @@ func (s specs) rolePromptPaths(c supervise.Claim) ([]string, error) {
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	if claim.IsBuiltin(c.Role) {
-		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
-		if err != nil {
-			return nil, err
-		}
-		return parts.RolePromptPaths, nil
+	if defined {
+		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
-	role, defined := s.roleOf(c.Role)
-	if !defined {
-		return nil, fmt.Errorf("the role prompt of %s: the deployment defines no role %s", c.Token, c.Role)
+	parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+	if err != nil {
+		return nil, err
 	}
-	return s.prompts.ComposeStep(role.PromptFile).RolePromptPaths, nil
-}
-
-// roleOf is the role of the deployment named name, and whether the deployment defines one.
-func (s specs) roleOf(name claim.Role) (config.Role, bool) {
-	for _, role := range s.roles {
-		if role.Name == name {
-			return role, true
-		}
-	}
-	return config.Role{}, false
+	return parts.RolePromptPaths, nil
 }
 
 // AddressingFragment is addressingFragment for a claim whose owner is its tree's architect, a pane

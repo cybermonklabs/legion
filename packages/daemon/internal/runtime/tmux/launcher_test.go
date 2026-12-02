@@ -40,7 +40,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if !slices.Equal(pairs, wantPairs) {
 			t.Errorf("Launch(resume %q) carries the pairs %q, want %q", resume, pairs, wantPairs)
 		}
-		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", spec.Model, resume, promptFile); inner != want {
+		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
 	}
