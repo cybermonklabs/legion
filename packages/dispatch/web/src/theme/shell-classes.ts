@@ -113,6 +113,14 @@ export const expandedButtonAccent =
  *  on surface" holds at 3:1. */
 export const radioRing =
   "border-slate-500 checked:border-sky-600 dark:border-slate-400 dark:checked:border-sky-400";
+
+/** The full-size secondary button: the outline twin of `primaryButton`, which a dialog's Cancel
+ *  and a header's second action wear, with the same padding and text size as the filled button
+ *  beside it. It differs in two things: a 44 px tap target, which `primaryButton` sets no
+ *  minimum for, and a lighter label, `font-medium` to that button's `font-semibold`.
+ *  `secondaryButtonCompact` is the smaller one a dense strip wears. */
+export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+
 // The navigation rail's class strings: each a single Tailwind class, constant-dark, not a
 // light/dark pair. `classes.ts` says why and registers their contrast.
 export const railBg = "bg-slate-950";
