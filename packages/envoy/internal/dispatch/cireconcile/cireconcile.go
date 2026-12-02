@@ -24,9 +24,9 @@
 //     heads it holds (below), such a head is read on the pass's own doubling wait. Beside a
 //     listener that writes no mark and asks for no read, the pass reads every open head again at
 //     each pass in turn, as the pass that listed every open pull request did, those stamped beside
-//     a listener that marks records included (unstampOpenHeads): a held head whose end webhook was
+//     a listener that marks records included (openHeadsQuery): a held head whose end webhook was
 //     lost reaches its record within a round, which each pass's bound and RequestPace hold to about
-//     what the listing pass spent.
+//     what the listing pass spent. No pass clears the stamps of other heads.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
 //     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
 //     listener, whatever marks that listener left in the bucket and however often Dispatch
@@ -200,26 +200,22 @@ type Reconciler struct {
 	readFailed   map[string]verifyFailure
 	// headWaits is the heads the pass left unread on purpose, to read again: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
-	// or it holds no check run and no suite that holds it (waits.go). markedAt is the newest time
-	// a listener's webhook wrote the mark of a record the bucket holds (cistore's
-	// State.WebhookAt), as this process's reads of the bucket's marks found it (readMarks), which
-	// keeps the pass beside a listener that marks records for MarkWindow (besideMarks);
-	// markCursor is where the last of those reads that succeeded ended, past which the next one
-	// goes on; marksTriedAt is when this process last tried a read of the marks, failed or not
-	// (followsLastRead); and marksUnbroken says that this process has tried a read of the marks in
-	// every period since its last read that succeeded. clearOwed says the stamps of the open heads
-	// are to be cleared at the next pass beside the older listener (unstampOpenHeads): a pass of
-	// this process ran beside a listener that marks records, or a read of the marks that succeeded
-	// read the bucket whole or came after a period, since this process's last read that succeeded,
-	// in which it tried no read, so another process may have stamped heads beside such a listener.
-	// The stamps are in the database every process shares, so a clear is owed by what another
-	// process may have done too, and not only by what this one did. Only Pass touches them.
-	headWaits     map[headKey]headWait
-	markedAt      time.Time
-	markCursor    cistore.MarksCursor
-	marksTriedAt  time.Time
-	marksUnbroken bool
-	clearOwed     bool
+	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head
+	// it stamped, which its round reads again in turn (waits.go). markedAt is the newest time a
+	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
+	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
+	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
+	// last of those reads that succeeded ended, past which the next one goes on; servedAt is when
+	// this process last began a pass, and servingSince when it began to serve each period with no
+	// gap (serve), which with markCursor says whether it knows which listener ran in the last
+	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
+	// stamps of the open heads, which are in the database every process shares. Only Pass touches
+	// them.
+	headWaits    map[headKey]headWait
+	markedAt     time.Time
+	markCursor   cistore.MarksCursor
+	servedAt     time.Time
+	servingSince time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). Only Pass touches

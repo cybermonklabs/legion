@@ -369,15 +369,17 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 // the commit) gives the head up: it is stamped, named at WARN and counted, so it does not hold the
 // front of every pass. Both are failures of the pass's attempt (githubreads). The head GitHub
 // answered 502 for is read once, then by no pass until the verify loop's wait after one failure
-// has passed, and then read again and recorded.
+// has passed, and then read again and recorded. The passes run beside a listener that marks
+// records, whose webhook marked the record of a head no row names.
 func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	advance := h.clockAt(time.Now())
 	reads := &readRecorder{}
 	h.reconciler.GitHubReads = reads.record
-	gaveUp, refused := head(71), head(72)
+	gaveUp, refused, marked := head(71), head(72), head(990)
 	h.listHeads(gaveUp, refused)
+	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, marked.sha, checkRun(990, "build", "completed", "success", otherApp, "2026-11-05T03:01:00Z")), marked.number), "given-up-marks-1")
 	h.github.setCheckRuns(gitHubRepository, gaveUp.sha, atHead(gitHubRepository, gaveUp.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 	h.github.failNext(runsOf(gaveUp))
 	h.github.answerStatus(runsOf(refused), http.StatusNotFound)

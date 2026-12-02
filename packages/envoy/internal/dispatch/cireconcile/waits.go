@@ -31,15 +31,15 @@ import "time"
 //     Dispatch for no read, a held head whose end webhook was lost reaches its record only through
 //     the pass's own read, and only an overflowed record carries its head (carriesHead). The pass
 //     that listed every open pull request read every open head at each pass, so the pass reads
-//     such a head again in its round: the read of the unread heads takes first those the pass has
-//     not read, the newest event first, and then those it read longest ago (unreadHeadsQuery). A
-//     head whose read failed waits the failed read's retry and then rejoins the round as read at
-//     its failed read, so it is read again after every head read before it, as the listing pass
-//     reached such a head only in its next round. As it begins beside the older listener while a
-//     clear is owed, the pass leaves every open head unread again (unstampOpenHeads), so the round
-//     reaches the heads stamped beside a listener that marks records too. That round is bound by
-//     each pass's own bound and by RequestPace, about what the listing pass spent: some 200 heads a
-//     pass, so some 2,700 open heads in about 70 minutes.
+//     every open head again in its round, stamped or not (openHeadsQuery): it takes first those it
+//     has not read, the newest event first, and then those it read longest ago. A head whose read
+//     failed waits the failed read's retry and then rejoins the round as read at its failed read,
+//     so it is read again after every head read before it, as the listing pass reached such a head
+//     only in its next round; a head it stamps is remembered as read when it stamped it
+//     (headStamped). That round is bound by each pass's own bound and by RequestPace, about what
+//     the listing pass spent: some 200 heads a pass, so some 2,700 open heads in about 70 minutes.
+//     A process that does not know which listener ran in the last MarkWindow (knowsTheLastHour)
+//     reads the unread heads by that rule and no stamped head.
 //
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before
 // one, finds its record carrying it: a webhook marked it, and it holds a check run, finished or
@@ -54,10 +54,11 @@ import "time"
 // head waiting holds no place of the UnreadPerPass a pass takes up. The memory is this process's
 // own and is written nowhere, and a deployment of more than one process reads such a head at most
 // once a wait for each process the lease hands the pass to. A head is forgotten when the pass
-// stamps it, and when no pass has taken it up for long enough, because it closed, moved to another
-// commit, or another process stamped it: beside a listener that marks records verifyForget after
-// the time it was due at, and beside the older listener UnrecordedRetryMax after its last read,
-// longer than a round can take, so the round's order outlives a round of more than an hour.
+// stamps it beside a listener that marks records, and when no pass has taken it up for long
+// enough, because it closed, moved to another commit, or another process stamped it: beside a
+// listener that marks records verifyForget after the time it was due at, and beside the older
+// listener UnrecordedRetryMax after its last read, longer than a round can take, so the round's
+// order outlives a round of more than an hour.
 const (
 	// UnrecordedRetry is how long the pass waits, beside a listener that marks records, before it
 	// reads again, the first time, a head whose read left no record that carries it.
@@ -93,14 +94,17 @@ func (h unreadHead) key() headKey {
 	return headKey{repo: h.repo, number: h.number, sha: h.sha}
 }
 
-// headWait is what the pass remembers of one head it left unread to read again: how many reads in
-// a row failed, how many in a row left no record that carries it, when the pass last read the head,
-// or tried to, and left it unread (readAt), and when it retries a failed read (retryAt).
+// headWait is what the pass remembers of one head it left unread to read again, or stamped beside
+// the older listener: how many reads in a row failed, how many in a row left no record that
+// carries it, when the pass last read the head, or tried to, and left it unread or stamped it
+// (readAt), when it retries a failed read (retryAt), and whether its row is stamped at that read
+// (stamped), which only the round beside the older listener reads again.
 type headWait struct {
 	failures   int
 	unrecorded int
 	readAt     time.Time
 	retryAt    time.Time
+	stamped    bool
 }
 
 // dueAt is when the pass reads the head again, beside a listener that marks records or not
@@ -137,6 +141,35 @@ func (r *Reconciler) besideMarks(now time.Time) bool {
 	return !r.markedAt.IsZero() && now.Sub(r.markedAt) < MarkWindow
 }
 
+// serve records that this process serves the period at now (Pass, before anything can end it). A
+// period goes to one process (Lease), so a pass that comes more than a period and a half after this
+// process's pass before it, the period being the interval the pass's loop runs it on (PassTimeout,
+// else Interval), follows a period another process served, or a restart: servingSince, when this
+// process began to serve each period with no gap, starts again there.
+func (r *Reconciler) serve(now time.Time) {
+	period := r.PassTimeout
+	if period <= 0 {
+		period = Interval
+	}
+	if r.servedAt.IsZero() || now.Sub(r.servedAt) > period+period/2 {
+		r.servingSince = now
+	}
+	r.servedAt = now
+}
+
+// knowsTheLastHour reports whether this process knows at now which listener ran in the last
+// MarkWindow, which decides, beside the older listener, whether the pass reads the stamped open
+// heads too (takeUp): its last read of the marks that succeeded began less than MarkWindow ago,
+// or it has served every period of the last MarkWindow, in which every read of the marks failed,
+// an hour with no mark this process could read, which runs the older listener's round. A process
+// none of whose reads has succeeded, and one back from a gap, whose reads fail, does not know, and
+// reads no stamped head until a read succeeds or it has served a whole MarkWindow. It decides only
+// which heads a pass reads, and no stamp, so a wrong answer costs reads and loses no record.
+func (r *Reconciler) knowsTheLastHour(now time.Time) bool {
+	read := !r.markCursor.At.IsZero() && now.Sub(r.markCursor.At) < MarkWindow
+	return read || now.Sub(r.servingSince) >= MarkWindow
+}
+
 // pendingHeads is what the pass's read of the unread heads is told of the heads the pass remembers
 // (unreadHeadsQuery): the heads it waits on, which the read leaves out, and, beside the older
 // listener alone, the heads it read before that are due again, each with when it read it, which
@@ -159,6 +192,14 @@ type pendingHeads struct {
 func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 	var pending pendingHeads
 	for key, wait := range r.headWaits {
+		if wait.stamped && marks {
+			// Beside a listener that marks records no read takes up a stamped head, so the pass
+			// neither waits on it nor orders it.
+			if now.Sub(wait.readAt) > UnrecordedRetryMax {
+				delete(r.headWaits, key)
+			}
+			continue
+		}
 		due := wait.dueAt(marks)
 		if (marks && now.Sub(due) > verifyForget) || (!marks && now.Sub(wait.readAt) > UnrecordedRetryMax) {
 			delete(r.headWaits, key)
@@ -191,18 +232,26 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 	return retry
 }
 
-// headUnrecorded remembers that a read of head at now left no record that carries it, and answers
-// how long the pass waits before it reads the head again: unrecordedRetryAfter beside a listener
-// that marks records, and nothing beside the older listener, where the next pass reads it (marks,
-// the listener the pass runs beside as it began).
+// headUnrecorded remembers that a read of head at now left no record that carries it, which leaves
+// it unread, and answers how long the pass waits before it reads the head again:
+// unrecordedRetryAfter beside a listener that marks records, and nothing beside the older listener,
+// where the next pass reads it (marks, the listener the pass runs beside as it began).
 func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
 	wait := r.headWaits[head.key()]
 	wait.failures = 0
 	wait.unrecorded++
 	wait.readAt = now
+	wait.stamped = false
 	remember(&r.headWaits, head.key(), wait)
 	if !marks {
 		return 0
 	}
 	return unrecordedRetryAfter(wait.unrecorded)
+}
+
+// headStamped remembers that the pass stamped head at now beside the older listener, whose round
+// reads every open head stamped or not, so the round reads it again only after every head read
+// before it, rather than as a head the pass has not read.
+func (r *Reconciler) headStamped(head unreadHead, now time.Time) {
+	remember(&r.headWaits, head.key(), headWait{readAt: now, stamped: true})
 }

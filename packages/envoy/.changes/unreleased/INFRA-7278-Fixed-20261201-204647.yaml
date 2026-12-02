@@ -11,26 +11,25 @@ body: |-
   succeeded, and a process's first pass, or one whose last such read began more than an hour
   before, the records written in the last hour (`cistore.Writer.ReadMarks`). While the bucket holds
   no mark less than an hour old (`MarkWindow`), the pass runs beside the older listener: it reads
-  every open head again at each pass in turn, the heads it has not read first, the newest event
-  first, and then those it read longest ago, and only an overflowed record carries its head. That
-  round is bound by each pass's bound and the request pace, some 200 heads a pass, about what the
-  release before spent. As a pass begins beside the older listener while a clear is owed, it
-  leaves every open head unread again (`ci reconcile reads every open head again`). A pass beside
-  a listener that marks records owes the clear, and so does a read of the marks that succeeds
-  where it reads the bucket whole or where its process has missed a period since its last read
-  that succeeded, so after a rollback of the listener below #6376, a restart, or a move of the
-  lease to another process, the pass reads again the heads stamped beside the marking listener;
-  the steady round beside the older listener clears nothing again. A mark the rolled-back listener
-  left in the bucket keeps the pass on #6376's waits for an hour after that listener's last
-  webhook write and no longer, however often Dispatch writes the record. A restart of Dispatch
-  beside a listener that wrote a mark in the last hour begins beside it and clears no stamp. A
-  mark a listener of #6376's release without `webhook_at` wrote reads as the record's last event,
-  and Dispatch's next read written into the record keeps that time. An hour in which no webhook
-  writes a mark makes the next pass make the older listener's round. A pass whose read of the
-  marks fails goes on with what the reads before it found; an hour of failed reads by a process
-  that tried one in every period leaves the marking listener's mode an hour after the newest mark
-  it read, and clears. A process none of whose reads has succeeded, and one that served no period
-  of the last hour before its failed read, reads every unread head in turn and clears no stamp.
+  every open head again at each pass in turn, stamped or not, the heads it has not read first, the
+  newest event first, and then those it read longest ago, and only an overflowed record carries
+  its head; a head it gives up is read again once in each round. That round is bound by each
+  pass's bound and the request pace, some 200 heads a pass, about what the release before spent.
+  No pass clears the stamps of other heads, so after a rollback of the listener below #6376, a
+  restart, or a move of the lease to another process, the round reads again the heads stamped
+  beside the marking listener. A stamped head whose read leaves a record that carries nothing ends
+  unread, so a pass reads it on #6376's wait once the listener moves forward again. A mark the
+  rolled-back listener left in the bucket keeps the pass on #6376's waits for an hour after that
+  listener's last webhook write and no longer, however often Dispatch writes the record. A restart
+  of Dispatch beside a listener that wrote a mark in the last hour begins beside it and reads no
+  head an event left read. A mark a listener of #6376's release without `webhook_at` wrote reads
+  as the record's last event, and Dispatch's next read written into the record keeps that time. An
+  hour in which no webhook writes a mark makes the next pass make the older listener's round. A
+  pass whose read of the marks fails goes on with what the reads before it found; an hour of
+  failed reads by a process that served every period of it, also periods that ended before their
+  read, leaves the marking listener's mode an hour after the newest mark it read. A process none
+  of whose reads has succeeded, and one back from a gap of more than an hour, reads every unread
+  head in turn and no stamped head until a read succeeds or it has served a whole hour.
   A GitHub Actions suite that completed `action_required` with no pull request listed, a fork's
   workflow run waiting for a person to approve it, is now written with the status `waiting`, its
   conclusion and `no_pull_request` kept. A listener of the release before keeps a suite's status
