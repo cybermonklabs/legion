@@ -196,7 +196,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 	if err != nil {
 		return nil, err
 	}
-	selected := Changed(ctx, candidates, changed, lister.List, stderr)
+	selected := Changed(ctx, root, candidates, changed, lister.List, stderr)
 	if ctx.Err() != nil {
 		return candidates, ctx.Err()
 	}
