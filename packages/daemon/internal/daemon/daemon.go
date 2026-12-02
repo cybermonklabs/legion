@@ -4342,6 +4342,13 @@ func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, i
 	return s.Store.DropUnfencedCheckWakes(ctx, tx, issue)
 }
 
+func (s projectRecords) StatusWritesToDrop(ctx context.Context, tx pgx.Tx, issue string) ([]record.DroppedStatusWrite, error) {
+	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
+		return nil, nil
+	}
+	return s.Store.StatusWritesToDrop(ctx, tx, issue)
+}
+
 // DropStatusWrites wakes, once the drop commits, the board lane of each issue whose write into
 // work outboxInOrder held behind the status writes it drops (record.WaitingChildStatusIssues), as
 // the outbox's finish of a status row wakes them (wakeWaitingChildren): a held row takes no lease

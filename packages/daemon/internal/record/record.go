@@ -3881,6 +3881,9 @@ type Store interface {
 	// so that a caller whose wake pacing holds one of them gives up that row's place in its queue
 	// (the daemon's projectRecords.DropCatchUps).
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
+	// StatusWritesToDrop reads the moved lists DropStatusWrites would return, in the same order.
+	// It locks those rows until the transaction ends but deletes nothing.
+	StatusWritesToDrop(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
 	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
 	// the runner has leased included, and answers, in the order they were queued, each row it
 	// deleted that names issues its option moves (StatusWrite.Moved, DroppedStatusWrite): the

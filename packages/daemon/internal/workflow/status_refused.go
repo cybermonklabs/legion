@@ -116,22 +116,28 @@ func issueChangedReason(fact intake.StatusRefused, holds string) string {
 // within one side of that edge moved nothing but the status, so the status alone goes back, while
 // the record still holds the refused one.
 func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, refused string) (bool, error) {
-	shown := issue.DispatchStatus
-	if shown == "" || shown == refused {
+	if !shouldUndoStatusCount(issue, refused) {
 		return false, nil
 	}
-	stop := record.OutOfWorkflow(refused)
-	if stop == record.OutOfWorkflow(shown) {
-		if issue.Status != refused {
-			return false, nil
-		}
+	shown := issue.DispatchStatus
+	if record.OutOfWorkflow(refused) == record.OutOfWorkflow(shown) {
 		issue.Status = shown
 		return true, e.store.PutIssue(ctx, tx, issue)
 	}
-	if stop && issue.Status != refused || !stop && !record.InLegionsWork(issue) {
-		return false, nil
-	}
 	return true, e.applyStatus(ctx, tx, issue, RecordedFact(issue, shown))
+}
+
+// shouldUndoStatusCount says whether undoRefusedStatus would restore the Dispatch status.
+// Status calls use the same rule to judge a stop before it drops any queued writes.
+func shouldUndoStatusCount(issue record.Issue, counted string) bool {
+	shown := issue.DispatchStatus
+	if shown == "" || shown == counted {
+		return false
+	}
+	if record.OutOfWorkflow(counted) || !record.OutOfWorkflow(shown) {
+		return issue.Status == counted
+	}
+	return record.InLegionsWork(issue)
 }
 
 // movedSettled is the end of an include write (intake.MovedSettled, record.StatusWrite.Includes),

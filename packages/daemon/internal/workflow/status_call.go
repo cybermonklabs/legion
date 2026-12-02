@@ -94,6 +94,10 @@ type callWrite struct {
 	moved    []movedWrite
 }
 
+func (w callWrite) dropsStatusWrites() bool {
+	return w.record != nil && record.OutOfWorkflow(w.status)
+}
+
 // movedWrite is one issue a status call's option moves (callWrite.moved): the daemon's record of
 // it as the call's read of the chains holds it, the status the option writes on it, and whether
 // the record holds that status already, counted by a status row of the call's issue that the
@@ -200,13 +204,23 @@ func (e *Engine) judgeCallIssue(ctx context.Context, tx pgx.Tx, chains *record.C
 		switch {
 		case issue.Status != "todo":
 			write.status = issue.Status
-			if breach := childrenInWork(chains, key); len(breach) > 0 && issue.Children == "" {
-				return callWrite{}, &intake.Refusal{Status: 409, Code: "CHILDREN_ARGUMENT_REQUIRED", Message: fmt.Sprintf(
-					"%s %s would leave %s in work under an issue out of work, which Dispatch's parent rule refuses; set %s %s again with children include, which moves them with it, or unlink, which takes them out from under it",
-					issue.Status, key, strings.Join(breach, ", "), key, issue.Status)}, nil
+			var restored map[string]string
+			if write.dropsStatusWrites() && (issue.Children == "" || issue.Children == intake.IncludeArgument) {
+				dropped, err := e.store.StatusWritesToDrop(ctx, tx, key)
+				if err != nil {
+					return callWrite{}, nil, err
+				}
+				restored = statusesAfterDrop(chains, dropped)
 			}
-			if issue.Children == intake.IncludeArgument {
-				write.moved = movedUnder(chains, key, issue.Status)
+			switch issue.Children {
+			case "":
+				if breach := childrenInWork(chains, key, restored); len(breach) > 0 {
+					return callWrite{}, &intake.Refusal{Status: 409, Code: "CHILDREN_ARGUMENT_REQUIRED", Message: fmt.Sprintf(
+						"%s %s would leave %s in work under an issue out of work, which Dispatch's parent rule refuses; set %s %s again with children include, which moves them with it, or unlink, which takes them out from under it",
+						issue.Status, key, strings.Join(breach, ", "), key, issue.Status)}, nil
+				}
+			case intake.IncludeArgument:
+				write.moved = movedUnder(chains, key, issue.Status, restored)
 			}
 		case write.record == nil || !record.InLegionsWork(*write.record):
 			write.status = "todo"
@@ -267,17 +281,35 @@ func callStatus(chains *record.Chains, key string) string {
 	return status
 }
 
+// statusesAfterDrop projects the status that undoDropped restores without changing the record.
+func statusesAfterDrop(chains *record.Chains, dropped []record.DroppedStatusWrite) map[string]string {
+	var restored map[string]string
+	for _, row := range dropped {
+		for _, moved := range row.Moved {
+			if issue, ok := chains.Record(moved.Issue); ok && shouldUndoStatusCount(issue, moved.Status) {
+				if restored == nil {
+					restored = make(map[string]string)
+				}
+				restored[moved.Issue] = issue.DispatchStatus
+			}
+		}
+	}
+	return restored
+}
+
 // childrenInWork is each child of key on its Dispatch chain that is in work (record.InWorkStatus),
 // as "KEY (status)" in key order: the children a backlog or icebox of key would leave in work under
-// an issue that is not, which Dispatch's parent rule refuses. A child's status is its record's
-// where the daemon records it, as callStatus reads it, and otherwise the status its row of the copy
-// holds (record.Chains.Children), which the walk of the chains need not have read.
-func childrenInWork(chains *record.Chains, key string) []string {
+// an issue that is not, which Dispatch's parent rule refuses. Use the status the drop restores
+// where it undoes a count, the record's status on other recorded issues, and the copy otherwise.
+func childrenInWork(chains *record.Chains, key string, restored map[string]string) []string {
 	var breach []string
 	for _, child := range chains.Children(key) {
 		status := child.Status
 		if issue, recorded := chains.Record(child.Key); recorded {
 			status = issue.Status
+		}
+		if after, ok := restored[child.Key]; ok {
+			status = after
 		}
 		if record.InWorkStatus(status) {
 			breach = append(breach, fmt.Sprintf("%s (%s)", child.Key, status))
@@ -305,14 +337,16 @@ func ancestorsOutOfWork(chains *record.Chains, links []string) []string {
 // status, a status out of work, with key (R24 of dispatch://INFRA-3320), as the copy of Dispatch's
 // issues names them: Dispatch moves each open issue under key at any depth whose status is in work,
 // whatever the status of the issues between, so these are the issues in Legion's work whose chains
-// pass through key (record.Chains.Under), each read at its record's status, which holds the
-// daemon's own writes (R16). They are the children in work that CHILDREN_ARGUMENT_REQUIRED names
-// (childrenInWork) that the daemon records, and each such issue under them, deepest first, the
-// order Dispatch writes them in, before key.
-func movedUnder(chains *record.Chains, key, status string) []movedWrite {
+// pass through key (record.Chains.Under), except where a drop would take one out of work.
+// applyCallWrite carries the stopped issues that the new write moves again (carriedMoved).
+// The issues are ordered deepest first, the order Dispatch writes them in, before key.
+func movedUnder(chains *record.Chains, key, status string, restored map[string]string) []movedWrite {
 	under := chains.Under(key)
 	moved := make([]movedWrite, 0, len(under))
 	for _, below := range under {
+		if after, ok := restored[below]; ok && !record.InWorkStatus(after) {
+			continue
+		}
 		issue, _ := chains.Record(below)
 		moved = append(moved, movedWrite{record: issue, status: status})
 	}
@@ -378,7 +412,7 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, chains *record.C
 	}
 	stop := record.OutOfWorkflow(write.status)
 	var dropped []record.DroppedStatusWrite
-	if stop && write.record != nil {
+	if write.dropsStatusWrites() {
 		var err error
 		if dropped, err = e.store.DropStatusWrites(ctx, tx, key); err != nil {
 			return err
