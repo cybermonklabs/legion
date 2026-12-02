@@ -62,10 +62,12 @@
 #   rig.sh judge-omp <ste|bare> <dir> <output>     one fresh judge session: `omp -p` of
 #                                                  <dir>/prompt.txt in <dir>, under the judge's
 #                                                  profile (ste: asd-ste100 its one skill; bare: no
-#                                                  skill), in a Docker container that sees only
-#                                                  <dir> (read-only but for <dir>/<output> and
-#                                                  <dir>/sessions), output to <dir>/out.txt, the
-#                                                  model and thinking level to <dir>/judge-model.txt
+#                                                  skill), in Docker or under capped bubblewrap.
+#                                                  The judge sees only its inputs, profile and key
+#                                                  beside the system and omp. It writes <output>
+#                                                  and sessions, with its log in <dir>/out.txt.
+#                                                  The model and thinking level go to
+#                                                  <dir>/judge-model.txt.
 #   rig.sh judge-image                             pulls the judges' container image unless Docker
 #                                                  holds it: the pull judge-omp makes when it must
 #
@@ -233,8 +235,8 @@
 #                                 one provider block is the model stand-in (install_standin_route),
 #                                 which model-standin.ts serves for each run of a scored scenario,
 #                                 and its built-from's model line names it
-# `judge`, `judge-omp` and `judge-image` also need Docker: each judge runs in a container
-# (cmd_judge_omp).
+# `judge` and `judge-omp` use Docker when it is on PATH, or bubblewrap with a memory cap.
+# `judge-image` needs Docker.
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
@@ -475,7 +477,7 @@ route_model_id=claude-opus-4-8
 judge_model=anthropic/$route_model_id
 [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" != provider ] || judge_model=${LEGION_E2E_MODEL_PROVIDER:-}/$route_model_id
 judge_thinking=high
-# The container every judge runs in (cmd_judge_omp), by digest: Ubuntu 24.04, whose glibc runs the
+# The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -1087,12 +1089,39 @@ EOF
   [ -f "$R/fixtures.json" ] || printf '{"routes":[]}\n' >"$R/fixtures.json"
 }
 
-# view_bind MODE SOURCE [DEST] adds SOURCE to the agent's view at DEST (SOURCE's own path when none
-# is given), MODE --ro-bind or --bind, and records SOURCE in `bound`: the arrays of agent_view's
-# caller, launch.
+# view_bind MODE SOURCE [DEST] adds SOURCE to `view` at DEST (SOURCE's own path when none is
+# given), MODE --ro-bind or --bind, and records SOURCE in `bound`.
 view_bind() {
   view+=("$1" "$2" "${3:-$2}")
   bound+=("$2")
+}
+
+# The system mounts shared by the agent and judge views. Follow /etc links outside the
+# system mounts so files such as resolv.conf still resolve.
+system_view() {
+  local dir link target
+  view_bind --ro-bind /usr
+  for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
+    if [ -L "$dir" ]; then
+      view+=(--symlink "$(readlink -- "$dir")" "$dir")
+    elif [ -d "$dir" ]; then
+      view_bind --ro-bind "$dir"
+    fi
+  done
+  view_bind --ro-bind /etc
+  for link in /etc/*; do
+    [ -L "$link" ] || continue
+    target=$(realpath -e -- "$link" 2>/dev/null) || continue
+    case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
+  done
+  view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
+}
+
+pid_view() {
+  # Debian 12's bwrap 0.8.0 as grade's uid 0 could not make a PID namespace without
+  # --unshare-user. A non-root bwrap already makes the user namespace when it needs one.
+  if [ "$(id -u)" = 0 ]; then view+=(--unshare-user); fi
+  view+=(--unshare-pid --die-with-parent)
 }
 
 # view_tool NAME PATH DATA gives the agent's shell the tool NAME: its first match on PATH (the
@@ -1192,21 +1221,7 @@ fresh_gateway_key() {
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file record checkout pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
-  view_bind --ro-bind /usr
-  for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
-    if [ -L "$dir" ]; then
-      view+=(--symlink "$(readlink -- "$dir")" "$dir")
-    elif [ -d "$dir" ]; then
-      view_bind --ro-bind "$dir"
-    fi
-  done
-  view_bind --ro-bind /etc
-  for link in /etc/*; do
-    [ -L "$link" ] || continue
-    target=$(realpath -e -- "$link" 2>/dev/null) || continue
-    case $target in /etc/* | /usr/* | /proc/* | /dev/*) ;; *) view_bind --ro-bind "$(dirname -- "$target")" ;; esac
-  done
-  view+=(--dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /var/tmp)
+  system_view
   view_bind --bind "$R"
   view_bind --bind "$R/tmp" /tmp
   for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
@@ -1258,6 +1273,52 @@ cgroup2() {
   [ "$(stat -f -c %T -- "$1")" = cgroup2fs ]
 }
 
+memory_cap_refuse() {
+  fail "${cap_context:+$cap_context: }$1${cap_context:+. $judge_isolation}"
+}
+
+# memory_cap LIMIT NAME selects a cap for the whole process tree, outside the caller's scope.
+# In a delegated cgroup, the first stage must run `join` with the host cgroup path as $1.
+# Otherwise `cap` is the systemd-run command prefix. Neither is part of the sandbox's view.
+memory_cap() {
+  local limit=$1 name=$2 parent=${SKILL_SCENARIOS_CGROUP-} scope manager_error
+  local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
+  if [[ -v SKILL_SCENARIOS_CGROUP ]]; then
+    [ -d "$parent" ] || memory_cap_refuse "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
+    [ -w "$parent" ] || memory_cap_refuse "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
+    cgroup2 "$parent" || memory_cap_refuse "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
+    grep -Eq '(^|[[:space:]])memory([[:space:]]|$)' "$parent/cgroup.subtree_control" ||
+      memory_cap_refuse "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
+    parent=$(realpath -e -- "$parent") || memory_cap_refuse "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
+    cgroup=$parent/$name
+    join='printf "%s\n" "$$" >"$1/cgroup.procs" || exit 1'
+  else
+    scope=$(command -v systemd-run) || memory_cap_refuse "systemd-run is not on PATH: $cap_help"
+    if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
+      memory_cap_refuse "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the ${cap_owner:-agent}, $cap_help"
+    fi
+    cap=("$scope" --user --scope --quiet -p "MemoryMax=$limit" -p MemorySwapMax=0 --)
+  fi
+}
+
+memory_cap_remove() {
+  # A process can still be exiting when its caller stops waiting. A busy cgroup is not a failure.
+  [ -z "$1" ] || rmdir -- "$1" 2>/dev/null || true
+}
+
+memory_cap_create() {
+  local limit=$1
+  [ -n "$cgroup" ] || return 0
+  memory_cap_remove "$cgroup"
+  mkdir -- "$cgroup" || memory_cap_refuse "cannot create the ${cap_owner:-agent}'s cgroup at $cgroup"
+  if ! { printf '%s\n' "$limit" >"$cgroup/memory.max" &&
+    printf '0\n' >"$cgroup/memory.swap.max" &&
+    printf '1\n' >"$cgroup/memory.oom.group"; }; then
+    memory_cap_remove "$cgroup"
+    memory_cap_refuse "cannot set the ${cap_owner:-agent}'s memory cap at $cgroup"
+  fi
+}
+
 # launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
 # $R/pane.env, followed by $R/system-args (one --append-system-prompt argument, as shell text) when
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
@@ -1274,9 +1335,8 @@ cgroup2() {
 # among them, RIG_TEXTS_BIN naming a label's profile, and the operator's). Then, in the view, it
 # exports each pane line and execs the launcher with the pane's lines as its whole environment.
 launch() {
-  local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cgroup='' parent=${SKILL_SCENARIOS_CGROUP-} join='' cap='' manager_error
-  local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
+  local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local cgroup='' join='' cap=() cap_command='' cap_context='' cap_owner=agent
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1286,24 +1346,8 @@ launch() {
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
     run="$(printf %q "$mise") x $(printf %q "$pin") -- $run"
   fi
-  # Cap the agent's whole process tree with no swap, outside the caller's own scope.
-  if [[ -v SKILL_SCENARIOS_CGROUP ]]; then
-    [ -d "$parent" ] || fail "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
-    [ -w "$parent" ] || fail "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
-    cgroup2 "$parent" || fail "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
-    grep -Eq '(^|[[:space:]])memory([[:space:]]|$)' "$parent/cgroup.subtree_control" ||
-      fail "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
-    parent=$(realpath -e -- "$parent") || fail "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
-    cgroup=$parent/${R##*/}
-    # Pass the host path to the first stage only. The launch file is visible inside the view.
-    join='printf "%s\n" "$$" >"$1/cgroup.procs" || exit 1'
-  else
-    scope=$(command -v systemd-run) || fail "systemd-run is not on PATH: $cap_help"
-    if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
-      fail "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the agent, $cap_help"
-    fi
-    cap="$(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- "
-  fi
+  memory_cap "$memory_max" "${R##*/}"
+  [ "${#cap[@]}" = 0 ] || cap_command=$(printf '%q ' "${cap[@]}")
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1312,31 +1356,20 @@ launch() {
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
   agent_view "$omp" "$mise"
-  # Debian 12's bwrap 0.8.0 as grade's uid 0 could not make a PID namespace without
-  # --unshare-user. A non-root bwrap already makes the user namespace when it needs one.
-  if [ "$(id -u)" = 0 ]; then view+=(--unshare-user); fi
-  view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
+  pid_view
+  view+=(--chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
-  if [ -n "$cgroup" ]; then
-    rmdir -- "$cgroup" 2>/dev/null || true
-    mkdir -- "$cgroup" || fail "cannot create the agent's cgroup at $cgroup"
-    if ! { printf '%s\n' "$memory_max" >"$cgroup/memory.max" &&
-      printf '0\n' >"$cgroup/memory.swap.max" &&
-      printf '1\n' >"$cgroup/memory.oom.group"; }; then
-      rmdir -- "$cgroup" 2>/dev/null || true
-      fail "cannot set the agent's memory cap at $cgroup"
-    fi
-  fi
+  memory_cap_create "$memory_max"
   [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" != clean ]; then
   $join
-  exec ${cap}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
+  exec ${cap_command}env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}") >$(printf %q "$R/out.txt") 2>&1
 fi
 cd $(printf %q "$R/cwd")
 export -n PWD OLDPWD
@@ -1349,7 +1382,7 @@ EOF
   local stage_arg=''
   [ -z "$cgroup" ] || stage_arg=" $(printf %q "$cgroup")"
   if ! tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh")$stage_arg; echo exit=\$? >>$(printf %q "$R/out.txt")"; then
-    [ -z "$cgroup" ] || rmdir -- "$cgroup" 2>/dev/null || true
+    memory_cap_remove "$cgroup"
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -1360,8 +1393,7 @@ EOF
   done
   tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' || echo "exit=timeout" >>"$R/out.txt"
   tmux kill-session -t "=$session" 2>/dev/null || true
-  # A process can still be exiting when tmux has closed the pane. A busy cgroup is not a run failure.
-  [ -z "$cgroup" ] || rmdir -- "$cgroup" 2>/dev/null || true
+  memory_cap_remove "$cgroup"
 }
 
 # run_env_pids DIR prints `PID START` (stat field 22) for each process whose environment names a run
@@ -2104,7 +2136,7 @@ run_spec() {
 # other call waits on the same lock, so parallel calls are safe.
 # A judge's HOME is only the .omp directory the route installers require, not make_omp_home's: no
 # Oh My Pi and no jj runs under it on this host. cmd_judge_omp copies the profile's agent directory
-# into the container's own HOME and mounts no native cache, so make_omp_home's natives link and jj
+# into the sandbox's own HOME and mounts no native cache, so make_omp_home's natives link and jj
 # overlay would reach no judge, while its read of the operator's jj config would make judge-omp
 # fail on a machine with no jj on PATH.
 judge_profiles() {
@@ -2137,9 +2169,9 @@ judge_profiles() {
   exec 9>&-
 }
 
-# judge_keys P AGENT KEYS writes into KEYS (0700) what one judge's container needs to reach the
+# judge_keys P AGENT KEYS writes into KEYS (0700) what one judge's sandbox needs to reach the
 # model, for the route LEGION_E2E_MODEL_ROUTE names, and nothing any other judge shares writably:
-#   anthropic-key  a key command that prints the key, run in the container
+#   anthropic-key  a key command that prints the key, run in the sandbox
 #   models.yml     the profile's models.yml, naming /opt/key/anthropic-key in place of the host's
 #                  key command
 # key-file: the key command reads the key file on each call (the file is mounted read-only at its
@@ -2151,7 +2183,7 @@ judge_profiles() {
 # expire before the judge's deadline is dropped and minted once more. Prints the key file's path
 # on the key-file route, for the caller to mount.
 # provider: no key command. KEYS/models.yml is the profile's own, whose `!cat <file>` the judge runs
-# in its container; this prints the directory of that file, which the caller mounts read-only at
+# in its sandbox; this prints the directory of that file, which the caller mounts read-only at
 # its own path (the directory rather than the file, so a key the operator renews by writing a new
 # file in its place still reaches the judge).
 judge_keys() {
@@ -2254,9 +2286,10 @@ judge_image_present() {
 # thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
 # exit=<n>. It exits with omp's status.
 #
-# The judge runs in a Docker container of judge_image, as the operator's uid, and sees only what it
-# needs. A judge with the whole filesystem read the run's transcript and spec versions when its
-# directory held no input, and returned rows it made up from them. Mounted:
+# The judge runs in a Docker container of judge_image when Docker is on PATH. Otherwise it runs
+# under bubblewrap with the system mounts and PID namespace that launch uses. Both mount only
+# what the judge needs. A judge with the whole filesystem read the run's transcript and spec
+# versions when its directory held no input, and returned rows it made up from them. Mounted:
 #   DIR                     read-only, so the judge reads its inputs and nothing beside them
 #   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
 #   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
@@ -2270,11 +2303,11 @@ judge_image_present() {
 #     route the key file is mounted read-only too, and the key command reads it on each call. On the
 #     provider route the directory of the file the block's `!cat` reads is mounted read-only.
 #     Nothing writable is shared between judges: one judge cannot leave a file for another to read.
-#   on the gateway and provider routes, the endpoint's host name resolved here, since a container
-#     cannot resolve a tailnet name itself
-# The network is Docker's default bridge, for the model's endpoint. The container gets 2 CPUs and
-# 4 GiB, so the judges of a busy batch cannot take the machine. SKILL_SCENARIOS_JUDGE_ENV adds
-# `NAME=value` words to the container's environment, for tests.
+# Docker uses its default bridge and gets the model endpoint's address from the host, since
+# a container cannot resolve a tailnet name itself. The container gets 2 CPUs and 4 GiB.
+# Bubblewrap keeps the host network and applies a 4 GiB cap through launch's cap mechanism. It has no
+# equivalent of the container's 2-CPU limit. SKILL_SCENARIOS_JUDGE_ENV adds `NAME=value` words
+# to either sandbox's environment, for tests.
 #
 # Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
 # row of a test run that starts a judge, so each call has a bound of its own (judge_docker):
@@ -2304,6 +2337,8 @@ cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local bwrap='' cgroup='' join='' cap=() cap_context=judge-omp cap_owner=judge judge_memory=4G
+  local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
@@ -2315,51 +2350,92 @@ cmd_judge_omp() {
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  command -v docker >/dev/null || fail "judge-omp: docker is not on PATH; each judge runs in a container"
-  judge_profiles
+  if command -v docker >/dev/null; then
+    judge_profiles
+  else
+    bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+    memory_cap "$judge_memory" "judge-$$"
+    memory_cap_create "$judge_memory"
+    on_exit "$(printf 'memory_cap_remove %q' "$cgroup")"
+    # Profile setup has its own EXIT trap for unready keys. Keep the cap's trap in this shell.
+    (judge_profiles)
+  fi
   P=$work/judge-profiles/$kind
   agent=$P/home/.omp/profiles/judge-$kind/agent
   local route=() host ip
   keys=$dir.key
   rm -rf -- "$keys"
-  on_exit "$(printf 'rm -rf -- %q' "$keys")"
+  on_exit "$(printf 'memory_cap_remove %q; rm -rf -- %q' "$cgroup" "$keys")"
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
-  route=(-v "$keys:/opt/key:ro")
-  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
-  # The judge's container resolves the model endpoint's hostname itself, and a tailnet name the
-  # host resolves is often not resolvable inside Docker, so the host's answer is passed in. This
-  # once skipped the key-file route, which reached Anthropic's own public name and needed none;
-  # since that route takes LEGION_E2E_MODEL_BASE_URL it can name a gateway like any other, and a
-  # route left out here would let the scenario agents reach it while its judges could not.
-  host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
-  ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
-  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  if [ -z "$bwrap" ]; then
+    route=(-v "$keys:/opt/key:ro")
+    [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+    # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
+    host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
+    ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
+    [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  fi
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
   mkdir -p "$dir/sessions"
   : >>"$dir/$output"
-  omp=${SKILL_SCENARIOS_JUDGE_OMP:-$(mise where "$(<"$work/judge-profiles/pin")")/bin/omp}
+  omp=${SKILL_SCENARIOS_JUDGE_OMP:-}
+  if [ -z "$omp" ]; then
+    local pin digest=''
+    pin=$(<"$work/judge-profiles/pin")
+    if [ -n "${SKILL_SCENARIOS_OMP:-}" ]; then
+      [ "$pin" = "$(<"$root/.omp-pin")" ] ||
+        fail "judge-omp: $work/judge-profiles/pin does not match $root/.omp-pin. Remove the judge profiles to rebuild them for SKILL_SCENARIOS_OMP."
+      digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile") ||
+        fail "judge-omp: cannot read the pin's ARG OMP_SHA256 from packages/daemon/docker/worker.Dockerfile"
+    fi
+    omp=$(rig_omp "$pin" "$digest") || exit 1
+  fi
   [ -x "$omp" ] || fail "judge-omp: $omp is not an executable omp"
-  local extra=() word
-  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do extra+=(-e "$word"); done
-  judge_image_present judge-omp
-  # shellcheck disable=SC2016 # the container's own bash expands the script's words
-  judge_docker "$((docker_timeout + omp_timeout))" run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
-    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
-    "${route[@]}" \
-    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" -e HOME="$h" -e USER=judge -e TERM=xterm-256color -e TMPDIR=/tmp -e OMP_PROFILE="judge-$kind" \
-    -e PI_NOTIFICATIONS=off -e PI_NO_TITLE=1 -e ENVOY_URL=http://127.0.0.1:1 "${extra[@]}" \
-    "$judge_image" bash -c '
+  local judge_env=(HOME="$h" USER=judge TERM=xterm-256color TMPDIR=/tmp OMP_PROFILE="judge-$kind"
+    PI_NOTIFICATIONS=off PI_NO_TITLE=1 ENVOY_URL=http://127.0.0.1:1) word
+  for word in ${SKILL_SCENARIOS_JUDGE_ENV:-}; do judge_env+=("$word"); done
+  # shellcheck disable=SC2016 # the sandbox's own bash expands the script's words
+  local judge_script='
       a=$HOME/.omp/profiles/$OMP_PROFILE/agent
       mkdir -p "$a" && cp /opt/profile/config.yml "$a"/ || exit 125
       cp /opt/key/models.yml "$a"/ || exit 125
       if [ -d /opt/profile/skills ]; then cp -r /opt/profile/skills "$a"/ || exit 125; fi
-      exec timeout "$1" "$2" "${@:3}"' - "$omp_timeout" "/opt/omp/$(basename "$omp")" \
-    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}" \
-    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+      exec timeout "$1" "$2" "${@:3}"'
+  local judge_command=(bash -c "$judge_script" - "$omp_timeout" "/opt/omp/$(basename "$omp")"
+    -p "$(<"$dir/prompt.txt")" --no-extensions "${skills[@]}"
+    --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
+  if [ -z "$bwrap" ]; then
+    local extra=()
+    for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
+    judge_image_present judge-omp
+    judge_docker "$((docker_timeout + omp_timeout))" run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+      --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
+      -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
+      "${route[@]}" \
+      -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
+      -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  else
+    local view=() bound=()
+    system_view
+    view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
+    view_bind --ro-bind "$dir"
+    view_bind --bind "$dir/sessions"
+    view_bind --bind "$dir/$output"
+    view_bind --ro-bind "$(dirname "$omp")" /opt/omp
+    view_bind --ro-bind "$agent" /opt/profile
+    view_bind --ro-bind "$keys" /opt/key
+    [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
+    pid_view
+    view+=(--chdir "$dir")
+    if [ -n "$cgroup" ]; then
+      cap=(bash -c "$join"$'\nshift\nexec "$@"' - "$cgroup")
+    fi
+    "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
+      "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+  fi
   echo "exit=$status" >>"$dir/out.txt"
   rm -rf -- "$keys"
+  memory_cap_remove "$cgroup"
   [ -z "$docker_late" ] ||
     fail "judge-omp: docker run $judge_image did not end within its bound of $((docker_timeout + omp_timeout)) s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
   return "$status"

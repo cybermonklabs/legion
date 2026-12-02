@@ -58,8 +58,8 @@ const waits = rowWaits(
   fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
 );
 
-// The judge runs in a Docker container; every other row here needs no container. Read once, so
-// one warning names docker for the whole file.
+// Only the judge rows that need an actual Docker daemon are skipped without Docker.
+// Read once, so one warning names docker for the whole file.
 const withoutDocker = skipWithout("docker");
 
 // rig.sh's install_model_route, run with the checkout's real installers: the route a label's
@@ -1885,6 +1885,210 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
   });
 });
 
+describe("judge-omp without Docker", () => {
+  function judgeHost(withBwrap: boolean, memory?: string) {
+    const rigWork = freshDir("judge-no-docker");
+    const bin = freshDir("judge-path");
+    const parent = freshDir("judge-cgroup");
+    const home = freshDir("judge-private-home");
+    const dir = path.join(rigWork, "runs/run/judges/ask");
+    const agent = path.join(rigWork, "judge-profiles/ste/home/.omp/profiles/judge-ste/agent");
+    const keys = `${dir}.key`;
+    const key = keyFile(0o600);
+    const ompBin = path.join(rigWork, "install/bin");
+    const omp = path.join(ompBin, "omp");
+    const read = (name: string) => readFileSync(path.join(dir, name), "utf8");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(ompBin, { recursive: true });
+    writeFileSync(path.join(dir, "prompt.txt"), "Answer this ask.\n");
+    // No docker, mise, or systemd-run is reachable. Use the real key-file profile installer.
+    for (const tool of [
+      "basename",
+      "bash",
+      "cat",
+      "chmod",
+      "cp",
+      "cut",
+      "dirname",
+      "env",
+      "find",
+      "flock",
+      "git",
+      "grep",
+      "head",
+      "jq",
+      "mkdir",
+      "readlink",
+      "realpath",
+      "rm",
+      "rmdir",
+      "sed",
+      "sha256sum",
+      "sort",
+      "touch",
+      "xargs",
+    ]) {
+      const executable = Bun.which(tool, { PATH: "/usr/bin:/bin" }) ?? Bun.which(tool);
+      if (executable === null) throw new Error(`judge fixture needs ${tool}`);
+      symlinkSync(executable, path.join(bin, tool));
+    }
+    writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+    writeFileSync(
+      path.join(bin, "stat"),
+      '#!/bin/sh\nif [ "$1" = -f ]; then echo cgroup2fs; else exec /usr/bin/stat "$@"; fi\n',
+      { mode: 0o755 }
+    );
+    if (memory !== undefined) writeFileSync(path.join(parent, "cgroup.subtree_control"), memory);
+    writeFileSync(
+      omp,
+      `#!/bin/bash
+a=$HOME/.omp/profiles/$OMP_PROFILE/agent
+[ -f "$a/config.yml" ] && [ -f "$a/skills/asd-ste100/SKILL.md" ] || exit 98
+grep -q '!exec /opt/key/anthropic-key' "$a/models.yml" || exit 99
+printf '%s\\n' "$@" >answer.json
+env >>answer.json
+echo judged
+exit 3
+`,
+      { mode: 0o755 }
+    );
+    // Supply the cached binary digest that rig_omp would read from the pin's release archive.
+    const digest = /^ARG OMP_SHA256=([0-9a-f]{64})$/m.exec(
+      readFileSync(path.join(root, "packages/daemon/docker/worker.Dockerfile"), "utf8")
+    )?.[1];
+    if (digest === undefined) throw new Error("the judge's checkout must pin OMP_SHA256");
+    mkdirSync(path.join(rigWork, "pinned-omp"));
+    writeFileSync(path.join(rigWork, "pinned-omp", digest), `${sha256(omp)}\n`);
+    if (withBwrap) {
+      // Record bwrap's initial environment, the cgroup and the complete view. Then run the
+      // payload on the host with fixture paths substituted for the read-only mounts and HOME.
+      writeFileSync(
+        path.join(bin, "bwrap"),
+        `#!/bin/bash
+set -eu
+cd ${JSON.stringify(dir)}
+tr '\\0' '\\n' </proc/$$/environ >bwrap-env
+printf '%s\\n' "$$" >bwrap-pid
+groups=(${JSON.stringify(parent)}/judge-*)
+cp -r -- "\${groups[0]}" control
+rm -- "\${groups[0]}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}
+tr '\\0' '\\n' <&"$2" >view
+shift 3
+printf '%s\\n' "$@" >sandbox-command
+argv=("$@")
+for at in "\${!argv[@]}"; do
+  case \${argv[at]} in
+    HOME=/home/judge) argv[at]=HOME=${JSON.stringify(home)} ;;
+    /opt/omp/omp) argv[at]=${JSON.stringify(omp)} ;;
+    *'/opt/profile/config.yml'*)
+      profile=${JSON.stringify(agent)}
+      keys=${JSON.stringify(keys)}
+      script=\${argv[at]//\\/opt\\/profile/$profile}
+      argv[at]=\${script//\\/opt\\/key/$keys} ;;
+  esac
+done
+exec "\${argv[@]}"
+`,
+        { mode: 0o755 }
+      );
+    }
+    const result = childSpawn(
+      { ...JUDGE_OMP, part: "rig.sh judge-omp without Docker" },
+      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-omp", "ste", dir, "answer.json"],
+      {
+        PATH: bin,
+        HOST_ONLY: "not for the judge",
+        SKILL_SCENARIOS_WORK: rigWork,
+        SKILL_SCENARIOS_OMP: omp,
+        SKILL_SCENARIOS_MEMORY_MAX: "1G",
+        SKILL_SCENARIOS_JUDGE_ENV: "JUDGE_FIXTURE=one OTHER_JUDGE_FIXTURE=two",
+        SKILL_SCENARIOS_TIMEOUT: "5",
+        LEGION_E2E_MODEL_ROUTE: "key-file",
+        LEGION_E2E_ANTHROPIC_KEY_FILE: key,
+        ...(memory === undefined ? {} : { SKILL_SCENARIOS_CGROUP: parent }),
+      }
+    );
+    return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
+  }
+
+  test("a delegated cgroup caps a judge whose view holds only its inputs, profile and key", () => {
+    const { exitCode, stderr, read, parent, dir, agent, keys, key, ompBin } = judgeHost(
+      true,
+      "memory pids\n"
+    );
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
+    expect(read("out.txt")).toBe("judged\nexit=3\n");
+    expect(read("bwrap-env")).toBe("");
+    expect(read("bwrap-pid")).toMatch(/^[1-9]\d*\n$/);
+    expect(read("control/cgroup.procs")).toBe(read("bwrap-pid"));
+    expect(read("control/memory.max")).toBe("4G\n");
+    expect(read("control/memory.swap.max")).toBe("0\n");
+    expect(read("control/memory.oom.group")).toBe("1\n");
+    expect(readdirSync(parent)).toEqual(["cgroup.subtree_control"]);
+    expect(existsSync(keys)).toBe(false);
+
+    const view = read("view");
+    expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
+    expect(view).toMatch(/^--tmpfs\n\/tmp$/m);
+    expect(view).toMatch(/^--tmpfs\n\/home\/judge$/m);
+    const mounts = [...view.matchAll(/^(--(?:ro-)?bind)\n(.*)\n(.*)$/gm)].map(
+      ([, mode, source, dest]) => ({ source, dest, readOnly: /^--ro-bind$/.test(mode ?? "") })
+    );
+    expect(mounts).toEqual(
+      expect.arrayContaining([
+        { source: dir, dest: dir, readOnly: true },
+        { source: `${dir}/answer.json`, dest: `${dir}/answer.json`, readOnly: false },
+        { source: `${dir}/sessions`, dest: `${dir}/sessions`, readOnly: false },
+        { source: keys, dest: "/opt/key", readOnly: true },
+        { source: key, dest: key, readOnly: true },
+        { source: agent, dest: "/opt/profile", readOnly: true },
+        { source: ompBin, dest: "/opt/omp", readOnly: true },
+      ])
+    );
+    expect(mounts.some(({ source }) => dir.startsWith(`${source}/`))).toBe(false);
+
+    const command = read("sandbox-command");
+    expect(command).toContain("\nHOME=/home/judge\n");
+    expect(command).toContain("\n5\n/opt/omp/omp\n-p\nAnswer this ask.\n");
+    const answer = read("answer.json");
+    expect(answer).toStartWith(
+      `-p\nAnswer this ask.\n--no-extensions\n--skills\nasd-ste100\n--model\nanthropic/claude-opus-4-8\n--thinking\nhigh\n--session-dir\n${dir}/sessions\n`
+    );
+    expect(answer.split("\n")).toEqual(
+      expect.arrayContaining([
+        "USER=judge",
+        "TERM=xterm-256color",
+        "TMPDIR=/tmp",
+        "OMP_PROFILE=judge-ste",
+        "PI_NOTIFICATIONS=off",
+        "PI_NO_TITLE=1",
+        "ENVOY_URL=http://127.0.0.1:1",
+        "JUDGE_FIXTURE=one",
+        "OTHER_JUDGE_FIXTURE=two",
+      ])
+    );
+    expect(answer).not.toContain("HOST_ONLY=");
+  });
+
+  test.each([
+    [false, "memory\n", "docker and bwrap are not on PATH"],
+    [true, undefined, "systemd-run is not on PATH"],
+    [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
+  ] as const)("refuses before starting a judge (%s, %s)", (withBwrap, memory, refusal) => {
+    const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
+    expect(exitCode).toBe(1);
+    expect(stderr.toString()).toContain(refusal);
+    expect(stderr.toString()).toContain("A judge runs in Docker or under bwrap with a memory cap.");
+    expect(readdirSync(dir)).toEqual(["prompt.txt"]);
+    expect(existsSync(keys)).toBe(false);
+    expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
+    expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
+  });
+});
+
 // A spec run's plan row reads skill://writing-plans, which only a label built with
 // SKILL_SCENARIOS_SUPERPOWERS holds (cmd_profile marks it with a `superpowers` file).
 describe("require_superpowers", () => {
@@ -2026,12 +2230,18 @@ sleep() { open_gate; command sleep 0.05; }`;
       "pinned_omp_sha256",
       "rig_omp",
       "view_bind",
+      "system_view",
+      "pid_view",
       "view_tool",
       "provider_key_file",
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
       "cgroup2",
+      "memory_cap_refuse",
+      "memory_cap",
+      "memory_cap_remove",
+      "memory_cap_create",
       "launch",
     ];
     const result = bash(
