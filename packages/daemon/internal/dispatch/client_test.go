@@ -249,8 +249,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
-		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", DecisionsArtifactID: "97de7b7a-29c0-4c49-a633-e56e55eee9d4",
-		LastSeq: 7, Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
+		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
+		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"},
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")

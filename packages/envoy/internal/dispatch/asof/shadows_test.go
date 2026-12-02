@@ -918,7 +918,7 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 
 	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
 		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
-	steps := []string{model.GatedStepDecisions}
+	steps := []string{model.GatedStepCriteria}
 	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
 	w.event(projectOwned("ROWED"), "project.updated", alice,
 		map[string]any{"key": "ROWED", "name": "ROWED", "gated_steps": steps, "default_repo": "acme/rowed"}, when(t, "2026-11-20T00:00:00Z"))
