@@ -21,11 +21,13 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -402,16 +404,31 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 }
 
 // getLegionFence answers GET /projects/{key}/legion/fence at both versions: the project's fence,
-// epoch 0 with raised_at and raised_by null where no raise set it, to any caller that reads the
-// project, as GET /projects/{key}/legion/daemon answers its daemon. A key no project holds is 404
-// PROJECT_NOT_FOUND.
+// epoch 0 with raised_at and raised_by null where no raise set it, to each caller that sees the
+// project, as access.Resolve reads what the caller sees: its person's projects (a private one's
+// owner and access list) and, for an agent's credential, the private projects its list names
+// (access.CredentialCovers). A key no project holds, and a private project the caller does not
+// see, are one answer, 404 PROJECT_NOT_FOUND (errProjectNotFound): an object the caller cannot
+// see answers as one that does not exist (project_scope.go), as createGoingRequestFrom answers a
+// credential that names one project for a private project it does not name. It is the first read
+// of a project's own that holds a private project to the callers that see it: GET
+// /projects/{key}/legion/daemon, GET /api/v2/projects/{key}/issues and GET
+// /api/v2/projects/{key}/legion/board answer every signed-in caller.
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	project := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
+	viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	// Sees is sorted by key under collate "C", which is Go's byte order of strings.
+	if _, sees := slices.BinarySearch(viewer.Sees, project); !sees {
+		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
 	fence, err := legion.ReadFence(r.Context(), s.deps.Store.Pool, project)

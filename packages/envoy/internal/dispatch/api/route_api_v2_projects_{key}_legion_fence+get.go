@@ -14,7 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), " +
 			"when that raise committed and the session that made it; epoch 0 with raised_at and raised_by null where " +
 			"no raise set it. A write of the daemon whose Legion-Epoch is below it, or that names none once it is " +
-			"above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+			"above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist and, one " +
+			"answer for both, for a private project the caller does not see: its person neither owns it nor is on its " +
+			"access list, or it is an agent's credential that does not list it.",
 		Handler:  s.getLegionFence,
 		Resource: "fence", Kind: kindSingleton,
 		Shape:    routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
