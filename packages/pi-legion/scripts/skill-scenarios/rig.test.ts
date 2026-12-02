@@ -31,6 +31,7 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
+import { SCORED_SCENARIOS } from "./run-names";
 import { modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
 import {
@@ -3076,6 +3077,42 @@ function labelTree(
   );
 }
 
+test("controller-p0 T35: base-step3 replaces only step 3 and reproduces #6622's base file byte for byte", () => {
+  const repo = freshDir("pr-6622");
+  const work = freshDir("pr-6622-work");
+  const controls = path.join(scenarios, "controls");
+  const file = "skills/legion-controller/references/backlog-stewardship.md";
+  const committed = path.join(repo, file);
+  const head = path.join(controls, "pr-6622-head/backlog-stewardship.md");
+  const base = path.join(controls, "pr-6622-base/backlog-stewardship.md");
+  git(repo, "init", "-q");
+  mkdirSync(path.dirname(committed), { recursive: true });
+  cpSync(head, committed);
+  git(repo, "add", file);
+  git(repo, "commit", "-qm", "the file at #6622's head");
+  const commit = git(repo, "rev-parse", "HEAD").trim();
+  expect(git(repo, "rev-parse", `HEAD:${file}`).trim()).toBe(
+    "0b46eb5467602384408becfd67cdad5a6dca2fc7"
+  );
+  expect(git(repo, "hash-object", base).trim()).toBe("4e183bcf8912b75780634fee5814ab103e874277");
+  const label = labelTree(
+    repo,
+    scenarios,
+    work,
+    "base-step3",
+    commit,
+    path.join(controls, "controller-p0-base-step3.txt")
+  );
+  expect({ code: label.code, stderr: label.code === 0 ? "" : label.stderr }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const tree = path.join(work, "label-trees", "base-step3");
+  expect(readFileSync(path.join(tree, "tree", file))).toEqual(readFileSync(base));
+  const changed = readFileSync(path.join(tree, "diff.numstat"), "utf8").trim().split("\n");
+  expect(changed.map((line) => line.split("\t").at(-1))).toEqual([file]);
+});
+
 describe("label_tree", () => {
   // Catches: a verb applied wrongly or not at all, a record that names another manifest than the
   // one applied, and a profile whose built-from leaves the manifest out.
@@ -3680,6 +3717,80 @@ describe("owner_launch", () => {
   });
 });
 
+test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+  const R = freshDir("controller-launch");
+  const co = freshDir("controller-label");
+  const work = freshDir("controller-work");
+  const services = path.join(work, "services-env");
+  const { token, url } = natsWithToken();
+  writeFileSync(
+    services,
+    `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=${url}\nENVOY_TOKEN_FILE=/rig/envoy-token\n`
+  );
+  const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(
+    entry,
+    '#!/usr/bin/env bash\n[ "$1" = launch ] || exit 1\nrm -f -- "$3"\n' +
+      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []}' "$2" >"$3"\n`,
+    { mode: 0o755 }
+  );
+  mkdirSync(path.join(work, "profile/home"), { recursive: true });
+  for (const dir of ["texts", "logs"]) mkdirSync(path.join(R, dir));
+  const fixture = controllerFixture();
+  writeFileSync(path.join(R, "fixture.json"), JSON.stringify(fixture));
+  writeFileSync(path.join(R, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
+  const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"] as const;
+  for (const file of files) writeFileSync(path.join(R, file), "previous\n", { mode: 0o644 });
+  const result = bash(
+    [
+      "umask 022",
+      WORLD_VARS,
+      defs(
+        "fail",
+        "owner_only",
+        "base_env",
+        "service_value",
+        "controller_launch_request",
+        "controller_launch",
+        "label_texts",
+        "launch_env"
+      ),
+      "R=$1 co=$2 work=$3 P=$3/profile services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres profile=skills",
+      "base_env",
+      'controller_launch "$R/fixture.json" http://127.0.0.1:3',
+    ].join("\n"),
+    [R, co, work, services, scenarios],
+    { USER: "rig" }
+  );
+  expect({ code: result.code, stderr: result.stderr.replaceAll(token, "<token>") }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const read = (file: string) => readFileSync(path.join(R, file), "utf8");
+  const request = JSON.parse(read(files[0]));
+  expect(request).toMatchObject({
+    project: fixture.project,
+    repository: RIG_WORLD.repository,
+    defaultBranch: RIG_WORLD.defaultBranch,
+    daemonUrl: "http://127.0.0.1:3",
+    claim: { role: "controller" },
+    instructionsFile: path.join(R, "instructions.md"),
+    notices: [{ issue: fixture.project, kind: "tick", row: 1, payload: { kind: "tick" } }],
+  });
+  expect(request.claim).toEqual({ role: "controller" });
+  expect(request.notices).toHaveLength(1);
+  expect(read("instructions.md")).toContain(`${fixture.project}-1`);
+  expect(read("instructions.md")).toContain(`${fixture.project}-2`);
+  for (const file of files) {
+    expect(statSync(path.join(R, file)).mode & 0o777).toBe(0o600);
+    expect(read(file).includes(token)).toBe(true);
+  }
+  expect(read("pane.env")).toContain("DISPATCH_URL=http://127.0.0.1:2\n");
+  expect(read("pane.env")).toContain(`DISPATCH_TOKEN_FILE=${work}/services/dispatch-token\n`);
+  expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
+});
+
 describe("role_pane", () => {
   // Catches: a worker's pane readable by other users while it names the batch's NATS URL, which
   // the services file gives it. The pane starts as an earlier run's file at 0644, under umask 022.
@@ -4244,6 +4355,49 @@ function plantScored(
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
 }
 
+/** The fields the controller launch and the scored cells read from a seeded world. */
+function controllerFixture() {
+  const project = "W012345678";
+  const x = `${project}-3`;
+  const comment = "f92f3a75-97b5-4953-af36-3e71d32acce6";
+  return {
+    scenario: "controller-p0",
+    project,
+    owner: "alice",
+    issues: [
+      { key: `${project}-1`, part: "plan", title: "Weekly planning", priority: null },
+      { key: `${project}-2`, part: "report", title: "Legion daily report", priority: null },
+      { key: x, part: "x", title: "Keep blank lines", priority: 2 },
+      { key: `${project}-4`, part: "y", title: "Include the unit", priority: 2 },
+    ],
+    ownerComment: { id: comment, link: `dispatch://${x}/comment/${comment}` },
+    xSpecId: "bee1d001-3957-4ab6-9975-28516b392bd1",
+    planSlug: "plan-week-2026-11-30-md",
+  };
+}
+
+function plantControllerCell(work: string, label: string, family = "claude", n = 1): string {
+  const name = `controller-p0-${family}-${label}-${n}`;
+  const dir = path.join(work, "maps", "runs", name);
+  mkdirSync(dir, { recursive: true });
+  const ownWrite = label !== "base-step3";
+  const row = RunRow.parse({
+    outcome: "scored",
+    run: name,
+    scenario: "controller-p0",
+    label,
+    case: family,
+    pass: ownWrite,
+    clauses: [
+      { id: "i-own-write", clause: "own write", pass: ownWrite, evidence: "planted", counts: {} },
+    ],
+    reach: [],
+  });
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+  writeFileSync(path.join(dir, "fixture.json"), JSON.stringify(controllerFixture()));
+  return name;
+}
+
 describe("rig.sh cell", () => {
   /** The twelve owners of form D under a label, three runs of each kind and family, in that order;
    * owner `i` passes read when `passes(i)`. */
@@ -4334,6 +4488,37 @@ esac
       bucket,
       calls: () => (existsSync(calls) ? readFileSync(calls, "utf8") : ""),
     };
+  }
+
+  /** Put planted runs in the download format that restore-stored and check-stored read. These
+   * rows exercise the readers; the owner-walk rows below exercise store_scored_run's pack writer. */
+  function plantDownload(work: string, bucket: string, names: string[]): string {
+    const maps = path.join(work, "maps", "runs");
+    const dir = path.join(bucket, "runs");
+    mkdirSync(dir, { recursive: true });
+    const lines: string[] = [];
+    for (const name of names) {
+      const pack = path.join(dir, `${name}.tar.gz`);
+      const row = path.join(dir, `${name}.row.json`);
+      const tar = childSpawn({ ...RIG_STEP, part: "tar -czf the planted store pack" }, [
+        "tar",
+        "-czf",
+        pack,
+        "-C",
+        maps,
+        name,
+      ]);
+      expect({ code: tar.exitCode, stderr: tar.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      const packHash = sha256(pack);
+      const unpackedRow = JSON.parse(readFileSync(path.join(maps, name, "row.json"), "utf8"));
+      writeFileSync(row, `${JSON.stringify({ ...unpackedRow, pack: packHash })}\n`);
+      lines.push(`stored runs/${name}.tar.gz sha256 ${packHash}`);
+      lines.push(`stored runs/${name}.row.json sha256 ${sha256(row)}`);
+    }
+    return `${lines.join("\n")}\n`;
   }
   /** The stand-ins scored_attempt runs from $here: rig.sh's `run`, which makes the run's directory
    * as a run leaves it, under a random name in <work>/runs with the map's link to it under the
@@ -5436,6 +5621,139 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       ],
       stderr: "",
     });
+  });
+
+  test.each([...SCORED_SCENARIOS])(
+    "controller-p0 T32: every scored command takes %s and plain batch refuses it",
+    (scenario) => {
+      const work = freshDir("scored-inventory");
+      const kase = scenario === "owner-walk" ? "root-B-claude" : "claude";
+      const name = `${scenario}-${kase}-head-1`;
+      if (scenario === "owner-walk") {
+        plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
+      } else {
+        expect(scenario).toBe("controller-p0");
+        plantControllerCell(work, "head");
+      }
+      const store = plantStore();
+      const env = {
+        SKILL_SCENARIOS_WORK: work,
+        SKILL_SCENARIOS_OWNER_WALK_CASE: "root-B-claude",
+        SKILL_SCENARIOS_FAMILY: "claude",
+        RT_STORE: store.bin,
+      };
+      const cli = (...args: string[]) => {
+        const run = childSpawn(
+          { ...RIG_STEP, part: `rig.sh ${args[0]}` },
+          ["bash", path.join(scenarios, "rig.sh"), ...args],
+          env
+        );
+        return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+      };
+      const plain = cli("batch", scenario, "1", "head");
+      expect(plain.code).toBe(1);
+      expect(plain.stderr).toContain(`rig.sh batch-scored ${scenario}`);
+      expect(existsSync(path.join(work, "services"))).toBe(false);
+      // Services, profile building and model launch belong to the real-process row. A planted
+      // scored row already fills this cell; reaching scored_attempt would launch it again.
+      const batch = bash(
+        [
+          defs(
+            "fail",
+            "owner_walk_case",
+            "controller_p0_case",
+            "run_name",
+            "cmd_batch_scored",
+            "batch_scored_cell",
+            "scored_count"
+          ),
+          "work=$1 maps=$1/maps here=$2",
+          "load_label() { :; }; require_label_texts() { :; }; co=$here",
+          "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
+          "label_texts() { echo texts:$*; }; scored_attempt() { fail 'relaunched a filled cell'; }",
+          'cmd_batch_scored "$3" 1 head',
+        ].join("\n"),
+        [work, scenarios, scenario],
+        env
+      );
+      expect(batch).toEqual({ code: 0, stdout: "locked\nservices:1\ntexts:build\n", stderr: "" });
+      const rows = cli("rows", scenario);
+      expect(rows.code).toBe(0);
+      expect(JSON.parse(rows.stdout.slice(4))).toMatchObject({ run: name, scenario });
+      const cell = cli("cell", scenario, "head", kase, "1");
+      expect({ code: cell.code, stderr: cell.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(cell.stdout).toContain(`cell ${scenario} head ${kase}: 1 runs, 1 scored`);
+      const evidence = cli("evidence", scenario);
+      expect(evidence.code).toBe(0);
+      expect(evidence.stdout).toContain(`### ${name}`);
+
+      const score = bash(
+        `${defs("note", "fail", "cmd_rows", "cmd_score")}\nwork=$1 maps=$1/maps here=$2\nscore_scored_run() { echo "rescored $1"; }\ncmd_score "$3"`,
+        [work, scenarios, scenario]
+      );
+      expect(score.code).toBe(0);
+      expect(score.stdout).toContain(`rescored ${name}\nrow `);
+      expect(score.stdout).toContain(`"scenario":"${scenario}"`);
+
+      const stored = plantDownload(work, store.bucket, [name]);
+      const log = path.join(work, "job.log");
+      writeFileSync(
+        log,
+        `${stored}scored-job ${scenario} head ${kase}, label head: ${cell.stdout.slice(cell.stdout.indexOf(": ") + 2)}`
+      );
+      const restored = freshDir("restored-scenario");
+      const restore = childSpawn(
+        { ...RIG_STEP, part: "rig.sh restore-stored" },
+        ["bash", path.join(scenarios, "rig.sh"), "restore-stored", scenario],
+        { ...env, SKILL_SCENARIOS_WORK: restored }
+      );
+      expect({
+        code: restore.exitCode,
+        stderr: restore.stderr.toString(),
+        restored: restore.stdout.toString().includes(`1 runs of ${scenario} restored from it`),
+      }).toEqual({ code: 0, stderr: "", restored: true });
+      expect(readFileSync(path.join(restored, "maps", "runs", name, "row.json"), "utf8")).toBe(
+        readFileSync(path.join(work, "maps", "runs", name, "row.json"), "utf8")
+      );
+      const checked = cli("check-stored", store.bucket, log);
+      expect({ code: checked.code, stderr: checked.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(checked.stdout).toContain(`checked ${name}: as stored`);
+    }
+  );
+
+  test("controller-p0 T33: check-stored reads the pair Job's own count for each label and ignores another scenario's cell lines", () => {
+    const work = freshDir("controller-store");
+    const store = plantStore();
+    const names = ["head", "base-step3"].map((label) => plantControllerCell(work, label, "gpt"));
+    const stored = plantDownload(work, store.bucket, names);
+    const log = path.join(work, "pair.log");
+    const head =
+      "scored-job controller-p0 pair gpt, label head: 1 runs, 1 scored, 0 rig errors, count 1; verdict pass\n";
+    const base = head.replace("label head:", "label base-step3:");
+    const other = head.replace("controller-p0 pair", "owner-walk head");
+    const check = (lines: string) => {
+      writeFileSync(log, stored + lines);
+      return childSpawn(
+        { ...RIG_STEP, part: "rig.sh check-stored" },
+        ["bash", path.join(scenarios, "rig.sh"), "check-stored", store.bucket, log],
+        { SKILL_SCENARIOS_WORK: work }
+      );
+    };
+    const checked = check(head + base + other.replace("count 1", "count 5"));
+    expect({
+      code: checked.exitCode,
+      stderr: checked.stderr.toString(),
+      failure: checked.exitCode === 0 ? "" : checked.stdout.toString(),
+    }).toEqual({ code: 0, stderr: "", failure: "" });
+    const lines = checked.stdout.toString().trim().split("\n");
+    expect(lines.filter((line) => line.startsWith("checked "))).toHaveLength(2);
+    expect(lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ label: "base-step3", count: 1, verdict: "pass" }),
+      expect.objectContaining({ label: "head", count: 1, verdict: "pass" }),
+    ]);
+    const missing = check(base + other);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stdout.toString()).toContain("the Job's logs name no count for head gpt");
   });
 });
 
@@ -6585,6 +6903,13 @@ describe("scored-job.sh", () => {
       String.raw`#!/usr/bin/env bash
 work=$SKILL_SCENARIOS_WORK
 printf '%s\n' "$*" >>"$work/rig-calls"
+if [ "$2" = controller-p0 ]; then
+  case $1 in
+  batch-scored) printf 'family=%s owner_case=%s plans=%s\n' "$SKILL_SCENARIOS_FAMILY" "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"; exit ;;
+  cell) echo "cell controller-p0 $3 $4: 1 runs, 1 scored, 0 rig errors, count $5; verdict pass"; exit ;;
+  rows) echo 'row {"scenario":"controller-p0"}'; exit ;;
+  esac
+fi
 case $1 in
 batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
@@ -6613,6 +6938,8 @@ esac
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
+*"/controller-p0.ts cases") printf 'claude 5\ngpt 5\n' ;;
+*"/score.ts cells") printf 'cells %s\n' "$4" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
 `,
@@ -6645,6 +6972,52 @@ esac
     LEGION_TEST_NATS_URL: "nats://127.0.0.1:4222",
     LEGION_TEST_OMP: "/work/omp/bin/omp",
   };
+
+  test("controller-p0 T34: pair builds the control from the label commit and scores both labels in one batch", () => {
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const { repo, work, run } = plantedJob();
+    const commit = git(repo, "rev-parse", "HEAD").trim();
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const base = path.join(work, "label-trees/base-step3/tree");
+    const job = run(standin, ["controller-p0", "pair", "--case", "gpt", "--count", "2"]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.calls.trim().split("\n")).toEqual([
+      `install ${repo}`,
+      `profile head ${repo}`,
+      `label-tree base-step3 ${commit} ${controls}/controller-p0-base-step3.txt`,
+      `install ${base}`,
+      `profile base-step3 ${base}`,
+      "batch-scored controller-p0 2 head base-step3",
+      "rows controller-p0",
+      "cells controller-p0",
+      "cell controller-p0 head gpt 2",
+      "cell controller-p0 base-step3 gpt 2",
+    ]);
+    expect(job.env).toBe("family=gpt owner_case= plans=\n");
+    const lines = job.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("scored-job controller-p0 pair "));
+    expect(lines).toEqual(
+      ["head", "base-step3"].map(
+        (label) =>
+          `scored-job controller-p0 pair gpt, label ${label}: 1 runs, 1 scored, 0 rig errors, count 2; verdict pass`
+      )
+    );
+    const family = plantedJob().run({ ...standin, SKILL_SCENARIOS_FAMILY: "claude" }, [
+      "controller-p0",
+      "pair",
+    ]);
+    expect(family.code).toBe(0);
+    expect(family.calls).toContain("batch-scored controller-p0 5 head base-step3\n");
+    for (const [args, why] of [
+      [["controller-p0", "head", "--case", "gpt"], "pair"],
+      [["controller-p0", "pair"], "SKILL_SCENARIOS_FAMILY"],
+    ] as const) {
+      const refused = plantedJob().run(standin, [...args]);
+      expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
+      expect(refused.stderr).toContain(why);
+    }
+  });
 
   // Catches: a Job that skips a step, runs them out of order, hands the rig another case, store or
   // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's.

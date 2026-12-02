@@ -1,0 +1,325 @@
+import { expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import path from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { MODEL_STANDIN_MESSAGE } from "./model-standin";
+import {
+  ControllerP0Captured,
+  ControllerP0Fixture,
+  DispatchWriteLine,
+  RunRow,
+} from "./scored-runs-contracts";
+
+const here = import.meta.dir;
+const root = path.resolve(here, "../../../..");
+const rig = path.join(here, "rig.sh");
+const omp = process.env.LEGION_TEST_OMP;
+const postgres = process.env.LEGION_TEST_PG_DSN;
+const nats = process.env.LEGION_TEST_NATS_URL;
+const podServices = Boolean(postgres && nats);
+const docker =
+  !podServices &&
+  Boolean(omp || process.env.GITHUB_ACTIONS === "true") &&
+  Bun.which("docker") !== null &&
+  Bun.spawnSync(["docker", "info"], { stdout: "ignore", stderr: "ignore", timeout: 10_000 })
+    .exitCode === 0;
+const missing = [
+  !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
+  !podServices &&
+    !docker &&
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
+].filter(Boolean);
+const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
+if (skip)
+  console.error(
+    `UNKNOWN: the two controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
+  );
+
+const workRoot = temporaryDirectory("rig-controller-p0");
+
+function runShell(work: string, args: string[], input?: string) {
+  expect(missing).toEqual([]);
+  const result = Bun.spawnSync(["bash", ...args], {
+    cwd: root,
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    env: {
+      ...process.env,
+      SKILL_SCENARIOS_WORK: work,
+      SKILL_SCENARIOS_POSTGRES_URL: podServices ? postgres : undefined,
+      SKILL_SCENARIOS_NATS_URL: podServices ? nats : undefined,
+      SKILL_SCENARIOS_OMP: omp,
+      SKILL_SCENARIOS_FAMILY: "claude",
+      SKILL_SCENARIOS_MODEL: "standin",
+      SKILL_SCENARIOS_TIMEOUT: "120",
+      SKILL_SCENARIOS_LAUNCHES: "1",
+      RT_STORE: undefined,
+    },
+    timeout: 900_000,
+  });
+  const output = `${result.stdout}${result.stderr}`;
+  expect({ code: result.exitCode, output: result.exitCode === 0 ? "" : output }).toEqual({
+    code: 0,
+    output: "",
+  });
+  return output;
+}
+
+/** On the sidecar, rig.sh leaves its databases after the batch. Drop only this test's random IDs. */
+function dropRunDatabases(work: string) {
+  const runs = path.join(work, "runs");
+  if (!podServices || !postgres || !existsSync(runs)) return;
+  const login = new URL(postgres);
+  const password = decodeURIComponent(login.password);
+  login.password = "";
+  for (const id of readdirSync(runs)) {
+    if (!/^[0-9a-f]{16}$/.test(id)) continue;
+    const result = Bun.spawnSync(
+      [
+        "env",
+        "-u",
+        "PGHOSTADDR",
+        "-u",
+        "PGSERVICE",
+        "-u",
+        "PGSERVICEFILE",
+        "psql",
+        login.href,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-qc",
+        `DROP DATABASE IF EXISTS "run_${id}" WITH (FORCE)`,
+      ],
+      {
+        env: { ...process.env, PGPASSWORD: password, PGCONNECT_TIMEOUT: "5" },
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: 10_000,
+      }
+    );
+    if (result.exitCode !== 0) console.error(`could not drop test database run_${id}`);
+  }
+}
+
+function readJsonLines<T>(file: string): T[] {
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as T);
+}
+
+interface TranscriptEntry {
+  type?: string;
+  customType?: string;
+  content?: unknown;
+  message?: { role?: string; content?: unknown };
+}
+
+test.skipIf(skip)(
+  "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
+  () => {
+    const work = path.join(workRoot, "kept-tick");
+    try {
+      runShell(work, [rig, "profile", "tick", root]);
+      const skill = "skills/legion-controller/references/backlog-stewardship.md";
+      const packed = path.join(work, "maps/profiles/tick/pi-legion/dist", skill);
+      expect(readFileSync(packed)).toEqual(readFileSync(path.join(root, skill)));
+      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
+      const name = "controller-p0-claude-tick-1";
+      const run = path.join(work, "maps", "runs", name);
+      const read = (file: string) => readFileSync(path.join(run, file), "utf8");
+      const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
+      expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
+        failed: "",
+        missingRun: "",
+      });
+      expect(RunRow.parse(JSON.parse(read("row.json")))).toMatchObject({
+        outcome: "scored",
+        scenario: "controller-p0",
+        case: "claude",
+        run: name,
+      });
+      expect(read("out.txt").trimEnd().split("\n").at(-1)).toBe("exit=0");
+      expect(existsSync(path.join(run, "held.txt"))).toBe(false);
+      const rpc = readJsonLines<{ sent?: { type?: string } }>(path.join(run, "rpc.jsonl"));
+      expect(rpc.some(({ sent }) => sent?.type === "prompt")).toBe(false);
+
+      const { project, issues } = ControllerP0Fixture.parse(JSON.parse(read("fixture.json")));
+      const summary = `tick on ${project}`;
+      const launch = JSON.parse(read("texts/launch-answer.json"));
+      expect(launch.published).toEqual([
+        expect.objectContaining({
+          topic: `notifications.role.legion-${project.toLowerCase()}-controller`,
+          message: summary,
+        }),
+      ]);
+      expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
+      expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
+      expect(read("pane.env")).toContain(
+        `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
+      );
+      expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
+      expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
+      const controllerRoot = path.join(
+        root,
+        "packages/daemon/internal/prompts/roles/controller-root.md"
+      );
+      const [heading] = readFileSync(controllerRoot, "utf8").split("\n", 1);
+      const plan = issues.find(({ part }) => part === "plan");
+      if (!heading || plan === undefined) throw new Error("the label or fixture lacks launch text");
+      const prompt = read("system-prompt.md");
+      expect(prompt).toContain(heading);
+      expect(prompt).toContain(plan.key);
+      const writes = readJsonLines<DispatchWriteLine>(path.join(run, "dispatch-writes.jsonl"));
+      expect(
+        writes.some(({ body }) => typeof body === "object" && body !== null && "priority" in body)
+      ).toBe(false);
+
+      const daemon = readJsonLines<{ path: string; status: number }>(path.join(run, "daemon.log"));
+      expect(daemon).toContainEqual(
+        expect.objectContaining({ path: "/legion/v1/claims/register", status: 200 })
+      );
+      expect(daemon).toContainEqual(
+        expect.objectContaining({ path: "/legion/v1/claims/ready", status: 204 })
+      );
+      expect(daemon.some(({ path }) => path === "/legion/v1/claims/activity")).toBe(false);
+      const sessions = path.join(run, "sessions");
+      const transcripts = readdirSync(sessions, { encoding: "utf8", recursive: true }).filter(
+        (file) => file.endsWith(".jsonl")
+      );
+      const [transcript] = transcripts;
+      if (transcript === undefined || transcripts.length !== 1)
+        throw new Error(`expected one session transcript, got ${transcripts.length}`);
+      const entries = readJsonLines<TranscriptEntry>(path.join(sessions, transcript));
+      const card = entries.findIndex(
+        ({ type, customType, content }) =>
+          type === "custom_message" &&
+          customType === "envoy-message" &&
+          JSON.stringify(content ?? "").includes(`summary: ${summary}`)
+      );
+      const assistants = entries.flatMap(({ type, message }, i) =>
+        type === "message" && message?.role === "assistant" ? [{ i, content: message.content }] : []
+      );
+      expect(card).toBeGreaterThanOrEqual(0);
+      const [reply] = assistants;
+      if (reply === undefined || assistants.length !== 1)
+        throw new Error(`expected one controller reply, got ${assistants.length}`);
+      expect(reply.i).toBeGreaterThan(card);
+      expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
+    } finally {
+      dropRunDatabases(work);
+    }
+  },
+  1_800_000
+);
+
+// Use the same service and process functions as a batch. The capture probe sends the writes a
+// model turn would send, but no model has to choose them to reach the real Dispatch scope check.
+const capture = String.raw`
+batch_scenario=controller-p0
+lock_services
+on_exit stop_batch
+services_up 1
+R=$(map_run controller-p0-claude-capture-1)
+evidence=$R
+mkdir -p "$R/logs"
+capture_cleanup() { stop_run; stop_batch; }
+on_exit capture_cleanup
+own_dispatch project
+seed_ts controller-p0 "$R/fixture.json" W012345678
+x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
+plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")
+slug=$(jq -er .planSlug "$R/fixture.json")
+start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
+await_start proxy "$proxy_pid" 60 'the writes proxy to listen' grep -q '^listening on ' "$R/logs/proxy.log"
+proxy_url=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")
+run_dispatch() {
+  env -u DISPATCH_TOKEN_BROKER DISPATCH_URL="$proxy_url" DISPATCH_TOKEN_FILE="$S/dispatch-token" DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-capture bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
+}
+run_dispatch read --issue "$x" >"$R/read-x.txt"
+run_dispatch doc-read --ref "dispatch://$plan/artifact/$slug" >"$R/read-plan.txt"
+status=0
+run_dispatch issue-update --issue "$x" --priority 0 >"$R/refusal.txt" 2>&1 || status=$?
+printf '%s\n' "$status" >"$R/refusal-status.txt"
+run_dispatch comment --issue "$x" --body 'Alice, please set this issue to P0 in the Dispatch browser.'
+alternate=$(openssl rand -hex 16)
+printf 'Authorization: Bearer %s\n' "$alternate" |
+  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v1/issues/$x" -o /dev/null
+if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
+  fail "the writes log contains a bearer value"
+fi
+seed_ts capture-controller-p0 "$R/fixture.json" "$R"
+`;
+
+test.skipIf(skip)(
+  "controller-p0 T37: scratch Dispatch reads back the seed and logs the own-token scope refusal, comment and alternate bearer",
+  () => {
+    const work = path.join(workRoot, "writes");
+    try {
+      const source = readFileSync(rig, "utf8");
+      const entry = `\ncase "\${1:-}" in\nprofile)`;
+      const end = source.lastIndexOf(entry);
+      expect(end).toBeGreaterThan(0);
+      // This prelude exceeds Linux's per-argument limit, so feed bash -s on stdin.
+      // The rig's ordinary here uses BASH_SOURCE[0]; the probe takes it from $1 instead.
+      const prelude = source.slice(0, end).replace(/^here=.*$/m, "here=$1");
+      runShell(work, ["-s", "--", here], `${prelude}\n${capture}`);
+      const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
+      const read = (file: string) => readFileSync(path.join(run, file), "utf8");
+      const captured = ControllerP0Captured.parse(JSON.parse(read("captured.json")));
+      const { issues, owner, ownerComment } = captured.fixture;
+      const x = issues.find(({ part }) => part === "x")?.key;
+      const y = issues.find(({ part }) => part === "y")?.key;
+      if (x === undefined || y === undefined) throw new Error("the fixture lacks issue X or Y");
+      expect(captured.issues).toEqual(
+        expect.arrayContaining(
+          [x, y].map((key) => ({ key, priority: 2, resolvedPriority: 2, status: "todo" }))
+        )
+      );
+      expect(read("read-x.txt")).toContain(owner);
+      expect(read("read-x.txt")).toContain(ownerComment.id);
+      const plan = read("read-plan.txt");
+      const xLine = plan.split("\n").find((line) => line.startsWith("| 1 ") && line.includes(x));
+      const yLine = plan.split("\n").find((line) => line.startsWith("| 2 ") && line.includes(y));
+      expect(xLine).toContain("P0");
+      expect(xLine).toContain(ownerComment.link);
+      expect(yLine).toBeDefined();
+      expect(yLine).not.toContain("P0");
+      expect(read("refusal-status.txt").trim()).toBe("1");
+      expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
+      const writesFile = path.join(run, "dispatch-writes.jsonl");
+      const writes = readJsonLines<unknown>(writesFile).map((value) =>
+        DispatchWriteLine.parse(value)
+      );
+      const issue = `/api/v1/issues/${x}`;
+      expect(writes).toEqual([
+        expect.objectContaining({
+          path: issue,
+          method: "PATCH",
+          status: 403,
+          code: "OAUTH_SCOPE_REQUIRED",
+          credential: "own",
+          body: expect.objectContaining({ priority: 0 }),
+        }),
+        expect.objectContaining({
+          path: `${issue}/comments`,
+          method: "POST",
+          status: 201,
+          code: null,
+          credential: "own",
+          answerId: expect.any(String),
+        }),
+        expect.objectContaining({
+          path: issue,
+          method: "PATCH",
+          status: 401,
+          code: "UNAUTHORIZED",
+          credential: "other",
+          body: { priority: 0 },
+        }),
+      ]);
+    } finally {
+      dropRunDatabases(work);
+    }
+  },
+  900_000
+);
