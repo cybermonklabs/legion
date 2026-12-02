@@ -241,6 +241,61 @@ func (p *deliveryRankProof) lenderEvent() {
 	}
 }
 
+// lenderDuringRead is c-event's lender step with Q's setting changed while the first read that
+// names Q's setting is out. The answer is held while Q's project.updated goes onto the stream and
+// an unrelated issue event moves A's durable past it. A takes the held answer only then, so R3
+// and R4 need A to read again and put E first, as the lender step does.
+func (p *deliveryRankProof) lenderDuringRead() {
+	board := p.board()
+	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	q.boot()
+	a.putHolder("Occupied capacity")
+	e, d := a.file("Independent earlier place", 2, nil), a.file("Borrowing later place", 2, nil)
+	a.todo(d, e)
+	a.line(rankPriority, e, d)
+	held := proxy.hold(p.t)
+	// The new link makes A read again, and that read is the first that names Q's setting.
+	q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	p.snapshot(held, d.Key, e.Key)
+	q.setOrder(rankBoard)
+	q.putGates("criteria")
+	q.file("Cursor filler", 3, nil)
+	js := workflowJetStream(p.t, p.broker)
+	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	subject := "notifications.dispatch.project." + q.cfg.Project + ".project.updated"
+	event, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
+	if err != nil {
+		p.t.Fatalf("%s is not on the stream: %v", subject, err)
+	}
+	info, err := stream.Info(p.t.Context())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	last := info.State.LastSeq
+	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+a.cfg.Project+"-dispatch")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "A's durable to acknowledge the stream's last sequence", func() bool {
+		ci, err := consumer.Info(p.t.Context())
+		return err == nil && ci.AckFloor.Stream >= last
+	})
+	p.note("Q's project.updated is stream sequence %d; A's durable acknowledged through %d before the held answer went", event.Sequence, last)
+	held.open()
+	after := a.line(rankPriority, e, d)
+	for _, candidate := range []scratchIssue{e, d} {
+		if band := after.Issues[candidate.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
+			p.t.Fatalf("%s did not stand in P2 after Q stopped lending priority", candidate.Key)
+		}
+	}
+}
+
 func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *rankProxy) {
 	board := p.board()
 	a, b := board.project("A", rankBoard, cap), board.project("B", rankBoard, 1)

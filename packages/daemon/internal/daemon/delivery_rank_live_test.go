@@ -79,6 +79,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
 		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
+		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},
 		{"c-unread-refusal", false, false, (*deliveryRankProof).refusal},
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
