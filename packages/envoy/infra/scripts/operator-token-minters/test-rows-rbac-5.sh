@@ -103,8 +103,10 @@ name_limited_row() {
       # RoleBinding), and live_named reads from the cluster's roles each rule that limits one of
       # them by name. The rights the check still reviews by name are its own fixed ones, not a
       # binding's: the signers of the certificate chain, a guarded pair's ServiceAccount, and each
-      # token Secret it listed.
+      # token Secret it listed. The world is marked review-record-requests, so the fake keeps each
+      # review asked for the read below.
       subject_grant "$cluster" "$subject" bind rbac.authorization.k8s.io roles "" envoy-operator operator-role
+      : >"$world/clusters/$cluster/review-record-requests"
       run
       want_status 1 "a bind limited to one role's name, read from the cluster's roles"
       want_line "FINDING $who: bind roles.rbac.authorization.k8s.io operator-role in envoy-operator" \

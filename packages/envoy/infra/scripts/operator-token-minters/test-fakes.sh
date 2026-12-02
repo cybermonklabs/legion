@@ -284,9 +284,9 @@ case "${args[*]}" in
     shaped_answer reviews
     [ ! -e "$dir/refuse-sar" ] || forbidden subjectaccessreviews.authorization.k8s.io 'create resource "subjectaccessreviews" in API group "authorization.k8s.io"' container.subjectAccessReviews.create
     # kubectl create, given a List, creates each object on its own and prints one JSON document per
-    # object it made, never a List (kubectl 1.35.9's create.go), so this answers so. Each call is
-    # counted in review-calls, under a lock, since a review may be asked by several calls at once
-    # (REVIEW_WORKERS): two calls that took the same number would write one file over the other.
+    # object it made, never a List (kubectl 1.35.9's create.go), so this answers so. Each call takes
+    # a number of its own, since a review may be asked by several calls at once (REVIEW_WORKERS):
+    # two calls that took the same number would write one file over the other.
     # With one worker (the harness's default) the first call is the step's reviews and each later
     # one a follow_becomes round, which is what the markers below name; a row that sets
     # REVIEW_WORKERS itself uses none of them (its items mark review-record-cpus, below).
@@ -296,13 +296,18 @@ case "${args[*]}" in
     #   review-follow-nostatus answers a follow round's reviews with no status (row cy);
     #   review-witness-copied answers the witness's reviews with copies of the first other review,
     #   and review-repeated answers the last review with a copy of the first, keeping the count (row cy).
-    # The count is read by the shell's own read, so no process starts for it.
-    while ! mkdir "$dir/review-calls.lock" 2>/dev/null; do :; done
+    # Its number, with no process: the call appends a line no other call holds (its pid and the
+    # time) to review-calls, in one write to a file opened for append, which no other write splits,
+    # and takes the place of the first line equal to it. So calls that run at once take 1, 2, 3, …
+    # in the order they append, and review-calls holds a line a call. No lock, whose release needs
+    # rm (mkdir and rmdir were two processes a call), and no claim file a number, which would outlive
+    # row cz's reset: the reset removes review-calls, so its next run numbers from 1.
+    claim="$BASHPID $EPOCHREALTIME"
+    printf '%s\n' "$claim" >>"$dir/review-calls"
+    mapfile -t taken <"$dir/review-calls"
     calls=0
-    [ ! -e "$dir/review-calls" ] || read -r calls <"$dir/review-calls"
+    while [ "${taken[calls]}" != "$claim" ]; do calls=$((calls + 1)); done
     calls=$((calls + 1))
-    echo "$calls" >"$dir/review-calls"
-    rmdir "$dir/review-calls.lock"
     # A world marked review-record-cpus (rows cy and cz, whose items run review's four calls at once
     # with their process pinned to one CPU: the pool counts one slot for each part, and the pin keeps
     # the four calls on one core while they still overlap) gets this call's own Cpus_allowed_list in
@@ -321,16 +326,24 @@ case "${args[*]}" in
       done
       printf '%s\n' "$cpus" >"$dir/review-call-$calls.cpus"
     fi
-    # Each review asked, one a line (verb, group, resource, subresource, namespace, name, and the
-    # subject), in this call's own file, which a row reads as review-requests-*.tsv: calls that run
-    # at once must not write one file between them. A row that holds the check to what it reviewed
-    # and what it left to the roles' read reads them (row bu's handed-off item).
-    tee "$dir/review-call-$calls.json" |
-      jq -r '.items[] | .spec as $s | ($s.resourceAttributes // {})
-        | [.verb, (.group // ""), .resource, (.subresource // ""), (.namespace // ""), (.name // ""),
-           ($s.user // "group:" + ((($s.groups // []) | join(","))))] | @tsv' \
-        >"$dir/review-requests-$calls.tsv" 2>/dev/null || true
-    set -- "$dir/review-call-$calls.json"
+    # A world a row reads them from, one marked review-record-requests (row bu's handed-off item),
+    # review-record-cpus (rows cy and cz: want_one_cpu_calls, and row cz's batch pick and count),
+    # or review-refuse-holding or review-short-holding (holding, below), keeps this call's request,
+    # review-call-<n>.json, and each review asked, one a line (verb, group, resource, subresource,
+    # namespace, name, and the subject), in this call's own file, which a row reads as
+    # review-requests-*.tsv: calls that run at once must not write one file between them. Any other
+    # world writes neither, and the answer's jq reads the request on its stdin: two processes and a
+    # parse of the whole request fewer a call.
+    request=()
+    if [ -e "$dir/review-record-requests" ] || [ -e "$dir/review-record-cpus" ] ||
+      [ -e "$dir/review-refuse-holding" ] || [ -e "$dir/review-short-holding" ]; then
+      tee "$dir/review-call-$calls.json" |
+        jq -r '.items[] | .spec as $s | ($s.resourceAttributes // {})
+          | [.verb, (.group // ""), .resource, (.subresource // ""), (.namespace // ""), (.name // ""),
+             ($s.user // "group:" + ((($s.groups // []) | join(","))))] | @tsv' \
+          >"$dir/review-requests-$calls.tsv" 2>/dev/null || true
+      request=("$dir/review-call-$calls.json")
+    fi
     # A world marked review-refuse-holding or review-short-holding (a subject, as the record's
     # last field writes it) refuses, or answers one review short, the one call that asks about
     # that subject, whichever batch that is (row cz's later-batch items). The subjects reach grep
@@ -352,23 +365,48 @@ case "${args[*]}" in
     [ ! -e "$dir/review-repeated" ] || repeated=on
     [ ! -e "$dir/review-follow-refused" ] || follow_refused=on
     [ ! -e "$dir/review-follow-nostatus" ] || follow_nostatus=on
+    # A review is allowed by the first grant, in grants.json's order, whose subject is its user or
+    # one of its groups and whose rule covers its attributes. The grants are indexed once a call by
+    # the subject they name (a ServiceAccount as its user name system:serviceaccount:<ns>:<name>, a
+    # Group by its name, any other kind as a user name), each by its place in grants.json, so a
+    # review reads only its own subjects' grants, in that order. A review whose user is no string,
+    # whose groups are no list of strings or whose attributes are no object, or grants that are no
+    # list of objects each with an object or no subject, are matched by walking every grant, as
+    # before the index, so every input is answered, or fails, as then.
     jq --slurpfile grants "$dir/grants.json" --arg masters "$masters" \
       --arg reversed "$reversed" --arg copied "$copied" \
       --arg repeated "$repeated" --argjson call "$calls" --arg short "$short" \
       --arg follow_refused "$follow_refused" --arg follow_nostatus "$follow_nostatus" '
-      def answer:
+      $grants[0] as $all
+      | (if ($all | type) == "array" and all($all[]; type == "object" and (.subject | type == "object" or type == "null")) then
+           reduce range(0; $all | length) as $i ({user: {}, group: {}};
+             $all[$i].subject as $sub
+             | if $sub.kind == "ServiceAccount" then .user["system:serviceaccount:\($sub.namespace):\($sub.name)"] += [$i]
+               elif ($sub.name | type) != "string" then .
+               elif $sub.kind == "Group" then .group[$sub.name] += [$i]
+               else .user[$sub.name] += [$i] end)
+         else null end) as $index
+      | def answer:
         .spec as $s | ($s.resourceAttributes // {}) as $a
         | ($s.user // "") as $user | ($s.groups // []) as $groups
-        | [ $grants[0][]
-            | select(
-                (if .subject.kind == "ServiceAccount" then $user == "system:serviceaccount:\(.subject.namespace):\(.subject.name)"
-                 elif .subject.kind == "Group" then (.subject.name as $name | any($groups[]; . == $name))
-                 else $user == .subject.name end)
-                and (.verb == "*" or .verb == ($a.verb // "")) and (.group == "*" or .group == ($a.group // ""))
-                and (.resource == "*" or .resource == ($a.resource // "")) and (.subresource == "*" or .subresource == ($a.subresource // ""))
-                and (.namespace == null or .namespace == ($a.namespace // ""))
-                and (.name == null or .name == ($a.name // "")))
-            | .binding ] as $by
+        | def covers:
+            (.verb == "*" or .verb == ($a.verb // "")) and (.group == "*" or .group == ($a.group // ""))
+            and (.resource == "*" or .resource == ($a.resource // "")) and (.subresource == "*" or .subresource == ($a.subresource // ""))
+            and (.namespace == null or .namespace == ($a.namespace // ""))
+            and (.name == null or .name == ($a.name // ""));
+          (if $index != null and ($user | type) == "string" and ($a | type) == "object"
+              and ($groups | type) == "array" and all($groups[]; type == "string") then
+             [ (($index.user[$user] // []) + ([$groups[] | $index.group[.] // []] | add // []) | unique[])
+               | $all[.] | select(covers) | .binding ]
+           else
+             [ $grants[0][]
+               | select(
+                   (if .subject.kind == "ServiceAccount" then $user == "system:serviceaccount:\(.subject.namespace):\(.subject.name)"
+                    elif .subject.kind == "Group" then (.subject.name as $name | any($groups[]; . == $name))
+                    else $user == .subject.name end)
+                   and covers)
+               | .binding ]
+           end) as $by
         | (($masters == "on" and any($groups[]; . == "system:masters"))) as $master
         | . + {status: (if $master then {allowed: true, reason: "RBAC: allowed by ClusterRoleBinding \"cluster-admin\" of ClusterRole \"cluster-admin\" to Group \"system:masters\""}
                         elif ($by | length) > 0 then {allowed: true, reason: "RBAC: allowed by \($by[0])"}
@@ -381,7 +419,7 @@ case "${args[*]}" in
       | (if $call > 1 and $follow_refused == "on" then map(.status = {allowed: false}) else . end)
       | (if $call > 1 and $follow_nostatus == "on" then map(del(.status)) else . end)
       | (if $short == "on" then .[:-1] else . end)
-      | .[]' "$1"
+      | .[]' "${request[@]}"
     ;;
   "get serviceaccounts --all-namespaces -o json")
     # Each ServiceAccount's uid is its world entry's uid (sa_uid), else uid-<namespace>-<name>.
