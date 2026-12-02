@@ -20,8 +20,9 @@ body: |-
   unkeyed write goes on with once its client has gone, such as a status change's last comment.
   The server's own work waits on its own bounds alone, however far past the caller's bound its
   request is: a broadcast's delivery, a question's answering run, the store of display trees, the
-  finish of a delivery settle that a bound of the server's cut, an architecture sync, and a
-  close's ask sweep, whose transaction ends 45 seconds after it begins.
+  finish of a delivery settle that a bound of the server's cut, an architecture sync, the record
+  of a write's related-item checks, the refresh of a person's lapsed sign-in, the record of a
+  GitHub rate limit, and a close's ask sweep, whose transaction ends 45 seconds after it begins.
   At most 48 of the shared pool's 64 connections carry a caller's write transactions at once. The
   connection pool itself takes the slot, so every transaction that may write which a write (a
   request on any route but a `GET`) or a websocket opens holds one, whatever code opens it, a close's settlement of its issue's documents among

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -82,7 +83,10 @@ func (m *Membership) Confirm(ctx context.Context, email string) error {
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		// The flight is the server's own work for every request it serves, so the starter's write
+		// bound and write limiter go too: what it writes, a confirmation or a sign-in's end, waits
+		// for no slot of the starter's write limit.
+		refreshCtx, cancel := c.WithTimeout(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)), refreshTimeout)
 		defer cancel()
 		return nil, m.refresh(refreshCtx, email)
 	})

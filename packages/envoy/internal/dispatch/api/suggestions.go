@@ -1184,9 +1184,11 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 // it. The rows are no write of the request that ran the check: they record a write that has
 // already committed and marked its key, so they are made outside its transaction, under a context
 // with the request's commit step taken off (store.WithoutBeforeCommit), so that the record never
-// marks the request's Idempotency-Key, and a failure is only logged.
+// marks the request's Idempotency-Key, and a failure is only logged. The record is the server's own
+// bookkeeping, so its begin takes the caller's mark and write limiter off too
+// (store.WithoutCallerWriteDeadline): it holds no slot of the caller's write limit.
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutCallerWriteDeadline(store.WithoutBeforeCommit(ctx)))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}

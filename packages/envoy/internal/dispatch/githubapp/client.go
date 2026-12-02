@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -275,7 +276,9 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return value, nil
 		}
 		// Armed in the one call that runs, so a caller that joins a running fetch arms nothing.
-		shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+		// The fetch is the server's own work for every caller it serves, so the starter's write
+		// bound and write limiter go too (store.WithoutCallerWriteDeadline).
+		shared, cancel := c.bound(store.WithoutCallerWriteDeadline(context.WithoutCancel(ctx)), calls)
 		defer cancel()
 		fetched, err := fetch(shared)
 		if err != nil {

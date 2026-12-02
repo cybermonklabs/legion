@@ -39,24 +39,27 @@ import (
 // server.begin takes its slot through the same door, putting its own server's limiter on the
 // context of the transaction it opens, so nothing counts twice.
 //
-// A GET carries no limiter, so a transaction its handler opens outside server.begin, such as the
-// search's scan (beginSearchScan), holds no slot and is served from the connections the limit
-// leaves for the reads; one it opens through server.begin holds one, as every write transaction
-// server.begin opens does.
+// A GET carries no limiter, so a transaction its handler opens outside server.begin holds no slot
+// and is served from the connections the limit leaves for the reads; one it opens through
+// server.begin holds one, as every write transaction server.begin opens does.
 //
-// Three kinds of transaction hold no slot at the door. A read-only one, such as the reads of an
-// issue's Legion state (readLegionIssue) and of the Legion board (readRecorded): the readers are
-// what the rest of the pool is kept for. One of the server's own work, which takes the limiter off
-// with the caller's mark where it starts (store.WithoutCallerWriteDeadline: detachedFrom, the
-// mention lanes, the delivery sweep, and an architecture source's sync, whose flight takes the
-// mark off for every caller it serves, architecture's Importer.flight), except where it opens its
-// transaction through server.begin, which holds a slot of its server's limit for every write
-// transaction it opens, the close's ask sweep's and a detached delivery's included. And one of a
-// pass that runs on a server built apart from the serving one (&server{deps: deps}, as
-// RepairIssueAsks, RunIssueAskRepair and RunParentStatusFixAtBoot build): its requests are no
-// caller's, and its server.begin takes a slot of its own limiter, of as many slots. So the 48
-// bound the write transactions of the serving server's callers and its server.begin, and not every
-// connection a request or a pass takes.
+// Three kinds of transaction hold no slot at the door. A read-only one, on any route, such as the
+// reads of an issue's Legion state (readLegionIssue) and of the Legion board (readRecorded) and
+// the search's scan (beginSearchScan), which a write's related-item check opens as a search does:
+// the readers are what the rest of the pool is kept for. One of the server's own work, which takes
+// the limiter off with the caller's mark where it starts (store.WithoutCallerWriteDeadline:
+// detachedFrom; the mention lanes; the delivery sweep; an architecture source's sync, whose flight
+// takes the mark off for every caller it serves, architecture's Importer.flight; the record of a
+// write's related-item checks, insertRelatedChecks; a person's sign-in refresh, whose flight takes
+// the mark off for every request it serves, identity's Membership.Confirm; and the record of a
+// GitHub rate limit, ratelimit's Store.Record, and the GitHub lookups githubapp shares between its
+// callers, its ttlCache.get), except where it opens its transaction through server.begin, which
+// holds a slot of its server's limit for every write transaction it opens, the close's ask sweep's
+// and a detached delivery's included. And one of a pass that runs on a server built apart from the
+// serving one (&server{deps: deps}, as RepairIssueAsks, RunIssueAskRepair and
+// RunParentStatusFixAtBoot build): its requests are no caller's, and its server.begin takes a slot
+// of its own limiter, of as many slots. So the 48 bound the write transactions of the serving
+// server's callers and its server.begin, and not every connection a request or a pass takes.
 //
 // It is 48 of the pool's 64, leaving 16. The figure is measured rather than apportioned.
 // Instrumented over a burst of 320 concurrent API writes to documents of a mebibyte on the

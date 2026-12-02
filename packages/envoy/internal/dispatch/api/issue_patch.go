@@ -388,8 +388,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		s.settleIssueBeforeClose(call.outliving, key)
 	}
 	// Use a fresh snapshot per statement. In particular, a controller check at the start
-	// of the write phase must see any change since the read phase. The transaction holds a slot of
-	// the write limit while it is open, as every write transaction of the API does (beginTx).
+	// of the write phase must see any change since the read phase.
 	tx, err := s.beginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return issueWriteResult{}, err

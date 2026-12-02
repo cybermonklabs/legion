@@ -1521,10 +1521,11 @@ func (s *server) routeContext(limitWrites bool, handler http.HandlerFunc) http.H
 // markCaller is ctx marked as a live caller's request beginning now, as routeContext and
 // trackTransactions mark it: tracked for the pool's nested-acquire check, with the caller's mark,
 // and, where it limits its writes (limitWrites), the serving server's write limiter beside it. A
-// GET carries no limiter, so a transaction its handler opens on the pool outside server.begin,
-// such as the search's scan (beginSearchScan), takes no slot and is served from the connections
-// the limit leaves for the reads; one it opens through server.begin holds a slot, as every write
-// transaction server.begin opens does.
+// GET carries no limiter, so a transaction its handler opens on the pool outside server.begin
+// takes no slot and is served from the connections the limit leaves for the reads; one it opens
+// through server.begin holds a slot, as every write transaction server.begin opens does. A
+// read-only transaction takes none on any route, such as the search's scan (beginSearchScan) and
+// the reads of an issue's Legion state (readLegionIssue) and of the Legion board (readRecorded).
 func (s *server) markCaller(ctx context.Context, limitWrites bool) context.Context {
 	marked := docs.WithCallerRequest(store.WithTransactionTracking(ctx))
 	if !limitWrites {
