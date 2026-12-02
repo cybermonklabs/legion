@@ -101,6 +101,11 @@ var buildCommit string
 
 type bootConfig struct {
 	DatabaseURL string
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
+	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
+	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one.
 	AgentTokens *auth.SharedAgentTokens
@@ -386,6 +391,7 @@ func main() {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	logConnectionBudget(boot.ConnectionBudget)
 	// Dispatch's Google Cloud identity at the listener needs a metadata server, decided once here:
 	// a machine with none refuses to start, naming the setting, and a metadata server that does
 	// not answer later fails only the call it was asked for, which its delivery tries again.
@@ -1889,6 +1895,13 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
 		return bootConfig{}, err
 	}
+	// Before anything connects: main opens no pool, listener or migration until this function has
+	// answered, so a budget the processes pass refuses the boot with no connection opened.
+	budget, err := resolveConnectionBudget(env)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.ConnectionBudget = budget
 	if boot.GitHubAPIBase != "" {
 		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
 			return bootConfig{}, err

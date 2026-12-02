@@ -507,6 +507,12 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("census with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 			}
 		},
+		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
+			connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_BUDGET")
+		},
+		"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
+			connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_PROCESSES")
+		},
 		"DISPATCH_AGENT_TOKEN": func(t *testing.T) {
 			refusedWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": ""}, "DISPATCH_AGENT_TOKEN required")
 			refusedWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " \n "}, "DISPATCH_AGENT_TOKEN required")

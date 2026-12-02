@@ -710,9 +710,15 @@ const listenerConnections = 5
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
 // every pool's size - the shared, rooms, room-appends, health, lease, outbox, compaction and
 // display-tree-fill pools, the registry's own pool (processes.Register) and the event horizon's
-// (Horizon) - and one
-// connection per listener it may hold at once, which the listener pool dials and hands off rather
-// than holds.
+// (Horizon) - and the listener connections it may hold at once (listenerConnections), which the
+// listener pool dials and hands off rather than holds. The server's start check multiplies it by
+// DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, resolveConnectionBudget). One connection is not in it:
+// while a migration runs, the migration runner's lock watch (pgmigrate's Locking.watchExec) dials
+// a connection of its own beside the migration's, to read what the migration's backend waits for,
+// and closes it when the migration's statement returns. So the infra component's connection
+// budget counts the lock watch as a process kind of its own, of one connection, beside the
+// server's processes.
 const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
 
 // Outbox is the pool the events outbox reads and records events through, reads the
