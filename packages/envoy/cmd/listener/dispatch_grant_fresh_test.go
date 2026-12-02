@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -179,13 +181,13 @@ func startDispatchGrantHub(t *testing.T) *dispatchGrantHub {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
-		Services:       []config.NATSService{{Kind: config.NATSDispatch, MachineID: machine, Account: account, AllProjects: true}},
-	}, natscallout.Deps{ServiceToken: func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		Services:       []config.NATSService{{Kind: config.NATSDispatch, MachineID: machine, Account: identity.Account{Kind: kubernetes.Kind, Address: account}, AllProjects: true}},
+	}, natscallout.Deps{ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 		if raw != "dispatch-token" {
-			return "", false, time.Time{}, time.Time{}, errors.New("the token did not verify")
+			return identity.Caller{}, errors.New("the token did not verify")
 		}
 		now := time.Now()
-		return account, false, now, now.Add(time.Hour), nil
+		return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
 	}})
 	if err != nil {
 		t.Fatalf("start the auth service: %v", err)

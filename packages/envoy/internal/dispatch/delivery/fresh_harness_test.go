@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -140,14 +142,14 @@ func (h *freshHub) startService(t *testing.T) {
 		SeedFile:       h.write(t, "service.seed", h.keys.ServiceSeed),
 		IssuerSeedFile: h.write(t, "issuer.seed", h.keys.IssuerSeed),
 		XKeySeedFile:   h.write(t, "xkey.seed", h.keys.XKeySeed),
-		Services:       []config.NATSService{{Kind: config.NATSDispatch, MachineID: freshMachineID, Account: dispatchAccount, AllProjects: true}},
+		Services:       []config.NATSService{{Kind: config.NATSDispatch, MachineID: freshMachineID, Account: identity.Account{Kind: kubernetes.Kind, Address: dispatchAccount}, AllProjects: true}},
 	}
-	deps := natscallout.Deps{ServiceToken: func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+	deps := natscallout.Deps{ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 		if raw != "dispatch-token" {
-			return "", false, time.Time{}, time.Time{}, errors.New("the token did not verify")
+			return identity.Caller{}, errors.New("the token did not verify")
 		}
 		now := time.Now()
-		return dispatchAccount, false, now, now.Add(time.Hour), nil
+		return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: dispatchAccount}, IssuedAt: now, Expiry: now.Add(time.Hour)}, nil
 	}}
 	service, err := natscallout.Start(context.Background(), settings, deps)
 	if err != nil {
