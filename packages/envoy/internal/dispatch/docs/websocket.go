@@ -284,13 +284,15 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // to run.
 //
 // An update the gate refused is dropped, for the delete or the closed issue, and the instance that
-// took it is marked before the update leaves the room's queue (roomCursor.dropRefused): the room
-// holds that update and the store never will, and the room's later updates can build on it. So
-// this call drops every later update of that instance as it dropped the refused one, whatever the
-// gate would read of the document by then: the restore and the reopen both lift the gate's
-// refusal, and an update the gate then stored would leave the store holding an update whose
-// predecessor it lacks. The instance closes over the refusal, and its browsers reconnect to a room
-// loaded from the store.
+// took it is marked by the append that dropped it (roomCursor.dropRefused), under the document's
+// lock and so before the update leaves the room's queue at this call's end: the room holds that
+// update and the store never will, and the room's later updates can build on it. A writer that
+// takes the document's lock once the append has given it back reads the queue and finds the update
+// there, so the mark has to be there with it. This call drops every later update of that instance
+// as it dropped the refused one, whatever the gate would read of the document by then: the restore
+// and the reopen both lift the gate's refusal, and an update the gate then stored would leave the
+// store holding an update whose predecessor it lacks. The instance closes over the refusal, and
+// its browsers reconnect to a room loaded from the store.
 //
 // Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
 // leaves its instance's unstored updates.
@@ -364,15 +366,11 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		}
 		through, _, _ = a.service.roomBatchThrough(room, class, false)
 	}
-	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
+	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
-		err = a.service.appendFailed(room, class.instance, err)
-		if err == nil {
-			// A refusal for the delete or the closed issue, which started the close: the update
-			// is dropped, and the mark is taken before it leaves the queue (refusalDropped).
-			class.cursor.dropRefused()
-		}
-		return err
+		// A refusal for the delete or the closed issue starts the close and drops the update,
+		// whose instance the append has marked already (appendRoomTx).
+		return a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -381,8 +379,8 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		a.service.closeRoomOnReplacedHistory(room, class.instance)
 	}
 	if slices.Contains(flush.cut, class) {
+		// The update is dropped, and the append has marked its instance already (appendRoomTx).
 		a.service.refuseClosedIssueAppend(room, class.instance)
-		class.cursor.dropRefused()
 	}
 	return nil
 }

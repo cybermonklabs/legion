@@ -301,7 +301,7 @@ type roomCursor struct {
 	// close (takeReplaced), so later ones do not ask again.
 	replaced, closeTaken bool
 	// refusalDropped is set once the instance's persistence has dropped an update of it that the
-	// append gate refused, for the document's delete or its closed issue (StoreUpdateContext,
+	// append gate refused, for the document's delete or its closed issue (appendRoomTx,
 	// dropRefused). The instance holds that update and the store never will, and every later
 	// update of the instance can build on it, so from then on nothing of the instance is stored:
 	// its persistence drops each later update as it dropped the refused one, storeParked drops its
@@ -319,15 +319,20 @@ type roomCursor struct {
 	// update queued, and a commit's parked bytes are in no tree (storeParked). After either the
 	// room's persistence still stores what the room took inside the close margin, as the close's
 	// own flush does (issueCloseStarted, which they take, says only that the close has started).
-	// The persistence worker sets it before the dropped update leaves the room's queue
-	// (finishUpdateClass), so a writer that reads the queue under the room's state lock finds
-	// either the dropped update still there, which its own append's gate then judges, or the mark.
+	// The append that drops the update sets it, under the document's advisory lock and before it
+	// gives that lock back (appendRoomTx), and the update leaves the room's queue only when that
+	// append's call returns (finishUpdateClass). A writer that reads the queue holds the same lock,
+	// so it reads either before the append's gate has refused the update, which its own append's
+	// gate then judges, or after the mark: it never finds the refused update still queued with no
+	// mark, which its own append's gate - lifted by the restore or the reopen it may be part of -
+	// would no longer refuse.
 	refusalDropped atomic.Bool
 }
 
 // dropRefused records that the instance's persistence is dropping an update of it the append
 // gate refused (refusalDropped). A nil cursor, an update no class was recorded for, records
-// nothing: nothing says which instance took it.
+// nothing: nothing says which instance took it. The room's append calls it holding the
+// document's lock (appendRoomTx).
 func (cursor *roomCursor) dropRefused() {
 	if cursor != nil {
 		cursor.refusalDropped.Store(true)

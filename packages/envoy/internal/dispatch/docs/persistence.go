@@ -49,6 +49,13 @@ type PgVersioned struct {
 	// case duty.FreeSessionLock closes the connection for
 	// (TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection).
 	beforeAppendUnlock func(room string, conn *pgxpool.Conn)
+	// afterAppendRelease runs when a room append (appendRoomTx) has given back everything it held:
+	// the document's session lock, its connection and the room's in-process lock. It runs on the
+	// goroutine of the room's persistence worker, before the call that made the append learns its
+	// result, so what that call does with a refusal comes after any writer that took the lock.
+	// Nil outside tests; a test holds the worker there and lets a writer take the document
+	// (TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack).
+	afterAppendRelease func(room string)
 	// storedHistoryHeld runs when the gate admits a browser's append on a stored history that was
 	// replaced under its room and still holds every item the update builds on
 	// (storedHistoryHolds), inside the append's transaction. Nil outside tests; tests count the
