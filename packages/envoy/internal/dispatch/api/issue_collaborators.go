@@ -115,14 +115,13 @@ type collaboratorLegion struct {
 	ReplacedAt *string `json:"replaced_at"`
 }
 
-// collaboratorLegionAgent is one Legion entry of the view: a session, the newest time Dispatch
-// recorded the pair, whether the stored set names the pair, and the role of the issue the session
-// holds or held (roleHolderAgentsOf).
+// collaboratorLegionAgent is one Legion entry of the view: a session, the times of its pair and
+// whether the stored set names it (collaboratorRoleHolderRecord), and the role of the issue the
+// session holds or held (roleHolderAgentsOf).
 type collaboratorLegionAgent struct {
 	sessionID string
-	newest    time.Time
-	current   bool
-	legion    collaboratorLegion
+	collaboratorRoleHolderRecord
+	legion collaboratorLegion
 }
 
 // collaboratorTally is what the events say about one person or session.
@@ -208,7 +207,7 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err != nil {
 		return issueCollaborators{}, fmt.Errorf("read issue role holders: %w", err)
 	}
-	held.addCurrent(stored.Holders...)
+	held.addStored(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
@@ -292,34 +291,29 @@ type collaboratorRoleHolderRecord struct {
 // newest time Dispatch recorded the pair and whether the stored set names it.
 type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
 
-// add records each of pairs, keeping the earliest and newest of its times and those already
-// recorded.
+// add records each of pairs an event names (keep).
 func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
+	held.keep(false, pairs)
+}
+
+// addStored records each of pairs of the issue's stored set (keep) and marks it current.
+func (held collaboratorRoleHolders) addStored(pairs ...issueRoleHolderRecord) {
+	held.keep(true, pairs)
+}
+
+// keep records, for each of pairs, the earliest and newest of its time and the times already
+// recorded, and marks it current when current is true.
+func (held collaboratorRoleHolders) keep(current bool, pairs []issueRoleHolderRecord) {
 	for _, pair := range pairs {
 		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
 		record, seen := held[named]
-		if !seen {
-			held[named] = collaboratorRoleHolderRecord{first: pair.RecordedAt, newest: pair.RecordedAt}
-			continue
-		}
-		if pair.RecordedAt.Before(record.first) {
+		if !seen || pair.RecordedAt.Before(record.first) {
 			record.first = pair.RecordedAt
 		}
-		if pair.RecordedAt.After(record.newest) {
+		if !seen || pair.RecordedAt.After(record.newest) {
 			record.newest = pair.RecordedAt
 		}
-		held[named] = record
-	}
-}
-
-// addCurrent records each of pairs from the issue's stored set, updating its times and marking it
-// current.
-func (held collaboratorRoleHolders) addCurrent(pairs ...issueRoleHolderRecord) {
-	held.add(pairs...)
-	for _, pair := range pairs {
-		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
-		record := held[named]
-		record.current = true
+		record.current = record.current || current
 		held[named] = record
 	}
 }
@@ -335,18 +329,11 @@ func (held collaboratorRoleHolders) addCurrent(pairs ...issueRoleHolderRecord) {
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
 	type roleHolder struct {
 		session string
-		first   time.Time
-		newest  time.Time
-		current bool
+		collaboratorRoleHolderRecord
 	}
 	byRole := map[string][]roleHolder{}
 	for pair, record := range held {
-		byRole[pair.Role] = append(byRole[pair.Role], roleHolder{
-			session: pair.Session,
-			first:   record.first,
-			newest:  record.newest,
-			current: record.current,
-		})
+		byRole[pair.Role] = append(byRole[pair.Role], roleHolder{session: pair.Session, collaboratorRoleHolderRecord: record})
 	}
 	roles := slices.SortedFunc(maps.Keys(byRole), legionclaim.CompareRoles)
 	agents := make([]collaboratorLegionAgent, 0, len(held))
@@ -355,7 +342,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 		slices.SortFunc(holders, func(left, right roleHolder) int {
 			return cmp.Or(
 				left.newest.Compare(right.newest),
-				compareBool(left.current, right.current),
+				boolOrder(left.current, right.current),
 				strings.Compare(left.session, right.session),
 			)
 		})
@@ -363,9 +350,8 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 		for index := len(holders) - 1; index >= 0; index-- {
 			holder := &holders[index]
 			agent := collaboratorLegionAgent{
-				sessionID: holder.session,
-				newest:    holder.newest,
-				current:   holder.current,
+				sessionID:                    holder.session,
+				collaboratorRoleHolderRecord: holder.collaboratorRoleHolderRecord,
 				legion: collaboratorLegion{
 					Role:      role,
 					RoleToken: token,
@@ -380,17 +366,6 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 		}
 	}
 	return agents
-}
-
-func compareBool(left, right bool) int {
-	switch {
-	case !left && right:
-		return -1
-	case left && !right:
-		return 1
-	default:
-		return 0
-	}
 }
 
 // collaboratorAgents merges the event-derived sessions with the issue's Legion entries by session

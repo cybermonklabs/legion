@@ -424,8 +424,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 
 	t.Run("a session that takes a role back is current", func(t *testing.T) {
 		t.Parallel()
-		handler, database := newTestHandlerWithStore(t)
-		key := createInteractionIssue(t, handler, "TEST", "Role take-back", "spec").Key
+		key := createInteractionIssue(t, handler, "TAKE", "Role take-back", "spec").Key
 		firstA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
 		awaitDatabasePast(t, database, firstA)
 		atB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
@@ -436,7 +435,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		if got, want := answer.sessionIDs(), []string{"ses-a", "ses-b"}; !slices.Equal(got, want) {
 			t.Fatalf("agents = %v, want %v (the session that took architect back is current)", got, want)
 		}
-		token := legionRoleTokenOf(key, "architect")
+		token := "legion-take-" + strings.ToLower(key) + "-architect"
 		if a := answer.Agents[0].Legion; a == nil || a.Role != "architect" || a.RoleToken != token ||
 			a.StartedAt != timestampValue(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
 			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, timestampValue(firstA))
@@ -452,8 +451,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 
 	t.Run("a session that moves to another role carries its current role", func(t *testing.T) {
 		t.Parallel()
-		handler, database := newTestHandlerWithStore(t)
-		key := createInteractionIssue(t, handler, "TEST", "Re-role", "spec").Key
+		key := createInteractionIssue(t, handler, "MOVE", "Re-role", "spec").Key
 		firstImpAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-first-imp"}}), "implementer")
 		awaitDatabasePast(t, database, firstImpAt)
 		impAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-worker"}}), "implementer")
@@ -464,8 +462,8 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		if got, want := answer.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
 			t.Fatalf("agents = %v, want %v (ses-worker stands at tester after implementer)", got, want)
 		}
-		impToken := legionRoleTokenOf(key, "implementer")
-		testerToken := legionRoleTokenOf(key, "tester")
+		impToken := "legion-move-" + strings.ToLower(key) + "-implementer"
+		testerToken := "legion-move-" + strings.ToLower(key) + "-tester"
 		if first := answer.Agents[0].Legion; first == nil || first.Role != "implementer" || first.RoleToken != impToken ||
 			first.StartedAt != timestampValue(firstImpAt) ||
 			first.ReplacedBy == nil || *first.ReplacedBy != "ses-worker" ||
