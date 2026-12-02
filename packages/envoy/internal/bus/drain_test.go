@@ -122,7 +122,7 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), 2*time.Second)
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), 2*time.Second, 0, "")
 		if err != nil {
 			forwards <- err
 			return

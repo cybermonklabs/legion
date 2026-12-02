@@ -52,7 +52,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	// The read has roleForwardTimeout of its own, as the withdrawal's own steps do: the send's
 	// window may have ended while the stream stored the forward.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
-	frame, storedAt, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
+	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
 		// The read's error names the holder's agent subject, which the edge answers only for a
@@ -62,12 +62,13 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 				bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), err)))
 		return true
 	}
+	storedAt := stored.Time
 	if !roles.ForwardStoredTooLate(resolvedAt, storedAt, listenerSendRequestBudget) || !frameStoredLate(frame, storedAt) {
 		return false
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq)
+	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.KeepFor, stored.KeepKey)
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
@@ -80,9 +81,9 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 }
 
 // pastWithdrawn is what a send forwards once it has met a withdrawn frame (sendToRole,
-// lateFrameWithdrawn): the frame the stream held, read back with its forward mark (heldCopy),
-// the holder it was withdrawn on, and the message ID past it there (withdrawnForwardMsgID).
-// With no message ID the send forwards its own envelope.
+// lateFrameWithdrawn): the frame the stream held, read back with its forward mark (heldCopy)
+// and keep headers, the holder it was withdrawn on, and the message ID past it there
+// (withdrawnForwardMsgID). With no message ID the send forwards its own envelope and keep time.
 //
 // The send forwards that frame, with its first sender's event id, rather than its own envelope,
 // and goes on forwarding it if a later pass resolves another holder: a holder that did read the
@@ -91,9 +92,11 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 // are handed one event twice, which a host shows once (packages/envoy-client delivery.ts,
 // createDeliveryDedupe), as it shows a takeover's copy of a frame it read.
 type pastWithdrawn struct {
-	frame  contracts.Envelope
-	holder string
-	msgID  string
+	frame   contracts.Envelope
+	holder  string
+	msgID   string
+	keepFor time.Duration
+	keepKey string
 }
 
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
@@ -107,30 +110,31 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 }
 
 // standing reads back the forward the stream holds at seq on the holder's agent subject, which a
-// duplicate acknowledgement or the route's record named (heldCopy), with the time the stream
-// stored it, and whether a late send's withdrawal mark stands for it (lateFrameWithdrawn): at once
-// not for a frame no withdrawal can have marked (frameStoredLate), and for a late one as the
-// stream answers the frame's takeover copy on the kept lane of the role the frame itself names (a
-// send under a key the sender used for another role meets that role's frame). A failed read
-// gets the answer from heldCopy. An unsettled forward gets a retryable 503, but a confirmed
-// withdrawal for a different role gets a 409: the sender must use a new key for a new message.
-func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, withdrawn, answered bool) {
-	held, storedAt, read := s.heldCopy(ctx, s.holder, seq)
+// duplicate acknowledgement or the route's record named (heldCopy), with its keep headers,
+// the time the stream stored it, and whether a late send's withdrawal mark stands for it
+// (lateFrameWithdrawn): at once not for a frame no withdrawal can have marked (frameStoredLate),
+// and for a late one as the stream answers the frame's takeover copy on the kept lane of the role
+// the frame itself names (a send under a key the sender used for another role meets that role's
+// frame). A failed read gets the answer from heldCopy. An unsettled forward gets a retryable
+// 503, but a confirmed withdrawal for a different role gets a 409: the sender must use a new key
+// for a new message.
+func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
+	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
-		return held, false, true
+		return held, stored, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
 		s.settle(sendDeliveryFailed)
-		return held, false, true
+		return held, stored, false, true
 	}
 	if err != nil {
 		s.maybeStored(err)
-		return held, false, true
+		return held, stored, false, true
 	}
-	return held, withdrawn, false
+	return held, stored, withdrawn, false
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"
@@ -174,14 +178,15 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
-// readStoredFrame reads the acknowledged frame and its store time, whether the send stored it
-// or met it as a duplicate. The storedAt test seam can supply the store time.
-func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
-	frame, storedAt, err := storedCopy(ctx, reader, subject, item, seq)
+// readStoredFrame reads the acknowledged frame with its store time and keep headers, whether
+// the send stored it or met it as a duplicate. The storedAt test seam can supply the store time.
+func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
-		return frame, storedAt, err
+		return frame, stored, err
 	}
-	return frame, hooks.frameStoredAt(subject, seq, storedAt), nil
+	stored.Time = hooks.frameStoredAt(subject, seq, stored.Time)
+	return frame, stored, nil
 }
 
 func frameRole(frame contracts.Envelope, fallback string) string {
@@ -199,22 +204,22 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
 // lateFrameWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for frame, the
-// role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
-// (readStoredFrame), for a forward the stream answered a duplicate of it: the publish route's
+// role forward the stream holds on a holder's agent subject as read by readStoredFrame, for
+// a forward the stream answered a duplicate of it: the publish route's
 // (sendToRole) and the kept lane drain's (walkKeptRole). role is the role of the send or the lane
 // that met it, which names the frame's role where its topic names none (frameRole). A mark stands
 // only for a frame the stream stored late (frameStoredLate), so every other frame is not
 // withdrawn, at any age, with no read.
 //
-// For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) to the kept lane of
-// the frame's role, under the message id that the frame's mark, the session relay's copy and a
-// takeover pass's copy all take (takenFrameMsgID), and the stream decides by which it stored
-// first:
+// For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) with the
+// frame's keep headers on that keep time's lane of the frame's role, under the message id
+// that the frame's mark, the session relay's copy and a takeover pass's copy all take
+// (takenFrameMsgID), and the stream decides by which it stored first:
 //   - It stores the copy: no mark can land after it, and the copy stands, which a handover of the
 //     lane hands the role's holder (startHandover). Not withdrawn.
 //   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark, which
 //     withdraws the frame, or a copy, which stands, whatever its age: nothing on the lane tells a
-//     copy the walk handed to a holder from one whose hour ended with no holder, and a copy that
+//     copy the walk handed to a holder from one whose keep ended with no holder, and a copy that
 //     reached another session must not be handed out again. A handover of its lane is started
 //     too, since the copy may be this publish's own, its answer lost.
 //
@@ -225,10 +230,11 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
 // and read each have roleForwardTimeout, as the send's window may be ending.
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
-	if !frameStoredLate(frame, storedAt) {
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
+	if !frameStoredLate(frame, stored.Time) {
 		return false, nil
 	}
+	seq := stored.Sequence
 	requestedRole := role
 	role = frameRole(frame, role)
 	if cfg.edge != nil {
@@ -244,7 +250,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.KeepFor, stored.KeepKey)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

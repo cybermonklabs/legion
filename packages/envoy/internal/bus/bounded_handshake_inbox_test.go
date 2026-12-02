@@ -87,7 +87,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute)
+	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute, 0, "")
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}

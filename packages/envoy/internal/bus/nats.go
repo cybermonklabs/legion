@@ -2972,13 +2972,19 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // subscriber is handed a copy the stream does not hold and no sender is answered as if it were
 // stored.
 func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	return c.PublishAckWithinKeptFor(ctx, item, 0)
+}
+
+// PublishAckWithinKeptFor publishes on item's own topic like PublishAckWithin. On the stored
+// path a positive keep time writes both keep headers with the envelope's own dedupe key.
+func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keepFor time.Duration) (StoredAck, error) {
 	switch c.publishPathOf(item.Topic) {
 	case overCoreNATS:
 		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	case refusedUndeployed:
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
-	return c.publishJetStream(ctx, item)
+	return c.publishJetStream(ctx, item, keepHeaders(keepFor, item.DedupeKey))
 }
 
 // StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
@@ -3033,13 +3039,18 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 // PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
 // and the send's dedupe key in the keep headers, without changing the envelope.
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (StoredAck, error) {
+	return c.publishStoredAck(ctx, subject, item, msgID, keepHeaders(keepFor, keepKey))
+}
+
+// keepHeaders encodes the keep time and the send's original key, or no headers for a default keep.
+func keepHeaders(keepFor time.Duration, keepKey string) nats.Header {
 	if keepFor <= 0 {
-		return c.PublishStoredAck(ctx, subject, item, msgID)
+		return nil
 	}
-	return c.publishStoredAck(ctx, subject, item, msgID, nats.Header{
+	return nats.Header{
 		KeptKeepForHeader: {keepFor.String()},
 		KeptKeepKeyHeader: {keepKey},
-	})
+	}
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
@@ -3125,7 +3136,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
 	msgID := ""
 	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
@@ -3133,7 +3144,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, nil)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID, header)
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3435,6 +3446,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // timeout, starts with this call. Every holder is reached this way: no session subscribes to its
 // agent subject any more, so the forward's one lasting copy is the stored one, which the holder's
 // session consumer delivers through the listener's relay, with acknowledgement and redelivery.
+// A positive keep time adds the two keep headers so a later takeover can copy them.
 //
 // The forward carries msgID as its Nats-Msg-Id header, and an empty msgID is refused
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one
@@ -3443,7 +3455,7 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
 // timeout); every returned forward must be waited for, which releases its reply subscription.
-func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
+func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -3467,11 +3479,16 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	if err != nil {
 		return nil, err
 	}
+	headers := keepHeaders(keepFor, keepKey)
+	if headers == nil {
+		headers = make(nats.Header, 1)
+	}
+	headers.Set(nats.MsgIdHdr, msgID)
 	forward := &nats.Msg{
 		Subject: subject,
 		Reply:   inbox,
 		Data:    data,
-		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
+		Header:  headers,
 	}
 	err = c.publishConfirmed(ctx, conn, forward, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {

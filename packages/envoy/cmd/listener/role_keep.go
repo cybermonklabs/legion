@@ -1542,7 +1542,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// walks forward it; a takeover's copy carries a dedupe key of its own
 		// (takenFrameDedupeKey), so its forward takes no id an earlier forward took.
 		msgID := handed.msgID(subject)
-		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
+		ack, forwarded := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout, stored.KeepFor, stored.KeepKey)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, forward, msgID, ack.Sequence)
@@ -1605,27 +1605,27 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 
 // forwardPastLateFrame settles the forward of a kept copy, forward under msgID to the holder's
 // agent subject subject, that the stream answered a duplicate of the frame it holds there at seq,
-// as the publish route settles its own (sendToRole, standing). The frame is read back with the
-// time the stream stored it (readStoredFrame): a frame no withdrawal can have marked
-// (frameStoredLate) is the copy's delivery, as every duplicate is. For a late frame the stream
-// decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy
-// that stands, stored now or before, is on that lane, which this walk or the next hands the
-// holder, so this copy is the holder's with no second forward. A mark for the same role sends
-// the frame again under its own event id and the id derived by withdrawnForwardMsgID. A mark
-// for another role returns errLateFrameKeyConflict so the walk can end this copy. Other errors
-// leave it for a later walk.
+// as the publish route settles its own (sendToRole, standing). The frame is read back with its
+// keep headers and the time the stream stored it (readStoredFrame): a frame no withdrawal can
+// have marked (frameStoredLate) is the copy's delivery, as every duplicate is. For a late frame
+// the stream decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn):
+// a copy that stands, stored now or before, is on that lane, which this walk or the next hands
+// the holder, so this copy is the holder's with no second forward. A mark for the same role sends
+// the frame again with its own event id, its keep headers and the id from withdrawnForwardMsgID.
+// A mark for another role returns errLateFrameKeyConflict so the walk can end this copy. Other
+// errors leave it for a later walk.
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
-		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
+		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
 		}
-		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
 		if err != nil || !withdrawn {
 			return err
 		}
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout)
+		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardTimeout, stored.KeepFor, stored.KeepKey)
 		if err != nil || !ack.Duplicate {
 			return err
 		}

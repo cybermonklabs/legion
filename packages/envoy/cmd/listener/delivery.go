@@ -67,7 +67,7 @@ type listenerDeliveryHandlerConfig struct {
 	// not acknowledge storing it inside timeout, and any other error, returned by the publish (a
 	// raw nats.ErrTimeout from its flush included) or by the wait, means the forward is not known
 	// to have left this process.
-	forwardRole func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (wait func() (bus.StoredAck, error), err error)
+	forwardRole roleForwardStart
 	// roleForwards runs the role lane's forwards off its handler (roleForwarder); every delivery
 	// path hands its forwards to it, so it is always set: wireRoleForwarder builds it from the
 	// configuration it reports through, once that configuration is otherwise built, and main.go

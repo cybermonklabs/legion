@@ -1006,8 +1006,19 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		defer charge.settle()
-		if answerRoleSend(ctx, w, d, record, charge, &item, senderOf(r, item), request, targetSession, keepFor) {
-			return
+		sender := senderOf(r, item)
+		var holder string
+		if item.Role != "" {
+			var err error
+			holder, err = readRoleClaimHolder(ctx, *d.delivery, item.Role)
+			if err != nil {
+				refuseRoleClaimRead(w, record, item.Role, err)
+				return
+			}
+			if holder != targetSession {
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keepFor)
+				return
+			}
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
 		// still being refilled after a reconnect, so a miss is read through to the bucket itself.
@@ -1032,6 +1043,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
+		if keepFor > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
+			answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keepFor)
+			return
+		}
 		hasEntry := err == nil
 		var known session.KnownSession
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -1047,7 +1062,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly,
-			}, record, senderOf(r, item), &item)
+			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
 				return
@@ -1133,7 +1148,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		publish := d.client.PublishAckWithin
+		if keepFor > 0 {
+			publish = func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+				return d.client.PublishAckWithinKeptFor(ctx, item, keepFor)
+			}
+		}
+		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
 			return

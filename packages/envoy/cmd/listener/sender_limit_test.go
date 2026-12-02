@@ -355,9 +355,11 @@ func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func(
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error) {
 		forwards++
-		return intercept(forwards, func() (func() (bus.StoredAck, error), error) { return forwardRole(subject, item, msgID, timeout) })
+		return intercept(forwards, func() (func() (bus.StoredAck, error), error) {
+			return forwardRole(subject, item, msgID, timeout, keepFor, keepKey)
+		})
 	}
 	rig.deps.delivery = &delivery
 	return &forwards

@@ -108,8 +108,8 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(subject, item, msgID, window, keepFor, keepKey)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -303,10 +303,10 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 // scope shows (edgeScope.namesHolderConfirmed), and otherwise answered in the listener's own words
 // (hideHolder); a confirmation read that does not answer fails closed to naming no holder, as
 // shownHolder does.
-func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, time.Time, bool) {
-	held, storedAt, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
+	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err == nil {
-		return held, storedAt, true
+		return held, stored, true
 	}
 	if s.unanswered {
 		err = mayBeOwnUnread{err}
@@ -321,7 +321,7 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 		}
 	}
 	s.refused(err)
-	return contracts.Envelope{}, time.Time{}, false
+	return contracts.Envelope{}, bus.StoredMessage{}, false
 }
 
 // deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
@@ -785,7 +785,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if !recorded {
 			return false
 		}
-		held, withdrawn, answered := s.standing(ctx, seq)
+		held, _, withdrawn, answered := s.standing(ctx, seq)
 		if answered {
 			return true
 		}
@@ -894,7 +894,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
-	var past pastWithdrawn
+	past := pastWithdrawn{keepFor: keepFor, keepKey: item.DedupeKey}
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -931,7 +931,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keepFor, past.keepKey)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
@@ -939,12 +939,14 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				}
 				held := attempt
 				if ack.Duplicate {
+					var stored bus.StoredMessage
 					var withdrawn, answered bool
-					if held, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
+					if held, stored, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence),
+							keepFor: stored.KeepFor, keepKey: stored.KeepKey}
 						continue
 					}
 				}

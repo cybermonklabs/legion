@@ -402,12 +402,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout)
+			return forward(subject, item, msgID, timeout, keepFor, keepKey)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window)
+		wait, err := firstForwardOnClock(subject, item, msgID, window, keepFor, keepKey)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -605,7 +605,7 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 		}
 		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
-	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq); err != nil {
+	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, 0, ""); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)
 	}
 	msgID := takenFrameMsgID(strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)

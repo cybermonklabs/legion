@@ -23,8 +23,8 @@ const KeptRoleWindow = time.Hour
 // listener checks the request against this bound and reads back only headers within it.
 const KeptRoleWindowMax = 3 * time.Hour
 
-// KeptKeepForHeader carries the duration Dispatch asked the listener to keep a role copy
-// for. It lives on the kept copy alone, so a forwarded envelope needs no new field.
+// KeptKeepForHeader carries the duration Dispatch asked the listener to keep a role message
+// for, on both a kept copy and a frame stored for a holder without changing the envelope.
 const KeptKeepForHeader = "Envoy-Keep-For"
 
 // KeptKeepKeyHeader carries the send's own dedupe key so its expiry notice can name it even
@@ -32,7 +32,7 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 // ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
-// from either a request or a kept copy's header. It returns zero and false when the duration
+// from either a request or a stored message's header. It returns zero and false when the duration
 // cannot be used.
 func ParseKeepFor(raw string) (time.Duration, bool) {
 	if raw == "" {

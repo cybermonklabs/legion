@@ -255,7 +255,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq); err != nil || !withdrawn {
+	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, 0, ""); err != nil || !withdrawn {
 		t.Fatalf("the forward past the first withdrawn frame was withdrawn %v (%v), want its mark stored", withdrawn, err)
 	}
 	rig.claim(rig.mux, a, role)
@@ -736,7 +736,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 
 	edge := rig.cfg()
 	edge.edge = &edgeGrant{}
-	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq)
+	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq, 0, "")
 	if withdrawn || err == nil {
 		t.Fatalf("edge withdrawal returned (%t, %v), want a refusal", withdrawn, err)
 	}
@@ -748,7 +748,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	send := &roleSend{w: recorder, record: &requestRecord{logger: edge.logger, line: "listener publish", laneKey: "topic", item: &item},
 		d: deps, ctx: t.Context(), item: item, role: role, arrived: time.Now()}
 	send.hold(roles.Resolution{State: roles.Live, Holder: a})
-	if _, _, answered := send.standing(t.Context(), frame.seq); !answered {
+	if _, _, _, answered := send.standing(t.Context(), frame.seq); !answered {
 		t.Fatalf("the edge listener's send settled the late frame %d itself and answered nothing, want the 503 of a frame it cannot settle", frame.seq)
 	}
 	var refusal listenerwire.APIError
