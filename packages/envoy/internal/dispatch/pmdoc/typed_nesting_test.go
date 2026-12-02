@@ -25,8 +25,6 @@ func nestedDirectiveShapes() []countedShape {
 	for _, directive := range heavybodies.NestedDirectives() {
 		leaf := linearShape(directive.Name, "ParseForWrite", "opener")
 		whole := directive.Openers
-		// The larger sample uses one eighth of the unclosed body's openers. The body with
-		// closers uses its full opener count.
 		if directive.ID == "directive-openers-then-long-line" {
 			whole /= 8
 		}

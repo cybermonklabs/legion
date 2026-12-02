@@ -145,10 +145,9 @@ function measureCpuClockStepMs(): number {
  * One side of a growth step, read: what one parse of that side cost, and what it threw where it
  * threw.
  *
- * The cost and the throw come back together, as `Measure` in `packages/envoy/internal/cputest`
- * returns its duration beside its error, so a row can assert the cost of a parse that refuses its
- * input and then assert the refusal itself. A break can make a parse both dearer and throwing, and
- * what the row is for is the cost (INFRA-1629).
+ * `cpuTimeOf` returns the cost and the last throw together. A row can check the cost of a
+ * parse that refuses its input before checking what it threw: a break can make a parse both
+ * dearer and throwing, and the cost is what the row checks.
  */
 type CostReading = {
   /** The CPU time one run cost: the window the runs filled, divided by those runs. */
@@ -163,12 +162,11 @@ type CostReading = {
 /**
  * The CPU time one run of `work` costs, in milliseconds, with the throw where `work` threw.
  *
- * It runs `work` once in a timed window, and runs it more times in the next window until a window
- * lasts `windowSteps` clock steps, then divides that window by its runs. A shorter window is
- * discarded, never averaged in. This is `Measure` in `packages/envoy/internal/cputest`: the run
- * count doubles, or jumps straight to a quarter past the window when the window so far says that
- * is further, so a run a little slower than this window's average still lands the next window past
- * the mark.
+ * It increases the run count until a window lasts at least `windowSteps` clock steps.
+ * It discards the shorter windows and divides the accepted window's time by its run count.
+ * When the clock does not advance, it multiplies the run count by ten.
+ * For a short window with a positive reading, it at least doubles the count. It aims for a
+ * window 25% longer than the minimum.
  *
  * A run that throws does not end the window: the throw is kept, the rest of the window runs, and
  * the reading carries the window's per-run cost beside the last throw. The parses these rows

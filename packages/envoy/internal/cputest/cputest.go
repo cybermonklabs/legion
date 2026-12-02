@@ -104,21 +104,11 @@ const windowSteps = 50
 // MeasureThread increases the number of runs until the window spans at least windowSteps clock
 // steps, then divides that window's time by its run count.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
-		return OnThread(prepare(runs)), nil
-	})
-	return took
-}
-
-func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
-	want := windowSteps * resolution
+	want := windowSteps * threadResolution()
 	for runs := 1; ; {
-		took, err := batch(runs)
-		if err != nil {
-			return took / time.Duration(runs), err
-		}
+		took := OnThread(prepare(runs))
 		if took >= want {
-			return took / time.Duration(runs), nil
+			return took / time.Duration(runs)
 		}
 		if took <= 0 {
 			runs *= 10
