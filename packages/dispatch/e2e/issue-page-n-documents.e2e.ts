@@ -5110,11 +5110,8 @@ test("a press on an opened document's thread card in Details leaves the focus in
     await openDetails(page);
     const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
     await expect(card, "Details draws no card of the comment").toHaveCount(1);
-    await card.scrollIntoViewIfNeeded();
-    const at = await card.boundingBox();
-    if (at === null) throw new Error("the comment's card draws no box");
     // A press on the card itself, away from its controls, as a reader presses it.
-    await page.mouse.click(at.x + 12, at.y + 8);
+    await card.click({ position: { x: 12, y: 8 } });
     const reply = card.getByRole("textbox", { exact: true, name: "Reply" });
     await expect(reply, "the press does not focus the card's Reply box").toBeFocused();
     const height = page.viewportSize()?.height ?? DESKTOP.height;
