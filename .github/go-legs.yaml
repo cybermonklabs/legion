@@ -339,7 +339,6 @@ packages/envoy:
       - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s
       - internal/dispatch/cireconcile           # 171 s
-      - internal/dispatch/legionfacts           # 109 s
       - internal/dispatch/embedqueue            # 99 s
       - internal/dispatch/textversions          # 95 s
       - internal/dispatch/files                 # 40 s
@@ -382,7 +381,6 @@ packages/envoy:
       - internal/dispatch/legion/legionseed
       - internal/dispatch/legion/legiontest
       - internal/dispatch/legionfacts/independent
-      - internal/dispatch/legionfacts/independent/cmd
       - internal/dispatch/pmdoc/pmdoctest
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
@@ -509,6 +507,8 @@ packages/envoy:
       - internal/dispatch/legionfacts/independent/cmd
       - internal/dispatch/legion/legionbench
       - internal/dispatch/legion/legionbench/cmd
+      - internal/dispatch/evals/charts
+      - internal/dispatch/evals/evalbench/timelinepages
       - modelreplay
       - modelreplay/fixturelock
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the

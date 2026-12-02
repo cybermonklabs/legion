@@ -6880,7 +6880,27 @@ Each item below names a path with its method and identity, then its purpose.
   It carries no measures: the eval routes answer those.
   The `/ws/live` `project-timeline` view (project, window, query: the search, the facets and `limit`, 1 up to the most rows a window holds, and no `offset`) carries the same body for its limit of rows from the newest; a page grows it by subscribing the same `sub` again with a higher `limit` and a resume holding its rows, and is sent only the rows it lacks.
   A view of a preset window keeps what its last read was made from (the population before the project filter, each source repository's runs with their jobs, deploys and waiting line, the attribution, the change position and the hub's epoch) and answers a burst of changes to deploy runs' jobs by reading the jobs of the runs the changes name again, over what it holds (`read=patched`), where the route's read, which every other case takes (`read=full`), reads the window's every run and job; both compute the body by the route's own function, so the two answer one body for one query.
-  The patched read is taken only where each of these is false, and a full read says which holds as `fallback=`: `F2` the change log was reset since the held read; `F3` a change after the held read's position that marks the view, by the rule the hub marks its views with (`touchedBy`), is of another kind than a job of a deploy run (a pull request, a deploy run, the settings, a session group, the settings rewrite's or the defaults' publishing's `eval_days` changes), while a change that marks no project-timeline view (an eval's readings, versions or day rows of a page or a rebuild, issue facts, a filing, a production event, a pull-request checks run or one of its jobs) is passed over as the hub passes over it, so the refresher's `eval_days` changes beside a burst of job flips leave its read patched; `F4` a changed job's run is not among the deploy runs the held read lists, or was created at or after its window's end; `F5` the changes name more than 64 runs, or more than 1,000 changes, marking the view or not; `F6` a deploy's new shipped set needs an attribution the held one has not read (a pull request, or the owner key or the source key of a repository whose readers it has not read); `F7` a row the held read left out has joined the window; `F8` a changed run has no row any more; `F9` a mark of the view since its last read came from outside the change log (an event naming one of its issues, ancestors or sessions, the hub's own rules, the retry after a failed read); `F10` the changes move where the first deploy's earlier rows are read from, or the members of a repository's waiting line.
+  The patched read is taken only where each of these is false, and a full read says which holds as `fallback=`:
+
+  - `F2`: the change log was reset since the held read.
+
+  - `F3`: a change after the held read's position that marks the view, by the rule the hub marks its views with (`touchedBy`), is of another kind than a job of a deploy run (a pull request, a deploy run, the settings, a session group, the settings rewrite's or the defaults' publishing's `eval_days` changes).
+    A change that marks no project-timeline view (an eval's readings, versions or day rows of a page or a rebuild, issue facts, a filing, a production event, a pull-request checks run or one of its jobs) is passed over as the hub passes over it, so the refresher's `eval_days` changes beside a burst of job flips leave its read patched.
+
+  - `F4`: a changed job's run is not among the deploy runs the held read lists, or was created at or after its window's end.
+
+  - `F5`: the changes name more than 64 runs, or more than 1,000 changes, marking the view or not.
+
+  - `F6`: a deploy's new shipped set needs an attribution the held one has not read (a pull request, or the owner key or the source key of a repository whose readers it has not read).
+
+  - `F7`: a row the held read left out has joined the window.
+
+  - `F8`: a changed run has no row any more.
+
+  - `F9`: a mark of the view since its last read came from outside the change log (an event naming one of its issues, ancestors or sessions, the hub's own rules, the retry after a failed read).
+
+  - `F10`: the changes move where the first deploy's earlier rows are read from, or the members of a repository's waiting line.
+
   A view of a named window never takes the patched read, and a view's first read is a full read that names no case.
   The views of one process hold at most 192 MiB between them (`projectTimelineHeldCap`); a view whose read would take them past it holds nothing, and its next read is a full read that says `fallback=cap`.
   `400 INVALID_PROJECT` for a key that is not a project key, `400 INVALID_QUERY` for a malformed query, `404 PROJECT_NOT_FOUND`, `404 DELIVERY_NOT_CONFIGURED` when no project has delivery on.
