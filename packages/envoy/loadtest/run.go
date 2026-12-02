@@ -126,6 +126,10 @@ type runConfig struct {
 	// xactInterval is the transaction-id hold sampler's interval; 0 turns the sampler off.
 	xactInterval time.Duration
 	editors      editorConfig
+	// probe is -probe: the access probe's reader (Part E), "" for a run without the probe,
+	// probeModeOne (probe-a@probe.invalid) or probeModeBoth (probe-ab@probe.invalid). It needs
+	// -source mix, whose copy.json holds the probe projects and the expected counts.
+	probe string
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -214,6 +218,7 @@ func runLoad(args []string) error {
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
+	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -368,6 +373,10 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-editor-rate must be more than 0")
 	case *editorDocs < 1:
 		return fmt.Errorf("-editor-docs must be at least 1")
+	case *probe != "" && *probe != string(probeModeOne) && *probe != string(probeModeBoth):
+		return fmt.Errorf("-probe must be %s or %s, not %q", probeModeOne, probeModeBoth, *probe)
+	case *probe != "" && !fromMix:
+		return fmt.Errorf("-probe reads the probe projects of the copy: it needs -source %s, whose -copy copy.json holds them and their expected counts", sourceMix)
 	}
 	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
 		driverTopics: *driverTopics, deadline: *receiptDeadline}
@@ -505,6 +514,7 @@ func runLoad(args []string) error {
 		copyMeta:  copyMeta,
 		replay:    rs,
 		mixReplay: ms,
+		probe:     *probe,
 	}, sf)
 }
 
@@ -1254,8 +1264,19 @@ type windowHooks struct {
 	stops []func()
 }
 
-// startWindowHooks starts the window's hooks; this build has none yet.
-func (st *step) startWindowHooks(ctx context.Context) *windowHooks { return &windowHooks{} }
+// startWindowHooks starts the window's hooks: Part E's access probe when -probe is given (the
+// samplers of Part D append theirs here too). The probe reads copy.json's probe block from the
+// mix setup (-source mix), reads as its mode's reader through the trusted identity header, and
+// writes the step's probe.json when it stops.
+func (st *step) startWindowHooks(ctx context.Context) *windowHooks {
+	h := &windowHooks{}
+	if st.cfg.probe != "" && st.mix != nil {
+		p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, &http.Client{}, st.mix.setup.copy.Probe, st.cfg.out, st.lg)
+		p.start(ctx)
+		h.stops = append(h.stops, p.stop)
+	}
+	return h
+}
 
 // stop stops each hook, in the order they started.
 func (h *windowHooks) stop() {

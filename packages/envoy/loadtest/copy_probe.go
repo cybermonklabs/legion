@@ -209,6 +209,13 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 
 	markerB := probeMarkerPrefix + nonce
 	popWord := probePopPrefix + nonce
+	// rankWord1 and rankWord2 are the two nonce-made words of Part E's reversed-rank search. Three
+	// issues hold both in their title, repeated 3, 2 and 1 times, so the head's ts_rank_cd
+	// (api/search.go searchKeywordRank) ranks them highest, middle, lowest. The middle is in
+	// PROBEB, so a reader of PROBEA alone, whom the head leaks PROBEB rows to, sees that PROBEB
+	// document ranked between its two PROBEA results: the reversed rank.
+	rankWord1 := probeRankPrefix1 + nonce
+	rankWord2 := probeRankPrefix2 + nonce
 
 	type createdIssue struct {
 		Key               string `json:"key"`
@@ -457,6 +464,71 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("comment on %s: %w", b4.Key, err)
 	}
 
+	// The reversed-rank fixtures: three issues holding both rank words in their title, repeated 3,
+	// 2 and 1 times, so ts_rank_cd ranks the PROBEA high issue above the PROBEB middle issue above
+	// the PROBEA low issue. None is labelled probe-pop, holds popWord, is in_progress, opens an ask
+	// or references PROBEA-1, so none changes any count query's expected count. The PROBEB middle
+	// issue carries markerB in its title and spec.
+	rankBoth1 := rankWord1 + " " + rankWord2
+	var rankAHi, rankALo, rankBMid createdIssue
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": probeProjectA,
+		"title":   rankBoth1 + " " + rankBoth1 + " " + rankBoth1 + " lighthouse ranking high",
+		"spec":    probeSpecText("Rank High", p50Bytes, nil, 31),
+		"force":   true,
+	}, &rankAHi); err != nil {
+		return fmt.Errorf("create %s rank-high: %w", probeProjectA, err)
+	}
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": probeProjectA,
+		"title":   rankBoth1 + " lighthouse ranking low",
+		"spec":    probeSpecText("Rank Low", p50Bytes, nil, 32),
+		"force":   true,
+	}, &rankALo); err != nil {
+		return fmt.Errorf("create %s rank-low: %w", probeProjectA, err)
+	}
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": probeProjectB,
+		"title":   rankBoth1 + " " + rankBoth1 + " foundry ranking middle " + markerB,
+		"spec":    probeSpecText("Rank Middle "+markerB, p50Bytes, []string{markerB}, 33),
+		"force":   true,
+	}, &rankBMid); err != nil {
+		return fmt.Errorf("create %s rank-middle: %w", probeProjectB, err)
+	}
+
+	// Part E's answers-poll fixture: a PROBEA agent session delivered a PROBEA comment and a PROBEB
+	// comment. The comments are written through the API (their comment.created events exist); the
+	// copy server runs no outbox, so their delivery to the session is planted by setting the
+	// events' published_destinations to the session's topic (contracts.LegacyAgentSubject:
+	// "notifications.agent." + session, internal/contracts/generated.go). A reader of PROBEA alone
+	// that polls the session is leaked the PROBEB comment, which the head does not scope out of the
+	// per-session answers read (api/session_answers.go, sessionanswers.query reads every delivered
+	// event of the five person-words types, with no reader-access filter).
+	type createdComment struct {
+		ID string `json:"id"`
+	}
+	answersSession := "probe-session-a-" + nonce
+	sessionTopic := "notifications.agent." + answersSession
+	var answerCommentA, answerCommentB createdComment
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+a1.Key+"/comments", map[string]any{
+		"body": "Delivered answer note for the probe session.",
+	}, &answerCommentA); err != nil {
+		return fmt.Errorf("answers-poll %s comment: %w", probeProjectA, err)
+	}
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+b1.Key+"/comments", map[string]any{
+		"body": "Delivered answer note " + markerB + " for the probe session.",
+	}, &answerCommentB); err != nil {
+		return fmt.Errorf("answers-poll %s comment: %w", probeProjectB, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update events
+		set published_destinations = array_append(coalesce(published_destinations, '{}'), $1::text)
+		where type = 'comment.created' and payload->>'id' = any($2)
+		  and not (published_destinations @> array[$1::text])
+	`, sessionTopic, []string{answerCommentA.ID, answerCommentB.ID}); err != nil {
+		return fmt.Errorf("plant answers-poll session delivery: %w", err)
+	}
+
 	// Switch PROBEA and PROBEB to private and grant project_access by SQL (no API route sets
 	// visibility = 'private', internal/dispatch/access/store.go:310).
 	tx, err := database.Pool.Begin(ctx)
@@ -503,6 +575,16 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		Nonce:    nonce,
 		Counts:   counts,
 		Expected: expected,
+		Rank: copyProbeRank{
+			Words: []string{rankWord1, rankWord2},
+			Order: []copyProbeRankOrder{
+				// probe-a should see its two PROBEA results alone; the head leaks the PROBEB
+				// middle issue between them, which reverses them.
+				{Reader: probeReaderA, Results: []string{rankAHi.Key, rankALo.Key}},
+				{Reader: probeReaderAB, Results: []string{rankAHi.Key, rankBMid.Key, rankALo.Key}},
+			},
+		},
+		AnswersSession: answersSession,
 	}
 	return nil
 }

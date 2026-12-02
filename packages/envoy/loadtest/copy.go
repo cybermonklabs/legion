@@ -46,6 +46,11 @@ const (
 	// probePopPrefix and the nonce.
 	probeMarkerPrefix = "probeb"
 	probePopPrefix    = "probepop"
+	// probeRankPrefix1 and probeRankPrefix2, each with the nonce, are the two words of Part E's
+	// reversed-rank search (copyProbeRank.Words): single english lexemes a search ranks three
+	// built issues by.
+	probeRankPrefix1 = "proberankone"
+	probeRankPrefix2 = "proberanktwo"
 )
 
 // copyRecord is copy.json.
@@ -169,6 +174,30 @@ type copyProbe struct {
 	Counts []copyProbeCount `json:"counts"`
 	// Expected is each count query's expected count for each reader.
 	Expected []copyProbeExpectation `json:"expected"`
+	// Rank is the built reversed-rank search: the two words of Part E's rank read and the order of
+	// the PROBEA results each reader should see, PROBEA alone reversing the two by the leaked
+	// PROBEB document that ranks between them.
+	Rank copyProbeRank `json:"rank"`
+	// AnswersSession is a PROBEA agent session seeded with a delivered PROBEA comment and a
+	// delivered PROBEB comment (their comment.created events' published_destinations hold the
+	// session's topic): Part E's answers-poll read names it, and the leaked PROBEB comment is the
+	// foreign item a reader of PROBEA alone should not see.
+	AnswersSession string `json:"answers_session"`
+}
+
+// copyProbeRank is the built search whose ranked results a leaked PROBEB document reverses for a
+// reader of PROBEA alone. Words are the two query words (nonce-made). Order is each reader's
+// expected result order, by item key: probe-a's the two PROBEA results alone, probe-ab's those two
+// with the PROBEB document ranked between them.
+type copyProbeRank struct {
+	Words []string             `json:"words"`
+	Order []copyProbeRankOrder `json:"order"`
+}
+
+// copyProbeRankOrder is one reader's expected ranked order of the built search, by item key.
+type copyProbeRankOrder struct {
+	Reader  string   `json:"reader"`
+	Results []string `json:"results"`
 }
 
 // copyProbeReader is one probe reader and the projects it is a full member of.

@@ -24,7 +24,8 @@ commands:
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
                    (-source mix replays a saved mix of loadgen mix-fetch on the copy of loadgen copy:
-                   -mix, -copy, -rate-multiple, -session-multiple, -mix-hour, -mix-change, -mix-only)
+                   -mix, -copy, -rate-multiple, -session-multiple, -mix-hour, -mix-change, -mix-only;
+                   -probe one|both runs Part E's access probe of the window and writes probe.json)
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);
