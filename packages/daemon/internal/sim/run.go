@@ -1,0 +1,884 @@
+package sim
+
+import (
+	"container/heap"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// Options is what a run takes beside its window: the name of one rule of each kind, as a caller
+// writes it (`main+cap=150+p0bound=20`), the registry to pick them from, and the seed of its
+// draws.
+type Options struct {
+	// Rules is the registry the rules are picked from, the simulator's own (Rules) where it is
+	// nil.
+	Rules *Registry
+	// Admission, Merge and Priority each name one rule of their kind.
+	Admission string
+	Merge     string
+	Priority  string
+	// Seed seeds every draw of the run.
+	Seed uint64
+}
+
+// Run runs the window w under the rules opts names and answers what became of each of its
+// issues. It refuses a name no rule of its kind has, and whatever a rule's own reading of its
+// parameters refuses.
+//
+// The run stands on a clock of its own, which moves from one fact of the window to the next:
+// nothing it does reads the wall clock, so one window, one set of rules and one seed give one
+// result.
+func Run(w window.Window, opts Options) (Result, error) {
+	registry := opts.Rules
+	if registry == nil {
+		registry = Rules
+	}
+	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
+	if err != nil {
+		return Result{}, fmt.Errorf("sim: %w", err)
+	}
+	merge, err := Pick[MergeRule](registry, Merge, opts.Merge)
+	if err != nil {
+		return Result{}, fmt.Errorf("sim: %w", err)
+	}
+	priority, err := Pick[PriorityRule](registry, Priority, opts.Priority)
+	if err != nil {
+		return Result{}, fmt.Errorf("sim: %w", err)
+	}
+	// ForRun drops the window's validation section, which no run reads.
+	r := newRun(w.ForRun(), admission, merge, priority, opts.Seed)
+	r.loop()
+	return r.result(opts), nil
+}
+
+// event is one timed fact of a run: when it falls, the kind of pass it makes, and what it is of.
+type event struct {
+	at   time.Time
+	kind PassKind
+	// issue is the issue the fact is of and repo the repository whose queue it is of, each ""
+	// where the fact is of neither.
+	issue string
+	repo  string
+	// source is the issue whose work placed the fact and gen the generation of the piece that
+	// placed it, so that a fact of a piece a wait stopped does nothing; a fact no piece placed
+	// carries neither.
+	source string
+	gen    uint64
+	// enter is the entry that joins a queue, nil for a fact that joins none.
+	enter *queueEntry
+	// seq is the order the run made the fact in: the last tie between two facts of one instant
+	// and kind.
+	seq uint64
+}
+
+// kindOrder is the place of each kind of pass in the order the loop takes two facts of one
+// instant in (PassKinds).
+var kindOrder = func() map[PassKind]int {
+	order := make(map[PassKind]int, len(PassKinds))
+	for place, kind := range PassKinds {
+		order[kind] = place
+	}
+	return order
+}()
+
+// before says whether a falls before b: by moment, then by the fixed order of the kinds, then
+// by issue and by repository, and last by the order the run made them in.
+func (a event) before(b event) bool {
+	switch {
+	case !a.at.Equal(b.at):
+		return a.at.Before(b.at)
+	case a.kind != b.kind:
+		return kindOrder[a.kind] < kindOrder[b.kind]
+	case a.issue != b.issue:
+		return a.issue < b.issue
+	case a.repo != b.repo:
+		return a.repo < b.repo
+	}
+	return a.seq < b.seq
+}
+
+// eventQueue is a run's heap of events, the earliest first.
+type eventQueue []event
+
+func (q eventQueue) Len() int           { return len(q) }
+func (q eventQueue) Less(i, j int) bool { return q[i].before(q[j]) }
+func (q eventQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+
+func (q *eventQueue) Push(x any) { *q = append(*q, x.(event)) }
+
+func (q *eventQueue) Pop() any {
+	old := *q
+	last := old[len(old)-1]
+	*q = old[:len(old)-1]
+	return last
+}
+
+// queueEntry is one stay of a pull request in a repository's merge queue as a run runs it: the
+// facts the record gave the stay, and the moment it entered the queue in the run.
+type queueEntry struct {
+	repo         string
+	pullRequest  int
+	issue        string
+	otherProject bool
+	recEntered   time.Time
+	recExited    time.Time
+	merged       bool
+	cause        string
+	entered      time.Time
+}
+
+// read is the entry as a merge rule reads it.
+func (e *queueEntry) read() QueueEntry {
+	return QueueEntry{
+		PullRequest:     e.pullRequest,
+		Issue:           e.issue,
+		OtherProject:    e.otherProject,
+		Entered:         e.entered,
+		RecordedEntered: e.recEntered,
+		RecordedExited:  e.recExited,
+		RecordedMerged:  e.merged,
+		RecordedCause:   e.cause,
+	}
+}
+
+// queueRun is one repository's merge queue: the entries standing in it, oldest first, and the
+// outcome the merge rule last named, which a change of the queue makes stale (gen).
+type queueRun struct {
+	repo    string
+	entries []*queueEntry
+	next    MergeOutcome
+	pending bool
+	gen     uint64
+}
+
+// find is the entry of the queue with that pull request number, nil where none stands in it.
+func (q *queueRun) find(number int) *queueEntry {
+	for _, entry := range q.entries {
+		if entry.pullRequest == number {
+			return entry
+		}
+	}
+	return nil
+}
+
+// childLink is one parent link of the window read from the parent's side: the child, and the
+// span the link stood over.
+type childLink struct {
+	child string
+	from  time.Time
+	to    time.Time
+}
+
+// run is one run of one window: its clock, its events, and the state of its issues and queues.
+type run struct {
+	w   window.Window
+	end time.Time
+
+	admission AdmissionRule
+	merge     MergeRule
+	priority  PriorityRule
+	// stops is the admission rule's answer to whether a wait stops the phase under way, which
+	// no run asks twice.
+	stops bool
+	draws draws
+
+	now    time.Time
+	events eventQueue
+	seq    uint64
+
+	// keys is every issue of the window in one order, so that nothing the run does reads a map
+	// in the order Go walks it.
+	keys   []string
+	issues map[string]*issueRun
+	repos  []string
+	queues map[string]*queueRun
+	// children is each issue's children by the parent links of the window.
+	children map[string][]childLink
+	// deadline is the moment a pass of kind deadline is scheduled at, so that a rule naming the
+	// same moment at each pass gets one pass.
+	deadline time.Time
+}
+
+// newRun reads w into the state a run runs over.
+func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority PriorityRule, seed uint64) *run {
+	r := &run{
+		w:         w,
+		end:       w.End(),
+		admission: admission,
+		merge:     merge,
+		priority:  priority,
+		stops:     admission.WaitStopsPhase(),
+		draws:     newDraws(seed),
+		issues:    make(map[string]*issueRun, len(w.Issues)),
+		queues:    make(map[string]*queueRun, len(w.Repositories)),
+		children:  map[string][]childLink{},
+	}
+	r.keys = slices.Sorted(maps.Keys(w.Issues))
+	for _, key := range r.keys {
+		r.issues[key] = newIssueRun(w.Issues[key], r.end)
+	}
+	for _, key := range r.keys {
+		for _, link := range w.Issues[key].Parents {
+			r.children[link.Parent] = append(r.children[link.Parent], childLink{child: key, from: link.From, to: link.To})
+		}
+	}
+	r.repos = slices.Sorted(maps.Keys(w.Repositories))
+	r.readQueues()
+	r.readFilings()
+	r.scheduleFacts()
+	return r
+}
+
+// readQueues reads each repository's merge queue stays: a stay of a pull request whose issue the
+// run runs is a fact of that issue's work, which moves with it, and every other stay enters at
+// the moment the record shows.
+func (r *run) readQueues() {
+	for _, name := range r.repos {
+		queue := &queueRun{repo: name}
+		r.queues[name] = queue
+		for _, pull := range r.w.Repositories[name].PullRequests {
+			for _, stay := range pull.QueueStays {
+				entry := &queueEntry{
+					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
+					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
+				}
+				iss, runs := r.issues[pull.Issue]
+				if !runs || len(iss.stages) == 0 {
+					r.schedule(event{at: stay.Entered, kind: PassMerge, repo: name, enter: entry})
+					continue
+				}
+				stage := markStage(iss, stay.Entered)
+				stage.marks = append(stage.marks, mark{rec: stay.Entered, entry: entry})
+			}
+		}
+	}
+}
+
+// readFilings reads each child a parent of the window filed as a fact of that parent's work: the
+// child's arrival waits for the filing, so a rule that moves the parent's start moves it (R2).
+// A child filed before its parent's work began arrives on its own.
+func (r *run) readFilings() {
+	for _, key := range r.keys {
+		parent := r.issues[key]
+		for _, filing := range parent.in.Children {
+			child, runs := r.issues[filing.Child]
+			stage := markStage(parent, filing.At)
+			if !runs || len(child.stages) == 0 || stage == nil || filing.At.Before(stage.recBase) {
+				continue
+			}
+			stage.marks = append(stage.marks, mark{rec: filing.At, child: filing.Child})
+			child.stages[0].arrive, child.dueAt = time.Time{}, time.Time{}
+		}
+	}
+	for _, key := range r.keys {
+		for _, stage := range r.issues[key].stages {
+			slices.SortStableFunc(stage.marks, func(a, b mark) int { return a.rec.Compare(b.rec) })
+		}
+	}
+}
+
+// markStage is the stage of iss whose work holds the recorded moment rec: the last stage that
+// began at or before it, and the first where every stage began after it.
+func markStage(iss *issueRun, rec time.Time) *stage {
+	if len(iss.stages) == 0 {
+		return nil
+	}
+	at := len(iss.stages) - 1
+	for at > 0 && rec.Before(iss.stages[at].recBase) {
+		at--
+	}
+	return iss.stages[at]
+}
+
+// scheduleFacts puts every fact of the window that can change what admission decides on the
+// heap: each arrival and reopen, each link taken up or off, each fact of a design gate, each
+// hold, each change of a priority or a rank, each ask opened and answered, each boot and the end
+// of each down span, and the tick the deployment woke on.
+func (r *run) scheduleFacts() {
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		for _, stage := range iss.stages {
+			r.schedule(event{at: stage.arrive, kind: PassArrival, issue: key})
+		}
+		for _, link := range iss.in.BlockedBy {
+			r.schedule(event{at: link.From, kind: PassLink, issue: key})
+			r.schedule(event{at: link.To, kind: PassLink, issue: key})
+		}
+		for _, link := range iss.in.Parents {
+			r.schedule(event{at: link.From, kind: PassLink, issue: key})
+			r.schedule(event{at: link.To, kind: PassLink, issue: key})
+		}
+		for _, gate := range iss.in.Gates {
+			r.schedule(event{at: gate.At, kind: PassGate, issue: key})
+		}
+		for _, hold := range iss.in.Holds {
+			r.schedule(event{at: hold.Start, kind: PassHold, issue: key})
+			r.schedule(event{at: hold.End, kind: PassHold, issue: key})
+		}
+		for _, priority := range iss.in.Priority {
+			r.schedule(event{at: priority.At, kind: PassPriority, issue: key})
+		}
+		for _, priority := range iss.in.ResolvedPriority {
+			r.schedule(event{at: priority.At, kind: PassPriority, issue: key})
+		}
+		for _, rank := range iss.in.Rank {
+			r.schedule(event{at: rank.At, kind: PassPriority, issue: key})
+		}
+		for _, ask := range iss.in.Asks {
+			r.schedule(event{at: ask.Opened, kind: PassWaitStart, issue: key})
+			r.schedule(event{at: ask.Answered, kind: PassWaitEnd, issue: key})
+		}
+	}
+	for _, span := range r.w.DownSpans {
+		r.schedule(event{at: span.To, kind: PassBoot})
+	}
+	for _, boot := range r.w.Boots {
+		r.schedule(event{at: boot.At, kind: PassBoot})
+	}
+	if tick := time.Duration(r.w.TickInterval); tick > 0 {
+		for moment := r.w.From; moment.Before(r.end); moment = moment.Add(tick) {
+			r.schedule(event{at: moment, kind: PassTick})
+		}
+	}
+}
+
+// schedule puts an event on the heap, leaving out one with no moment of its own and one that
+// falls at or after the end of the window's reach, which no run reaches. An event the run has
+// already passed falls at the moment the run stands at.
+func (r *run) schedule(ev event) {
+	if ev.at.IsZero() || !ev.at.Before(r.end) {
+		return
+	}
+	if ev.at.Before(r.now) {
+		ev.at = r.now
+	}
+	r.seq++
+	ev.seq = r.seq
+	heap.Push(&r.events, ev)
+}
+
+// loop runs the window: it takes each event in turn, moves the clock to it, applies it, and
+// runs an admission pass of its kind in the same instant.
+func (r *run) loop() {
+	for r.events.Len() > 0 {
+		ev := heap.Pop(&r.events).(event)
+		if !ev.at.Before(r.end) {
+			return
+		}
+		if ev.at.After(r.now) {
+			r.now = ev.at
+		}
+		if !r.apply(ev) {
+			continue
+		}
+		if r.stops {
+			r.stopWork()
+		}
+		r.pass(ev.kind)
+	}
+}
+
+// apply does what an event says and answers whether a pass follows it: a fact of a piece of work
+// that a wait has stopped since, or of an outcome a change of the queue has taken back, is stale
+// and does nothing. Every other fact of the window is read where it is needed, from the window
+// itself, so the event has only to wake the pass.
+func (r *run) apply(ev event) bool {
+	switch ev.kind {
+	case PassSegment:
+		iss := r.issues[ev.issue]
+		if iss == nil || !iss.running || iss.gen != ev.gen {
+			return false
+		}
+		r.endPiece(iss)
+	case PassArrival:
+		if !r.placed(ev) {
+			return false
+		}
+		if ev.source != "" {
+			r.fileChild(ev.issue, ev.at)
+		}
+	case PassMerge:
+		if ev.enter != nil {
+			if !r.placed(ev) {
+				return false
+			}
+			r.enterQueue(ev.enter)
+			return true
+		}
+		queue := r.queues[ev.repo]
+		if queue == nil || !queue.pending || queue.gen != ev.gen {
+			return false
+		}
+		r.leaveQueue(queue)
+	}
+	return true
+}
+
+// placed says whether the work that placed a fact still stands behind it: a fact a piece of
+// work placed is stale once a wait has stopped that piece, and a fact no work of the run placed
+// stands whatever the work does.
+func (r *run) placed(ev event) bool {
+	if ev.source == "" {
+		return true
+	}
+	source := r.issues[ev.source]
+	return source != nil && source.gen == ev.gen
+}
+
+// pass runs one admission pass: the rule is given the cap and the P0 bound in force, the issues
+// holding a slot and the line of issues whose next start is due, in the priority rule's order,
+// and the run does what it answers, releases first. A down span of the daemon holds the pass
+// whole, so it holds every start the pass would make (assumption 18).
+func (r *run) pass(kind PassKind) {
+	if r.downAt(r.now) {
+		return
+	}
+	p := Pass{
+		At:      r.now,
+		Kind:    kind,
+		Cap:     r.capAt(r.now),
+		P0Bound: r.boundAt(r.now),
+		Draw:    r.draws.of(DrawAdmission),
+	}
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		due := r.due(iss)
+		if !iss.slot && !due {
+			continue
+		}
+		waiting := r.waitingOn(iss)
+		state := r.stateOf(iss, waiting)
+		if iss.slot {
+			p.Holding = append(p.Holding, state)
+		}
+		if due && waiting == "" {
+			p.Line = append(p.Line, state)
+		}
+	}
+	p.Line = r.priority.Order(p.Line)
+
+	decision := r.admission.Pass(p)
+	for _, key := range decision.Release {
+		r.releaseSlot(r.issues[key])
+	}
+	for _, start := range decision.Start {
+		r.startIssue(start.Key, start.Slot)
+	}
+	if next := r.admission.NextDeadline(p); next.After(r.now) && !next.Equal(r.deadline) {
+		r.deadline = next
+		r.schedule(event{at: next, kind: PassDeadline})
+	}
+}
+
+// stateOf is what a rule reads of one issue at the run's moment, waiting being what holds the
+// issue there (waitingOn).
+func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
+	return IssueState{
+		Key:      iss.key,
+		Phase:    iss.standsAt(),
+		Priority: priorityOf(iss.in, r.now),
+		Rank:     rankOf(iss.in, r.now),
+		Arrived:  iss.arrived(),
+		Due:      iss.dueAt,
+		Returned: iss.started,
+		Waiting:  waiting != "",
+		WaitKind: waiting,
+		Slot:     iss.slot,
+		Since:    iss.slotSince,
+	}
+}
+
+// startable says whether the issue's next start may be made at the run's moment: its next work
+// has fallen due and nothing waits for it.
+func (r *run) startable(iss *issueRun) bool {
+	return r.due(iss) && r.waitingOn(iss) == ""
+}
+
+// due says whether the issue has work left that has fallen due and is running none.
+func (r *run) due(iss *issueRun) bool {
+	stage := iss.current()
+	switch {
+	case iss.running || stage == nil || iss.piece >= len(stage.pieces):
+		return false
+	case stage.arrive.IsZero() || r.now.Before(stage.arrive):
+		return false
+	}
+	return !iss.dueAt.IsZero() && !r.now.Before(iss.dueAt)
+}
+
+// waitingOn is what holds the issue at the run's moment: a hold on it or on an ancestor of it, a
+// design gate of its tree standing closed, a blocked_by link whose blocker is not finished, a
+// child of it that is still open, or an ask of it that stands unanswered; "" where nothing does.
+// The holds and the gates stand at the moments the record gives them; the links, the children
+// and the asks are read against the run's own work.
+func (r *run) waitingOn(iss *issueRun) string {
+	for at, levels := iss.key, 0; at != "" && levels < ancestorLevels; at, levels = r.parentOf(at), levels+1 {
+		in := r.w.Issues[at]
+		if in == nil {
+			break
+		}
+		if heldAt(in, r.now) {
+			return waitHeld
+		}
+		if gateClosedAt(in, r.now) {
+			return waitGate
+		}
+	}
+	for _, link := range iss.in.BlockedBy {
+		if standing(link.From, link.To, r.now) && !r.finished(link.Blocker) {
+			return waitLink
+		}
+	}
+	for _, link := range r.children[iss.key] {
+		child, held := r.issues[link.child]
+		if !standing(link.from, link.to, r.now) || !held || !child.exists(r.now) {
+			continue
+		}
+		if !r.finished(link.child) {
+			return waitChildren
+		}
+	}
+	for _, ask := range iss.in.Asks {
+		if standing(ask.Opened, ask.Answered, r.now) {
+			return waitPerson
+		}
+	}
+	return ""
+}
+
+// finished says whether the run has taken key out of the workflow: an issue of the window whose
+// work the run has run to its end, or, for one the run runs no work of, one the record shows
+// closed by the run's moment. An issue the window does not hold is finished too: the window
+// holds no fact to wait for.
+func (r *run) finished(key string) bool {
+	iss, held := r.issues[key]
+	switch {
+	case !held:
+		return true
+	case iss.out:
+		return true
+	case len(iss.stages) > 0:
+		return false
+	}
+	return inForce(iss.in.Status, r.now, func(s window.StatusAt) (time.Time, string) { return s.At, s.Status }) == "done"
+}
+
+// parentOf is the parent standing above key at the run's moment, "" where none does.
+func (r *run) parentOf(key string) string {
+	in := r.w.Issues[key]
+	if in == nil {
+		return ""
+	}
+	parent := ""
+	for _, link := range in.Parents {
+		if standing(link.From, link.To, r.now) {
+			parent = link.Parent
+		}
+	}
+	return parent
+}
+
+// startIssue starts the next piece of an issue the rule named, passing over a key that cannot
+// start at this pass. A start that takes one of the cap's slots takes it where the issue holds
+// none; an issue that holds one keeps it until the rule releases it or the issue leaves the
+// workflow.
+func (r *run) startIssue(key string, slot bool) {
+	iss := r.issues[key]
+	if iss == nil || !r.startable(iss) {
+		return
+	}
+	if slot && !iss.slot {
+		iss.slot, iss.slotSince = true, r.now
+		iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
+	}
+	if iss.firstStart.IsZero() {
+		iss.firstStart = r.now
+	}
+	if !iss.started {
+		iss.started, iss.base = true, r.now
+	}
+	r.startPiece(iss)
+}
+
+// startPiece runs what is left of the piece the issue stands at, places the facts of its work
+// that fall in that stretch, and ends it when its length runs out.
+func (r *run) startPiece(iss *issueRun) {
+	current := iss.current().pieces[iss.piece]
+	iss.running, iss.out = true, false
+	iss.since = r.now
+	iss.gen++
+	first := iss.piece == 0 && iss.ran == 0
+	r.placeMarks(iss, current.recStart.Add(iss.ran), current.recEnd, r.now, iss.gen, first)
+	r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
+}
+
+// endPiece ends the piece the issue was running: the facts of its work that fall after it and
+// before the next piece are placed from its end, and the next piece falls due at its own offset
+// from the start of the issue's work, or the issue's work is over.
+func (r *run) endPiece(iss *issueRun) {
+	stage := iss.current()
+	current := stage.pieces[iss.piece]
+	iss.running = false
+	iss.ran, iss.left = 0, 0
+	iss.piece++
+
+	var until time.Time
+	if iss.piece < len(stage.pieces) {
+		until = stage.pieces[iss.piece].recStart
+	}
+	r.placeMarks(iss, current.recEnd, until, r.now, 0, false)
+	if iss.piece >= len(stage.pieces) {
+		r.leaveIfOver(iss)
+		return
+	}
+	following := stage.pieces[iss.piece]
+	iss.left = following.length
+	iss.dueAt = iss.base.Add(following.recStart.Sub(stage.recBase))
+	if iss.dueAt.Before(r.now) {
+		iss.dueAt = r.now
+	}
+	r.schedule(event{at: iss.dueAt, kind: PassDue, issue: iss.key})
+}
+
+// stopWork stops the work of each issue that waits on another issue, on its children or on a
+// person, under a rule that says a wait stops the phase: what is left of the work starts again
+// from where it stopped when the issue comes back (assumption 19). A hold and a design gate
+// hold a start alone, whatever the rule says, so neither stops work under way.
+func (r *run) stopWork() {
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		if !iss.running {
+			continue
+		}
+		switch r.waitingOn(iss) {
+		case waitLink, waitChildren, waitPerson:
+			r.cutPiece(iss)
+		}
+	}
+}
+
+// cutPiece stops the work under way where some of it is left to run, so that it starts again
+// from where it stopped; work whose length has run out ends as it stood to.
+func (r *run) cutPiece(iss *issueRun) {
+	ran := r.now.Sub(iss.since)
+	if ran < 0 {
+		ran = 0
+	}
+	if ran >= iss.left {
+		return
+	}
+	iss.ran += ran
+	iss.left -= ran
+	iss.running = false
+	iss.dueAt = r.now
+	iss.gen++
+}
+
+// placeMarks puts the facts of an issue's work that the record shows between two of its moments
+// where the run's work puts them: at is the run's moment of from, and a fact before from is of
+// the stretch too where lowest says so, which the start of an issue's work reads the facts
+// before it by. A zero until is the stretch that runs on past the work's last piece.
+func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, lowest bool) {
+	stage := iss.current()
+	if stage == nil {
+		return
+	}
+	for _, each := range stage.marks {
+		switch {
+		case !until.IsZero() && !each.rec.Before(until):
+			continue
+		case !lowest && each.rec.Before(from):
+			continue
+		}
+		when := at.Add(each.rec.Sub(from))
+		if when.Before(at) {
+			when = at
+		}
+		switch {
+		case each.child != "":
+			child := r.issues[each.child]
+			if child == nil || len(child.stages) == 0 {
+				continue
+			}
+			arrival := when
+			if !child.recArrival.IsZero() {
+				arrival = child.recArrival.Add(when.Sub(each.rec))
+			}
+			r.schedule(event{at: arrival, kind: PassArrival, issue: each.child, source: iss.key, gen: gen})
+		case each.entry != nil:
+			r.schedule(event{at: when, kind: PassMerge, repo: each.entry.repo, enter: each.entry, source: iss.key, gen: gen})
+		}
+	}
+}
+
+// fileChild puts the arrival of a child that its parent's work filed, where no filing of the run
+// has placed it already.
+func (r *run) fileChild(key string, at time.Time) {
+	child := r.issues[key]
+	if child == nil || len(child.stages) == 0 || !child.stages[0].arrive.IsZero() {
+		return
+	}
+	child.stages[0].arrive = at
+	if child.stage == 0 {
+		child.dueAt = at
+	}
+}
+
+// enterQueue puts an entry in its repository's queue and asks the merge rule what the queue does
+// next.
+func (r *run) enterQueue(entry *queueEntry) {
+	queue := r.queues[entry.repo]
+	if queue == nil || queue.find(entry.pullRequest) != nil {
+		return
+	}
+	entry.entered = r.now
+	queue.entries = append(queue.entries, entry)
+	if iss := r.issues[entry.issue]; iss != nil {
+		iss.inQueue++
+	}
+	r.askQueue(queue)
+}
+
+// leaveQueue takes the entry the merge rule named out of its queue, closes the issue whose work
+// it was where nothing of that issue is left, and asks the rule what the queue does next.
+func (r *run) leaveQueue(queue *queueRun) {
+	queue.pending = false
+	entry := queue.find(queue.next.PullRequest)
+	if entry == nil {
+		return
+	}
+	queue.entries = slices.DeleteFunc(queue.entries, func(each *queueEntry) bool { return each == entry })
+	if iss := r.issues[entry.issue]; iss != nil {
+		iss.inQueue--
+		r.leaveIfOver(iss)
+	}
+	r.askQueue(queue)
+}
+
+// askQueue asks the merge rule what a queue does next and puts that outcome on the heap. The
+// answer is read again at each change of the queue, so an outcome the rule named before a change
+// is stale (gen).
+func (r *run) askQueue(queue *queueRun) {
+	queue.gen++
+	queue.pending = false
+	if len(queue.entries) == 0 {
+		return
+	}
+	ask := Queue{
+		Repo:     queue.repo,
+		Entries:  make([]QueueEntry, len(queue.entries)),
+		Settings: r.queueSettings(queue.repo),
+		Draw:     r.draws.of(DrawMerge),
+	}
+	for at, entry := range queue.entries {
+		ask.Entries[at] = entry.read()
+	}
+	outcome, ok := r.merge.Next(ask, r.now)
+	if !ok || queue.find(outcome.PullRequest) == nil {
+		return
+	}
+	if outcome.At.Before(r.now) {
+		outcome.At = r.now
+	}
+	queue.next, queue.pending = outcome, true
+	r.schedule(event{at: outcome.At, kind: PassMerge, repo: queue.repo, gen: queue.gen})
+}
+
+// queueSettings is the settings in force over a repository's queue at the run's moment, the zero
+// settings for a window that holds none.
+func (r *run) queueSettings(name string) window.QueueParams {
+	repo := r.w.Repositories[name]
+	if repo == nil {
+		return window.QueueParams{}
+	}
+	var settings window.QueueParams
+	for _, each := range repo.QueueSettings {
+		if each.From.After(r.now) {
+			break
+		}
+		if each.Params != nil {
+			settings = *each.Params
+		}
+	}
+	return settings
+}
+
+// leaveIfOver takes an issue out of the workflow once its work is over and no pull request of it
+// stands in a queue: its slot comes back, it is done at that moment, and the work a reopen of it
+// brings back waits for the reopen's own moment.
+func (r *run) leaveIfOver(iss *issueRun) {
+	if iss.inQueue > 0 || !iss.workOver() || iss.current() == nil {
+		return
+	}
+	r.releaseSlot(iss)
+	iss.done = r.now
+	iss.out = true
+	iss.stage++
+	iss.started, iss.piece, iss.ran, iss.left = false, 0, 0, 0
+	iss.dueAt = time.Time{}
+	if next := iss.current(); next != nil {
+		iss.dueAt = next.arrive
+		iss.left = next.pieces[0].length
+	}
+}
+
+// releaseSlot gives back the slot an issue holds.
+func (r *run) releaseSlot(iss *issueRun) {
+	if iss == nil || !iss.slot {
+		return
+	}
+	iss.slot = false
+	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
+		iss.slots[last].Given = r.now
+	}
+}
+
+// downAt says whether the daemon was down at at.
+func (r *run) downAt(at time.Time) bool {
+	for _, span := range r.w.DownSpans {
+		if standing(span.From, span.To, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// capAt is the admission cap in force at at: the window's first cap where every change of it
+// falls after at.
+func (r *run) capAt(at time.Time) int {
+	if len(r.w.Caps) == 0 {
+		return 0
+	}
+	slots := r.w.Caps[0].Cap
+	for _, each := range r.w.Caps {
+		if each.At.After(at) {
+			break
+		}
+		slots = each.Cap
+	}
+	return slots
+}
+
+// boundAt is the bound on the slots P0 work may hold past the cap at at, zero where the window
+// holds none.
+func (r *run) boundAt(at time.Time) int {
+	return inForce(r.w.P0Bounds, at, func(b window.BoundAt) (time.Time, int) { return b.At, b.Bound })
+}
+
+// result is what the run answers of each issue of the window.
+func (r *run) result(opts Options) Result {
+	out := Result{
+		Rules:  map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
+		Seed:   opts.Seed,
+		Issues: make(map[string]IssueResult, len(r.keys)),
+	}
+	for _, key := range r.keys {
+		iss := r.issues[key]
+		out.Issues[key] = IssueResult{FirstStart: iss.firstStart, Slots: iss.slots, Done: iss.done}
+	}
+	return out
+}

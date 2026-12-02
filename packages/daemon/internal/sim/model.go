@@ -1,0 +1,329 @@
+package sim
+
+import (
+	"slices"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// candidateStatus is the Dispatch status of an issue the daemon may start, and candidateLabel
+// the label it reads its project's work by ("Admission and the `legion` label"): an issue
+// reaches the line when it stands at the one carrying the other. A window that records no label
+// of an issue at its arrival is one whose labels were not collected that far back, and the
+// status alone puts the issue in the line.
+const (
+	candidateStatus = "todo"
+	candidateLabel  = "legion"
+)
+
+// The words a run names a wait by: what holds an issue where it cannot start.
+const (
+	// waitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
+	// it.
+	waitHeld = "held"
+	// waitGate is a design gate of the issue's tree standing closed.
+	waitGate = "gate"
+	// waitLink is a blocked_by link of the issue whose blocker the run has not finished.
+	waitLink = "link"
+	// waitChildren is a child of the issue that is still open.
+	waitChildren = "children"
+	// waitPerson is an ask of the issue that stands unanswered.
+	waitPerson = "person"
+)
+
+// ancestorLevels is how far up a chain of parents a run reads, as Dispatch's own walk does.
+const ancestorLevels = 32
+
+// piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
+// length the record gave it, and the facts of the issue's work that fall inside it (marks).
+type piece struct {
+	phase    phase.Phase
+	recStart time.Time
+	recEnd   time.Time
+	length   time.Duration
+}
+
+// mark is one fact of an issue's work that the run places where the work puts it: a child filed
+// by the issue, or a pull request of it entering a merge queue. Its moment moves with the work,
+// so a rule that moves the issue's start moves its children's filing (R2).
+type mark struct {
+	rec   time.Time
+	child string
+	entry *queueEntry
+}
+
+// stage is one stretch of an issue's recorded work that runs from one arrival: the work from
+// its first arrival, and the work the record shows after each reopen, so an issue that reopens
+// keeps its later work. Its pieces run at their recorded offsets from the stage's own start.
+type stage struct {
+	// arrive is the moment the stage may first start: the issue's arrival, or the reopen's
+	// moment. It is the zero time for a stage whose arrival another issue's work has still to
+	// place: a child filed by a parent of the window (run.place).
+	arrive time.Time
+	// recBase is the recorded start of the stage's first piece.
+	recBase time.Time
+	pieces  []piece
+	marks   []mark
+}
+
+// issueRun is one issue of a window as a run runs it.
+type issueRun struct {
+	key string
+	in  *window.Issue
+	// recArrival is the arrival the record shows, which a filing moves with its parent's work.
+	recArrival time.Time
+	// stages is the issue's recorded work and stage the one it stands in; stage past the last
+	// is an issue with no work left.
+	stages []*stage
+	stage  int
+	// piece is the piece of the stage that runs or runs next, running whether it is under way,
+	// since the moment it started running, ran how much of it has run and left how much is
+	// left of it.
+	piece   int
+	running bool
+	since   time.Time
+	ran     time.Duration
+	left    time.Duration
+	// gen is the generation of the running piece: a fact the piece placed is stale once a wait
+	// stops the piece and the generation moves.
+	gen uint64
+	// started says the run has started this stage, base when it did, and out whether the issue
+	// stands outside the workflow.
+	started bool
+	base    time.Time
+	out     bool
+	// dueAt is when the next start fell due.
+	dueAt time.Time
+	// inQueue is how many pull requests of the issue stand in a merge queue.
+	inQueue int
+	// slot says the issue holds one of the cap's slots and slotSince when it took it.
+	slot      bool
+	slotSince time.Time
+	// firstStart, slots and done are what the run answers of the issue.
+	firstStart time.Time
+	slots      []SlotSpan
+	done       time.Time
+}
+
+// newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each
+// stage, with end bounding the work of a segment the record never ended.
+func newIssueRun(in *window.Issue, end time.Time) *issueRun {
+	iss := &issueRun{key: in.Key, in: in, recArrival: arrivalOf(in)}
+	iss.stages = stagesOf(in, iss.recArrival, end)
+	if len(iss.stages) > 0 {
+		iss.dueAt = iss.stages[0].arrive
+		iss.left = iss.stages[0].pieces[0].length
+	}
+	return iss
+}
+
+// arrivalOf is the moment the record shows in first able to start: the first moment it stands at
+// todo with the project's label, the first entry into the workflow where its status course shows
+// none, and the start of its first recorded work where it shows neither.
+func arrivalOf(in *window.Issue) time.Time {
+	for _, status := range in.Status {
+		if status.Status == candidateStatus && labelled(in, status.At) {
+			return status.At
+		}
+	}
+	if len(in.Timeline.Entries) > 0 {
+		return in.Timeline.Entries[0].At
+	}
+	if len(in.Timeline.Segments) > 0 {
+		return in.Timeline.Segments[0].Start
+	}
+	return time.Time{}
+}
+
+// labelled says whether in carried the project's label at at. An issue whose label course says
+// nothing of that moment is one the window did not collect the labels of, which keeps no issue
+// out of the line.
+func labelled(in *window.Issue, at time.Time) bool {
+	labels, known := []string(nil), false
+	for _, course := range in.Labels {
+		if course.At.After(at) {
+			break
+		}
+		labels, known = course.Labels, true
+	}
+	return !known || slices.Contains(labels, candidateLabel)
+}
+
+// stagesOf is the stretches of in's recorded work: the work from arrival, then the work after
+// each reopen the record shows. A stage with no work of its own is none: nothing would run in
+// it.
+func stagesOf(in *window.Issue, arrival time.Time, end time.Time) []*stage {
+	segments := slices.Clone(in.Timeline.Segments)
+	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
+	opens := []time.Time{arrival}
+	for _, entry := range in.Timeline.Entries {
+		if entry.Reopen {
+			opens = append(opens, entry.At)
+		}
+	}
+	slices.SortStableFunc(opens, func(a, b time.Time) int { return a.Compare(b) })
+
+	stages := make([]*stage, len(opens))
+	for i, open := range opens {
+		stages[i] = &stage{arrive: open}
+	}
+	for _, segment := range segments {
+		at := len(opens) - 1
+		for at > 0 && segment.Start.Before(opens[at]) {
+			at--
+		}
+		ends := segment.End
+		if ends.IsZero() {
+			ends = end
+		}
+		length := ends.Sub(segment.Start)
+		if length < 0 {
+			length = 0
+		}
+		stages[at].pieces = append(stages[at].pieces, piece{
+			phase:    phase.Phase(segment.Phase),
+			recStart: segment.Start,
+			recEnd:   segment.Start.Add(length),
+			length:   length,
+		})
+	}
+	worked := stages[:0]
+	for _, each := range stages {
+		if len(each.pieces) == 0 {
+			continue
+		}
+		each.recBase = each.pieces[0].recStart
+		worked = append(worked, each)
+	}
+	return worked
+}
+
+// current is the stage the issue stands in, nil where it has no work left.
+func (iss *issueRun) current() *stage {
+	if iss.stage >= len(iss.stages) {
+		return nil
+	}
+	return iss.stages[iss.stage]
+}
+
+// workOver says the stage the issue stands in has run every piece of its work.
+func (iss *issueRun) workOver() bool {
+	stage := iss.current()
+	return stage == nil || (!iss.running && iss.piece >= len(stage.pieces))
+}
+
+// standsAt is the phase a rule reads of the issue: the phase of the work it runs or of the start
+// it waits to make, and, once its work is over, the phase of the work it last ran.
+func (iss *issueRun) standsAt() phase.Phase {
+	stage := iss.current()
+	if stage == nil {
+		if last := iss.lastRun(); last != nil {
+			return last.phase
+		}
+		return ""
+	}
+	if iss.piece < len(stage.pieces) {
+		return stage.pieces[iss.piece].phase
+	}
+	return stage.pieces[len(stage.pieces)-1].phase
+}
+
+// lastRun is the last piece of the issue's last stage, nil for an issue with no recorded work.
+func (iss *issueRun) lastRun() *piece {
+	for at := len(iss.stages) - 1; at >= 0; at-- {
+		if pieces := iss.stages[at].pieces; len(pieces) > 0 {
+			return &pieces[len(pieces)-1]
+		}
+	}
+	return nil
+}
+
+// arrived is the arrival of the stage the issue stands in, the zero time for an issue with no
+// work left or one whose arrival another issue's work has still to place.
+func (iss *issueRun) arrived() time.Time {
+	if stage := iss.current(); stage != nil {
+		return stage.arrive
+	}
+	return time.Time{}
+}
+
+// exists says whether the run has brought the issue into being by at: an issue whose work the
+// run runs is there from the arrival the run placed for it, so a child filed by work that moved
+// comes into being with that work; an issue the run runs no work of is there as the record's
+// own links give it.
+func (iss *issueRun) exists(at time.Time) bool {
+	if len(iss.stages) == 0 {
+		return true
+	}
+	first := iss.stages[0].arrive
+	return !first.IsZero() && !at.Before(first)
+}
+
+// standing says whether a span of the record [from, to) holds at, where a zero to is a span the
+// record never ends.
+func standing(from, to, at time.Time) bool {
+	return !from.After(at) && (to.IsZero() || at.Before(to))
+}
+
+// heldAt says whether a hold of the record stands on in at at.
+func heldAt(in *window.Issue, at time.Time) bool {
+	for _, hold := range in.Holds {
+		if standing(hold.Start, hold.End, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// gateClosedAt says whether a design gate of in stands closed at at: a gate the record
+// registered or closed and has not opened again by then. An issue with no gate event has no
+// gate, which holds nothing.
+func gateClosedAt(in *window.Issue, at time.Time) bool {
+	closed := false
+	for _, event := range in.Gates {
+		if event.At.After(at) {
+			break
+		}
+		switch event.Kind {
+		case "registered":
+			closed = !event.Open
+		case "opened":
+			closed = false
+		case "closed":
+			closed = true
+		}
+	}
+	return closed
+}
+
+// inForce is the value of a course of the window in force at at: the value of its last entry at
+// or before at, and the zero value where every entry of it falls after at.
+func inForce[T, V any](course []T, at time.Time, read func(T) (time.Time, V)) V {
+	var value V
+	for _, entry := range course {
+		moment, next := read(entry)
+		if moment.After(at) {
+			break
+		}
+		value = next
+	}
+	return value
+}
+
+// priorityOf is the priority admission reads of in at at: the priority Dispatch resolved for it
+// where the window holds one in force, and the issue's own otherwise.
+func priorityOf(in *window.Issue, at time.Time) string {
+	if resolved := inForce(in.ResolvedPriority, at, func(r window.ResolvedAt) (time.Time, string) {
+		return r.At, r.Priority
+	}); resolved != "" {
+		return resolved
+	}
+	return inForce(in.Priority, at, func(p window.PriorityAt) (time.Time, string) { return p.At, p.Priority })
+}
+
+// rankOf is in's board rank key at at.
+func rankOf(in *window.Issue, at time.Time) string {
+	return inForce(in.Rank, at, func(r window.RankAt) (time.Time, string) { return r.At, r.Rank })
+}
