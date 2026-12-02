@@ -467,6 +467,14 @@ type Machine struct {
 	// rather than on every poll (leaveOut).
 	leftOutMu sync.Mutex
 	leftOut   map[string]time.Time
+	// permissionsLeftOut is, by GitHub profile name and then by account, each entry of the
+	// profile's permissions this machine has logged as left out of a release
+	// (ProfilePermissionLeftOutMessage) and not since as no longer left out
+	// (ProfilePermissionNoLongerLeftOutMessage), sorted, so each of the two lines marks a change
+	// and not a release (noteLeftOut). Releases run at once, so the lock guards it. A broker
+	// process starts with none.
+	permissionsLeftOutMu sync.Mutex
+	permissionsLeftOut   map[string]map[string][]string
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
 	// deterministically move the request to another enrollment in that window, which is where an

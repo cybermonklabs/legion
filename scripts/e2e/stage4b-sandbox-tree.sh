@@ -1722,7 +1722,7 @@ liveness_verdict() {
 # ---- the pod watch (checkpoint pod-watch) ---------------------------------------------------------
 
 # driver_action KIND UID [ROLE]: the driver itself ended something on pod UID. `kill-role UID ROLE`
-# ended one role's generation (its worker-shim's process group, end_claim_process kill), which ends
+# ended one role's generation (a SIGKILL of its worker-shim, end_claim_process kill), which ends
 # that role alone; `delete-pod UID` and `close UID` ended the whole pod, every role in it. Each line
 # is `KIND UID TIME`, then ROLE for a kill. The watch's checker matches UID and, for a kill, ROLE
 # (pod_watch_verdict), never a process incarnation; any other form is refused here, before it is
@@ -1768,10 +1768,12 @@ claim_restarted_or_held() {
 }
 # end_claim_process ISSUE ROLE kill|delete ends one role launch. `kill` ends one registered role's
 # generation: the driver finds, in the issue pod's one `roles` container, the role-init of the
-# claim's generation and sends SIGKILL to its worker-shim's process group (role_kill_sh), so the
-# shim and Oh My Pi die at once, role-init reports the shim's death to the launcher and ends its
-# namespaces, and the launcher, the container's PID 1 and every role's, runs on: no other role's
-# process and not the container ends. `delete` ends the entire issue pod. It records the current pod
+# claim's generation and sends SIGKILL to its worker-shim alone (role_kill_sh). role-init reports
+# the shim's SIGKILL to the launcher, sends SIGTERM to the role's other processes, Oh My Pi among
+# them, waits up to 2 s for them to go, kills what is left and ends its namespaces, and the
+# container's launcher, PID 1 of the roles container, and every other role's role-init, PID 1 of
+# its own role's PID namespace in this gVisor scenario, run on: no other role's process and not
+# the container ends. `delete` ends the entire issue pod. It records the current pod
 # UID plus the composed process incarnation and returns only after the corresponding fact is
 # observable: for `kill`, that generation's role-init gone from the container while the container
 # and every other role's role-init are the ones that ran before (role_generation_ended).
@@ -4427,7 +4429,7 @@ pass
 
 begin finished-idle-planner-death
 # Tree 2's planner completed planning and is now a resident, finished role while its implementer
-# owns the active phase. One kill ends only its generation (its worker-shim's process group,
+# owns the active phase. One kill ends only its generation (a SIGKILL of its worker-shim,
 # end_claim_process kill), every other role and the pod's container running on, and the daemon
 # relaunches the planner on the session it kept, at a new process generation in the same pod. The
 # relaunch registers and is ready or idle with no task handed it, while
@@ -4469,7 +4471,7 @@ issue_worker_live "$tree2" implementer >/dev/null ||
 planner_tasks_after=$(planning_tasks "$tree2") || fail "tree 2's planner session could not be read after its relaunch"
 [ "$planner_tasks_after" = "$planner_tasks_before" ] ||
   fail "tree 2's relaunched planner got $planner_tasks_after planning task deliveries, want $planner_tasks_before"
-note "tree 2's completed planner ($planner_session, process $planner_incarnation in pod $planner_pod_uid) was killed at its worker-shim's process group once and relaunched on its session as process $(jq -r .locator.incarnation <<<"$planner_after") in the same pod, $(jq -r .state <<<"$planner_after") with no task; tree 2 stayed implementing with its implementer live"
+note "tree 2's completed planner ($planner_session, process $planner_incarnation in pod $planner_pod_uid) was killed at its worker-shim once and relaunched on its session as process $(jq -r .locator.incarnation <<<"$planner_after") in the same pod, $(jq -r .state <<<"$planner_after") with no task; tree 2 stayed implementing with its implementer live"
 pass
 
 begin issue-cap-moves
@@ -5539,7 +5541,7 @@ note "planner, implementer, tester and reviewer of $tree1 each run in their firs
 pass
 
 begin kill-role-resume
-# Merging launches the merger. Ending only the merger's generation (its worker-shim's process group,
+# Merging launches the merger. Ending only the merger's generation (a SIGKILL of its worker-shim,
 # end_claim_process kill) must leave the issue pod, its one `roles` container and every other role's
 # process as they were, and the daemon must resume the merger's session at a new process generation
 # in that pod. The launcher, the container's PID 1, serves every role, so it is never what is
@@ -5567,7 +5569,7 @@ identity=$(roles_container_identity "$pod") || fail "pod $pod has no one roles c
 [ "$identity" = "$ended_identity" ] || fail "the merger's kill and relaunch changed the roles container of pod $pod: before $ended_identity, after $identity"
 peers_after=$(peer_processes) || fail "legion claims could not be read"
 [ "$peers_after" = "$peers_before" ] || fail "the merger's kill changed another role's process: before $peers_before; after $peers_after"
-note "killed the merger's generation ${incarnation##*/} in pod $pod (uid $uid) at its worker-shim's process group; it resumed session $session at $(claim_view "$tree1" merger | jq -r .locator.incarnation) in the same pod, the roles container $identity unchanged and every other role's process unchanged: $peers_after"
+note "killed the merger's generation ${incarnation##*/} in pod $pod (uid $uid) at its worker-shim; it resumed session $session at $(claim_view "$tree1" merger | jq -r .locator.incarnation) in the same pod, the roles container $identity unchanged and every other role's process unchanged: $peers_after"
 pass
 
 begin fence
@@ -6105,7 +6107,7 @@ planner3_reported() {
 on_tree "$tree3" until_true 600 "tree 3's planner to be relaunched with the file and its new process to report" planner3_reported
 open_view=$(claim_view "$tree3" planner)
 open_incarnation=$(jq -r .locator.incarnation <<<"$open_view")
-note "tree 3's planner (process $(jq -r .locator.incarnation <<<"$before")) was killed at its worker-shim's process group and relaunched as process $open_incarnation, which reported"
+note "tree 3's planner (process $(jq -r .locator.incarnation <<<"$before")) was killed at its worker-shim and relaunched as process $open_incarnation, which reported"
 web_search_row() { daemon_state | jq -ce '.capabilities[] | select(.name == "web-search")'; }
 # web_search_open_for ROW POD ISSUE: the web-search row ROW reads open for the planner of ISSUE in
 # POD, as the daemon names a live session (capabilities.Session.label: `pod <name>/roles (<role>,

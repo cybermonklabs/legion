@@ -191,6 +191,22 @@ import type {
  * person's next turn, as a fold card does, and the check that ends the phase drops it. A mark
  * naming another session (a `task` subagent's, or a session switched away from) changes nothing,
  * and nor does a mark whose start was sent `STARTUP_TURN_CAP_MS` ago or more.
+ *
+ * The task turn. A Legion worker's task is a value it is to take from the daemon once its host is
+ * idle, and the turn the take's text starts must come before any card's, the lane the listener
+ * kept for the role and handed over at the role's claim included. The plugin interface's
+ * task-turn mark (`EnvoyPluginInterface.taskTurnPending`) names the session while the task's turn
+ * is pending. No plugin of this release sets it: the Legion entry's take of that value is to set
+ * it, and to clear it once that turn starts or with no turn, when the take is refused or dropped.
+ * While the mark names this session, whatever the startup phase and `ctx.mode`, a card that finds
+ * the host idle goes as the startup phase's cards go, a follow-up with no `triggerTurn`, and is
+ * owed its wake as a startup card seen while the start-turn mark holds is: a check that finds the
+ * host idle sends no wake and reads the mark again every `TASK_TURN_POLL_MS`, since no event tells
+ * this module that the mark was cleared with no turn. The task's turn's `agent_end` checks again,
+ * which wakes for every held card the task's turn did not read; after a mark cleared with no turn,
+ * the next poll wakes for them. The mark has no cap: a take sent again while the daemon is
+ * unreachable would hold the cards back for as long as it is, since a card's turn started
+ * meanwhile would be the turn the task's take, once answered, is refused for.
  */
 
 /** How long a card sent in the startup phase may go without its `message_end` before the wake's
@@ -222,6 +238,11 @@ export const STARTUP_TURN_CAP_MS = 30_000;
  *  which every reader of it would have to take at a new interface version. */
 export const STARTUP_TURN_POLL_MS = 1_000;
 
+/** How often a check reads the task-turn mark again while it holds: no event tells this module
+ *  that the mark was cleared with no turn, as the take is to clear it when it is refused or
+ *  dropped, or when the read after `claims/ready` answers with no task owed. */
+export const TASK_TURN_POLL_MS = 1_000;
+
 /** The `errorMessage` of the assistant message an interrupt ends a run with: the host's
  *  `USER_INTERRUPT_LABEL` (`@oh-my-pi/pi-tui`), which RPC `abort`, Esc and `ctx.abort` all pass. */
 const USER_INTERRUPT_LABEL = "Interrupted by user";
@@ -231,8 +252,9 @@ const RETRY_CANCELLED = "Retry cancelled";
 
 /** What every card carries in its `details`, which the host keeps on the record and its persisted
  *  entry: an id no other card in the process shares, and what the card's `message_end` arms, decided
- *  when it is sent: `startup` for a card sent in the startup phase, `fold` for one the wake covers
- *  if the host folds it, and nothing for one it never covers. The session's own notices carry
+ *  when it is sent: `startup` for a card sent in the startup phase or while a task's turn is
+ *  pending, `fold` for one the wake covers if the host folds it, and nothing for one it never
+ *  covers. The session's own notices carry
  *  `LOCAL_ENVOY_NOTICE` instead. This is what a record written before the hand-over state below
  *  was added carries too, so it is all the entry parser reads. A type rather than an interface, so
  *  it is the host's `Record<string, unknown>` `details`. */
@@ -246,6 +268,8 @@ type EnvoyCardEntryMarker = {
  *  waiting card:
  *  - `startup`: the host was idle in the startup phase, so the card goes as a follow-up that
  *    starts no turn and waits for the wake;
+ *  - `task-pending`: the host was idle while a task's turn was pending, so the card goes as a
+ *    follow-up that starts no turn and waits for the wake after that turn;
  *  - `run-active`: a run was going as this module sees it, so the run reads the card;
  *  - `prompt-setup`: the host was busy with no run, setting a prompt up or settling after one, so
  *    the card is never woken;
@@ -253,7 +277,14 @@ type EnvoyCardEntryMarker = {
  *  - `inert`: an inert card (a replayed BTW, or a failure notice naming one), which the extension
  *    hands a settled host as a steer rather than through this module;
  *  - `unknown`: the host's context reports no idle state, so no state of it can be read. */
-export type CardHandOver = "startup" | "run-active" | "prompt-setup" | "idle" | "inert" | "unknown";
+export type CardHandOver =
+  | "startup"
+  | "task-pending"
+  | "run-active"
+  | "prompt-setup"
+  | "idle"
+  | "inert"
+  | "unknown";
 
 /** What a card this module hands over carries in its `details`: the marker above, and the host
  *  state at the hand-over, which every card handed over since that state was added has. */
@@ -297,6 +328,9 @@ export interface CardWakeDeps {
   /** The start-turn mark (`EnvoyPluginInterface.startupTurn`) as it stands now; undefined where
    *  there is none, or no interface at this build's version was published. */
   readonly startupTurn: () => EnvoyPluginInterface["startupTurn"];
+  /** The task-turn mark (`EnvoyPluginInterface.taskTurnPending`) as it stands now; undefined where
+   *  there is none, or no interface at this build's version was published. */
+  readonly taskTurnPending: () => EnvoyPluginInterface["taskTurnPending"];
   /** Whether `session` is the session the cards go into: this instance's own, and the host's
    *  live one. */
   readonly isOwnSession: (session: string) => boolean;
@@ -306,11 +340,11 @@ export interface CardWakeDeps {
 }
 
 /** One step of the startup phase, for `CardWakeDeps.record`, in this process's `Date.now()`: a
- *  check the start-turn mark held, with the delay it reads the mark again after (a poll, or a
- *  sent mark's time to its cap if that is sooner) and the moment the hold's decision read (`at`);
- *  a check an unseen startup card held back, with the delay to that card's cap, the moment the
- *  decision read and the card's send (`sentAt`); and the wake a check sent, with how many cards it
- *  named. Every number is the one the decision itself used. */
+ *  check the start-turn or the task-turn mark held, with the delay it reads the marks again after
+ *  (a poll, or a sent start-turn mark's time to its cap if that is sooner) and the moment the
+ *  hold's decision read (`at`); a check an unseen startup card held back, with the delay to that
+ *  card's cap, the moment the decision read and the card's send (`sentAt`); and the wake a check
+ *  sent, with how many cards it named. Every number is the one the decision itself used. */
 export type CardWakeStep =
   | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
@@ -329,7 +363,7 @@ export function cardWakeRecord(
 }
 
 /** A card whose `message_end` was seen and that waits for the check: the run it came in, and
- *  whether it was sent in the startup phase. */
+ *  whether it was sent in the startup phase or while a task's turn was pending. */
 interface SeenCard {
   readonly id: string;
   readonly run: number;
@@ -402,8 +436,9 @@ export class CardWake {
   /** Startup cards sent and not yet seen, with when each was sent. */
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
-  /** Startup cards seen while the start-turn mark held, which only a reply after the start turn
-   *  reads: the start turn's replies after them ran the start procedure (`unreadCards`). */
+  /** Startup cards seen while the start-turn mark or the task-turn mark held, which only a reply
+   *  after that turn reads: the start turn's replies after them ran the start procedure, and the
+   *  task turn's ran the task (`unreadCards`). */
   readonly #owed = new Set<string>();
   /** When the armed check runs, if one is armed: a sooner one replaces it, a later one waits. */
   #checkDue: number | undefined;
@@ -426,25 +461,16 @@ export class CardWake {
     const idle = context?.isIdle?.();
     // An idle host has no run, whatever end of it no extension was told of.
     if (idle === true) this.#runActive = false;
-    const startup =
-      this.#startupPhase &&
-      idle === true &&
-      (context?.mode === "rpc" || this.#startTurnHold() !== undefined);
-    // The host state at this hand-over, read in the order the delivery itself is decided, so the
-    // record says what this module acted on: a context with no idle state says nothing, a startup
-    // card is the startup phase's whatever else holds, and the clear above means an idle host has
-    // no active run, so `idle` wins over `run-active`. What is left is a busy host with no run,
-    // which is setting a prompt up or settling after one, the `setup` the wake reads below.
-    const handOver: CardHandOver =
-      typeof idle !== "boolean"
-        ? "unknown"
-        : startup
-          ? "startup"
-          : idle
-            ? "idle"
-            : this.#runActive
-              ? "run-active"
-              : "prompt-setup";
+    // While a task's turn is pending, an idle card waits for it in any phase, so the turn the
+    // take's text starts is not a card's; in the startup phase, an idle card waits for the start
+    // turn. A held card goes as a follow-up with no turn, owed a wake.
+    const taskHeld = idle === true && this.#taskTurnHolds();
+    const held =
+      taskHeld ||
+      (this.#startupPhase &&
+        idle === true &&
+        (context?.mode === "rpc" || this.#startTurnHold() !== undefined));
+    const handOver = this.#handOverOf(idle, taskHeld, held);
     // A card sent while the host sets a prompt up is never woken. Under main every targeted Aside
     // went as an aside, which the host folds with no turn under the latch or in plan mode, so a
     // wake for one would start a turn main never started. A startup targeted Aside does get one:
@@ -452,17 +478,33 @@ export class CardWake {
     // aside started a turn outside the latch and plan mode, and a fresh process has no latch. Plan
     // mode at startup is the one case where that wake starts a turn main did not.
     const setup = handOver === "prompt-setup";
-    const wake = startup ? "startup" : setup || targetedAside ? undefined : "fold";
+    const wake = held ? "startup" : setup || targetedAside ? undefined : "fold";
     const details: EnvoyCardMarker = {
       envoyCard: randomUUID(),
       handOver,
       ...(wake !== undefined && { wake }),
     };
-    if (startup) {
+    if (held) {
       this.#unseenStartup.set(details.envoyCard, this.#deps.now());
       return { deliverAs: "followUp", triggerTurn: false, details };
     }
     return { deliverAs: "aside", triggerTurn: true, details };
+  }
+
+  /**
+   * The host state at a hand-over, read in the order the delivery itself is decided, so the
+   * record says what this module acted on: a context with no idle state says nothing, a held card
+   * is the task turn's or the startup phase's whatever else holds, and `deliveryFor`'s clear of
+   * the run means an idle host has no active run, so `idle` wins over `run-active`. What is left
+   * is a busy host with no run, which is setting a prompt up or settling after one, the `setup`
+   * the wake reads.
+   */
+  #handOverOf(idle: boolean | undefined, taskHeld: boolean, held: boolean): CardHandOver {
+    if (typeof idle !== "boolean") return "unknown";
+    if (taskHeld) return "task-pending";
+    if (held) return "startup";
+    if (idle) return "idle";
+    return this.#runActive ? "run-active" : "prompt-setup";
   }
 
   /** A host `message_end`: an interrupt holds the wake back, and a card the host appended arms
@@ -492,7 +534,7 @@ export class CardWake {
     if (marker?.wake === undefined) return;
     if (marker.wake === "startup") {
       this.#unseenStartup.delete(marker.envoyCard);
-      if (this.#startTurnHold() !== undefined) this.#owed.add(marker.envoyCard);
+      if (this.#hold() !== undefined) this.#owed.add(marker.envoyCard);
     }
     this.#seen.push({ id: marker.envoyCard, run: this.#run, startup: marker.wake === "startup" });
     this.#arm(context);
@@ -555,6 +597,23 @@ export class CardWake {
     return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
+  /** Whether the task-turn mark holds: it names the session the cards go into. */
+  #taskTurnHolds(): boolean {
+    const mark = this.#deps.taskTurnPending();
+    return mark !== undefined && this.#deps.isOwnSession(mark.session);
+  }
+
+  /**
+   * How long from `now` the next check reads the marks again while either holds the wake back:
+   * the start-turn mark's own time (`#startTurnHold`), and `TASK_TURN_POLL_MS` while the task-turn
+   * mark holds, whichever is sooner; undefined when neither holds.
+   */
+  #hold(now = this.#deps.now()): number | undefined {
+    const start = this.#startTurnHold(now);
+    if (!this.#taskTurnHolds()) return start;
+    return start === undefined ? TASK_TURN_POLL_MS : Math.min(start, TASK_TURN_POLL_MS);
+  }
+
   #arm(context: CardWakeContext, delayMs = 0): void {
     const due = this.#deps.now() + delayMs;
     if (this.#checkDue !== undefined && this.#checkDue <= due) return;
@@ -591,11 +650,11 @@ export class CardWake {
     }
     // An idle host has no run, whatever end of it no extension was told of.
     this.#runActive = false;
-    // The start turn is still to come: the seen startup cards wait for it, owed their wake after
-    // it, and the phase goes on. No event tells this module of a mark the Legion entry cleared on
-    // a fact that starts no run, so the check reads the mark again a poll later, or at a sent
-    // mark's cap.
-    const held = this.#startTurnHold(now);
+    // The start turn or the task's turn is still to come: the seen startup cards wait for it,
+    // owed their wake after it, and the phase goes on. No event tells this module of a mark the
+    // Legion entry cleared on a fact that starts no run, so the check reads the marks again a poll
+    // later, or at a sent start-turn mark's cap.
+    const held = this.#hold(now);
     if (held !== undefined) {
       for (const card of this.#seen) {
         if (card.startup) this.#owed.add(card.id);

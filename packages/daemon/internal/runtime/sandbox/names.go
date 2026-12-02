@@ -215,9 +215,8 @@ const (
 	// whose package.json names its extension and skills; a pod passes it as an explicit extension
 	// before legionPlugin, which claims its role through the interface pi-envoy publishes.
 	envoyPlugin = "/opt/legion/pi-envoy"
-	// legionPlugin is the packed pi-legion the image carries, whose package.json names its
-	// extension, skills and the daemon API contract it speaks.
-	legionPlugin = "/opt/legion/pi-legion"
+	// legionPlugin is the packed pi-legion the image carries (launcher.PiLegionRoot).
+	legionPlugin = launcher.PiLegionRoot
 	// initTempDir is workspace-init's TMPDIR, an in-memory volume that keeps its one-shot
 	// credential off every volume another container mounts.
 	initTempDir = "/tmp"
