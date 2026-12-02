@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
@@ -162,14 +164,21 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 		report.RecordedChoices = rule.recordedChoices()
 	}
 
+	// The window's own conflict model and loops are fitted once for every seed: the fit reads
+	// the window alone, so each seed would fit the same model (newConflicts, WindowLoops).
+	fitted := windowFit{}
+	if opts.Conflicts == nil {
+		fitted.conflicts = FitConflicts(WindowStretches(w))
+	}
+	if len(opts.Loops) == 0 {
+		fitted.loops = WindowLoops(w)
+	}
+	results, err := runEach(w, opts, seeds, scenario, &fitted)
+	if err != nil {
+		return Report{}, err
+	}
 	drawn := map[string]Distribution{}
-	for at, seed := range seeds {
-		each := opts
-		each.Seed, each.Seeds, each.Scenario = seed, nil, scenario
-		result, err := Run(w, each)
-		if err != nil {
-			return Report{}, err
-		}
+	for at, result := range results {
 		if at == 0 {
 			report.Result = result
 		}
@@ -187,6 +196,40 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	}
 	report.Measures = summarise(report.Scorecards)
 	return report, nil
+}
+
+// runEach is the run of each seed, in seed order. The runs are made side by side, as many at
+// once as the machine runs threads: each holds its own state, and they share the window, the
+// rules and the models, which no run writes to, so the results are those of the same runs made
+// one after another. The first error in seed order is the one answered, as a run of the seeds
+// one after another would answer it.
+func runEach(w window.Window, opts Options, seeds []uint64, scenario Scenario, fitted *windowFit) ([]Result, error) {
+	results := make([]Result, len(seeds))
+	errs := make([]error, len(seeds))
+	next := make(chan int)
+	var running sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(seeds)) {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			for at := range next {
+				each := opts
+				each.Seed, each.Seeds, each.Scenario, each.fitted = seeds[at], nil, scenario, fitted
+				results[at], errs[at] = Run(w, each)
+			}
+		}()
+	}
+	for at := range seeds {
+		next <- at
+	}
+	close(next)
+	running.Wait()
+	for at := range seeds {
+		if errs[at] != nil {
+			return nil, errs[at]
+		}
+	}
+	return results, nil
 }
 
 // ruleUsed is the rule of kind that name picks, with the parameters the name carried.

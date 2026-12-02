@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -283,26 +285,77 @@ func readRawDir(dir string) (*rawDirData, error) {
 		if !filepath.IsLocal(name) || path.Clean(name) != name || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("raw.json names invalid path %q", name)
 		}
-		filePath := filepath.Join(dir, filepath.FromSlash(name))
-		rawBytes, err := os.ReadFile(filePath)
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		sum := sha256.Sum256(rawBytes)
-		if got := hex.EncodeToString(sum[:]); got != manifest.Files[name] {
-			return nil, fmt.Errorf("%s: sha256 %s, manifest records %s", name, got, manifest.Files[name])
-		}
-		if err := data.loadFile(name, rawBytes); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", name, err)
+		if err := data.readFile(name, filepath.Join(dir, filepath.FromSlash(name)), manifest.Files[name]); err != nil {
+			return nil, err
 		}
 	}
 	return data, nil
 }
 
-func (d *rawDirData) loadFile(name string, content []byte) error {
+// readFile reads one input file of the raw directory into the data and checks its sha256
+// against the one the manifest gives it, reading the file once: its bytes pass through the
+// hasher as they are parsed, so no file is held twice. A file whose digest is not the
+// manifest's is refused before whatever the parsing of it found, since a file that did not
+// arrive whole is no file to read.
+func (d *rawDirData) readFile(name, file, want string) error {
+	handle, err := os.Open(file)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	defer handle.Close()
+	source := newRawSource(handle)
+	parsed := d.loadFile(name, source)
+	got := source.sum()
+	switch {
+	case source.err != nil:
+		return fmt.Errorf("read %s: %w", name, source.err)
+	case got != want:
+		return fmt.Errorf("%s: sha256 %s, manifest records %s", name, got, want)
+	case parsed != nil:
+		return fmt.Errorf("parse %s: %w", name, parsed)
+	}
+	return nil
+}
+
+// rawSource is one input file of the raw directory as loadFile reads it: every byte it gives
+// passes through the file's own hasher once, so that the digest the manifest is checked
+// against is read from the one reading the parsing takes. It keeps the first error a read of
+// the file gave, which the caller reports as a read of the file rather than a parse of it.
+type rawSource struct {
+	read   io.Reader
+	digest hash.Hash
+	err    error
+}
+
+func newRawSource(file io.Reader) *rawSource {
+	digest := sha256.New()
+	return &rawSource{read: io.TeeReader(file, digest), digest: digest}
+}
+
+func (s *rawSource) Read(p []byte) (int, error) {
+	n, err := s.read.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+// whole is the rest of the file, which the kinds that parse one JSON value of their own read.
+func (s *rawSource) whole() ([]byte, error) {
+	return io.ReadAll(s)
+}
+
+// sum is the sha256 of the whole file, in lower-case hex: what is left of the file is read
+// through the hasher first, so that a parsing that stopped early still weighs every byte.
+func (s *rawSource) sum() string {
+	_, _ = io.Copy(io.Discard, s)
+	return hex.EncodeToString(s.digest.Sum(nil))
+}
+
+func (d *rawDirData) loadFile(name string, source *rawSource) error {
 	switch name {
 	case RawLogFile:
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseLogLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -313,7 +366,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return nil
 		})
 	case RawLauncherFile:
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseLauncherEntry(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -322,7 +375,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return nil
 		})
 	case RawSettingsFile:
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseSettingsEvent(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -331,7 +384,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return nil
 		})
 	case RawProviderFile:
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			parsed, err := ParseProviderMinute(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -345,18 +398,31 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 	switch {
 	case len(parts) == 2 && parts[0] == RawEventsDir && strings.HasSuffix(parts[1], ".jsonl"):
 		key := strings.TrimSuffix(parts[1], ".jsonl")
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			ev, err := ParseDispatchEvent(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
-			d.events[key] = append(d.events[key], readEvent{event: ev, raw: bytes.Clone(line)})
+			// What the trace reads of the line beside the event itself is read here, so
+			// that no line of an event is kept until the window is built (readEvent).
+			read := readEvent{event: ev}
+			switch {
+			case ev.Issue != nil:
+				read.repo, read.linked = readIssueExtra(line)
+			case ev.Attribution == nil && ev.Type == messageCreatedType && daemonWrote(ev.Actor, ev.Key):
+				read.conflictPost = mergerConflictPost(line)
+			}
+			d.events[key] = append(d.events[key], read)
 			return nil
 		})
 	case len(parts) == 3 && parts[0] == RawPullsDir && strings.HasSuffix(parts[2], ".json"):
 		repo, ok := unsplitRepo(parts[1])
 		if !ok {
 			return fmt.Errorf("invalid repo dir %q", parts[1])
+		}
+		content, err := source.whole()
+		if err != nil {
+			return err
 		}
 		pr, err := ParsePullRequest(content)
 		if err != nil {
@@ -376,9 +442,13 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 		}
 		var pages [][]byte
 		if strings.HasSuffix(parts[2], ".json") {
+			content, err := source.whole()
+			if err != nil {
+				return err
+			}
 			pages = [][]byte{content}
 		} else {
-			if err := scanJSONLines(content, func(_ int, line []byte) error {
+			if err := scanJSONLines(source, func(_ int, line []byte) error {
 				pages = append(pages, bytes.Clone(line))
 				return nil
 			}); err != nil {
@@ -397,7 +467,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return fmt.Errorf("invalid repo dir %q", parts[1])
 		}
 		r := d.repo(repo)
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			_, runs, err := ParseRuns(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -418,6 +488,10 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return fmt.Errorf("invalid repo dir %q", parts[1])
 		}
 		branch := strings.TrimSuffix(strings.Join(parts[2:], "/"), ".json")
+		content, err := source.whole()
+		if err != nil {
+			return err
+		}
 		var rs RawRuleset
 		if err := decodeStrict(content, &rs); err != nil {
 			return err
@@ -430,7 +504,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return fmt.Errorf("invalid repo name %q", parts[1])
 		}
 		r := d.repo(repo)
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			var m RawMerge
 			if err := decodeStrict(line, &m); err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -447,7 +521,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return fmt.Errorf("invalid repo name %q", parts[1])
 		}
 		r := d.repo(repo)
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			gl, err := ParseGitLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -491,7 +565,7 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 			return fmt.Errorf("invalid repo name %q", parts[1])
 		}
 		r := d.repo(repo)
-		return scanJSONLines(content, func(lineNo int, line []byte) error {
+		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			pl, err := ParsePairLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
@@ -508,8 +582,8 @@ func (d *rawDirData) loadFile(name string, content []byte) error {
 	}
 }
 
-func scanJSONLines(content []byte, fn func(lineNo int, line []byte) error) error {
-	scanner := bufio.NewScanner(bytes.NewReader(content))
+func scanJSONLines(source io.Reader, fn func(lineNo int, line []byte) error) error {
+	scanner := bufio.NewScanner(source)
 	// Allow lines up to 32 MiB (e.g., large GitHub Actions runs pages).
 	scanner.Buffer(make([]byte, 64*1024), 32*1024*1024)
 	lineNo := 0

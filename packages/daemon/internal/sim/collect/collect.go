@@ -1,12 +1,14 @@
 package collect
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"maps"
@@ -363,61 +365,102 @@ func (c *collection) put(name string, content []byte) error {
 }
 
 // putLines writes one input file of the raw directory from its lines, each on a line of its own
-// where lines says so, hashing as it writes, and records its sha256 in the manifest. It writes
-// the file under a name of its own in the same directory and renames it once it is whole, so a
-// file under its own name in a raw directory is a whole file, which a resumed collection reuses
-// (resume.go).
+// where lines says so, hashing as it writes, and records its sha256 in the manifest.
 func (c *collection) putLines(name string, elements []json.RawMessage, lines bool) error {
-	if c.out == "" {
-		return nil
-	}
-	if err := c.claim(name); err != nil {
-		return err
-	}
-	file := filepath.Join(c.out, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
-	}
-	handle, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partSuffix)
+	out, err := c.open(name)
 	if err != nil {
-		return fmt.Errorf("collect: write %s: %w", name, err)
-	}
-	part := handle.Name()
-	digest := sha256.New()
-	write := func(p []byte) error {
-		if _, err := handle.Write(p); err != nil {
-			return err
-		}
-		_, err := digest.Write(p)
 		return err
 	}
 	for _, element := range elements {
-		if err = write(element); err != nil {
+		if err = out.write(element); err != nil {
 			break
 		}
 		if lines {
-			if err = write([]byte("\n")); err != nil {
+			if err = out.write(newline); err != nil {
 				break
 			}
 		}
+	}
+	return out.close(err)
+}
+
+// newline ends each line of a file the collection writes line by line.
+var newline = []byte("\n")
+
+// rawFile is one input file of the raw directory being written: its bytes go through a buffer
+// into a file of its own name in the same directory, which is renamed once the file is whole,
+// so a file under its own name in a raw directory is a whole file, which a resumed collection
+// reuses (resume.go). A collection with no output directory (GitWants) writes nothing and
+// records nothing, and holds no file open.
+type rawFile struct {
+	c      *collection
+	name   string
+	part   string
+	handle *os.File
+	out    *bufio.Writer
+	digest hash.Hash
+}
+
+// open claims the name and opens the file its lines are written to.
+func (c *collection) open(name string) (*rawFile, error) {
+	if c.out == "" {
+		return &rawFile{c: c, name: name}, nil
+	}
+	if err := c.claim(name); err != nil {
+		return nil, err
+	}
+	file := filepath.Join(c.out, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return nil, fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
+	}
+	handle, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partSuffix)
+	if err != nil {
+		return nil, fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	return &rawFile{
+		c: c, name: name, part: handle.Name(), handle: handle,
+		out: bufio.NewWriterSize(handle, 1<<20), digest: sha256.New(),
+	}, nil
+}
+
+// write puts the bytes in the file and in its digest.
+func (f *rawFile) write(p []byte) error {
+	if f.handle == nil {
+		return nil
+	}
+	if _, err := f.out.Write(p); err != nil {
+		return err
+	}
+	_, err := f.digest.Write(p)
+	return err
+}
+
+// close finishes the file and records its sha256 in the manifest, or, where err is not nil or
+// the finishing fails, leaves nothing of it behind and answers the first error of the two.
+func (f *rawFile) close(err error) error {
+	if f.handle == nil {
+		return err
+	}
+	if err == nil {
+		err = f.out.Flush()
 	}
 	if err == nil {
 		// The file a collection writes is read by its owner and by anyone the directory is read
 		// by, as every other input of the raw directory is; os.CreateTemp makes it readable by
 		// its owner alone.
-		err = handle.Chmod(0o644)
+		err = f.handle.Chmod(0o644)
 	}
-	if closed := handle.Close(); err == nil {
+	if closed := f.handle.Close(); err == nil {
 		err = closed
 	}
 	if err == nil {
-		err = os.Rename(part, file)
+		err = os.Rename(f.part, filepath.Join(f.c.out, filepath.FromSlash(f.name)))
 	}
 	if err != nil {
-		_ = os.Remove(part)
-		return fmt.Errorf("collect: write %s: %w", name, err)
+		_ = os.Remove(f.part)
+		return fmt.Errorf("collect: write %s: %w", f.name, err)
 	}
-	c.recordFile(name, hex.EncodeToString(digest.Sum(nil)))
+	f.c.recordFile(f.name, hex.EncodeToString(f.digest.Sum(nil)))
 	return nil
 }
 

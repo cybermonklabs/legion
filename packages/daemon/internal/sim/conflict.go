@@ -754,6 +754,11 @@ type conflicts struct {
 	// one answer however often a merge rule asks it.
 	asked     map[pairKey]bool
 	decisions []ConflictDecision
+	// verdicts is git's recorded verdict of each pair of heads, by the pair's own key, and
+	// read holds each repository whose record was read into it, so that one question reads
+	// no whole record (conflicts.verdict).
+	verdicts map[pairKey]bool
+	read     map[string]bool
 }
 
 // pairKey is one question between two heads: the repository, the two pull requests in the
@@ -765,16 +770,32 @@ type pairKey struct {
 	highHead  string
 }
 
-// newConflicts is the oracle of a run of w: it decides by the model given, which a forecast
-// fits on the other windows, and by the window's own recorded conflicts where the caller gives
-// none.
-func newConflicts(w window.Window, given *ConflictModel, draw *rand.Rand) *conflicts {
-	oracle := &conflicts{source: FromWindowModel, draw: draw, asked: map[pairKey]bool{}}
+// fitWindow is the window's own conflict model and its conflict loops, which a run that is
+// given neither of another window's runs under: the model fitted on the window's own recorded
+// conflicts, and the loops of its own span. Each is read only where the caller gave none, and
+// a run of every seed reads them once for all of its seeds (RunSeeds).
+func fitWindow(w window.Window, opts Options) windowFit {
+	fitted := windowFit{}
+	if opts.Conflicts == nil {
+		fitted.conflicts = FitConflicts(WindowStretches(w))
+	}
+	if len(opts.Loops) == 0 {
+		fitted.loops = WindowLoops(w)
+	}
+	return fitted
+}
+
+// newConflicts is the oracle of a run: it decides by the model given, which a forecast fits on
+// the other windows, and by own, the model of the window's own recorded conflicts, where the
+// caller gives none.
+func newConflicts(given *ConflictModel, own ConflictModel, draw *rand.Rand) *conflicts {
+	oracle := &conflicts{
+		model: own, source: FromWindowModel, draw: draw,
+		asked: map[pairKey]bool{}, verdicts: map[pairKey]bool{}, read: map[string]bool{},
+	}
 	if given != nil {
 		oracle.model, oracle.source = *given, FromOtherModel
-		return oracle
 	}
-	oracle.model = FitConflicts(WindowStretches(w))
 	return oracle
 }
 
@@ -821,7 +842,7 @@ func (c *conflicts) report() ConflictReport {
 func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
-	pull := pullOf(repo, read.PullRequest)
+	pull := r.pullOf(name, read.PullRequest)
 	head := ""
 	if pull != nil {
 		head = headAt(*pull, r.now)
@@ -943,9 +964,8 @@ func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullReque
 // One pair of heads is asked once: a merge rule that asks it again, at this moment or a later
 // one, gets the answer the run already gave.
 func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
-	repo := r.w.Repositories[name]
-	one, other := pullOf(repo, pull), pullOf(repo, to)
-	if repo == nil || one == nil || other == nil || pull == to {
+	one, other := r.pullOf(name, pull), r.pullOf(name, to)
+	if one == nil || other == nil || pull == to {
 		return false
 	}
 	head, otherHead := headAt(*one, at), headAt(*other, at)
@@ -961,7 +981,11 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	}
 	// A run that takes its outcomes from the models reads no verdict of this window's own.
 	git := r.lengths == nil
-	switch verdict, held := pairVerdict(repo, pull, head, to, otherHead); {
+	verdict, held := false, false
+	if git && head != "" && otherHead != "" {
+		verdict, held = r.conflicts.verdict(r.w.Repositories[name], key)
+	}
+	switch {
 	case git && held:
 		decision.Conflict = verdict
 	case git && sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead)):
@@ -978,25 +1002,46 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	return r.conflicts.add(decision)
 }
 
-// pairVerdict is git's verdict of merging the two heads, and whether the window holds one.
-func pairVerdict(repo *window.Repository, pull int, head string, to int, otherHead string) (bool, bool) {
+// verdict is git's verdict of merging the two heads the key stands for, and whether the
+// repository's record holds one. The record's verdicts are read into the oracle's own at the
+// first question of a repository, so that one question reads no whole record.
+func (c *conflicts) verdict(repo *window.Repository, key pairKey) (bool, bool) {
+	if !c.read[key.repo] {
+		c.read[key.repo] = true
+		c.keepVerdicts(key.repo, repo)
+	}
+	answer, held := c.verdicts[key]
+	return answer, held
+}
+
+// keepVerdicts reads one repository's recorded pair verdicts into the oracle's own, by the key
+// of the pair each is of: the first verdict the record holds of a pair, as a walk of the
+// record in its own order answers with. A verdict of a pull request against itself answers no
+// question, since a run asks of two.
+func (c *conflicts) keepVerdicts(name string, repo *window.Repository) {
+	if repo == nil {
+		return
+	}
 	sha := func(place int) string {
 		if place < 0 || place >= len(repo.HeadSHAs) {
 			return ""
 		}
 		return repo.HeadSHAs[place]
 	}
-	if head == "" || otherHead == "" {
-		return false, false
-	}
 	for _, verdict := range repo.PairVerdicts {
-		first, second := sha(verdict.Head1), sha(verdict.Head2)
-		if verdict.PR1 == pull && verdict.PR2 == to && first == head && second == otherHead ||
-			verdict.PR1 == to && verdict.PR2 == pull && first == otherHead && second == head {
-			return verdict.Conflict, true
+		if verdict.PR1 == verdict.PR2 {
+			continue
+		}
+		key := pairKey{repo: name, low: verdict.PR1, high: verdict.PR2,
+			lowHead: sha(verdict.Head1), highHead: sha(verdict.Head2)}
+		if key.low > key.high {
+			key = pairKey{repo: name, low: verdict.PR2, high: verdict.PR1,
+				lowHead: sha(verdict.Head2), highHead: sha(verdict.Head1)}
+		}
+		if _, held := c.verdicts[key]; !held {
+			c.verdicts[key] = verdict.Conflict
 		}
 	}
-	return false, false
 }
 
 // sharesNoPath says whether git read the paths of both heads and they share none, so that
@@ -1020,17 +1065,10 @@ func (c repoConflicts) Adds(pull, to int, at time.Time) bool {
 	return c.run.addsConflict(c.repo, pull, to, at)
 }
 
-// pullOf is the repository's pull request of that number, nil where it holds none.
-func pullOf(repo *window.Repository, number int) *window.PullRequest {
-	if repo == nil {
-		return nil
-	}
-	for i := range repo.PullRequests {
-		if repo.PullRequests[i].Number == number {
-			return &repo.PullRequests[i]
-		}
-	}
-	return nil
+// pullOf is the pull request of that number in the repository name, nil where the window holds
+// none (run.pullsByNumber).
+func (r *run) pullOf(name string, number int) *window.PullRequest {
+	return r.pullsByNumber[name][number]
 }
 
 // headRead is the pull request's head of that commit, nil for a commit it holds none of.

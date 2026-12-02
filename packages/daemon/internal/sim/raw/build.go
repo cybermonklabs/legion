@@ -679,11 +679,12 @@ func buildWindowRepo(
 	}
 
 	lowerRepo := strings.ToLower(repoName)
+	prRunIndex := indexRuns(r.pullRequestRuns)
 	for _, num := range slices.Sorted(maps.Keys(prNums)) {
 		pr := buildWindowPR(
 			lowerRepo, repoName, num, project,
 			r.pulls[num], r.timelines[num], r.gitPulls[num],
-			r.pullRequestRuns, r.mergeGroupRuns,
+			prRunIndex, r.mergeGroupRuns,
 			issues, prToIssue, removalReasons,
 			baseIndexBySHA, intern, &valReasons,
 		)
@@ -822,6 +823,39 @@ func toCheckRun(r Run) window.CheckRun {
 	}
 }
 
+// runIndex is a repository's Actions runs by what a pull request matches them on: the places
+// of the runs that name each pull request number, and the places of the runs of each head
+// commit, each list ascending. One index is read for the repository, since every one of its
+// pull requests asks the same runs.
+type runIndex struct {
+	runs   []Run
+	byPull map[int][]int
+	byHead map[string][]int
+}
+
+// indexRuns reads the runs into the index a pull request's checks are taken from.
+func indexRuns(runs []Run) *runIndex {
+	index := &runIndex{runs: runs, byPull: map[int][]int{}, byHead: map[string][]int{}}
+	for at, run := range runs {
+		for _, num := range run.PullRequests {
+			index.byPull[num] = append(index.byPull[num], at)
+		}
+		index.byHead[run.HeadSHA] = append(index.byHead[run.HeadSHA], at)
+	}
+	return index
+}
+
+// matching is the places of the runs of that pull request: those that name its number and
+// those of one of the heads given, each place once, in the order the runs stand in.
+func (x *runIndex) matching(num int, heads map[string]int) []int {
+	places := slices.Clone(x.byPull[num])
+	for head := range heads {
+		places = append(places, x.byHead[head]...)
+	}
+	slices.Sort(places)
+	return slices.Compact(places)
+}
+
 func buildWindowPR(
 	lowerRepo, repoName string,
 	num int,
@@ -829,7 +863,7 @@ func buildWindowPR(
 	pull PullRequest,
 	timeline []TimelineEvent,
 	gitPull *GitPull,
-	prRuns, mgRuns []Run,
+	prRuns *runIndex, mgRuns []Run,
 	issues map[string]*issueTrace,
 	prToIssue map[prKey]string,
 	removalReasons []RemovalReasonEntry,
@@ -956,14 +990,8 @@ func buildWindowPR(
 	slices.SortFunc(wpr.BaseChanges, time.Time.Compare)
 
 	// Checks from pull_request runs matching this PR number or any of its head SHAs.
-	for _, run := range prRuns {
-		matched := slices.Contains(run.PullRequests, num)
-		if !matched {
-			_, matched = headSeen[run.HeadSHA]
-		}
-		if matched {
-			wpr.Checks = append(wpr.Checks, toCheckRun(run))
-		}
+	for _, at := range prRuns.matching(num, headSeen) {
+		wpr.Checks = append(wpr.Checks, toCheckRun(prRuns.runs[at]))
 	}
 	slices.SortStableFunc(wpr.Checks, func(a, b window.CheckRun) int {
 		return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID))

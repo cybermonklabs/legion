@@ -250,9 +250,14 @@ func (r deliveryRankRule) Order(line []IssueState) []IssueState {
 
 // candidate is the issue's own base rank and its effective ranks.
 func (r deliveryRankRule) candidate(state IssueState) rankCandidate {
+	base := r.base(state, state.Project)
+	if len(state.Blocking) == 0 {
+		// An issue whose start nothing waits on stands by its own rank alone.
+		return rankCandidate{state: state, base: base, effective: []rankBase{base}}
+	}
 	return rankCandidate{
 		state:     state,
-		base:      r.base(state, state.Project),
+		base:      base,
 		effective: r.effective(state, state.Project, map[string]bool{state.Key: true}),
 	}
 }
@@ -262,6 +267,9 @@ func (r deliveryRankRule) candidate(state IssueState) rankCandidate {
 // the line reads, and seen the issues already read on its chain, so a link that comes back on
 // itself and a chain that reaches one issue twice each read it once.
 func (r deliveryRankRule) effective(state IssueState, own string, seen map[string]bool) []rankBase {
+	if len(state.Blocking) == 0 {
+		return []rankBase{r.base(state, own)}
+	}
 	ranks := map[string]rankBase{state.Key: r.base(state, own)}
 	for _, waiter := range state.Blocking {
 		if seen[waiter.Key] {

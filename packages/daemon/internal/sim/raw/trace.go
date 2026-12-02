@@ -170,7 +170,13 @@ func (t *traceResult) ruleAt(at time.Time) ruleSpec {
 
 type readEvent struct {
 	event DispatchEvent
-	raw   json.RawMessage
+	// repo is the repository an issue event's payload names and linked the pull request of
+	// each repository its external links name (readIssueExtra); conflictPost says the event
+	// is the merger's own post of a move a conflict made (mergerConflictPost). Each is read
+	// as the line is read, so that no raw line is held until the window is built.
+	repo         string
+	linked       map[string]int
+	conflictPost bool
 }
 
 type turnAt struct {
@@ -471,11 +477,10 @@ func (b *traceBuilder) onEvent(read readEvent) {
 	iss.dispatch = append(iss.dispatch, ev)
 	switch {
 	case ev.Issue != nil:
-		repo, linked := readIssueExtra(read.raw)
-		if iss.repo == "" && repo != "" {
-			iss.repo = repo
+		if iss.repo == "" && read.repo != "" {
+			iss.repo = read.repo
 		}
-		for r, n := range linked {
+		for r, n := range read.linked {
 			if iss.linkedPullRequests == nil {
 				iss.linkedPullRequests = make(map[string]int)
 			}
@@ -485,7 +490,9 @@ func (b *traceBuilder) onEvent(read readEvent) {
 		b.maybeEnter(iss, ev)
 	case ev.Attribution != nil:
 		iss.attributions = append(iss.attributions, *ev.Attribution)
-	case ev.Type == messageCreatedType && daemonWrote(ev.Actor, ev.Key) && mergerConflictPost(read.raw):
+	// The post is the merger's own, of a move a conflict made: the line it was read from
+	// said so (readEvent).
+	case read.conflictPost:
 		b.posts[ev.Key] = append(b.posts[ev.Key], ev.At)
 	case ev.Verdict != nil:
 		kind := "approved"

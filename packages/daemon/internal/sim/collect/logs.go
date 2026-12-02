@@ -109,10 +109,11 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	var lines []kept
 	seen := map[[sha256.Size]byte]bool{}
 	for _, file := range files {
-		if err := checkDigest(file, digests); err != nil {
+		want, err := wantedDigest(file, digests)
+		if err != nil {
 			return err
 		}
-		err := readElements(file, func(file string, at int, element []byte) error {
+		err = readElements(file, want, func(file string, at int, element []byte) error {
 			line, ok := daemonLine(element)
 			if !ok {
 				return nil
@@ -291,10 +292,11 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	var lines []raw.LauncherLine
 	seen := map[raw.LauncherLine]bool{}
 	for _, file := range files {
-		if err := checkDigest(file, digests); err != nil {
+		want, err := wantedDigest(file, digests)
+		if err != nil {
 			return err
 		}
-		err := readElements(file, func(file string, at int, element []byte) error {
+		err = readElements(file, want, func(file string, at int, element []byte) error {
 			line, err := raw.ParseLauncherEntry(element)
 			if err != nil {
 				return fmt.Errorf("collect: %s line %d: %w", file, at, err)
@@ -336,7 +338,8 @@ func (c *collection) readProvider(digests gatheredDigests) error {
 		c.counts.ProviderMinutes = len(minutes)
 		return nil
 	}
-	if err := checkDigest(c.cfg.Provider, digests); err != nil {
+	want, err := wantedDigest(c.cfg.Provider, digests)
+	if err != nil {
 		return err
 	}
 	type kept struct {
@@ -345,7 +348,7 @@ func (c *collection) readProvider(digests gatheredDigests) error {
 	}
 	var minutes []kept
 	seen := map[time.Time]bool{}
-	err := readElements(c.cfg.Provider, func(file string, at int, element []byte) error {
+	err = readElements(c.cfg.Provider, want, func(file string, at int, element []byte) error {
 		minute, err := raw.ParseProviderMinute(element)
 		if err != nil {
 			return fmt.Errorf("collect: %s line %d: %w", file, at, err)
@@ -441,37 +444,25 @@ func readManifests(manifests []string) (gatheredDigests, error) {
 	return gathered, nil
 }
 
-// checkDigest refuses a file whose sha256 is not the one a manifest gives for its own path, and
-// one read under a directory the manifests cover that no manifest names: an export lists every
-// file of a directory it holds, so a file of such a directory that no manifest names did not
-// arrive with it. A file under no such directory that no manifest names is read as it is, and so
-// is a manifest of the collection itself.
-func checkDigest(file string, gathered gatheredDigests) error {
+// wantedDigest is the sha256 a manifest gives the file, "" where none names it. It refuses a
+// file read under a directory the manifests cover that no manifest names: an export lists
+// every file of a directory it holds, so a file of such a directory that no manifest names did
+// not arrive with it. A file under no such directory that no manifest names is read as it is,
+// and so is a manifest of the collection itself.
+func wantedDigest(file string, gathered gatheredDigests) (string, error) {
 	path, err := filepath.Abs(file)
 	if err != nil {
-		return fmt.Errorf("collect: read %s: %w", file, err)
+		return "", fmt.Errorf("collect: read %s: %w", file, err)
 	}
 	want, named := gathered.digests[path]
 	if !named {
 		if gathered.dirs[filepath.Dir(path)] && !gathered.manifests[path] {
-			return fmt.Errorf("collect: no manifest names %s, and the manifests name the other files of its directory: "+
+			return "", fmt.Errorf("collect: no manifest names %s, and the manifests name the other files of its directory: "+
 				"the export did not arrive whole", file)
 		}
-		return nil
+		return "", nil
 	}
-	handle, err := os.Open(file)
-	if err != nil {
-		return fmt.Errorf("collect: read %s: %w", file, err)
-	}
-	defer handle.Close()
-	digest := sha256.New()
-	if _, err := io.Copy(digest, handle); err != nil {
-		return fmt.Errorf("collect: read %s: %w", file, err)
-	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
-		return fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
-	}
-	return nil
+	return want, nil
 }
 
 // filesOf is every file paths names, in the order paths gives and, under a directory, every
@@ -504,13 +495,38 @@ func filesOf(paths []string, keep func(name string) bool) ([]string, error) {
 // readElements hands keep each JSON element of file with its place in the file: the entries of a
 // file that holds one JSON array, and otherwise each line, its `kubectl logs` prefix cut off. A
 // gzipped file is read through its compression, whatever its name.
-func readElements(file string, keep func(file string, at int, element []byte) error) error {
+//
+// Where want names a sha256, the file's own is read as the file passes and the file is refused
+// where the two differ, before whatever the reading of its elements found: a file that did not
+// arrive whole is no file to read.
+func readElements(file, want string, keep func(file string, at int, element []byte) error) error {
 	handle, err := os.Open(file)
 	if err != nil {
 		return fmt.Errorf("collect: %w", err)
 	}
 	defer handle.Close()
-	buffered := bufio.NewReaderSize(handle, 1<<20)
+	var source io.Reader = handle
+	digest := sha256.New()
+	if want != "" {
+		source = io.TeeReader(handle, digest)
+	}
+	read := readElementsFrom(source, file, keep)
+	if want == "" {
+		return read
+	}
+	if _, err := io.Copy(io.Discard, source); err != nil {
+		return fmt.Errorf("collect: read %s: %w", file, err)
+	}
+	if got := hex.EncodeToString(digest.Sum(nil)); got != want {
+		return fmt.Errorf("collect: %s has the sha256 %s, and its manifest gives %s: the file did not arrive whole", file, got, want)
+	}
+	return read
+}
+
+// readElementsFrom hands keep each JSON element the source holds, which is the elements of the
+// file of that name.
+func readElementsFrom(source io.Reader, file string, keep func(file string, at int, element []byte) error) error {
+	buffered := bufio.NewReaderSize(source, 1<<20)
 	if magic, _ := buffered.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
 		unzipped, err := gzip.NewReader(buffered)
 		if err != nil {

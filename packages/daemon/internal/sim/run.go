@@ -45,6 +45,19 @@ type Options struct {
 	// of the record: the models R5's forecast fits on the other windows. A run that is given
 	// none keeps the record's own (R2).
 	Lengths Lengths
+	// fitted is the window's own conflict model and loops where a run of every seed fitted
+	// them once for all of them (RunSeeds), nil for a run that fits its own. They are what a
+	// run given no model of another window's runs under, so the source of each decision and
+	// the loops' own source stay the window's (FromWindowModel, run.ownLoops).
+	fitted *windowFit
+}
+
+// windowFit is the window's own conflict model and loops, fitted once for every seed of a run:
+// the model holds its zero value where the caller gave one of its own, and the loops are empty
+// where the caller gave loops of its own.
+type windowFit struct {
+	conflicts ConflictModel
+	loops     []ConflictLoop
 }
 
 // Run runs the window w under the rules opts names and answers what became of each of its
@@ -252,6 +265,10 @@ type run struct {
 	issues map[string]*issueRun
 	repos  []string
 	queues map[string]*queueRun
+	// pullsByNumber is each repository's pull requests by number, read once: the first the
+	// record holds of a number, as a walk of the record in its own order answers with
+	// (run.pullOf).
+	pullsByNumber map[string]map[int]*window.PullRequest
 	// children is each issue's children by the parent links of the window, and blocking each
 	// issue's waiters by its blocked_by links.
 	children map[string][]childLink
@@ -322,12 +339,19 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
-	r.conflicts = newConflicts(w, opts.Conflicts, r.draws.of(DrawConflict))
+	// A run of every seed fits the window's own model and reads its loops once for all of
+	// them; a run of one seed reads its own.
+	fitted := opts.fitted
+	if fitted == nil {
+		own := fitWindow(w, opts)
+		fitted = &own
+	}
+	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
 	r.recorded = recordedRules(w, opts.Rules)
 	r.loops, r.ownLoops = opts.Loops, len(opts.Loops) == 0
 	if r.ownLoops {
-		r.loops = WindowLoops(w)
+		r.loops = fitted.loops
 	}
 	r.lengths, r.drew = opts.Lengths, map[Drawn]int{}
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
@@ -346,6 +370,17 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		}
 	}
 	r.repos = slices.Sorted(maps.Keys(w.Repositories))
+	r.pullsByNumber = make(map[string]map[int]*window.PullRequest, len(r.repos))
+	for _, name := range r.repos {
+		pulls := w.Repositories[name].PullRequests
+		byNumber := make(map[int]*window.PullRequest, len(pulls))
+		for i := range pulls {
+			if _, held := byNumber[pulls[i].Number]; !held {
+				byNumber[pulls[i].Number] = &pulls[i]
+			}
+		}
+		r.pullsByNumber[name] = byNumber
+	}
 	r.readQueues()
 	r.readReady()
 	r.readReads()
@@ -684,13 +719,15 @@ func (r *run) pass(kind PassKind) {
 // board rank, and the issues whose start waits on it, which a rule under which a start
 // prerequisite takes the rank of the work it blocks reads.
 func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
-	return r.stateIn(iss, waiting, 0, map[string]bool{iss.key: true})
+	return r.stateIn(iss, waiting, 0, nil)
 }
 
 // stateIn is stateOf of an issue standing depth links down a chain of blocked_by links, seen
 // holding the issues already read on that chain: a chain that comes back on itself reads each
 // of its issues once, and one longer than the chain Dispatch walks (ancestorLevels) lends no
-// further, as no window the record holds carries one.
+// further, as no window the record holds carries one. The set is made at the first link the
+// chain goes down, since most issues block none: the issue the chain stands at is on it
+// whether the set holds it or not.
 func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]bool) IssueState {
 	root := r.rootOf(iss.key)
 	// The moment on the state is the moment of the start the issue waits to make: an issue
@@ -733,13 +770,16 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 	}
 	for _, link := range r.blocking[iss.key] {
 		waiter, runs := r.issues[link.waiter]
-		if !runs || seen[link.waiter] || !standing(link.from, link.to, r.now) {
+		if !runs || link.waiter == iss.key || seen[link.waiter] || !standing(link.from, link.to, r.now) {
 			continue
 		}
 		if !waiter.exists(r.now) || r.finished(link.waiter) {
 			continue
 		}
 		waiterWait, _ := r.waitingOn(waiter)
+		if seen == nil {
+			seen = map[string]bool{iss.key: true}
+		}
 		seen[link.waiter] = true
 		state.Blocking = append(state.Blocking, r.stateIn(waiter, waiterWait, depth+1, seen))
 		delete(seen, link.waiter)
@@ -808,8 +848,13 @@ func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
 		if since, held := heldSince(in, r.now); held {
 			return WaitHeld, since
 		}
-		own := at == iss.key && r.rootOf(iss.key) == iss.key && !iss.started
-		if since, closed := gateClosedSince(in, r.now); closed && !own {
+		// The tree root above the issue is read only where a gate stands closed over it,
+		// since reading it walks the parent links of the window.
+		since, closed := gateClosedSince(in, r.now)
+		if !closed {
+			continue
+		}
+		if own := at == iss.key && !iss.started && r.rootOf(iss.key) == iss.key; !own {
 			return WaitGate, since
 		}
 	}

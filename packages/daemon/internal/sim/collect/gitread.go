@@ -92,21 +92,20 @@ func (c *collection) gitNeeds(r *repoReads) ([]prGit, []string) {
 	for _, merge := range r.merges {
 		merged[merge.SHA] = true
 	}
+	// The reads are grouped once, in their own order: a repository's reads are of every pull
+	// request of it, and a walk of them for each would read them all again.
+	reads := map[int][]headRead{}
+	for _, read := range r.reads {
+		for _, sha := range []string{read.headSHA, read.recordedHead} {
+			if commitSHA.MatchString(sha) {
+				reads[read.number] = append(reads[read.number], headRead{sha: sha, at: read.at})
+			}
+		}
+	}
 	pulls := make([]prGit, 0, len(r.numbers))
 	for _, number := range r.numbers {
 		pull := r.pulls[number]
-		var reads []headRead
-		for _, read := range r.reads {
-			if read.number != number {
-				continue
-			}
-			for _, sha := range []string{read.headSHA, read.recordedHead} {
-				if commitSHA.MatchString(sha) {
-					reads = append(reads, headRead{sha: sha, at: read.at})
-				}
-			}
-		}
-		git := prGit{number: number, base: pull.BaseRef, heads: selectHeads(r.timelines[number], reads, c.reach, c.end)}
+		git := prGit{number: number, base: pull.BaseRef, heads: selectHeads(r.timelines[number], reads[number], c.reach, c.end)}
 		if pull.MergeCommit != "" && merged[pull.MergeCommit] {
 			git.merge = pull.MergeCommit
 		} else {
@@ -183,10 +182,9 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 		return err
 	}
 	dir, holdsClone := c.gitDir(r.name)
-	var clone *gitClone
-	held := map[string]bool{}
+	git := &cloneReads{holds: map[string]bool{}, asked: map[string]bool{}}
 	if holdsClone {
-		clone = c.clone(dir)
+		git.clone = c.clone(dir)
 		asked := slices.Clone(commits)
 		for _, pull := range pulls {
 			for _, head := range pull.heads {
@@ -194,104 +192,140 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 			}
 		}
 		slices.Sort(asked)
-		held = clone.present(ctx, slices.Compact(asked))
+		asked = slices.Compact(asked)
+		git.holds = git.clone.present(ctx, asked)
+		for _, sha := range asked {
+			git.asked[sha] = true
+		}
 	}
+	// The lines go into the file as they are made, so that no whole file of a repository's
+	// git readings stands in memory.
+	out, err := c.open(rawPath(raw.RawGitDir, repoDir(r.name)+".jsonl"))
+	if err != nil {
+		return err
+	}
+	headPaths, err := c.writeGit(ctx, r, out, git, pulls)
+	if err := out.close(err); err != nil {
+		return err
+	}
+	return c.readPairs(ctx, r, git.clone, pulls, headPaths)
+}
+
+// cloneReads is the clone of one repository as the git phase reads it: the clone, nil where
+// the caller gave none, which commits of those the phase asked after it holds, and every
+// commit it was asked about, so that none is asked for twice (readTip).
+type cloneReads struct {
+	clone *gitClone
+	holds map[string]bool
+	asked map[string]bool
+}
+
+// given says whether the caller gave a clone of the repository at all.
+func (g *cloneReads) given() bool { return g.clone != nil }
+
+// writeGit writes the repository's git file into out: the paths of each base commit, then each
+// pull request's heads with git's reading of them and what git did not give. It answers the
+// paths of each head git read, which the pairs are chosen by.
+func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, git *cloneReads,
+	pulls []prGit,
+) (map[string][]string, error) {
 	noClone := fmt.Sprintf("no clone of %s was given, so git read nothing of it", r.name)
 
 	// The commits' block: the paths each base commit changes against its first parent, which the
 	// verdicts of the heads are chosen by.
 	paths := map[string][]string{}
-	lines := []json.RawMessage{}
+	headPaths := map[string][]string{}
 	add := func(value any) error {
 		line, err := json.Marshal(value)
 		if err != nil {
 			return fmt.Errorf("collect: encode a git line of %s: %w", r.name, err)
 		}
-		lines = append(lines, line)
-		return nil
+		if err := out.write(line); err != nil {
+			return err
+		}
+		return out.write(newline)
 	}
 	// The paths of a commit the walks of two branches share are read once: the file holds the
 	// commit under each branch all the same, from that one reading.
 	read := map[string]gitRun{}
 	for _, merge := range r.merges {
 		switch {
-		case !held[merge.SHA]:
+		case !git.holds[merge.SHA]:
 			detail := noClone
-			if holdsClone {
+			if git.given() {
 				detail = "the clone does not hold the commit, and a collection asks the remote for nothing"
 			}
 			if err := add(gitMissingLine{Kind: raw.GitMissingLine, Reason: raw.GitBaseUnreachable, Base: merge.SHA, Detail: detail}); err != nil {
-				return err
+				return nil, err
 			}
 		default:
 			run, done := read[merge.SHA]
 			if !done {
-				run = clone.read(ctx, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", merge.SHA)
+				run = git.clone.read(ctx, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", merge.SHA)
 				read[merge.SHA] = run
 			}
 			changed, gave := gitPaths(run)
 			if !gave {
 				if err := add(missingLine(0, "", merge.SHA, raw.GitError, run, "git diff-tree of the base commit")); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
 			paths[merge.SHA] = changed
 			if err := add(gitCommitLine{Kind: raw.GitCommitLine, SHA: merge.SHA, Paths: changed}); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if err := add(gitDoneLine{Kind: raw.GitDoneLine}); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Each pull request's block: its heads, git's reading of each, and what git did not give.
-	headPaths := map[string][]string{}
 	for i := range pulls {
 		pull := &pulls[i]
 		if err := add(gitPullLine{Kind: raw.GitPullLine, PR: pull.number, Merge: pull.merge, Base: pull.base,
 			BaseChanges: orEmpty(pull.baseChanges), Heads: len(pull.heads)}); err != nil {
-			return err
+			return nil, err
 		}
 		for _, head := range pull.heads {
 			if err := add(gitHeadLine{Kind: raw.GitHeadLine, PR: pull.number, SHA: head.SHA, At: head.At, From: head.From}); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := c.readTip(ctx, clone, holdsClone, held, pull); err != nil {
-			return err
+		if err := c.readTip(ctx, git, pull); err != nil {
+			return nil, err
 		}
 		for _, head := range pull.heads {
-			if !held[head.SHA] {
+			if !git.holds[head.SHA] {
 				detail := noClone
-				if holdsClone {
+				if git.given() {
 					detail = "the clone does not hold the head, and a collection asks the remote for nothing"
 				}
 				if err := add(gitMissingLine{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA,
 					Reason: raw.GitHeadUnreachable, Detail: detail}); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
-			if pull.tip == "" || !held[pull.tip] {
+			if pull.tip == "" || !git.holds[pull.tip] {
 				detail := noClone
-				if holdsClone {
+				if git.given() {
 					detail = "the clone does not hold the tip the head's verdicts run to"
 				}
 				if err := add(gitMissingLine{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA, Base: pull.tip,
 					Reason: raw.GitBaseUnreachable, Detail: detail}); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
-			reading, missing := c.readHead(ctx, clone, pull, head, paths)
+			reading, missing := c.readHead(ctx, git.clone, pull, head, paths)
 			if reading != nil {
 				headPaths[head.SHA] = reading.Paths
 				if err := add(gitReadingLine{Kind: raw.GitReadingLine, PR: pull.number, SHA: reading.SHA, Tip: reading.Tip,
 					MergeBase: reading.MergeBase, Paths: reading.Paths,
 					Verdicts: orEmpty(reading.Verdicts)}); err != nil {
-					return err
+					return nil, err
 				}
 				c.counts.Verdicts += len(reading.Verdicts)
 				for _, verdict := range reading.Verdicts {
@@ -302,19 +336,16 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 			}
 			for _, line := range missing {
 				if err := add(line); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 		c.counts.Heads += len(pull.heads)
 		if err := add(gitDoneLine{Kind: raw.GitDoneLine, PR: pull.number}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := c.putLines(rawPath(raw.RawGitDir, repoDir(r.name)+".jsonl"), lines, true); err != nil {
-		return err
-	}
-	return c.readPairs(ctx, r, clone, pulls, headPaths)
+	return headPaths, nil
 }
 
 // reuseGit takes the repository's git file where a resume's directory holds it: the readings it
@@ -377,16 +408,20 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) 
 
 // readTip reads the tip a merged pull request's heads are read against, its merge's first
 // parent; one that did not merge is read against the branch's last commit of the window, which
-// gitNeeds gave it.
-func (c *collection) readTip(ctx context.Context, clone *gitClone, holdsClone bool, held map[string]bool, pull *prGit) error {
-	if pull.merge == "" || pull.tip != "" || !holdsClone || !held[pull.merge] {
+// gitNeeds gave it. A tip the phase's own batch already asked the clone about is not asked
+// again: that batch answered whether the clone holds it.
+func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) error {
+	if pull.merge == "" || pull.tip != "" || !git.given() || !git.holds[pull.merge] {
 		return nil
 	}
-	run := clone.read(ctx, nil, "rev-parse", "--verify", pull.merge+"^1")
+	run := git.clone.read(ctx, nil, "rev-parse", "--verify", pull.merge+"^1")
 	tip := strings.TrimSpace(string(run.stdout))
 	if run.ok() && commitSHA.MatchString(tip) {
 		pull.tip = tip
-		held[tip] = clone.present(ctx, []string{tip})[tip]
+		if !git.asked[tip] {
+			git.asked[tip] = true
+			git.holds[tip] = git.clone.present(ctx, []string{tip})[tip]
+		}
 	}
 	return nil
 }

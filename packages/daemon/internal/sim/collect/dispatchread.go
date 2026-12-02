@@ -146,9 +146,10 @@ func (c *collection) readDispatch(ctx context.Context) error {
 		return err
 	}
 	related := map[string]bool{}
+	gone := c.goneKeys()
 	for _, facts := range c.issues {
 		for _, key := range facts.related {
-			if _, held := c.issues[key]; !held {
+			if _, held := c.issues[key]; !held && !gone[key] {
 				related[key] = true
 			}
 		}
@@ -160,8 +161,9 @@ func (c *collection) readDispatch(ctx context.Context) error {
 	// them all: the listing's, and the event log's too, since a listing read a page at a time can
 	// miss an issue whose status or rank changed between two pages.
 	rest := map[string]bool{}
+	gone = c.goneKeys()
 	for _, key := range slices.Concat(listed, logged) {
-		if _, held := c.issues[key]; !held {
+		if _, held := c.issues[key]; !held && !gone[key] {
 			rest[key] = true
 		}
 	}
@@ -350,6 +352,18 @@ func (c *collection) gone(key string) {
 		c.missing = append(c.missing, key)
 		slices.Sort(c.missing)
 	}
+}
+
+// goneKeys is each issue Dispatch has answered it does not have, as a set: a GET of one of
+// them would answer 404 again and keep it once more.
+func (c *collection) goneKeys() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gone := make(map[string]bool, len(c.missing))
+	for _, key := range c.missing {
+		gone[key] = true
+	}
+	return gone
 }
 
 // keep adds what one event of the issue names to its facts: the repository, the issues it names

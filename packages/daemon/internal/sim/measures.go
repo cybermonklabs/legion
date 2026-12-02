@@ -313,13 +313,17 @@ func lineOrders(tl Timeline) [boardOrders]map[placed]int {
 	if rule == nil {
 		rule = rankRule{}
 	}
+	// comparePlaced is a total order over every field of a reading, so one sort gives the
+	// line each order is read from; a rule's Order may put that line in an order of its own,
+	// so each takes a line of its own.
+	sorted := slices.SortedFunc(maps.Keys(seen), comparePlaced)
 	var places [boardOrders]map[placed]int
 	for at, order := range [boardOrders]PriorityRule{orderRule: rule, orderRank: rankRule{}, orderBanded: priorityFirstRule{}} {
-		line := make([]IssueState, 0, len(seen))
-		for _, reading := range slices.SortedFunc(maps.Keys(seen), comparePlaced) {
+		line := make([]IssueState, 0, len(sorted))
+		for _, reading := range sorted {
 			line = append(line, reading.state())
 		}
-		places[at] = make(map[placed]int, len(seen))
+		places[at] = make(map[placed]int, len(sorted))
 		for place, state := range order.Order(line) {
 			places[at][placedOf(state)] = place
 		}

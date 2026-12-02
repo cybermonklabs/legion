@@ -286,13 +286,23 @@ func largestOf(rows []Row, opts Options) []Miss {
 		}
 		return strings.Compare(a.Measure, b.Measure)
 	})
-	own := Fit([]Window{opts.Window}, opts.Commit)
+	// The held-out window's own models are fitted at the first miss whose cause asks for
+	// them, since that fit runs the window's whole record through (Fit) and most forecasts
+	// name no such miss.
+	var own Models
+	fitted := false
+	ownModels := func() Models {
+		if !fitted {
+			own, fitted = Fit([]Window{opts.Window}, opts.Commit), true
+		}
+		return own
+	}
 	out := make([]Miss, 0, 5)
 	for _, row := range ranked[:min(5, len(ranked))] {
 		out = append(out, Miss{
 			Measure:     row.Measure,
 			Relative:    row.Relative,
-			Cause:       causeOf(row, opts.Models, own),
+			Cause:       causeOf(row, opts.Models, ownModels),
 			Assumptions: assumptionsOf(row.Measure),
 		})
 	}
@@ -303,10 +313,10 @@ func largestOf(rows []Row, opts Options) []Miss {
 // the window's recorded lengths gives a small error and the forecast a large one, the cause is
 // the model whose fitted value differs most from the held-out window's own, named with both
 // values; where both runs miss, the cause is the rule's model; otherwise no cause is found.
-func causeOf(row Row, models, own Models) string {
+func causeOf(row Row, models Models, own func() Models) string {
 	switch {
 	case row.Relative > largeError && row.RecordedRelative <= smallError:
-		if worst, held := furthest(models.Manifest.Parameters, own.Manifest.Parameters); held {
+		if worst, held := furthest(models.Manifest.Parameters, own().Manifest.Parameters); held {
 			return fmt.Sprintf("%s: its %s is %s on the windows the models were fitted on and %s on this window",
 				worst.model, worst.name, number(worst.fitted), number(worst.held))
 		}

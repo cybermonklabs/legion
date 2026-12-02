@@ -111,7 +111,7 @@ func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	s := r.state(q.Repo)
 	s.keep(q.Entries)
 	in := &inputs{
-		rule: r, repo: q.Repo, order: r.order, limits: r.limits(q.Settings),
+		rule: r, repo: q.Repo, order: r.order, limits: r.limits(q.Settings), queue: s,
 		record: q.Record, models: q.Run, draw: q.Draw,
 	}
 	var step sim.MergeStep
@@ -184,6 +184,9 @@ type inputs struct {
 	repo   string
 	order  string
 	limits limits
+	// queue is the repository's own queue as the rule runs it, which holds what the record
+	// gives the runs of a group the record holds none of (state.runsOf).
+	queue  *state
 	record *window.Repository
 	models func() (time.Duration, bool)
 	draw   *rand.Rand
@@ -248,6 +251,12 @@ type state struct {
 	mergeAt time.Time
 	// out is what left the queue in the step being answered.
 	out []sim.MergeOutcome
+	// ofPull is every recorded run of each pull request's own head, by number, and ofRepo
+	// every recorded run of the repository, read at the first group that falls back to them
+	// and kept for the groups that follow (state.readRecordedRuns).
+	ofPull   map[int][]recordedRun
+	ofRepo   []recordedRun
+	readRuns bool
 }
 
 // what is one piece of work a queue has under way.
@@ -658,10 +667,10 @@ func (in *inputs) run(pull int, at time.Time) (time.Duration, bool) {
 	if length, failed, held := nearestGroup(in.record, pull, at); held {
 		return length, failed
 	}
-	if length, failed, drawn := drawRun(in.draw, pullRuns(in.record, pull)); drawn {
+	if length, failed, drawn := drawRun(in.draw, in.queue.pullRuns(in.record, pull)); drawn {
 		return length, failed
 	}
-	if length, failed, drawn := drawRun(in.draw, repoRuns(in.record)); drawn {
+	if length, failed, drawn := drawRun(in.draw, in.queue.repoRuns(in.record)); drawn {
 		return length, failed
 	}
 	return noRunLength, false
@@ -695,33 +704,41 @@ func apart(a, b time.Time) time.Duration {
 }
 
 // pullRuns is every recorded run of the pull request's own head.
-func pullRuns(record *window.Repository, pull int) []recordedRun {
-	var out []recordedRun
-	for _, each := range record.PullRequests {
-		if each.Number == pull {
-			out = append(out, checkRuns(each.Checks)...)
-		}
-	}
-	return out
+func (s *state) pullRuns(record *window.Repository, pull int) []recordedRun {
+	s.readRecordedRuns(record)
+	return s.ofPull[pull]
 }
 
 // repoRuns is every recorded run of the repository: the runs of its queue's groups, then the
 // runs of its pull requests' own heads.
-func repoRuns(record *window.Repository) []recordedRun {
-	var out []recordedRun
+func (s *state) repoRuns(record *window.Repository) []recordedRun {
+	s.readRecordedRuns(record)
+	return s.ofRepo
+}
+
+// readRecordedRuns reads the record's runs into the queue's own, by pull request and for the
+// repository, at the first group that falls back to them: the rule asks for them at every
+// group it builds where the record holds no group of that pull request.
+func (s *state) readRecordedRuns(record *window.Repository) {
+	if s.readRuns {
+		return
+	}
+	s.readRuns = true
+	s.ofPull = map[int][]recordedRun{}
 	for _, group := range record.MergeGroups {
 		if group.Start.IsZero() || !group.End.After(group.Start) {
 			continue
 		}
-		out = append(out, recordedRun{
+		s.ofRepo = append(s.ofRepo, recordedRun{
 			length: group.End.Sub(group.Start),
 			failed: !strings.EqualFold(group.Conclusion, "success"),
 		})
 	}
 	for _, each := range record.PullRequests {
-		out = append(out, checkRuns(each.Checks)...)
+		runs := checkRuns(each.Checks)
+		s.ofPull[each.Number] = append(s.ofPull[each.Number], runs...)
+		s.ofRepo = append(s.ofRepo, runs...)
 	}
-	return out
 }
 
 // checkRuns is each run of a pull request's checks that ran to an end.
