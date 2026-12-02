@@ -99,7 +99,7 @@ func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOf
 	// failure, and the send was answered 202. rig.stop now waits for that repair to end
 	// (knownSessionRig.stop), so it is no longer one of the reads that can come meanwhile.
 	claimRoleBeyondTheSessionCache(t, rig.harness, holder, role)
-	failed := failTheNextSessionReadOf(t, rig.harness.sessions, holder)
+	failed := failTheNextSessionReadOf(t, rig.deps.consumers, rig.harness.sessions, holder)
 	client := rig.harness.client
 
 	got := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "what did the review find?")

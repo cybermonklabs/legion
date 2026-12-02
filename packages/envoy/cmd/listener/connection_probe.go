@@ -71,7 +71,7 @@ const connectionProbeTimeout = 1 * time.Second
 // ctx that reports none by a wait of its own on the wall clock (storedMessageWait), which this
 // probe reads as connected too; such a test gives ctx a parent that reports a deadline.
 func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
-	probeCtx, cancel := c.WithTimeout(ctx, connectionProbeTimeout)
+	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
 	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})

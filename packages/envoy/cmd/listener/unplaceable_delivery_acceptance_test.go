@@ -239,7 +239,7 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	})
 
 	failure := errors.New("the session bucket's read did not answer")
-	swapSessionBucket(t, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+	swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 		return bucketThatFails{KeyValue: kv, err: failure}
 	})
 
