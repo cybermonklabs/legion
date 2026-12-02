@@ -301,11 +301,13 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 // (textversions.Run, its process serving) beside the handler of a server whose log holds 2,000
 // earlier events, and once the fill has begun catching them up, runs rounds of requests that write
 // issues, comments, asks and messages and read them, until the fill has caught up. Once a batch of
-// the fill has committed, each later batch waits at its first statement until a round runs
-// (keywordBatchTurns). A second server, with the same log and no fill, answers the same rounds:
-// each request answers alike, status and body, but for the ids and times each server draws. At the
-// end every event has its rows: each earlier event the rows it starts, and the table is the one a
-// fill run on the quiet database from no row writes.
+// the fill has committed, each later batch, of the fill or of its spec vector pass, waits at its
+// first statement until a round runs (keywordBatchTurns). A second server, with the same log and no
+// fill, answers the same rounds: each request answers alike, status and body, but for the ids and
+// times each server draws. At the end every event has its rows: each earlier event the rows it
+// starts, and the table, swept to its end (textversions.SweepToEnd) whatever the live pass had
+// reached when the fill stopped, is the one a fill run on the quiet database from no row, swept to
+// its end too, writes.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t, nil), newKeywordServer(t, nil)
@@ -363,6 +365,9 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	keywordAwaitCursor(t, filled.database, newest, fill.Wake)
 	fill.Stop(t)
 	textversionstest.RequireRowsOf(t, filled.database, backlog)
+	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
+		t.Fatalf("sweep the keyword table the fill beside the requests wrote: %v", err)
+	}
 	written := keywordTableRows(t, filled.database, newest)
 	for _, statement := range []string{
 		`delete from search_text_versions_spec`,
@@ -375,6 +380,9 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	}
 	if err := textversions.FillToHorizon(t.Context(), filled.database, events.NewHorizon(filled.database.Pool)); err != nil {
 		t.Fatalf("fill the keyword table again on the quiet database: %v", err)
+	}
+	if _, err := textversions.SweepToEnd(t.Context(), filled.database); err != nil {
+		t.Fatalf("sweep the keyword table filled again from no row: %v", err)
 	}
 	again := keywordTableRows(t, filled.database, newest)
 	if len(written) != len(again) {
@@ -674,9 +682,10 @@ const (
 
 // keywordBatchFirstStatement is how the first statement each batch of the keyword fill sends after
 // its BEGIN begins: textversions' batchBoundsQuery, which sets the batch's lock, idle and statement
-// timeouts. keywordBatchGate matches this text of an unexported constant of textversions, so a
-// change of that statement leaves the gate shut and fails the test at the wait for it, which names
-// the batch's first statement.
+// timeouts, and so does the bounds statement of each batch of the fill's spec vector pass
+// (sweepBoundsQuery). keywordBatchGate matches this text of an unexported constant of
+// textversions, so a change of that statement leaves the gate shut and fails the test at the wait
+// for it, which names the batch's first statement.
 const keywordBatchFirstStatement = "select set_config('lock_timeout'"
 
 // keywordBatchGate is a tracer (storetest.Traced) that holds the first batch of the keyword fill

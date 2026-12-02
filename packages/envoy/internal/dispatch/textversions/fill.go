@@ -53,7 +53,8 @@ const (
 	// stands below an id an observation saw: 1 s, doubling to 8 s.
 	rereadFirst = time.Second
 	rereadMax   = 8 * time.Second
-	// progressEvery bounds the fill's progress line while it catches up to one each 30 s.
+	// progressEvery bounds the fill's progress line while it catches up, and the spec vector
+	// pass's while its first sweep works (runner.sweptBatch), to one each 30 s.
 	progressEvery = 30 * time.Second
 )
 
@@ -124,6 +125,16 @@ type filler struct {
 	// this fill wrote at or before a reach it had stored.
 	progress progress
 	breaches int
+	// kept is the keys of the issues whose versions the fill's batches wrote since the pass last
+	// read them (takeKept), which a batch adds once it has committed: the pass narrows the
+	// version each new one replaced from them (specVectors). Only a fill that runs the pass keeps
+	// them (newRunner); nil keeps none. A reset of the log forgets them with the rows.
+	kept map[string]struct{}
+	// maxSweepRows bounds one batch of the pass (sweepRows), and sweepWritten, when set, is called
+	// in each batch of the pass once it has written, before it commits, with its transaction and
+	// what it did: a test reads the batch's locks and writes there.
+	maxSweepRows int
+	sweepWritten func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
 // progress counts the batches' work since the last progress line, which since names.
@@ -137,15 +148,16 @@ type progress struct {
 // (zero is the store's 1 s).
 func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration) *filler {
 	return &filler{
-		pool:        pool,
-		horizon:     horizon,
-		logger:      slog.Default(),
-		clock:       c,
-		rest:        c.Sleep,
-		maxEvents:   batchEvents,
-		maxBytes:    batchBytes,
-		reachMargin: reachMargin,
-		rules:       &currentRules,
+		pool:         pool,
+		horizon:      horizon,
+		logger:       slog.Default(),
+		clock:        c,
+		rest:         c.Sleep,
+		maxEvents:    batchEvents,
+		maxBytes:     batchBytes,
+		reachMargin:  reachMargin,
+		rules:        &currentRules,
+		maxSweepRows: sweepRows,
 	}
 }
 
@@ -412,10 +424,10 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
 // statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
 // cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
-// stores it where it is later than the one stored; and commits. A batch that reads no event still
-// stores the reach, so a fill caught up keeps it current. An event whose payload the rules cannot
-// read stops the batch there: the events before it are written and answered, with the error that
-// names it.
+// stores it where it is later than the one stored; and commits, keeping the keys of the issues
+// whose versions it wrote for the pass (keep). A batch that reads no event still stores the
+// reach, so a fill caught up keeps it current. An event whose payload the rules cannot read stops
+// the batch there: the events before it are written and answered, with the error that names it.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = store.WithTransactionTracking(ctx)
@@ -455,6 +467,8 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		if err := tx.Commit(ctx); err != nil {
 			return batchResult{}, fmt.Errorf("keyword fill: commit the emptied table: %w", err)
 		}
+		// The kept keys name issues of the old log, whose rows are gone.
+		clear(f.kept)
 		f.logger.Warn(resetMessage, "cursor", cursor, "newest", newest)
 		return batchResult{reset: true}, nil
 	}
@@ -518,6 +532,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: commit the batch: %w", err)
 	}
+	f.keep(got.Versions)
 	result.took = f.clock.Now().Sub(started)
 	if unreadable != nil {
 		return result, fmt.Errorf("keyword fill: %w", unreadable)
