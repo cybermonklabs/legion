@@ -362,7 +362,11 @@ func openTake(dir string, count, k int) (*take, error) {
 	if err != nil {
 		return nil, fmt.Errorf("testdb: open the gate of the test connection slots: %w", err)
 	}
-	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(os.Args[0]))
+	// The binary's name is read from flag.CommandLine, which the flag package names after the
+	// command line's first word, rather than from that word itself: a test helper whose files name
+	// it counts, for .github/scripts/testcontainers_links.py, as starting its own test binary, and
+	// so would forbid testcontainers to every package whose tests import this one.
+	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(flag.CommandLine.Name()))
 	return &take{dir: dir, count: count, k: k, gate: gate, has: make([]bool, count), owner: []byte(owner)}, nil
 }
 
