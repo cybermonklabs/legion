@@ -622,11 +622,11 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 	}
 }
 
-// TestARereadItsCallerAbandonedRaisesNoAlarm pins that a miss-path reread cut short by its own
+// TestARereadItsCallerAbandonedLogsNoLoadFailure pins that a miss-path reread cut short by its own
 // request's end is that request's failure, not Secrets Manager's: the broker logs no
 // LoadFailedMessage, the line that reports a failed reread of the store, and answers the request
 // with its context's error, writing no request and so no grant.
-func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
+func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -643,8 +643,8 @@ func TestARereadItsCallerAbandonedRaisesNoAlarm(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
-	if alarms := loggedLines(t, capture, policy.LoadFailedMessage); len(alarms) != 0 {
-		t.Fatalf("an abandoned reread logged the alarm's line:\n%s", loggedText(capture))
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 0 {
+		t.Fatalf("an abandoned reread logged LoadFailedMessage:\n%s", loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -664,10 +664,10 @@ func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretst
 	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
 
-// TestAnOrdinaryRereadFailureRaisesThePolicyAlarm pins the other half of that rule: a reread
+// TestAnOrdinaryRereadFailureLogsOneLoadFailure pins the other half of that rule: a reread
 // Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
 // naming the requested secret, and the name stays unknown with no request written.
-func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
+func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
@@ -681,8 +681,8 @@ func TestAnOrdinaryRereadFailureRaisesThePolicyAlarm(t *testing.T) {
 	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
-	if alarms := loggedLines(t, capture, policy.LoadFailedMessage); len(alarms) != 1 || alarms[0].attrs["name"] != "BRAND_NEW_KEY" {
-		t.Fatalf("alarm lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", alarms, loggedText(capture))
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 1 || failures[0].attrs["name"] != "BRAND_NEW_KEY" {
+		t.Fatalf("LoadFailedMessage lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", failures, loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -1452,7 +1452,7 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
-			return secrets.Minted{Value: "token", LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
+			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
 		},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
