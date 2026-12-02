@@ -62,13 +62,19 @@ images jobs as the third term above says:
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
   runs in its `go` stage, 5 x 900 + 150 = 4650 s. That key names no measured build of its own, so
-  its 1800 s is the measured term here too. Its Dockerfile makes 39 inline retries in 17 RUN lines
-  and 25 curl ladders in two (mise's tarball, and the notices stage's 17 reads and 7 HEAD checks),
-  and their failed attempts took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
+  its 1800 s is the measured term here too. Its Dockerfile makes 43 inline retries in 20 RUN lines
+  and 25 curl ladders in two (mise's tarball, and the notices stage's 17 reads and 7 HEAD checks).
+  The failed attempts of all but four took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
   azure-cli wheels' four, 21.5 s; the WebKit download's three, 8.1 s; and 7.3 s across the rest.
-  1800 + 4650 + 20 + 39 x 150 + 25 x 127 + 338 = 15833 s.
+  The other four are the tar stage's `apk add`, musl's release and Ubuntu's two tar source files,
+  which main's #6765 added after that job. No faulted build of this head has measured them yet,
+  so each is charged four failed attempts of 1 s: the stage's `apk add` failed its one attempt
+  in 0.753 s on a 504 for Alpine's index in job 143681402394, which 1 s rounds up, and a curl
+  attempt that met the proxy's 504 failed in 0.142 s in job 143681402503 (toolchain 4/7's uv
+  download). That is 4 x 4 x 1 = 16 s, and 338 + 16 = 354 s.
+  1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
   download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its five
@@ -92,17 +98,17 @@ images jobs as the third term above says:
 
 The builds do not fit one job. With its 300 s of base image pulls, the 900 s smoke build and about
 200 s of checkout, bypass clearing and rig steps, one job holding the Envoy, held-port, browser
-(twice) and worker builds would come to 1400 + 15833 + 4263 + 3360 + 2213 + 2213 = 29282 s, and
+(twice) and worker builds would come to 1400 + 16449 + 4263 + 3360 + 2213 + 2213 = 29898 s, and
 with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
-to 33932 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
+to 34548 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
 build runs in a job of its own, download-retry-images-worker, five times: the five runs of its
-matrix are five runner jobs, so its one key bounds one run, at 200 + 30 + 15833 = 16063 s, the
+matrix are five runner jobs, so its one key bounds one run, at 200 + 30 + 16449 = 16679 s, the
 30 s being its step that fetches the history the worker build's contract stamp is read from, and
-16063 + 4650 = 20713 s, 346 minutes. The other builds stay in download-retry-images, at
+16679 + 4650 = 21329 s, 356 minutes. The other builds stay in download-retry-images, at
 1400 + 4263 + 3360 + 2213 + 2213 = 13449 s and 13449 + 3150 = 16599 s, 277 minutes, the browser
 image's two runs among them; 3150 s is the longest single ladder of the three Dockerfiles that job
 builds. Each key is the whole minute strictly above its sum, 16599 s being 276.65 minutes and
-20713 s 345.22, and each job's comment derives it.
+21329 s 355.48, and each job's comment derives it.
 
 The Envoy and held-port arms take each build's own measured time, which envoy-smoke's key names,
 rather than the 1200 s that key carries for its whole job: that term holds both builds and the
@@ -227,8 +233,10 @@ what each arm faults, not a price: the budgets count retried calls.
   coding-intl.dashscope.aliyuncs.com, hyper.charm.land and zenmux.ai. www.authelia.com is where
   authelia.com's go-get page sends the go command (the Envoy arm's proxy passed both), and
   www.gonum.org is where gonum.org's does. pkg.go.dev is the one the go.dev entry faulted in job
-  138409597020 beside go.dev, first at 159.5 s. Run 1 lists all of them, and runs 2 to 5 the
-  clusters THE FIVE WORKER RUNS names.
+  138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
+  #6765 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
+  launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
+  runs 2 to 5 the clusters THE FIVE WORKER RUNS names.
 - The Envoy image, 24 hosts: registry.npmjs.org; deb.debian.org; proxy.golang.org,
   sum.golang.org, golang.org and google.golang.org; storage.googleapis.com; github.com, which its
   proxy passed ten requests to in job 138228770096; and the go-get hosts authelia.com and
@@ -275,8 +283,10 @@ playwright.download.prss.microsoft.com (playwright.dev, microsoft.com). windows.
 host here no retry stands behind: `az version` reads the newest azure-cli versions from
 azcliprod.blob.core.windows.net and exits 0 without them, as the Dockerfile's toolchain step
 says, so a build that meets the fault there passes. Three kinds more, each behind a retry too
-(round 61): go-base's `apk add --no-cache git`, which reads Alpine's index and git's packages from
-dl-cdn.alpinelinux.org (alpinelinux.org); the corepack shims' default Yarn, 1.22.22, which Node
+(round 61): go-base's `apk add --no-cache git` and the tar stage's `apk add`, which read Alpine's
+index and their packages from dl-cdn.alpinelinux.org (alpinelinux.org), with the tar stage's two
+downloads after its `apk add`, musl's release from musl.libc.org and Ubuntu's two tar source files
+from launchpad.net and launchpadlibrarian.net; the corepack shims' default Yarn, 1.22.22, which Node
 24.22.1's corepack 0.36.0 fetches from registry.yarnpkg.com under COREPACK_DEFAULT_TO_LATEST=0
 (its default pnpm, 11.24.0, comes from the npm registry); and the module hosts a go command falls
 through `|direct` to after a proxy error. Those are the go-get page of each module path's host
@@ -326,7 +336,8 @@ request comes in a clean no-cache build:
 
 - Run 1, `worker`, the job named download-retry-images-worker: the first-minute cluster,
   deb.debian.org and dl-cdn.alpinelinux.org, which the four apt RUNs of plugin-deps, tools,
-  toolchain and runtime-base and go-base's `apk add` reach. It lists every host any run lists.
+  toolchain and runtime-base and go-base's and tar 2/7's `apk add` reach. It lists every host any
+  run lists.
   Among them are registry.yarnpkg.com, which THE STATED LIMIT says no run reaches, and the hosts
   of runtime 26/40's `az version` and 40/40's `legion probe-image`, which it says run 1 faults or
   not as stage timing falls.
@@ -338,8 +349,14 @@ request comes in a clean no-cache build:
   google.com, and the 22 go-get hosts and repository hosts authelia.com, cel.dev, codeberg.org,
   dario.cat, dmitri.shuralyov.com, filippo.io, git.sr.ht, gitlab.com, go.etcd.io,
   go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org, gopkg.in,
-  gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io.
+  gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists musl.libc.org too,
+  for tar 3/7's musl download: tar 2/7's `apk add` took 9.6 s in job 143681402503, so that
+  download asks about 20 s in, inside this run's outage, which github.com opened at 25.1 s there.
 - Run 3, `worker-3`, about 55-100 s in: notices 4/23's fetches, from raw.githubusercontent.com.
+  It lists launchpad.net and launchpadlibrarian.net too, for tar 4/7's two Ubuntu source
+  downloads, about 30-40 s in, after tar 3/7's musl download. They come within G of every outage
+  run 2 opens, so run 2 would pass them on as the musl call going on; here they open this run's
+  outage, and notices 4/23's first request, about 55 s in, joins it.
 - Run 4, `worker-4`, about 116 s in: azure-cli's toolchain 6/7, from astral.sh, pypi.org and
   pythonhosted.org.
 - Run 5, `worker-5`, about 204-250 s in: webkit-check 2/2, from playwright.dev and

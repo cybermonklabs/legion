@@ -916,32 +916,35 @@ jobs:
   #
   # timeout-minutes (ci-budgets.md's Budgets note): each run is a runner job of its own, so this
   # key bounds one run, whose unretried duration is what it costs when nothing outside its own
-  # injected faults goes wrong — the faulted build at the 15833 s its report step enforces, about
+  # injected faults goes wrong — the faulted build at the 16449 s its report step enforces, about
   # 200 s of checkout, bypass clearing and rig steps, and the stamp step's blobless fetch, about
   # 30 s (main's #5399 measured a whole blobless clone of this repository from GitHub at about
-  # 30 s on 2026-11-24), which is 16063 s — and the rule adds its single slowest retried step,
+  # 30 s on 2026-11-24), which is 16679 s — and the rule adds its single slowest retried step,
   # the worker Dockerfile's longest single ladder, its `go mod download` at 5 x 900 + 150 =
   # 4650 s, a fault window of its own outside the injected ones, above the ci-ok report's 2460 s
   # (ci-budgets.md's Budgets note, "The ci-ok report").
-  # So 16063 + 4650 = 20713 s -> 346 min, for each of the five runs.
+  # So 16679 + 4650 = 21329 s -> 356 min, for each of the five runs.
   download-retry-images-worker:
     if: inputs.download_retry_images == 'true'
     name: download-retry-images-${{ matrix.run }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 346
+    timeout-minutes: 356
     strategy:
       fail-fast: false
       matrix:
         include:
           # Run 1: deb.debian.org and dl-cdn.alpinelinux.org, the first minute's apt and apk RUNs.
+          # It lists every host any run lists.
           - run: worker
-            hosts: debian.org,npmjs.org,github.com,githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,postgresql.org,google.com,astral.sh,pypi.org,pythonhosted.org,playwright.dev,microsoft.com,windows.net,alpinelinux.org,registry.yarnpkg.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,commandcode.ai,kilo.ai,venice.ai,stencil.so,aliyuncs.com,charm.land,zenmux.ai
-          # Run 2: go, npm, github and toolchain downloads, about 10-20 s in.
+            hosts: debian.org,npmjs.org,github.com,githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,postgresql.org,google.com,astral.sh,pypi.org,pythonhosted.org,playwright.dev,microsoft.com,windows.net,alpinelinux.org,registry.yarnpkg.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,commandcode.ai,kilo.ai,venice.ai,stencil.so,aliyuncs.com,charm.land,zenmux.ai,musl.libc.org,launchpad.net,launchpadlibrarian.net
+          # Run 2: go, npm, github and toolchain downloads, about 10-20 s in, and tar 3/7's musl
+          # download, about 20 s in.
           - run: worker-2
-            hosts: npmjs.org,github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,google.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io
-          # Run 3: notices 4/23's fetches, about 55-100 s in.
+            hosts: npmjs.org,github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,google.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,musl.libc.org
+          # Run 3: notices 4/23's fetches, about 55-100 s in, and tar 4/7's Ubuntu source
+          # downloads, about 30-40 s in.
           - run: worker-3
-            hosts: raw.githubusercontent.com
+            hosts: raw.githubusercontent.com,launchpad.net,launchpadlibrarian.net
           # Run 4: azure-cli's toolchain 6/7, about 116 s in.
           - run: worker-4
             hosts: astral.sh,pypi.org,pythonhosted.org
@@ -998,12 +1001,12 @@ jobs:
         id: report-worker
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 1800 + 4650 + 20 + 39 x 150 + 25 x 127 + 338 = 15833 s: worker-image.yaml's build job key, the probe's 20 s, and its 64 retried calls' sleeps and measured failed attempts.
+        # 1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s: worker-image.yaml's build job key, the probe's 20 s, and its 68 retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 15833 s = the gate's price for this build, 1800 + 4650 s (worker-image.yaml, the build job's key: the 1800 s that hold its build and its Dockerfile's longest single ladder), + the probe's 20 s, + 39 x 150 + 25 x 127 + 338 s, the sleeps of each of its 39 inline retries and 25 curl ladders and the time their failed attempts took in job 138409597020"
+          echo "download-retry: budget 16449 s = the gate's price for this build, 1800 + 4650 s (worker-image.yaml, the build job's key: the 1800 s that hold its build and its Dockerfile's longest single ladder), + the probe's 20 s, + 43 x 150 + 25 x 127 + 354 s, the sleeps of each of its 43 inline retries and 25 curl ladders, the 338 s their failed attempts took in job 138409597020, and 16 s for the four tar-stage calls' four failed attempts each"
           .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
             --what "the worker image (packages/daemon/docker/worker.Dockerfile)" \
-            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 15833
+            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 16449
 
       - name: Leave no proxy behind the ci-ok report
         if: always()
