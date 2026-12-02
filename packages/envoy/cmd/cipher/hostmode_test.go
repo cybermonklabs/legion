@@ -485,7 +485,7 @@ func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 // TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity proves sign's default path signs a real,
 // verifiable proof for the box's own enrollment id, without making a broker call.
 func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:489).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:490).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -527,7 +527,7 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 // key for a caller-supplied id instead of the box's own — the deliberate cross-enrollment
 // substitution the broker must refuse.
 func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:531).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:532).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -599,7 +599,7 @@ func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
 // is given up on once the row moves the clock to the deadline the row expects, silentWait, which
 // the notice's "i/o timeout" says ended the read.
 func TestIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runIdentityCase, main.identityCases, t.Setenv at hostmode_test.go:819).
+	// Not parallel: it sets environment variables of the whole process (main.runIdentityCase, main.identityCases, t.Setenv at hostmode_test.go:820).
 	for _, mode := range []string{"named", "defaults"} {
 		for _, tc := range identityCases() {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
@@ -645,7 +645,7 @@ func TestIdentity(t *testing.T) {
 // the sign-in, nor the machine cache, nor the network. A process holding only a machine session,
 // in the machine cache or in the key dir where an older client kept one, answers 1.
 func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:664).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:665).
 	cases := append(identityCases(),
 		identityCase{name: "only a machine cache", setup: func(t *testing.T, p identityRowPaths) {
 			writeSessionFiles(t, filepath.Join(p.state, "agent-secrets", "machine"), "cached-enrollment")
