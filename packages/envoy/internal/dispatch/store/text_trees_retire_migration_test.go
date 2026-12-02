@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -390,8 +388,7 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "VACUUM to lock the TOAST relation", func() bool {
 			select {
 			case <-vacuumDone:
-				var pgErr *pgconn.PgError
-				if errors.As(vacuumErr, &pgErr) && pgErr.Code == "42501" {
+				if isSQLState(vacuumErr, "42501") {
 					t.Fatalf("this test needs a PostgreSQL login allowed to VACUUM the pg_toast relation (CI uses a superuser): %v", vacuumErr)
 				}
 				t.Fatalf("the TOAST vacuum ended before taking its lock: %v", vacuumErr)
@@ -420,14 +417,14 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 			t.Fatal(err)
 		}
 		elapsed := time.Since(started)
-		t.Logf("W3b committed in %s (including runner setup)", elapsed)
+		t.Logf("the rename committed in %s (including runner setup)", elapsed)
 		if elapsed > 500*time.Millisecond {
-			t.Errorf("W3b took %s beside VACUUM, want at most 500 ms", elapsed)
+			t.Errorf("the rename took %s beside VACUUM, want at most 500 ms", elapsed)
 		}
 
 		migrated := make(chan error, 1)
 		go func() { migrated <- st.Migrate(ctx) }()
-		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "W3c to first-lock the old heap and wait for its TOAST vacuum", func() bool {
+		testwait.WithinPolling(t, 5*time.Second, 5*time.Millisecond, "the drop to first-lock the old heap and wait for its TOAST vacuum", func() bool {
 			select {
 			case err := <-migrated:
 				t.Fatalf("migrate completed without waiting for the TOAST vacuum: %v", err)
@@ -452,8 +449,7 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 			t.Fatalf("cancel TOAST vacuum: %t, %v", cancelled, err)
 		}
 		testwait.Receive(t, "the cancelled TOAST vacuum", vacuumDone)
-		var pgErr *pgconn.PgError
-		if !errors.As(vacuumErr, &pgErr) || pgErr.Code != "57014" {
+		if !isSQLState(vacuumErr, "57014") {
 			t.Fatalf("TOAST vacuum did not wait until cancelled: %v", vacuumErr)
 		}
 		if err := testwait.Receive(t, "migrations after cancelling the vacuum", migrated); err != nil {
@@ -486,7 +482,7 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 		releaseAt := time.Now().Add(3 * time.Second)
 		migrated := make(chan error, 1)
 		go func() { migrated <- st.Migrate(ctx) }()
-		testwait.WithinPolling(t, time.Second, 5*time.Millisecond, "W3b to queue its lock upgrade", func() bool {
+		testwait.WithinPolling(t, time.Second, 5*time.Millisecond, "the rename to queue its lock upgrade", func() bool {
 			var waiting bool
 			if err := st.Pool.QueryRow(ctx, `
 				select exists (select from pg_locks where database = (select oid from pg_database where datname = current_database())
@@ -500,7 +496,7 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 		// expires after the upgrade's. The 1 s wall-clock bound also includes round-trip time
 		// and time when the client is not scheduled.
 		close(start)
-		testwait.WithinPolling(t, time.Second, 5*time.Millisecond, "both the old read and the old insert to queue behind W3b", func() bool {
+		testwait.WithinPolling(t, time.Second, 5*time.Millisecond, "both the old read and the old insert to queue behind the rename", func() bool {
 			var waiting int
 			if err := st.Pool.QueryRow(ctx, `
 				select count(distinct pid) from pg_locks
@@ -522,7 +518,7 @@ func TestTheTextTreesRetireStopsNoReadOrWriteForMoreThanASecond(t *testing.T) {
 		// The queued calls enforce their lock bound in PostgreSQL, independently of that log.
 		if !strings.Contains(retries, "the runner tries it again") || !strings.Contains(retries, "attempt=1 ") ||
 			!strings.Contains(retries, "gave up waiting for AccessExclusiveLock on text_trees") {
-			t.Errorf("W3b did not report timing out on the held table and retrying:\n%s", logs.String())
+			t.Errorf("the rename did not report timing out on the held table and retrying:\n%s", logs.String())
 		}
 		if got := schemaVersion(t, st); got < textTreesAgeIndexVersion {
 			t.Errorf("schema version after retries = %d, want at least %d", got, textTreesAgeIndexVersion)
