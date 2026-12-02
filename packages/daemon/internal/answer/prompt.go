@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -26,8 +27,12 @@ func questionMark(id string) string { return markOpening + strconv.Quote(id) + "
 // promptText is the prompt of an answer's first run: the question's mark (questionMark), the
 // loop's system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
 // question with who asked and where. Oh My Pi keeps it in the agent's session as the question's
-// user message.
-func promptText(req Request, bounds config.AnswerBounds) string {
+// user message. Where the session does not show the question's prompt but the daemon recorded gh
+// or dispatch calls of an earlier run of the question (the restart read's lacking: Oh My Pi ended
+// before its session held them, a compaction that summarised them, or a database store's publish
+// not confirmed at a kill), it also gives each of those calls with what Legion recorded of it
+// (recordedCallsText), before the question, so no recorded write is made again unseen.
+func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
 	b.WriteString("\n")
@@ -35,6 +40,13 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("\n\n")
 	if note := strings.TrimSpace(req.ChangeNote); note != "" {
 		fmt.Fprintf(&b, "What has changed on your issue since you stopped:\n%s\n\n", note)
+	}
+	if len(lacking) > 0 {
+		b.WriteString("Legion asked you the message below before, and stopped before your reply reached the asker. " +
+			"Your conversation does not show that earlier answer, but Legion recorded these tool calls you made in it. " +
+			"Use what Legion recorded of each rather than make it again:\n")
+		b.WriteString(recordedCallsText(lacking))
+		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "%s asked you, in %s:\n%s", req.Question.Asker, req.Question.Where, req.Question.Text)
 	return b.String()
@@ -45,11 +57,9 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 // later run finds it as the same question's; that Legion stopped before the reply reached the
 // asker, and that the model is to finish the turn it was in and reply, not answer the message from
 // the start again, which the conversation above holds with the rules the first prompt gave; while
-// the project is paused, that its tools refuse every write; and, for each gh and dispatch call of
-// the earlier runs whose result the session lacks, the result the daemon recorded for it, or, where
-// it recorded none, that its outcome is unknown. A call recorded with no exit did not run only
-// where its tool refused it before it started (store.AnswerToolCall.RefusedBeforeRun); any other
-// may have run, such as one the daemon stopped during, whose result says what is known of it.
+// the project is paused, that its tools refuse every write; and each gh and dispatch call of the
+// earlier runs whose result the session lacks, with what Legion recorded of it
+// (recordedCallsText).
 func continuationText(req Request, lacking []lackingCall) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
@@ -63,25 +73,62 @@ func continuationText(req Request, lacking []lackingCall) string {
 	}
 	if len(lacking) > 0 {
 		b.WriteString("\n\nYour conversation lacks the results of these tool calls. Here is what Legion recorded of each:\n")
+		b.WriteString(recordedCallsText(lacking))
 	}
+	return b.String()
+}
+
+// recordedCallsText is one line for each of lacking's calls, its seq, tool and arguments (no seq
+// for a call the session shows that no record pairs with), then the result the daemon recorded for
+// it, fenced (fenced), or, where it recorded none, that its outcome is unknown. A call recorded
+// with no exit did not run only where its tool refused it before it started
+// (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one the daemon stopped
+// during, whose result says what is known of it.
+func recordedCallsText(lacking []lackingCall) string {
+	var b strings.Builder
 	for _, call := range lacking {
-		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
+		if call.seq == 0 {
+			fmt.Fprintf(&b, "\n- A call of `%s` with the arguments %s: ", call.tool, call.args)
+		} else {
+			fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
+		}
 		record := call.record
 		switch {
 		case record == nil || record.Result == nil:
 			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
 				"If it writes, find out whether it took effect before you make it again.\n")
 		case record.RefusedBeforeRun():
-			fmt.Fprintf(&b, "it did not run:\n<result>\n%s\n</result>\n", *record.Result)
+			fmt.Fprintf(&b, "it did not run:\n%s\n", fenced(*record.Result))
 		case record.Exit == nil:
-			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n<result>\n%s\n</result>\n", *record.Result)
+			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n%s\n", fenced(*record.Result))
 		case *record.Exit != 0:
-			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n<result>\n%s\n</result>\n", *record.Exit, *record.Result)
+			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n%s\n", *record.Exit, fenced(*record.Result))
 		default:
-			fmt.Fprintf(&b, "it ran, with this output:\n<result>\n%s\n</result>\n", *record.Result)
+			fmt.Fprintf(&b, "it ran, with this output:\n%s\n", fenced(*record.Result))
 		}
 	}
 	return b.String()
+}
+
+// closingTag finds the closing tags of the `result` family in a text, in any case and spacing a
+// reader of markup takes as closing (`</result>`, `</RESULT >`, `</ result>`, `</result\n>`,
+// `</result-2 x>`), naming each tag in its first group.
+var closingTag = regexp.MustCompile(`(?i)<\s*/\s*(result[-\w]*)[^>]*>`)
+
+// fenced is text between a `<result>` line and a `</result>` line. A recorded result can hold what
+// an outside party wrote, such as a pull request's body that gh printed, so the fence's tag is the
+// first of `result`, `result-1`, `result-2`, ... that no closing tag in the text names, in any form
+// closingTag finds, in one scan of the text: no text of a result closes its own fence.
+func fenced(text string) string {
+	closed := map[string]bool{}
+	for _, match := range closingTag.FindAllStringSubmatch(text, -1) {
+		closed[strings.ToLower(match[1])] = true
+	}
+	tag := "result"
+	for n := 1; closed[tag]; n++ {
+		tag = "result-" + strconv.Itoa(n)
+	}
+	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
 }
 
 // systemPrompt is the loop's short system prompt, under the question's mark at the head of the

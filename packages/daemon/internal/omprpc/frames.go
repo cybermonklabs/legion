@@ -7,7 +7,7 @@ import (
 )
 
 // The frames are the pinned Oh My Pi's RPC wire as packages/coding-agent/src/modes/rpc/rpc-types.ts
-// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261127-055727: each type below holds
+// and wire/rpc-wire.schema.json define it at v18.18.6-sami.20261201-121057: each type below holds
 // the members of its frame the engine and its tests read, and encoding/json drops every other
 // member, so a frame that grows a member still decodes.
 
@@ -151,8 +151,8 @@ const (
 	RoleUser       = "user"
 	RoleAssistant  = "assistant"
 	RoleToolResult = "toolResult"
-	StopToolUse    = "toolUse"
 	StopLength     = "length"
+	StopError      = "error"
 	BlockText      = "text"
 	BlockToolCall  = "toolCall"
 )
@@ -167,26 +167,78 @@ type Usage struct {
 	ReasoningTokens int64 `json:"reasoningTokens"`
 }
 
+// Entry is the part of a session entry (SessionEntry, session/session-manager.ts at the pin) the
+// engine reads: its id, its type and when it was written (an RFC 3339 time), and for a model_usage
+// entry (ModelUsageEntry, EntryModelUsage), which Oh My Pi writes for a model call no assistant
+// message reports, such as the `auto` thinking classifier's (PurposeAutoThinking), what the call
+// was for and the provider, model and tokens of that call.
+type Entry struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
+	Purpose   string `json:"purpose"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Usage     *Usage `json:"usage"`
+}
+
+// The entry type and the purpose of the `auto` thinking classifier's calls (appendModelUsage in
+// session/session-manager.ts and classifyDifficulty in auto-thinking/classifier.ts at the pin).
+const (
+	EntryModelUsage     = "model_usage"
+	PurposeAutoThinking = "auto-thinking"
+)
+
+// ThinkingLevelChanged is a thinking_level_changed event (ThinkingLevelChangedEvent in
+// wire/events.ts at the pin): the level in force now and the level the session is configured at,
+// AutoThinking where Oh My Pi picks a level for each prompt.
+type ThinkingLevelChanged struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+	Configured    string `json:"configured"`
+}
+
+// AutoThinking is the configured thinking level under which Oh My Pi's classifier picks each
+// prompt's level (AUTO_THINKING at the pin).
+const AutoThinking = "auto"
+
+// ToolExecutionEnd is a tool_execution_end event (ToolExecutionEndEvent in wire/events.ts at the
+// pin): the model's id of the call that ended. Oh My Pi writes it for each call as it makes the
+// call's result (emitToolResult, packages/agent/src/agent-loop.ts at the pin), its own refusal of a
+// call's arguments included, while it writes the results' message_ends in the order of the
+// message's calls, each only once every call before it has a result (flushResultMessages there).
+type ToolExecutionEnd struct {
+	ToolCallID string `json:"toolCallId"`
+}
+
 // Details is the part of a tool result's details the engine reads: whether Oh My Pi wrote the
 // result itself for a tool call it never ran, which it marks `__synthetic: true` beside the source
 // that names why (packages/agent/src/agent-loop.ts at the pin): each complete call of a model call
 // that ended in error (assistant_stop_error), was aborted (assistant_stop_aborted) or was cut at
 // its output limit (assistant_stop_length), and each call it skipped (assistant_stop_skipped,
-// interrupt_skipped). A refusal of a call's arguments, which Oh My Pi also writes itself, carries
-// no such mark. Each tool shapes its own details as it likes, so details of any other shape decode
-// as none of this (UnmarshalJSON), and no tool's details fail the decode of a frame or of a
-// session's messages.
+// interrupt_skipped); and whether it is Oh My Pi's own refusal of the call's arguments, which it
+// writes for a call whose arguments fail the tool's schema or are no JSON, with `isError: true` and
+// the refusal as `error` and no `__synthetic` (agent-loop.ts's executeToolCall at the pin, on its
+// record's validationErrorMessage), and hands no such call to the host. A result the host answered
+// as an error, and one of a call aborted before it ran, carry empty details there. Each tool
+// shapes its own details as it likes, so details of any other shape decode as none of this
+// (UnmarshalJSON), and no tool's details fail the decode of a frame or of a session's messages.
 type Details struct {
 	Synthetic bool `json:"__synthetic"`
+	// ArgumentsRefused is set for details that hold `isError: true` and a string `error`.
+	ArgumentsRefused bool `json:"-"`
 }
 
 // UnmarshalJSON reads raw as a tool result's details: an object whose __synthetic is a boolean sets
-// Synthetic to it, and anything else leaves Synthetic false.
+// Synthetic to it, one whose isError is true beside a string error sets ArgumentsRefused, and
+// anything else leaves both false.
 func (d *Details) UnmarshalJSON(raw []byte) error {
-	type plain Details
-	var read plain
+	var read struct {
+		Synthetic bool    `json:"__synthetic"`
+		IsError   bool    `json:"isError"`
+		Error     *string `json:"error"`
+	}
 	if json.Unmarshal(raw, &read) == nil {
-		*d = Details(read)
+		*d = Details{Synthetic: read.Synthetic, ArgumentsRefused: read.IsError && read.Error != nil}
 	}
 	return nil
 }
@@ -246,6 +298,24 @@ func (m Message) Withdrawn() bool {
 	return text == `Host tool "`+m.ToolName+`" was aborted` || text == hostDisconnected
 }
 
+// abortedBeforeRun opens the result Oh My Pi writes for a call of a batch that an abort reached
+// before the call started, with empty details (createToolSignalAbortedResult, agent-loop.ts at
+// the pin): such a call is never handed to the host.
+const abortedBeforeRun = "Tool was not executed because the run was aborted"
+
+// NotHandedOver says whether the message is a tool result Oh My Pi wrote itself for a call it never
+// handed to the host (no host_tool_call): one it marks its own (Details.Synthetic), its refusal of
+// the call's arguments (Details.ArgumentsRefused), and the result of a call an abort reached before
+// it started (abortedBeforeRun). A withdrawn call (Withdrawn) is no such call: Oh My Pi withdraws
+// one it handed over, except where the abort came before requestExecution sent it, which only the
+// last calls of a run cut off meet.
+func (m Message) NotHandedOver() bool {
+	if m.Role != RoleToolResult || !m.IsError {
+		return false
+	}
+	return m.Details.Synthetic || m.Details.ArgumentsRefused || strings.HasPrefix(strings.TrimSpace(m.Text()), abortedBeforeRun)
+}
+
 // Notice is a notice frame: a level, a message and the part of Oh My Pi it came from.
 type Notice struct {
 	Level   string `json:"level"`
@@ -289,8 +359,21 @@ const (
 	TypeNotice         = "notice"
 	TypeMessageStart   = "message_start"
 	TypeMessageEnd     = "message_end"
-	typeResponse       = "response"
-	typeReady          = "ready"
+	// TypeThinkingLevelChanged is the session event of a new thinking level: under `auto` Oh My Pi
+	// writes one, configured "auto", as each prompt's classifier settles its level
+	// (ModelControls.#resolveAutoThinkingLevel at the pin).
+	TypeThinkingLevelChanged = "thinking_level_changed"
+	// TypeToolExecutionEnd is the session event of a tool call's end, which Oh My Pi writes as it
+	// makes the call's result, before the result's message_end (ToolExecutionEnd).
+	TypeToolExecutionEnd = "tool_execution_end"
+	// TypeAbortAnswered is no frame of Oh My Pi's: the client puts one into Events at the place Oh
+	// My Pi's answer to an abort came (Abort), after every frame Oh My Pi wrote before that answer,
+	// so a reader that reads Events to it has read each of them.
+	TypeAbortAnswered = "omprpc.abort_answered"
+	typeResponse      = "response"
+	typeReady         = "ready"
+	// typeChunk is one line of a frame Oh My Pi writes in parts under protocol 2 (reassemble).
+	typeChunk = "rpc_chunk"
 )
 
 // known are the types of every frame the pin writes to its stdout: the session events (RpcAgentEvent
@@ -300,12 +383,12 @@ var known = map[string]bool{
 	// Session events.
 	"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true,
 	TypeMessageStart: true, "message_update": true, TypeMessageEnd: true,
-	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, "tool_execution_end": true,
+	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, TypeToolExecutionEnd: true,
 	"auto_compaction_start": true, "auto_compaction_end": true, "manual_compaction_start": true, "manual_compaction_end": true,
 	"auto_retry_start": true, "auto_retry_end": true, "cache_warming_start": true, "cache_warming_end": true,
 	"retry_fallback_applied": true, "retry_fallback_succeeded": true, "model_changed": true, "config_warnings_changed": true,
 	"advisor_cost_changed": true, "advisor_yielded": true, "ttsr_triggered": true, "todo_reminder": true, "todo_auto_clear": true,
-	"irc_message": true, TypeNotice: true, "thinking_level_changed": true, "goal_updated": true, "queue_update": true,
+	"irc_message": true, TypeNotice: true, TypeThinkingLevelChanged: true, "goal_updated": true, "queue_update": true,
 	"user_wait_start": true, "user_wait_end": true,
 	// Every other output frame.
 	"available_commands_update": true, "btw_delta": true, "btw_record": true, "command_output": true, "config_update": true,

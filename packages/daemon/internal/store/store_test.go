@@ -1108,9 +1108,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261117034837's issue_plans or plan_tasks: applied as main's, before those tables exist, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
 // columns' 20261128211638, which alter step_starts (20261117004117).
-// 20261202074000 writes outbox_kind_check last. The answer records (20261202073000 through
-// 20261202073007) write no kind check, and the task copies' 20261202072600 and the close wait's
-// 20261201223438 and 20261201223437 write the check after
+// 20261202074000 is the last migration that writes outbox_kind_check, above the task copies'
+// 20261202072600 and the close wait's 20261201223438 and 20261201223437. Those write it after
 // 20261201022639, which stands above 20261129041016, 20261126164240, 20261126163320,
 // 20261126110259, 20261122154643, 20261119203047 and 20261119003157. By contrast, 20261111090000,
 // 20261111091500, 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,

@@ -10,10 +10,9 @@
 -- 20261202072600_task_copies, its forty-one kinds in order, with agent_message added. The
 -- forty-two kinds cover every outbox lane (record.LaneKinds) and the close wait's close_read,
 -- close_wait_publish and merge_read. Migrate applies every unrecorded migration in version
--- order. This version stands above 20261202073000 through 20261202073007, which write no kind
--- check, and above 20261202072600 and every earlier kind list, none of which names agent_message.
--- It must still name every kind of 20261202072600's list, including task_branch,
--- project_controller_publish, retro_bound and the three state kinds (state_change,
+-- order. This version stands above 20261202072600 and every earlier kind list, none of which
+-- names agent_message. It must still name every kind of 20261202072600's list, including
+-- task_branch, project_controller_publish, retro_bound and the three state kinds (state_change,
 -- state_admission, state_boot). A database main's release migrated can hold a queued row of each
 -- kind. If this list omits one, ADD CONSTRAINT fails on that row (SQLSTATE 23514) and Migrate
 -- fails with it (store's TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations).

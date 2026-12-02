@@ -1007,7 +1007,7 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 
 // Under postgres, a conversation store that names a DSN file and no database, the loop keeps no URL
 // of its own: each lookup of a session's row connects with what the DSN file holds then
-// (ompsessions.ReadDSN), since that file is a projection something else may replace. A loop built
+// (ompsessions.Connect), since that file is a projection something else may replace. A loop built
 // while the file names a server that is not there cannot ask the session table, and the question
 // stays received; once the file holds the test database's URL in its place, the next lookup finds
 // the agent's row there, and the engine is handed the DSN file unchanged beside that row's path. A

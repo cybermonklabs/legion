@@ -288,13 +288,13 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 // under conv's session id, as the role launcher resumes a session named by its id alone
 // (ompsessions.FindByID, launcher.sessionByID). The loop reads that row within
 // sessionLookupTimeout on a connection of its own, closed once it answers, reached as the role
-// launcher reaches a generation's session database (launcher.sessionDial, sessionTableURL): under
+// launcher reaches a generation's session database (launcher.sessionDial, connectSessionTable): under
 // cloudsql-iam, a store that names its database (ConversationStore.Database), its own pgx client
 // opens Config.SessionTableURL and never the URL the DSN file holds, since that file's text is in
 // the spelling Oh My Pi reads, which names the session proxy's socket where pgx does not look for
 // it (ompsessions.Endpoint.AgentURL beside ClientURL); under postgres, a DSN file and no database
 // (tmux's database store among them), the loop keeps no URL of its own and connects with what the
-// DSN file holds at each lookup, read afresh (ompsessions.ReadDSN), since that file is a
+// DSN file holds at each lookup, read afresh (ompsessions.Connect), since that file is a
 // projection something else may replace. Under both the store names the DSN file as it is, which
 // the engine's Oh My Pi reads (answer.Store.DSNFile), and that row's path
 // (answer.Store.SessionFile), which the engine's Oh My Pi opens as it is: handed the bare id, it
@@ -312,11 +312,7 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 	if dsnFile := l.cfg.Answers.ConversationStore.DSNFile; dsnFile != "" {
 		lookup, cancel := context.WithTimeout(ctx, sessionLookupTimeout)
 		defer cancel()
-		dsn, err := l.sessionTableURL(dsnFile)
-		if err != nil {
-			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
-		}
-		conn, err := ompsessions.ConnectURL(lookup, dsn)
+		conn, err := l.connectSessionTable(lookup, dsnFile)
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
@@ -342,14 +338,15 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 	return answer.Store{SessionDir: filepath.Dir(conv.Location)}, "", nil
 }
 
-// sessionTableURL is the URL sessionStore's lookup connects with: Config.SessionTableURL, which New
-// takes beside a store that names its database (cloudsql-iam) and beside no other, else what
-// dsnFile holds now (ompsessions.ReadDSN), read afresh at each lookup.
-func (l *Loop) sessionTableURL(dsnFile string) (string, error) {
+// connectSessionTable opens sessionStore's connection to the session table: at
+// Config.SessionTableURL, which New takes beside a store that names its database (cloudsql-iam)
+// and beside no other (ompsessions.ConnectURL), else at what dsnFile holds now, read afresh at
+// each lookup (ompsessions.Connect).
+func (l *Loop) connectSessionTable(ctx context.Context, dsnFile string) (*ompsessions.Conn, error) {
 	if l.cfg.SessionTableURL != "" {
-		return l.cfg.SessionTableURL, nil
+		return ompsessions.ConnectURL(ctx, l.cfg.SessionTableURL)
 	}
-	return ompsessions.ReadDSN(dsnFile)
+	return ompsessions.Connect(ctx, dsnFile)
 }
 
 // sessionLookupTimeout bounds sessionStore's read of the session table, its connect included, so

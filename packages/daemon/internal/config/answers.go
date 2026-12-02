@@ -159,8 +159,8 @@ type AnswerPrice struct {
 // names with the IAM login the daemon signs in as. The answer loop uses the Cloud SQL proxy's
 // client URL (ompsessions.Endpoint.ClientURL) to look up sessions. Each answer's Oh My Pi reads
 // the DSN file the daemon writes beside the proxy socket.
-// Both fields are empty under runtime tmux's files store, whose conversations are files on the
-// daemon's own host.
+// Both are empty under runtime tmux's files store, whose conversations are files on the daemon's
+// own host.
 type ConversationStore struct {
 	DSNFile  string
 	Database ompsessions.Database

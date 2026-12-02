@@ -189,8 +189,8 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 func TestAnswerReadsAWriteErrorAsTheExitBehindIt(t *testing.T) {
 	e := peerEngine(t, "held", 2*time.Minute, filepath.Join(t.TempDir(), "report"))
 	reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer waits on a process that took no command and exited", startPeerAnswer(t, e))
-	if reply.Fault != Lease || reply.Text != "" || !strings.Contains(reply.Detail, "set_event_filter") || !strings.Contains(reply.Detail, peerSession) {
-		t.Fatalf("reply = %+v; want the lease fault at set_event_filter naming the session, and nothing to post", reply)
+	if reply.Fault != Lease || reply.Text != "" || !strings.Contains(reply.Detail, "negotiate_protocol") || !strings.Contains(reply.Detail, peerSession) {
+		t.Fatalf("reply = %+v; want the lease fault at negotiate_protocol, the engine's first command, naming the session, and nothing to post", reply)
 	}
 }
 

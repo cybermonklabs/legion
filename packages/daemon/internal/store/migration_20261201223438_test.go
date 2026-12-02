@@ -36,14 +36,16 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The task copies' way back runs before
-// it, over the seeded merge read, which its list keeps. The store is then exactly the store the
+// the merge-unread notices, and keeps every other notice. The store starts with every embedded
+// migration but the later agent-message migration, the answer records' eight among them, which
+// stand above the task copies and carry no way back. The task copies' way back runs before it,
+// over the seeded merge read, which its list keeps. The store is then exactly the store the
 // release before migrated: every embedded migration except this one, the task copies' and the
 // later agent-message migration.
 //
-// The negative controls are the migration absent, where each of the three is refused after Migrate
-// as before and the test fails at the first, and the way back without its restore of the defects'
-// kind check, where the store after it holds that check with request in it.
+// The negative controls are the migration absent, where each of the three is refused after
+// migrateThrough as before and the test fails at the first, and the way back without its restore
+// of the defects' kind check, where the store after it holds that check with request in it.
 func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -107,7 +109,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	} {
 		t.Run("its way back of "+tc.name, func(t *testing.T) {
 			store := emptyStore(t)
-			migrateThrough(t, store, holdsDecisionVersion)
+			migrateAllBut(t, store, agentMessageKindVersion)
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
@@ -143,16 +145,18 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // leaves neither version row, rather than failing on the defects table block B dropped and
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
-// unconditional deletes, the column drop and the version-row delete still run. The task copies'
-// way back runs first, in the guide's order. The reference database has every embedded migration
-// except these three and the later agent-message migration, so the answer records stand in both.
+// unconditional deletes, the column drop and the version-row delete still run. The store starts
+// with every embedded migration but the later agent-message migration, the answer records' eight
+// among them, which carry no way back. The task copies' way back runs first, in the guide's order,
+// so the release before done-by-checks is the database migrated with every embedded migration
+// except these three and the later agent-message migration.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
 func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, holdsDecisionVersion)
+	migrateAllBut(t, store, agentMessageKindVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)

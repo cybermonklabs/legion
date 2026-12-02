@@ -2,15 +2,18 @@ package answer
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
 )
 
 // TestAnswerTimeBound gives the answer a short time bound and a stand-in slower than it: the engine's
@@ -39,6 +42,45 @@ func TestAnswerTimeBound(t *testing.T) {
 	}
 	if running := processesResuming(t, r.session); len(running) > 0 {
 		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+	}
+}
+
+// TestAnswerCountsTheTokensOfTheCallItsBoundCut gives a stand-in that opens its model call, with
+// its input tokens in its message_start, and then stalls past a short time bound. The engine aborts
+// the answer at the bound, and Oh My Pi writes the aborted call's message_end, with the tokens it
+// used so far, before its answer to the abort: the answer counts that one model call and its
+// tokens and their cost, so what an answer cut off by its bound spent reaches the day's spend.
+func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
+	const bound = 6 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	r.stand.then(step{opening: anthropicMessageStart(standInUsage), delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != AnswerSeconds || reply.Text != "" || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the answer_seconds fault after the one model call, and nothing to post", reply)
+	}
+	if reply.Usage.InputTokens != int64(standInUsage.input) || reply.CostUSD <= 0 {
+		t.Errorf("reply's usage = %+v, cost %v; want the %d input tokens the cut call's message_start reported, at a cost above zero", reply.Usage, reply.CostUSD, standInUsage.input)
+	}
+}
+
+// TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls gives the answer a model_calls bound of 1
+// and a stand-in whose one model call asks for a gh call and ends with Anthropic's end_turn, which
+// Oh My Pi reads as stop reason stop and whose calls it runs all the same: the answer ends as
+// model_calls at that call's message_end, as for a call that ends with tool_use, so no gh call
+// runs, Oh My Pi calls the model no second time, and nothing is posted.
+func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicStream("end_turn", standInUsage, anthropicToolUse(ghView))})
+	reply := r.answer(r.request())
+	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, "called tools and no reply") {
+		t.Fatalf("reply = %+v; want the model_calls fault at the one model call, which called tools and no reply", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
+	}
+	if calls := r.gh.made(); len(calls) != 0 {
+		t.Errorf("gh calls = %+v; want none", calls)
 	}
 }
 
@@ -252,6 +294,179 @@ func TestAnswerTokensAndCost(t *testing.T) {
 	}
 }
 
+// withReasoning has the routes give the rig's model reasoning, so a session at thinking level
+// auto has its classifier pick each prompt's level (an Oh My Pi skips it for a model without).
+func withReasoning() rigOption {
+	return withRoutes(func(api apiCase, baseURL string) string {
+		return strings.Replace(agentRoutes(api, baseURL), "reasoning: false", "reasoning: true", 1)
+	})
+}
+
+// autoSession sets the agent's session to thinking level auto, under which its Oh My Pi calls the
+// judge role's model before each prompt to pick the prompt's level.
+func autoSession(r *rig) {
+	r.resume(func(ctx context.Context, client *omprpc.Client) error {
+		_, err := client.Call(ctx, "set_thinking_level", map[string]string{"level": omprpc.AutoThinking})
+		return err
+	})
+}
+
+// judgeAsked says whether a stand-in request is a call of the classifier's judge: its system
+// prompt is the judgment question's.
+func judgeAsked(request *captured) bool {
+	return strings.Contains(string(request.body), "Only answer the judgment question.")
+}
+
+// TestAnAutoSessionCountsItsClassifiersCall answers a session at thinking level auto: before the
+// prompt Oh My Pi calls the judge, the cheapest model answers.prices prices, here the stand-in's
+// alone, and the answer adds that call's tokens to Usage and its cost at that model's price to
+// CostUSD, while Calls counts the answer's own model call alone.
+func TestAnAutoSessionCountsItsClassifiersCall(t *testing.T) {
+	r := newRig(t, anthropicMessages, withReasoning())
+	autoSession(r)
+	before := len(r.stand.requests())
+	judged := usage{input: 700, output: 3, cacheRead: 40, cacheWrite: 20}
+	r.stand.then(step{body: anthropicMessages.text("high", judged)}, step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 || !judgeAsked(requests[0]) || judgeAsked(requests[1]) {
+		t.Fatalf("the stand-in got %d requests; want the judge's, then the answer's", len(requests))
+	}
+	want := Usage{InputTokens: 1700, OutputTokens: 203, CacheReadTokens: 340, CacheWriteTokens: 70}
+	if reply.Usage != want {
+		t.Errorf("usage = %+v; want %+v, the judge's call with the answer's", reply.Usage, want)
+	}
+	price := r.answers.Prices["anthropic/claude-sonnet-5-5"]
+	cost := (1700*price.Input + 203*price.Output + 340*price.CacheRead + 70*price.CacheWrite) / 1e6
+	if math.Abs(reply.CostUSD-cost) > 1e-12 {
+		t.Errorf("cost = %v USD; want %v, both calls at answers.prices", reply.CostUSD, cost)
+	}
+}
+
+// TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel prices a cheaper model on a
+// provider whose endpoint refuses every connection, so the judge's first candidate is that model
+// and its calls fail: the stand-in, which serves the session's model, the judge's last candidate,
+// gets no call of the judge within the classifier's bound, the prompt runs at a concrete level,
+// the answer replies, and it counts no call of the judge.
+func TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel(t *testing.T) {
+	r := newRig(t, anthropicMessages, withReasoning(), func(r *rig) {
+		endpoint := r.answers.Providers["anthropic"]
+		endpoint.BaseURL = "http://127.0.0.1:9/elsewhere"
+		r.answers.Providers["elsewhere"] = endpoint
+		r.answers.Prices["elsewhere/other-model"] = config.AnswerPrice{Input: 0.1, Output: 0.4}
+	})
+	autoSession(r)
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	if requests := r.stand.requests()[before:]; len(requests) != 1 || judgeAsked(requests[0]) {
+		t.Fatalf("the stand-in got %d requests; want the answer's alone", len(requests))
+	}
+	if want := usageOf(omprpc.Usage{Input: 1000, Output: 200, CacheRead: 300, CacheWrite: 50}); reply.Usage != want {
+		t.Errorf("usage = %+v; want %+v, the answer's call alone", reply.Usage, want)
+	}
+}
+
+// TestAProjectsJudgeDoesNotMoveTheAnswersJudge gives the agent's working copy, into which the
+// answer's Oh My Pi resumes, a .omp/config.yml that names another judge: the engine's settings,
+// loaded as the overlay, outrank it, so the judge stays the model answers.prices prices.
+func TestAProjectsJudgeDoesNotMoveTheAnswersJudge(t *testing.T) {
+	r := newRig(t, anthropicMessages, withReasoning())
+	autoSession(r)
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".omp", "config.yml"), "modelRoles:\n  judge: anthropic/claude-opus-5-5\n")
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.text("high", standInUsage)}, step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("reply = %+v; want the first reply", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 2 || !judgeAsked(requests[0]) {
+		t.Fatalf("the stand-in got %d requests; want the judge's, then the answer's", len(requests))
+	}
+	var judge struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(requests[0].body, &judge); err != nil || judge.Model != "claude-sonnet-5-5" {
+		t.Errorf("the judge's request named model %q (%v); want claude-sonnet-5-5, which answers.prices prices", judge.Model, err)
+	}
+}
+
+// TestTheJudgesCallsCountSinceTheAnswerStarted reads the session's records of the classifier's
+// calls (run.countJudge): one written before the answer started is another answer's or the
+// agent's and counts nothing; one of the answer's on a priced model adds its tokens and its cost; one
+// on a model answers.prices does not price adds its tokens and is NoPrice, as is one whose time
+// does not read OmpFailed; any other entry counts nothing.
+func TestTheJudgesCallsCountSinceTheAnswerStarted(t *testing.T) {
+	started := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) string { return started.Add(d).Format(time.RFC3339Nano) }
+	judged := &omprpc.Usage{Input: 700, Output: 3, CacheRead: 40, CacheWrite: 20}
+	call := func(when, model string) omprpc.Entry {
+		return omprpc.Entry{Type: omprpc.EntryModelUsage, Timestamp: when, Purpose: omprpc.PurposeAutoThinking, Provider: "anthropic", Model: model, Usage: judged}
+	}
+	price := config.AnswerPrice{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}
+	cost := costOf(usageOf(*judged), price)
+	for _, tc := range []struct {
+		name    string
+		entries []omprpc.Entry
+		usage   Usage
+		usd     float64
+		fault   Fault
+	}{
+		{name: "an earlier call", entries: []omprpc.Entry{call(at(-time.Second), "claude-sonnet-5-5")}},
+		{name: "the answer's call", entries: []omprpc.Entry{call(at(time.Second), "claude-sonnet-5-5")}, usage: usageOf(*judged), usd: cost},
+		{name: "an unpriced model", entries: []omprpc.Entry{call(at(time.Second), "claude-opus-5-5")}, usage: usageOf(*judged), fault: NoPrice},
+		{name: "a time that does not read", entries: []omprpc.Entry{call("yesterday", "claude-sonnet-5-5")}, fault: OmpFailed},
+		{name: "other entries", entries: []omprpc.Entry{
+			{Type: "message", Timestamp: at(time.Second)},
+			{Type: omprpc.EntryModelUsage, Timestamp: at(time.Second), Purpose: "title", Provider: "anthropic", Model: "claude-sonnet-5-5", Usage: judged},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &run{e: &Engine{answers: config.Answers{Prices: map[string]config.AnswerPrice{"anthropic/claude-sonnet-5-5": price}}}, started: started}
+			r.countJudge(tc.entries)
+			if r.judgeUsage != tc.usage || math.Abs(r.judgeUSD-tc.usd) > 1e-12 || r.judgeFault.fault != tc.fault {
+				t.Errorf("usage %+v, %v USD, fault %q; want %+v, %v USD, fault %q", r.judgeUsage, r.judgeUSD, r.judgeFault.fault, tc.usage, tc.usd, tc.fault)
+			}
+		})
+	}
+}
+
+// TestTheLeafIsTheSessionsNewestEntry reads the agent's session through the pinned Oh My Pi, as the
+// judge read does: the leaf read from the cursor of a one-message page (omprpc.Client.Leaf) is the
+// id of the newest of the session's entries, and the entries written since that leaf are none, so
+// a judge read since it reads only what the answer writes.
+func TestTheLeafIsTheSessionsNewestEntry(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	r.resume(func(ctx context.Context, client *omprpc.Client) error {
+		leaf, err := client.Leaf(ctx)
+		if err != nil {
+			return err
+		}
+		all, err := client.Entries(ctx, "")
+		if err != nil {
+			return err
+		}
+		if len(all) == 0 || leaf != all[len(all)-1].ID {
+			t.Errorf("leaf = %q; want the id of the newest of the session's %d entries", leaf, len(all))
+		}
+		since, err := client.Entries(ctx, leaf)
+		if err != nil {
+			return err
+		}
+		if len(since) != 0 {
+			t.Errorf("entries since the leaf = %+v; want none", since)
+		}
+		return nil
+	})
+}
+
 // TestAnswerUnmeteredReplyIsDropped answers on a stand-in that reports no tokens for any call: the
 // reply cannot be priced, so it is dropped as unmetered and nothing is posted.
 func TestAnswerUnmeteredReplyIsDropped(t *testing.T) {
@@ -260,5 +475,32 @@ func TestAnswerUnmeteredReplyIsDropped(t *testing.T) {
 	reply := r.answer(r.request())
 	if reply.Fault != Unmetered || reply.Text != "" || reply.CostUSD != 0 {
 		t.Fatalf("reply = %+v; want the unmetered fault and nothing to post", reply)
+	}
+}
+
+// TestAnswerOnAConversationPastTheContextWindowIsAProviderError has the provider refuse the
+// answer's prompt as longer than the model's context window, on a session whose first turn, well
+// past the tokens Oh My Pi keeps when it compacts (compaction.keepRecentTokens), it could
+// summarise: the engine has turned Oh My Pi's compaction off, so no model call summarises the
+// conversation and nothing is written into the agent's session for it; with no larger model to move
+// to, Oh My Pi tries the request once, and the answer ends at once with the provider's fault naming
+// the refusal, which the loop passes to the controller with nothing of the model's posted.
+func TestAnswerOnAConversationPastTheContextWindowIsAProviderError(t *testing.T) {
+	r := newRig(t, anthropicMessages, withAgentNote("Noted: the code word is plum. "+strings.Repeat("Plum is the word. ", 12000)))
+	before := len(r.stand.requests())
+	const tooLong = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`
+	for range 4 {
+		r.stand.then(step{status: 400, body: tooLong})
+	}
+	start := time.Now()
+	reply := r.answer(r.request())
+	if reply.Fault != ProviderError || !strings.Contains(reply.Detail, "prompt is too long") || reply.Text != "" {
+		t.Fatalf("reply = %+v; want the provider_error fault naming the refusal, and nothing to post", reply)
+	}
+	if requests := r.stand.requests()[before:]; len(requests) != 1 {
+		t.Errorf("the stand-in got %d requests; want the one Oh My Pi does not try again", len(requests))
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("the answer took %s; want it ended at the refusal", took)
 	}
 }
