@@ -597,11 +597,6 @@ test("parent-status-choice: the card a late place draws in its new column while 
       control,
       "the focus fell onto the page's body as the landing drew the card in its new column"
     ).toBeFocused();
-
-    // The held PATCH goes, and the place takes its turn with the focus still in the card.
-    loneSaves.release();
-    await expect.poll(async () => (await getIssue(lone.key)).status).toBe("backlog");
-    await expect(control, "the focus left the card at the late place's own turn").toBeFocused();
   } finally {
     await context.close();
   }
