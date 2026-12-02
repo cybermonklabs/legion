@@ -200,6 +200,15 @@ type ThinkingLevelChanged struct {
 // prompt's level (AUTO_THINKING at the pin).
 const AutoThinking = "auto"
 
+// ToolExecutionEnd is a tool_execution_end event (ToolExecutionEndEvent in wire/events.ts at the
+// pin): the model's id of the call that ended. Oh My Pi writes it for each call as it makes the
+// call's result (emitToolResult, packages/agent/src/agent-loop.ts at the pin), its own refusal of a
+// call's arguments included, while it writes the results' message_ends in the order of the
+// message's calls, each only once every call before it has a result (flushResultMessages there).
+type ToolExecutionEnd struct {
+	ToolCallID string `json:"toolCallId"`
+}
+
 // Details is the part of a tool result's details the engine reads: whether Oh My Pi wrote the
 // result itself for a tool call it never ran, which it marks `__synthetic: true` beside the source
 // that names why (packages/agent/src/agent-loop.ts at the pin): each complete call of a model call
@@ -353,6 +362,9 @@ const (
 	// writes one, configured "auto", as each prompt's classifier settles its level
 	// (ModelControls.#resolveAutoThinkingLevel at the pin).
 	TypeThinkingLevelChanged = "thinking_level_changed"
+	// TypeToolExecutionEnd is the session event of a tool call's end, which Oh My Pi writes as it
+	// makes the call's result, before the result's message_end (ToolExecutionEnd).
+	TypeToolExecutionEnd = "tool_execution_end"
 	// TypeAbortAnswered is no frame of Oh My Pi's: the client puts one into Events at the place Oh
 	// My Pi's answer to an abort came (Abort), after every frame Oh My Pi wrote before that answer,
 	// so a reader that reads Events to it has read each of them.
@@ -370,7 +382,7 @@ var known = map[string]bool{
 	// Session events.
 	"agent_start": true, "agent_end": true, "turn_start": true, "turn_end": true,
 	TypeMessageStart: true, "message_update": true, TypeMessageEnd: true,
-	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, "tool_execution_end": true,
+	"tool_execution_start": true, "tool_execution_update": true, "tool_stream_update": true, TypeToolExecutionEnd: true,
 	"auto_compaction_start": true, "auto_compaction_end": true, "manual_compaction_start": true, "manual_compaction_end": true,
 	"auto_retry_start": true, "auto_retry_end": true, "cache_warming_start": true, "cache_warming_end": true,
 	"retry_fallback_applied": true, "retry_fallback_succeeded": true, "model_changed": true, "config_warnings_changed": true,

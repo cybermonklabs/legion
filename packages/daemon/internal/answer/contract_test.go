@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
@@ -184,14 +185,16 @@ func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 // TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults feeds the engine's frame reader the frames
 // Oh My Pi writes for a turn whose model call asks for a gh call and two replies at once, as Oh My
 // Pi starts every call of a turn together. The first reply in form is taken, but the answer is not
-// over while the turn's gh call has no result: a reply that says a write was made does not reach
+// over while the turn's gh call has not ended: a reply that says a write was made does not reach
 // the asker while that write is still running, or before Oh My Pi has handed it over, and the
-// second reply is left pending, never taken. Once Oh My Pi writes the gh call's result, which it
-// also writes for a call whose arguments it refused itself, the answer ends with the first reply.
+// second reply is left pending, never taken. The gh call's result message, which Oh My Pi writes
+// only in the order of the turn's calls, does not end the hold; its tool_execution_end, which Oh
+// My Pi writes as the call ends, also for a call whose arguments it refused itself, ends the answer
+// with the first reply.
 func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 	r := &run{
 		e:   &Engine{answers: config.Answers{Bounds: config.AnswerBounds{ModelCalls: 5}}},
-		log: slog.Default(), hosted: map[string]bool{}, resulted: map[string]bool{},
+		log: slog.Default(), resulted: map[string]bool{},
 	}
 	frame := func(raw string) omprpc.Frame {
 		var head struct {
@@ -215,7 +218,8 @@ func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 			`{"type":"toolCall","id":"call_reply_2","name":"reply","arguments":` + second + `}]}}`, false},
 		{"the first reply is handed over", `{"type":"host_tool_call","id":"h1","toolCallId":"call_reply_1","toolName":"reply","arguments":` + first + `}`, false},
 		{"the second reply is handed over", `{"type":"host_tool_call","id":"h2","toolCallId":"call_reply_2","toolName":"reply","arguments":` + second + `}`, false},
-		{"the gh call's result", `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_gh","toolName":"gh","isError":false,"content":[{"type":"text","text":"posted"}]}}`, true},
+		{"the gh call's result message", `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_gh","toolName":"gh","isError":false,"content":[{"type":"text","text":"posted"}]}}`, false},
+		{"the gh call's end", `{"type":"tool_execution_end","toolCallId":"call_gh","toolName":"gh","isError":false}`, true},
 	}
 	for _, step := range steps {
 		end, over := r.handle(frame(step.frame))
@@ -228,6 +232,28 @@ func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 		if end.fault != "" || end.form == nil || !strings.HasPrefix(end.form.text, "FIRST:") {
 			t.Fatalf("the answer ended %+v; want the first reply", end)
 		}
+	}
+}
+
+// TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds runs the pinned Oh My Pi on a model call
+// whose message holds the reply in form first and a gh call after it. Oh My Pi writes the gh call's
+// result message only after the reply's, which the engine leaves pending, so the answer waits on
+// the gh call's end instead: the gh call runs, and the answer ends with the reply after that one
+// model call, long before its time bound.
+func TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds(t *testing.T) {
+	const bound = 20 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, ghView)})
+	start := time.Now()
+	reply := r.answer(r.request())
+	if reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the first reply after one model call", reply)
+	}
+	if took := time.Since(start); took >= bound/2 {
+		t.Errorf("the answer took %s; want it ended at the gh call's end, not near its %s bound", took, bound)
+	}
+	if calls := r.gh.made(); len(calls) != 1 {
+		t.Errorf("gh calls = %v; want the one the turn made", calls)
 	}
 }
 

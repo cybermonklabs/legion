@@ -19,11 +19,12 @@ import (
 
 // eventsRead are the session events an answer's Oh My Pi writes (set_event_filter): the start and
 // end of each message, from which the engine counts the model calls, reads their tokens and why
-// each stopped, and reads Oh My Pi's own refusals of reply calls (refusedReply); the thinking
-// level `auto` settles before a prompt, which tells that its classifier may have called a model
-// (judge); and notices, which it logs. Host tool calls, their cancels, extension UI requests
+// each stopped, and reads Oh My Pi's own refusals of reply calls (refusedReply); the end of each
+// tool call, on which a reply held until its turn's other calls have ended waits (holdReply); the
+// thinking level `auto` settles before a prompt, which tells that its classifier may have called a
+// model (judge); and notices, which it logs. Host tool calls, their cancels, extension UI requests
 // and the prompt's result are no session events, and come whatever the filter says.
-var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeThinkingLevelChanged, omprpc.TypeNotice}
+var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeToolExecutionEnd, omprpc.TypeThinkingLevelChanged, omprpc.TypeNotice}
 
 // commandWait bounds each command the engine sends before the prompt, within the answer's own
 // time bound.
@@ -61,18 +62,15 @@ type run struct {
 	lastCall bool
 	usage    Usage
 	metered  bool
-	// hosted are the model's tool-call ids of the reply calls Oh My Pi handed the engine
-	// (host_tool_call), and refused is why the latest reply out of form was refused, "" when none
-	// was.
-	hosted  map[string]bool
+	// refused is why the latest reply out of form was refused, "" when none was.
 	refused string
 	// turn are the model's tool-call ids of the latest assistant message's calls but its reply calls,
-	// and resulted those of them Oh My Pi wrote a result of (a tool result's message_end). held is
-	// the reply in form the engine took while a call of turn had no result yet: the answer ends with
-	// it once each has one (holdReply).
-	turn     []string
-	resulted map[string]bool
-	held     *form
+	// and resulted those of them Oh My Pi ended (tool_execution_end). pendingReply is the reply in
+	// form the engine took while a call of turn had not ended yet: the answer ends with it once each
+	// has (holdReply).
+	turn         []string
+	resulted     map[string]bool
+	pendingReply *form
 
 	// started is when the answer started; judged is whether the session's `auto` thinking level
 	// settled during the answer, its classifier maybe calling a model (judge); judgeUsage and
@@ -137,7 +135,7 @@ func ended(parent context.Context) ending {
 func (r *run) answer(parent context.Context) Reply {
 	ctx, cancel := boundedContext(parent, r.e.answers.Bounds.Answer)
 	defer cancel()
-	r.made, r.running, r.done, r.hosted, r.resulted = map[string]int{}, map[string]*toolRun{}, make(chan toolDone), map[string]bool{}, map[string]bool{}
+	r.made, r.running, r.done, r.resulted = map[string]int{}, map[string]*toolRun{}, make(chan toolDone), map[string]bool{}
 	r.started = time.Now()
 	for _, call := range r.req.Earlier {
 		r.made[call.Tool]++
@@ -437,11 +435,7 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 			return ending{}, false
 		}
 		if event.Message.Role == omprpc.RoleToolResult {
-			r.resulted[event.Message.ToolCallID] = true
-			if end, over := r.refusedReply(event.Message); over {
-				return end, true
-			}
-			return r.holdReply(nil)
+			return r.refusedReply(event.Message)
 		}
 		if event.Message.Role != omprpc.RoleAssistant {
 			return ending{}, false
@@ -455,8 +449,18 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 			return faulted(CyberPolicy, "%s", message.ErrorMessage), true
 		case r.lastCall && message.StopReason == omprpc.StopError:
 			return faulted(ProviderError, "the answer's last allowed model call, %d of the model_calls bound, failed: %s %s: %s", r.calls, message.Provider, message.Model, message.ErrorMessage), true
-		case r.lastCall && callsTool(message) && !callsReply(message):
+		case r.lastCall && len(r.turn) > 0 && !callsReply(message):
 			return faulted(ModelCalls, "the answer's last allowed model call, %d of the model_calls bound, called tools and no reply", r.calls), true
+		}
+	case omprpc.TypeToolExecutionEnd:
+		// Each call's end, as Oh My Pi makes its result, its own refusal of a call's arguments among
+		// them (omprpc.ToolExecutionEnd). The results' message_ends come later, in the order of the
+		// message's calls, and none comes past the reply the engine leaves pending, so a held reply
+		// waits on this.
+		var end omprpc.ToolExecutionEnd
+		if frame.Decode(&end) == nil {
+			r.resulted[end.ToolCallID] = true
+			return r.holdReply()
 		}
 	case omprpc.TypeHostToolCall:
 		var call omprpc.HostToolCall
@@ -465,15 +469,15 @@ func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 			return ending{}, false
 		}
 		if call.ToolName == replyTool {
-			r.hosted[call.ToolCallID] = true
-			if r.held != nil {
+			if r.pendingReply != nil {
 				// A later reply of the turn whose first reply in form the engine holds: left pending,
 				// so it never runs, and withdrawn with the turn's other pending calls at the abort.
 				return ending{}, false
 			}
 			end, over := r.reply(call)
 			if over && end.form != nil {
-				return r.holdReply(end.form)
+				r.pendingReply = end.form
+				return r.holdReply()
 			}
 			return end, over
 		}
@@ -591,11 +595,6 @@ func callsReply(message omprpc.Message) bool {
 	})
 }
 
-// callsTool says whether an assistant message calls any tool.
-func callsTool(message omprpc.Message) bool {
-	return slices.ContainsFunc(message.Blocks(), func(block omprpc.Block) bool { return block.Type == omprpc.BlockToolCall })
-}
-
 // otherCalls are the model's tool-call ids of an assistant message's calls but its reply calls.
 func otherCalls(message omprpc.Message) []string {
 	var ids []string
@@ -607,32 +606,29 @@ func otherCalls(message omprpc.Message) []string {
 	return ids
 }
 
-// holdReply ends the answer with its reply in form once every other call of the turn that made it
-// has its result (turn, resulted), taking form as that reply when it is the first: Oh My Pi starts
-// every call of a turn at once, since its host tools share their concurrency, so the turn's gh or
-// dispatch call can be running, or not yet handed over, as its reply comes. Ending the answer then
-// would withdraw the call (stop), and a reply that says a write was made would reach the asker for
-// a write cut off or never made. The reply call is left pending meanwhile, which holds Oh My Pi
-// from any further model call; the answer's time bound still ends the answer, with nothing posted.
-func (r *run) holdReply(form *form) (ending, bool) {
-	if r.held == nil {
-		if form == nil {
-			return ending{}, false
-		}
-		r.held = form
+// holdReply ends the answer with its reply in form (pendingReply) once every other call of the
+// turn that made it has ended (turn, resulted): Oh My Pi starts every call of a turn at once, since
+// its host tools share their concurrency, so the turn's gh or dispatch call can be running, or not
+// yet handed over, as its reply comes. Ending the answer then would withdraw the call (stop), and a
+// reply that says a write was made would reach the asker for a write cut off or never made. The
+// reply call is left pending meanwhile, which holds Oh My Pi from any further model call; the
+// answer's time bound still ends the answer, with nothing posted.
+func (r *run) holdReply() (ending, bool) {
+	if r.pendingReply == nil {
+		return ending{}, false
 	}
 	for _, id := range r.turn {
 		if !r.resulted[id] {
 			return ending{}, false
 		}
 	}
-	return ending{form: r.held}, true
+	return ending{form: r.pendingReply}, true
 }
 
 // cyberPolicyRefusal is how Oh My Pi tells OpenAI's cyber-policy refusal of a model call from any
 // other failure, read off the failed assistant message's errorMessage, as the prompt's result gives
 // it the code cyber_policy (CYBER_POLICY_PATTERN and isCyberPolicyRefusal in
-// packages/ai/src/error/index.ts, promptError in modes/rpc/rpc-prompt-results.ts at the pin).
+// packages/ai/src/error/flags.ts, promptError in modes/rpc/rpc-prompt-results.ts at the pin).
 var cyberPolicyRefusal = regexp.MustCompile(`(?i)\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b`)
 
 // reply reads one reply call. Oh My Pi checks none of the form but the object's own type
@@ -662,27 +658,30 @@ func (r *run) reply(call omprpc.HostToolCall) (ending, bool) {
 }
 
 // refusedReply reads one tool result's message_end. An error result of a reply call that Oh My Pi
-// never handed the engine (hosted) and that Oh My Pi marks as its refusal of the call's arguments
-// (omprpc.Details.ArgumentsRefused) is that refusal: it refuses a call whose arguments it cannot
-// read as a JSON object, no JSON whatever the schema and JSON of any other type, such as `[]` or
-// `"answered"`, for the schema's object type (replySchema), answers it with that error and calls
-// the model again. Such a call is a reply out of form, recorded as run.reply records one (refused):
-// before the last allowed model call nothing more is done, since Oh My Pi's own error result
-// already asks the model again; on the last allowed model call it ends the answer as Malformed,
-// with Oh My Pi's refusal. The engine reads that result before the next model call's message_start,
-// so the answer ends Malformed whatever Oh My Pi does next; but no host tool call of the turn is
-// left pending to hold Oh My Pi, so the abort that ends the answer (stop) races the model call it
-// starts by itself, a second request may reach the provider, and stop counts what Oh My Pi reports
-// of it before its answer to the abort. Any other result Oh My Pi writes itself for a reply call it
-// never handed over says only that the call was not run, and is no refusal: the one it marks as its
-// own (omprpc.Details.Synthetic) for each complete call of a model call that failed, was aborted or
-// was cut at the output bound, and the one of a call an abort reached before it started. A failed
-// call ends the answer at its message_end on the last allowed model call (handle), and before it
-// Oh My Pi may try the call again or end the run with the prompt's result (result); read as a
-// refusal, such a result would leave refused set, so a run that then ended with no reply would end
-// Malformed rather than NoReply.
+// marks as its refusal of the call's arguments (omprpc.Details.ArgumentsRefused), which it writes
+// only for a call it never hands the engine, is that refusal: it refuses a call whose arguments it
+// cannot read as a JSON object, no JSON whatever the schema and JSON of any other type, such as
+// `[]` or `"answered"`, for the schema's object type (replySchema), answers it with that error and
+// calls the model again. Such a call is a reply out of form, recorded as run.reply records one
+// (refused): before the last allowed model call nothing more is done, since Oh My Pi's own error
+// result already asks the model again; on the last allowed model call it ends the answer as
+// Malformed, with Oh My Pi's refusal. The engine reads that result before the next model call's
+// message_start, so the answer ends Malformed whatever Oh My Pi does next; but no host tool call of
+// the turn is left pending to hold Oh My Pi, so the abort that ends the answer (stop) races the
+// model call it starts by itself, a second request may reach the provider, and stop counts what Oh
+// My Pi reports of it before its answer to the abort. Any other result Oh My Pi writes itself for a
+// reply call it never handed over says only that the call was not run, and is no refusal: the one
+// it marks as its own (omprpc.Details.Synthetic) for each complete call of a model call that
+// failed, was aborted or was cut at the output bound, and the one of a call an abort reached before
+// it started. Read as a refusal, such a result would leave refused set, so a run that then ended
+// with no reply would end Malformed rather than NoReply. No run at the pin 18.18.6-sami.20261201-121057
+// reaches that skip: a failed last allowed call ends the answer at its message_end first (handle),
+// and before it Oh My Pi either runs a complete call of a model call it tries again (that message
+// ends with stop reason toolUse) or ends the run failed, which result reads before any refusal.
+// So TestAnswerProviderFailureAfterAReplyCallOnTheLastCall covers the skip only together with the
+// last-call error stop, while that stop alone covers an error Oh My Pi tries again.
 func (r *run) refusedReply(message omprpc.Message) (ending, bool) {
-	if message.ToolName != replyTool || !message.IsError || !message.Details.ArgumentsRefused || r.hosted[message.ToolCallID] {
+	if message.ToolName != replyTool || !message.IsError || !message.Details.ArgumentsRefused {
 		return ending{}, false
 	}
 	refusal := strings.TrimSpace(message.Text())
