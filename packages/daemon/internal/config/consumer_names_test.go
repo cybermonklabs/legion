@@ -8,12 +8,12 @@ import (
 )
 
 // `consumer_names` in legion.yaml says how the daemon names its durable consumers: absent, or the
-// key with no value (null), which reads as absent, is the default, the fixed names the daemon has
-// always used, `fixed` is the same, and `fresh` is the selection records' fresh names. An empty
-// string is refused (TestAnUnknownConsumerNamingModeIsRefused). ENVOY_CONSUMER_NAMES is the
-// listener's setting, which the daemon does not read: set in the daemon's environment with no
-// key in the file, it leaves the daemon on the fixed names, as every other daemon setting is the
-// file's.
+// key with no value (null), which reads as absent, is the default, the fixed names of
+// natsgrant.DaemonConsumers' table, `fixed` is the same, and `fresh` is the selection records'
+// fresh names. An empty string is refused (TestAnUnknownConsumerNamingModeIsRefused).
+// ENVOY_CONSUMER_NAMES is the listener's setting, which the daemon does not read: set in the
+// daemon's environment with no key in the file, it leaves the daemon on the fixed names, as every
+// other daemon setting is the file's.
 func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

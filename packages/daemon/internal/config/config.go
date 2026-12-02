@@ -339,12 +339,12 @@ type Config struct {
 	// own (resolveLeakCheck).
 	LeakCheck leakguard.Setting
 	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. An absent key,
-	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind> the daemon
-	// has always used, and `fresh` a fresh physical name at each creation behind the selection
-	// record of intake_consumers (intake.ConsumerSpec.Names). Any other value refuses the load,
-	// naming it, an empty string included: only an absent key or one with no value is the default.
-	// The listener reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings
-	// from this file alone, and never that variable.
+	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind>, the table
+	// names of natsgrant.DaemonConsumers, and `fresh` a fresh physical name at each creation behind
+	// the selection record of intake_consumers (intake.ConsumerSpec.Names). Any other value refuses
+	// the load, naming it, an empty string included: only an absent key or one with no value is the
+	// default. The listener reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its
+	// settings from this file alone, and never that variable.
 	ConsumerNames consumernames.Mode
 	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
 	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and

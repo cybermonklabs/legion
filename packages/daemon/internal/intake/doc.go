@@ -17,9 +17,9 @@
 // its own family's rows, so one project's cutover leaves another's daemon as it was.
 //
 //   - `fixed`, the default: the table's names are the consumers' own names, and each probe's name
-//     is its own, opened as the daemon has always opened them (fixedNaming.open, readConsumer,
-//     openConsumer, createConsumer) on the daemon's own connection. The daemon reads its family's
-//     cutover marker at its boot and again after every reconnect of its NATS connection
+//     is its own, opened on the fixed names (fixedNaming.open, readConsumer, openConsumer,
+//     createConsumer) on the daemon's own connection. The daemon reads its family's cutover marker
+//     at its boot and again after every reconnect of its NATS connection
 //     (fixedNaming.rereadMarker, fixedNaming.watch), and stops once the marker reads `done`: a
 //     converted store must not run the fixed names.
 //   - `fresh`: the table's names are logical names. Each creation of a durable is a physical name

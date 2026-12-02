@@ -98,8 +98,9 @@ func (r privateRetryRig) requireSettled(t *testing.T, handle jetstream.Consumer,
 // and must not close that connection: the retry's read is still in flight on it, and a close would
 // end it on "nats: connection closed", which Ensure does not retry, so the try would not go
 // through. Once the hold is released, the retry's read finds the candidate gone, its abandon
-// conflicts with the reader's, and Ensure settles on a fresh name at that first try. The control is
-// the code before d6fa98f614, whose reader closed the connection under the retry's read.
+// conflicts with the reader's, and Ensure settles on a fresh name at that first try. The control,
+// a reader that closes the connection of the candidate it retired while the retry's read is in
+// flight on it, ends that read on "nats: connection closed", and the try does not go through.
 func TestForcedOrderAPrivateRetryOutlivesAReaderThatAbandonsItsCandidate(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
 	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
@@ -133,8 +134,8 @@ func TestForcedOrderAPrivateRetryOutlivesAReaderThatAbandonsItsCandidate(t *test
 // second reader would close that one under the read, so launch would end on "nats: connection
 // closed" rather than retry. Once the hold is released, the retry's publish conflicts with the
 // abandon's write, and Ensure settles on a fresh name at that first try, within its
-// privateCreateBound. The control is the code before d6fa98f614, whose first reader closed the
-// connection under the retry's create.
+// privateCreateBound. The control, a first reader that closes the connection of the candidate it
+// retired while the retry's create is in flight on it, ends launch on "nats: connection closed".
 func TestForcedOrderAPrivateRetryOutlivesTwoReadersAfterItsCreateOutlivesTheSettleAge(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
 	// newPrivateRetryRig), a process-wide CompareAndSwap that refuses a second test hooking the
