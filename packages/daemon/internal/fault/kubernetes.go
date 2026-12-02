@@ -51,46 +51,49 @@ const (
 )
 
 var (
-	kubeNotFound      = rule{string(metav1.StatusReasonNotFound), Gone, apierrors.IsNotFound}
-	kubeForbidden     = rule{string(metav1.StatusReasonForbidden), Permanent, apierrors.IsForbidden}
-	kubeAlreadyExists = rule{string(metav1.StatusReasonAlreadyExists), Transient, apierrors.IsAlreadyExists}
-	kubeConflict      = rule{string(metav1.StatusReasonConflict), Transient, apierrors.IsConflict}
-	kubeInvalid       = rule{string(metav1.StatusReasonInvalid), CallerFault, apierrors.IsInvalid}
-	kubeOrdinary      = []rule{kubeNotFound, kubeForbidden, kubeInvalid}
-	kubeProbeRefusals = []rule{
-		{string(metav1.StatusReasonBadRequest), Permanent, apierrors.IsBadRequest},
-		{string(metav1.StatusReasonUnauthorized), Permanent, apierrors.IsUnauthorized},
+	kubeNotFound      = rule[error]{input: string(metav1.StatusReasonNotFound), class: Gone, matches: apierrors.IsNotFound}
+	kubeForbidden     = rule[error]{input: string(metav1.StatusReasonForbidden), class: Permanent, matches: apierrors.IsForbidden}
+	kubeAlreadyExists = rule[error]{input: string(metav1.StatusReasonAlreadyExists), class: Transient, matches: apierrors.IsAlreadyExists}
+	kubeConflict      = rule[error]{input: string(metav1.StatusReasonConflict), class: Transient, matches: apierrors.IsConflict}
+	kubeInvalid       = rule[error]{input: string(metav1.StatusReasonInvalid), class: CallerFault, matches: apierrors.IsInvalid}
+	kubeOrdinary      = []rule[error]{kubeNotFound, kubeForbidden, kubeInvalid}
+	kubeProbeRefusals = []rule[error]{
+		{input: string(metav1.StatusReasonBadRequest), class: Permanent, matches: apierrors.IsBadRequest},
+		{input: string(metav1.StatusReasonUnauthorized), class: Permanent, matches: apierrors.IsUnauthorized},
 		kubeForbidden,
-		{string(metav1.StatusReasonInvalid), Permanent, apierrors.IsInvalid},
+		{input: string(metav1.StatusReasonInvalid), class: Permanent, matches: apierrors.IsInvalid},
 	}
 )
 
-var kubeOperations = [...]ruleRow{
+var kubeOperations = [...]ruleRow[error]{
 	// If a create was already applied, read the Sandbox again. An unstranded
 	// launch also clears its mark as soon as a create finds the name taken.
-	{KubeSandboxCreate, Architect, []rule{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
+	{KubeSandboxCreate, Architect, []rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
 	{KubeSandboxGet, Architect, kubeOrdinary},
 	{KubeSandboxList, Controller, kubeOrdinary},
 	{KubeSandboxUpdate, Architect, kubeOrdinary},
 	// A fenced delete that conflicts must be decided from a fresh read.
-	{KubeSandboxDelete, Architect, []rule{kubeNotFound, kubeConflict, kubeForbidden, kubeInvalid}},
+	{KubeSandboxDelete, Architect, []rule[error]{kubeNotFound, kubeConflict, kubeForbidden, kubeInvalid}},
 	// An Invalid JSON patch can mean the resourceVersion test failed. The
 	// Sandbox changed, or the same patch succeeded before an overloaded answer.
 	// The launch rereads it and can still report Invalid at the tested version.
-	{KubeSandboxPatch, Architect, []rule{{string(metav1.StatusReasonInvalid), Transient, apierrors.IsInvalid}, kubeNotFound, kubeForbidden}},
+	{KubeSandboxPatch, Architect, []rule[error]{
+		{input: string(metav1.StatusReasonInvalid), class: Transient, matches: apierrors.IsInvalid},
+		kubeNotFound, kubeForbidden,
+	}},
 	{KubePodCreate, Architect, kubeOrdinary},
 	{KubePodGet, Architect, kubeOrdinary},
 	{KubePodList, Controller, kubeOrdinary},
 	{KubePodUpdate, Architect, kubeOrdinary},
 	{KubePodDelete, Architect, kubeOrdinary},
-	{KubeSecretCreate, Architect, []rule{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
+	{KubeSecretCreate, Architect, []rule[error]{kubeAlreadyExists, kubeForbidden, kubeInvalid}},
 	{KubeSecretGet, Architect, kubeOrdinary},
 	// A bind or refresh rereads a Secret once after a version conflict.
-	{KubeSecretUpdate, Architect, []rule{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
+	{KubeSecretUpdate, Architect, []rule[error]{kubeConflict, kubeNotFound, kubeForbidden, kubeInvalid}},
 	{KubeSecretDelete, Architect, kubeOrdinary},
 	// A write the server applied before answering overloaded may find the
 	// name taken or the version changed on resend. Reread and write once more.
-	{KubeSecretUpsert, Architect, []rule{kubeAlreadyExists, kubeConflict, kubeForbidden, kubeInvalid}},
+	{KubeSecretUpsert, Architect, []rule[error]{kubeAlreadyExists, kubeConflict, kubeForbidden, kubeInvalid}},
 	{KubeServiceCreate, Architect, kubeOrdinary},
 	{KubeServiceGet, Architect, kubeOrdinary},
 	{KubeServiceList, Controller, kubeOrdinary},
@@ -102,29 +105,41 @@ var kubeOperations = [...]ruleRow{
 	{KubePVCDelete, Architect, kubeOrdinary},
 	// An expired resource version calls for a fresh list, which the client-go
 	// informer already does. The launch's resend does not handle watches.
-	{KubeWatch, Controller, []rule{{string(metav1.StatusReasonExpired), Transient, apierrors.IsResourceExpired}, kubeForbidden}},
+	{KubeWatch, Controller, []rule[error]{
+		{input: string(metav1.StatusReasonExpired), class: Transient, matches: apierrors.IsResourceExpired},
+		kubeForbidden,
+	}},
 	{KubeResend, Architect, nil},
 	// A resourceNames grant can report a missing installation piece as forbidden.
-	{KubeGetCRD, Log, []rule{kubeNotFound, kubeForbidden}},
-	{KubeGetControllerDeployment, Log, []rule{kubeNotFound, kubeForbidden}},
+	{KubeGetCRD, Log, []rule[error]{kubeNotFound, kubeForbidden}},
+	{KubeGetControllerDeployment, Log, []rule[error]{kubeNotFound, kubeForbidden}},
 	// A refusal of the probe's request is definitive for the image probe.
 	// Create also refuses a missing namespace or CRD. On other probe calls,
 	// a 404 does not fail the image. An existing probe Sandbox is inspected
 	// before the probe decides whether it is its own leftover to delete.
-	{KubeProbeCreate, Log, slices.Concat(kubeProbeRefusals, []rule{{string(metav1.StatusReasonNotFound), Permanent, apierrors.IsNotFound}, kubeAlreadyExists})},
+	{KubeProbeCreate, Log, slices.Concat(kubeProbeRefusals, []rule[error]{
+		{input: string(metav1.StatusReasonNotFound), class: Permanent, matches: apierrors.IsNotFound},
+		kubeAlreadyExists,
+	})},
 	{KubeProbeGet, Log, kubeProbeRefusals},
-	{KubeProbeDelete, Log, slices.Concat(kubeProbeRefusals, []rule{kubeNotFound, kubeConflict})},
+	{KubeProbeDelete, Log, slices.Concat(kubeProbeRefusals, []rule[error]{kubeNotFound, kubeConflict})},
 	{KubeProbePodLog, Log, kubeProbeRefusals},
 }
 
 // Kubernetes sorts an API error for op. A nil error has no class. The caller
 // keeps the API's original error and acts only on classes its operation uses.
 func Kubernetes(op Op, err error) Error {
-	if op == KubeResend && err != nil {
+	if err == nil {
+		return Error{Boundary: KubernetesBoundary, Op: op}
+	}
+	if op == KubeResend {
 		class, code := kubernetesResend(err)
 		return Error{Boundary: KubernetesBoundary, Op: op, Class: class, Code: code, Err: err}
 	}
-	return classifyRules(KubernetesBoundary, op, err, kubeOperations[:])
+	if failure := classifyRules(KubernetesBoundary, op, err, kubeOperations[:], err); failure != nil {
+		return *failure
+	}
+	return Error{Boundary: KubernetesBoundary, Op: op}
 }
 
 // kubernetesResend distinguishes a failed or overloaded API server from a

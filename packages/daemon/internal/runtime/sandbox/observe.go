@@ -271,7 +271,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
 	}
 	name, container := loc.Sandbox.Name, loc.Sandbox.Container
-	role, _ := loc.Claim.Role()
+	slot, _ := loc.Claim.Slot()
+	role := claim.Role(slot)
 	switch {
 	case v.sandbox == nil:
 		return observe(runtime.Gone, "sandbox %s/%s is absent", r.namespace, name)

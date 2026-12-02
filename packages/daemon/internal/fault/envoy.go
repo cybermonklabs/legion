@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -182,36 +181,53 @@ func (e EnvoyMessageRefused) Error() string {
 // hold the rest of that project's events. Retry everything else, including
 // a bad bearer and a listener, bus or stream that is down or full.
 func EnvoyStatePublishFailure(err error) Error {
-	f := Error{Boundary: EnvoyBoundary, Op: EnvoyStatePublish, Err: err}
-	if err == nil {
-		return f
+	if err != nil {
+		if failure := classifyRules(EnvoyBoundary, EnvoyStatePublish, err, envoyRows[:], err); failure != nil {
+			return *failure
+		}
 	}
-	var denied EnvoyPublishDenied
-	var refused EnvoyMessageRefused
-	switch {
-	case errors.As(err, &denied):
-		f.Class, f.Code = Permanent, EnvoyPublishDeniedCode
-	case errors.As(err, &refused):
-		f.Class, f.Code = Permanent, EnvoyMessageRefusedCode
-	default:
-		return *Unknown(EnvoyBoundary, EnvoyStatePublish, err)
-	}
-	return f
+	return Error{Boundary: EnvoyBoundary, Op: EnvoyStatePublish}
+}
+
+var envoyPublishRefusals = []rule[error]{
+	{input: "404 holder unresponsive", class: Transient},
+	{input: "404 no holder", class: Gone},
+	{input: "504 receipt_timeout or delivery_failed", class: Transient},
+	{input: "403 holder capability", class: CallerFault},
+	{input: "403 listener publish denied", class: Permanent},
+	{input: "400 or 413 listener message refused", class: Permanent},
+}
+
+var envoyRegistrationRefusals = []rule[error]{{input: "404", class: Gone}}
+
+// Only state publishes classify an error alone. The other rows document
+// decisions that need the HTTP status or response body.
+var envoyRows = [...]ruleRow[error]{
+	{EnvoyPublish, Architect, envoyPublishRefusals},
+	{EnvoyPublishKept, Architect, envoyPublishRefusals},
+	{EnvoyStatePublish, Controller, []rule[error]{
+		{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
+			var denied EnvoyPublishDenied
+			return errors.As(err, &denied)
+		}},
+		{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
+			var refused EnvoyMessageRefused
+			return errors.As(err, &refused)
+		}},
+	}},
+	{EnvoyRegistrationGet, Architect, envoyRegistrationRefusals},
+	{EnvoyRegistrationDelete, Architect, envoyRegistrationRefusals},
+	{EnvoyRoleLookup, Architect, []rule[error]{
+		{input: "404 still needs its body", class: Transient},
+		{input: "listener outage", class: Transient},
+		{input: "other refusal", class: Permanent},
+	}},
+	{EnvoyControllerProbe, Controller, []rule[error]{
+		{input: "404 still needs its body", class: Transient},
+		{input: "3xx not followed", class: Transient},
+	}},
 }
 
 func envoyOperations() []Operation {
-	publish := []KnownError{
-		{"404 holder unresponsive", Transient}, {"404 no holder", Gone},
-		{"504 receipt_timeout or delivery_failed", Transient}, {"403 holder capability", CallerFault},
-		{"403 listener publish denied", Permanent}, {"400 or 413 listener message refused", Permanent},
-	}
-	return []Operation{
-		{EnvoyBoundary, EnvoyPublish, Architect, publish},
-		{EnvoyBoundary, EnvoyPublishKept, Architect, slices.Clone(publish)},
-		{EnvoyBoundary, EnvoyStatePublish, Controller, []KnownError{{EnvoyPublishDeniedCode, Permanent}, {EnvoyMessageRefusedCode, Permanent}}},
-		{EnvoyBoundary, EnvoyRegistrationGet, Architect, []KnownError{{"404", Gone}}},
-		{EnvoyBoundary, EnvoyRegistrationDelete, Architect, []KnownError{{"404", Gone}}},
-		{EnvoyBoundary, EnvoyRoleLookup, Architect, []KnownError{{"404 still needs its body", Transient}, {"listener outage", Transient}, {"other refusal", Permanent}}},
-		{EnvoyBoundary, EnvoyControllerProbe, Controller, []KnownError{{"404 still needs its body", Transient}, {"3xx not followed", Transient}}},
-	}
+	return ruleOperations(EnvoyBoundary, envoyRows[:])
 }

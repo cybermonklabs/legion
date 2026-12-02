@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages

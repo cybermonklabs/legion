@@ -124,7 +124,7 @@ func newLeftDispatch(t *testing.T) *leftDispatch {
 		gone: map[string]bool{}, statuses: map[string]string{}, refusedReads: map[string]error{}}
 }
 
-func (d *leftDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.refusedReads[key]; err != nil {

@@ -1,6 +1,7 @@
 package fault_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/importer"
 	"go/parser"
@@ -82,9 +83,17 @@ func plantedClaimWrite(e *pg.PgError, err error, r claim.TurnOutcomeRequest) boo
     switch int((r.HTTPStatus)) { case 500: return true }
     return errors.Is(err, sys.ESRCH) || err == unix.EPERM || r.HTTPStatus == 429
 }
-`, []string{"PostgreSQL: pgconn.PgError.Code", "PostgreSQL: pgconn.ConnectError", "PostgreSQL: pgconn.SafeToRetry",
-			"PostgreSQL: pgconn.PgError.Code", "/proc: unix.ECHILD", "provider: claim.TurnOutcomeRequest.HTTPStatus",
-			"/proc: syscall.ESRCH", "/proc: unix.EPERM", "provider: claim.TurnOutcomeRequest.HTTPStatus"})
+`, []plantedBoundaryRead{
+			{16, " PostgreSQL: pgconn.PgError.Code"},
+			{16, " PostgreSQL: pgconn.ConnectError"},
+			{16, " PostgreSQL: pgconn.SafeToRetry"},
+			{17, " PostgreSQL: pgconn.PgError.Code"},
+			{18, " /proc: unix.ECHILD"},
+			{19, " provider: claim.TurnOutcomeRequest.HTTPStatus"},
+			{20, " /proc: syscall.ESRCH"},
+			{20, " /proc: unix.EPERM"},
+			{20, " provider: claim.TurnOutcomeRequest.HTTPStatus"},
+		})
 	})
 	t.Run("planted proc reads", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_proc.go", `package supervise
@@ -111,8 +120,14 @@ func plantedHomeRead() bool {
     }
     return errors.Is(err, file.ErrNotExist)
 }
-`, []string{"/proc: fs.ErrNotExist", "/proc: os.ErrNotExist", "/proc: os.IsNotExist",
-			"/proc: fs.ErrPermission", "/proc: os.ErrPermission", "/proc: os.IsPermission"})
+`, []plantedBoundaryRead{
+			{13, " /proc: fs.ErrNotExist"},
+			{13, " /proc: os.ErrNotExist"},
+			{14, " /proc: os.IsNotExist"},
+			{14, " /proc: fs.ErrPermission"},
+			{15, " /proc: os.ErrPermission"},
+			{15, " /proc: os.IsPermission"},
+		})
 	})
 	t.Run("planted SQLState uses", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/supervise/planted_sqlstate.go", `package supervise
@@ -134,7 +149,10 @@ func plantedSQLStateText(err error) string {
     _ = "SQLSTATE " + fault.SQLState(err)
     return fault.SQLState(err)
 }
-`, []string{"PostgreSQL: fault.SQLState", "PostgreSQL: fault.SQLState"})
+`, []plantedBoundaryRead{
+			{8, " PostgreSQL: fault.SQLState"},
+			{12, " PostgreSQL: fault.SQLState"},
+		})
 	})
 	t.Run("planted Kubernetes, NATS and Envoy decisions", func(t *testing.T) {
 		checkPlantedBoundaryReads(t, fset, imports, "internal/notify/planted_listener.go", `package notify
@@ -159,9 +177,17 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
     if listenerwire.Outage(reply.StatusCode) { return true }
     return false
 }
-`, []string{"Kubernetes: errors.IsNotFound", "Kubernetes: errors.ReasonForError", "Kubernetes: v1.Status.Reason",
-			"NATS: nats.ErrNoServers", "NATS: jetstream.ErrConsumerNotFound", "Envoy: http.Response.StatusCode", "Envoy: http.Response.StatusCode",
-			"Envoy: http.StatusAccepted", "Envoy: listenerwire.Outage"})
+`, []plantedBoundaryRead{
+			{15, " Kubernetes: errors.IsNotFound"},
+			{15, " Kubernetes: errors.ReasonForError"},
+			{15, " Kubernetes: v1.Status.Reason"},
+			{16, " NATS: nats.ErrNoServers"},
+			{16, " NATS: jetstream.ErrConsumerNotFound"},
+			{17, " Envoy: http.Response.StatusCode"},
+			{18, " Envoy: http.Response.StatusCode"},
+			{19, " Envoy: http.StatusAccepted"},
+			{20, " Envoy: listenerwire.Outage"},
+		})
 	})
 
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}}\t{{.Dir}}", "../../...")
@@ -197,7 +223,12 @@ func planted(err error, status meta.Status, reply *web.Response) bool {
 	}
 }
 
-func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.Importer, file, source string, want []string) {
+type plantedBoundaryRead struct {
+	line int
+	text string
+}
+
+func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.Importer, file, source string, want []plantedBoundaryRead) {
 	t.Helper()
 	f, err := parser.ParseFile(fset, file, source, parser.SkipObjectResolution)
 	if err != nil {
@@ -209,12 +240,20 @@ func checkPlantedBoundaryReads(t *testing.T, fset *token.FileSet, imports types.
 		t.Fatal(err)
 	}
 	rows := readBoundaryCodes(fset, ".", pkg)
-	if len(rows) != len(want) {
-		t.Fatalf("planted package: got %d reads, want %d:\n%s", len(rows), len(want), strings.Join(rows, "\n"))
+	for _, read := range want {
+		prefix := fmt.Sprintf("%s %s:%d:", path, file, read.line)
+		i := slices.IndexFunc(rows, func(row string) bool {
+			return strings.HasPrefix(row, prefix) && strings.Contains(row, read.text)
+		})
+		if i < 0 {
+			t.Errorf("no planted read at %s containing %q", prefix, read.text)
+			continue
+		}
+		rows[i] = "" // Consume this row so it cannot satisfy another expectation.
 	}
-	for i, row := range rows {
-		if !strings.HasPrefix(row, path+" "+file+":") || !strings.HasSuffix(row, want[i]) {
-			t.Errorf("planted read %d: %s, want %s in %s", i, row, want[i], path)
+	for _, row := range rows {
+		if row != "" {
+			t.Errorf("unexpected planted read: %s", row)
 		}
 	}
 }

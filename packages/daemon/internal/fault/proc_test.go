@@ -17,7 +17,8 @@ import (
 )
 
 // TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives drives the same
-// parser and directory checks on the pod's captured rows and the R1 controls.
+// parser and directory checks on the pod's captured rows and the planted dead,
+// dying and live processes.
 func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Parallel()
 	live, zombie, leader, exiting, reaped := procFixture(t, "live"), procFixture(t, "zombie"), procFixture(t, "leader"), procFixture(t, "exiting"), procFixture(t, "reaped")
@@ -61,6 +62,7 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 		wait             time.Duration
 	}{
 		{name: "live process whose read was refused", stat: live.stat, readErr: syscall.EACCES, class: fault.Permanent, code: "EACCES", refusal: []string{`"fault-live"`, "state=S", "threads=1"}},
+		{name: "EACCES wins before EPERM on a refused read", stat: live.stat, readErr: errors.Join(syscall.EPERM, syscall.EACCES), class: fault.Permanent, code: "EACCES"},
 		{name: "ENOENT during an exit skips stat", stat: exiting.stat, skipStat: true, readErr: syscall.ENOENT, class: fault.Gone, code: "ENOENT"},
 		{name: "ESRCH during an exit skips stat", stat: exiting.stat, skipStat: true, readErr: syscall.ESRCH, class: fault.Gone, code: "ESRCH"},
 		{name: "ENOENT wins before ESRCH", stat: exiting.stat, skipStat: true, readErr: errors.Join(syscall.ESRCH, fs.ErrNotExist), class: fault.Gone, code: "ENOENT"},
@@ -187,6 +189,9 @@ func (f procCapture) linkError() error {
 }
 
 func testProcScanReads(t *testing.T) {
+	if got := fault.ProcScanClass(nil); got != fault.Transient {
+		t.Errorf("scan with no error = %v, want transient", got)
+	}
 	for _, row := range []struct {
 		err   error
 		class fault.Class
@@ -216,6 +221,8 @@ func testProcErrnos(t *testing.T) {
 		code  string
 	}{
 		{fault.ProcAlive, fs.ErrNotExist, fault.Gone, "ENOENT"},
+		{fault.ProcScan, fs.ErrNotExist, fault.Transient, "unknown"},
+		{fault.ProcRead, fs.ErrNotExist, fault.Transient, "unknown"},
 		{fault.ProcAlive, unix.ENOENT, fault.Gone, "ENOENT"},
 		{fault.ProcAlive, syscall.ESRCH, fault.Gone, "ESRCH"},
 		{fault.ProcAlive, errors.Join(syscall.ESRCH, fs.ErrNotExist), fault.Gone, "ENOENT"},
@@ -245,6 +252,7 @@ func testProcErrnos(t *testing.T) {
 		code  string
 	}{
 		{"a wait ignores an interruption", fault.ProcWaitError, fault.ProcAlive, syscall.EINTR, 0, ""},
+		{"a wait ignores an interruption before a permission error", fault.ProcWaitError, fault.ProcAlive, errors.Join(syscall.EPERM, syscall.EINTR), 0, ""},
 		{"a wait passes over another parent's child", fault.ProcWaitError, fault.ProcAlive, syscall.ECHILD, fault.Gone, "ECHILD"},
 		{"a wait passes over a process that exited", fault.ProcWaitError, fault.ProcAlive, syscall.ESRCH, fault.Gone, "ESRCH"},
 		{"a wait reads ECHILD before ESRCH and EINTR", fault.ProcWaitError, fault.ProcAlive, errors.Join(syscall.EINTR, syscall.ESRCH, syscall.ECHILD), fault.Gone, "ECHILD"},
@@ -255,6 +263,7 @@ func testProcErrnos(t *testing.T) {
 		{"a handle reports a reaped process before ESRCH", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(syscall.ESRCH, os.ErrProcessDone), fault.Gone, "process_done"},
 		{"a handle passes over ESRCH even with unsupported", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(errors.ErrUnsupported, syscall.ESRCH), fault.Gone, "ESRCH"},
 		{"a broadcast skips EPERM", fault.ProcSignalEachError, fault.ProcSignal, syscall.EPERM, 0, ""},
+		{"a broadcast skips EPERM before EACCES", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EACCES, syscall.EPERM), 0, ""},
 		{"a broadcast passes over ESRCH before EPERM", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EPERM, syscall.ESRCH), fault.Gone, "ESRCH"},
 		{"a broadcast does not skip EACCES", fault.ProcSignalEachError, fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
 		{"a broadcast does not skip a handle error", fault.ProcSignalEachError, fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
