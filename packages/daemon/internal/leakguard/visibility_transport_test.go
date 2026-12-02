@@ -877,11 +877,11 @@ const ghUpdateNotice = "A new release of gh is available: 2.98.0 → 2.99.0"
 // resolve github.com, the call is refused within the caller's deadline. The refusal says that the
 // bound stopped gh's read after GitHub answered, with GitHub's status line, and then what curl and
 // ls-remote said; it never says that gh could not reach GitHub, which gh did. The status line is
-// GitHub's whether gh printed it first or printed a line of its own before it, here
-// ghUpdateNotice on standard error, which the guard reads in one stream with gh's standard output:
-// that line is never quoted as GitHub's answer. The guard's whole bound (ghReadBound) is a minute
-// here, so only the caller's deadline of 12 s less a reserve of 9 s stops gh, 3 s in, and curl and
-// git each run once.
+// GitHub's whether gh printed it alone or printed a line of its own before it, here
+// ghUpdateNotice on standard error, which the guard reads apart from gh's standard output, where
+// GitHub's status line is: that line is never quoted as GitHub's answer. The guard's whole bound
+// (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s
+// stops gh, 3 s in, and curl and git each run once.
 func TestARefusalAfterAShortenedBoundsStopSaysGitHubAnswered(t *testing.T) {
 	answers := "printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\n'\nexec sleep 30\n"
 	for _, tc := range []struct {
