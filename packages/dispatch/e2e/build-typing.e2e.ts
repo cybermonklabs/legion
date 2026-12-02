@@ -166,17 +166,18 @@ test("a word typed into a block the reader has just made is stored as typed", as
   }
 });
 
-/** Blocks enough that the build runs on through every key the second row presses: at least
- *  2,000, which is what the row holds the build to, and as many more as the keys take. Each key
- *  waits for the build twice - measured, a batch lands between its keydown and its keyup and
- *  another before the next key's keydown, since `endOfTask` (progressive-build.ts) hands the page
- *  back between batches - so the ten keys take some twenty batches, and a batch takes up to 512
- *  blocks (`MAX_BATCH_BLOCKS`). A slower renderer slows the keys as much as the build: in a 2-CPU
- *  pod, the build of 2,400 blocks ended five keys in at `THROTTLE` and at 16x alike, and of
- *  8,000 the last key went in with 5,850 to 6,800 built. Each is a short paragraph on one line of
- *  its own at the row's viewport, so End and Home take the caret to the paragraph's own end and
- *  start. */
-const LEDGER_BLOCKS = 8_000;
+/** Blocks enough that the build runs on through every key the second row presses, on any machine:
+ *  at least 2,000, which is what the row holds the build to, and more than the keys can see built.
+ *  Each key waits for the build twice - measured, a batch lands between its keydown and its keyup
+ *  and another before the next key's keydown, since `endOfTask` (progressive-build.ts) hands the
+ *  page back between batches - so the ten keys take some twenty batches, and a batch takes at most
+ *  512 blocks (`MAX_BATCH_BLOCKS`): twenty batches build at most 10,240 blocks. A faster machine
+ *  builds each batch sooner but none bigger, so no machine ends a longer build before the last
+ *  key. The server stores at most 65,536 elements a document (`MaxDocumentElements`,
+ *  `packages/envoy/internal/dispatch/pmdoc/elements.go`), about five a block here, so a document
+ *  holds about 13,100 of these blocks at most. Each is a short paragraph on one line of its own at
+ *  the row's viewport, so End and Home take the caret to the paragraph's own end and start. */
+const LEDGER_BLOCKS = 12_000;
 
 /** How many times slower than the machine the renderer runs from the second row's page load until
  *  its last key is in (`Emulation.setCPUThrottlingRate`): Lighthouse's mobile rate, which
@@ -372,7 +373,7 @@ function theCaretIn(page: Page, id: string): Promise<Caret> {
 //
 // The throttle is Chromium's (`Emulation.setCPUThrottlingRate`), and no other engine the suite
 // runs has one.
-// SLOW(>=2s): an 8,000-block document loaded with the renderer slowed 4x and typed into key by
+// SLOW(>=2s): a 12,000-block document loaded with the renderer slowed 4x and typed into key by
 // key through its build, then again once the build has ended.
 test("keys pressed through the build of a long document leave its text and caret where they leave them with no build running", async ({
   browser,
