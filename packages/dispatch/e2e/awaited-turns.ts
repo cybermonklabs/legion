@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 /** The sides that take turns: the head's invocation and `main`'s. */
-export type TurnSide = "head" | "main";
+type TurnSide = "head" | "main";
 
 /** One run of a side. */
 export interface TurnRun {

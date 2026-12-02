@@ -5,7 +5,7 @@ import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } f
 /** The two count forms the issue pages send to `GET /api/v1/issues/{key}`: the new page asks for
  *  the stored count or null (`stored`), and today's page asks for the stored count or the live
  *  one (`stored_or_live`). Every other surface omits the option and keeps the live count. */
-export const ISSUE_PAGE_COUNT_FORMS = ["stored", "stored_or_live"] as const;
+const ISSUE_PAGE_COUNT_FORMS = ["stored", "stored_or_live"] as const;
 export type IssuePageCountForm = (typeof ISSUE_PAGE_COUNT_FORMS)[number];
 
 /** The count form the reader's issue page sends: the new page's `stored`, today's page's
