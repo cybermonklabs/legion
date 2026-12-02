@@ -35,11 +35,6 @@ func (r contextRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (
 	return r.JetStreamContext.AddStream(cfg, r.with(opts)...)
 }
 
-// createStream makes the copied bucket's STREAM.CREATE under r's context.
-func (r contextRequests) createStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error) {
-	return createStream(r.JetStreamContext, cfg, r.with(opts)...)
-}
-
 func (r contextRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return r.JetStreamContext.UpdateStream(cfg, r.with(opts)...)
 }

@@ -215,15 +215,15 @@ func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 
 // createStream names the error of a copied bucket's STREAM.CREATE, including when the
 // underlying context offers only the legacy AddStream.
-func (j namedRequests) createStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error) {
+func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	var outcome streamCreateOutcome
 	var err error
 	if j.bucketCreateWait != 0 {
-		outcome, err = requestStreamCreate(j.conn, j.bucketCreateWait, cfg, opts)
+		outcome, err = requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
 	} else {
-		outcome, err = createStream(j.JetStreamContext, cfg, opts...)
+		outcome, err = createStream(j.JetStreamContext, cfg)
 	}
-	return outcome, namedWith(j, err, opts)
+	return outcome, namedWith[nats.JSOpt](j, err, nil)
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

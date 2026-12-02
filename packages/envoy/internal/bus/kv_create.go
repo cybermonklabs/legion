@@ -132,30 +132,24 @@ const (
 // streamCreator reads the attribution in a copied bucket's STREAM.CREATE answer. The legacy
 // AddStream API discards did_create.
 type streamCreator interface {
-	createStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error)
+	createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error)
 }
 
 // createStream keeps the create's attribution when js can read it. A legacy context or a test
 // double can still send through its own AddStream, but its answer cannot confirm who created it.
-func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig, opts ...nats.JSOpt) (streamCreateOutcome, error) {
+func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	if reader, ok := js.(streamCreator); ok {
-		return reader.createStream(cfg, opts...)
+		return reader.createStream(cfg)
 	}
-	_, err := js.AddStream(cfg, opts...)
+	_, err := js.AddStream(cfg)
 	return streamCreateUnconfirmed, err
 }
 
 // requestStreamCreate sends a copied bucket's stream configuration to the default JetStream
 // API. Copied buckets have no sources, mirrors or transforms for AddStream to adapt or check.
-// As in AddStream, a nats.Context deadline replaces the context's wait, and a context with no
-// deadline gets that wait. The wrappers supply only nats.Context options to this request.
-func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig, opts []nats.JSOpt) (streamCreateOutcome, error) {
-	ctx := requestContext(opts)
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, wait)
-		defer cancel()
-	}
+func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
 	payload, err := json.Marshal(cfg)
 	if err != nil {
 		return streamCreateUnconfirmed, err
