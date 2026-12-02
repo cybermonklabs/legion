@@ -288,7 +288,7 @@ func registerMachineSession(ctx context.Context, dir string, identity cipherclie
 	return enrollmentID, nil
 }
 
-// checkGoogleAudience refuses a Google exchange audience other than the one this machine kept from
+// checkAudience refuses an exchange audience other than the one this machine kept from
 // its broker at base (the detector's KeptFile, keepAudience), and passes any audience where none
 // is kept or there is no machine cache directory. The broker's GET /v1/settings is
 // unauthenticated, and its answer chooses the audience of the identity token this machine mints
@@ -311,7 +311,7 @@ func checkAudience(base cipheraddr.Address, detector identity.Detector, audience
 	return sameAudience(base, detector, audience, kept)
 }
 
-// keepGoogleAudience keeps audience as the one this machine's identity tokens are minted for,
+// keepAudience keeps audience as the one this machine's identity tokens are minted for,
 // once machineSource has found an identity to mint one and before anything is minted, unless an
 // audience is kept already, and refuses it where another writer kept a different one first.
 func keepAudience(base cipheraddr.Address, detector identity.Detector, audience string) error {
@@ -329,7 +329,7 @@ func keepAudience(base cipheraddr.Address, detector identity.Detector, audience 
 	return sameAudience(base, detector, audience, kept)
 }
 
-// sameGoogleAudience is the refusal of audience, which the broker at base names, where this
+// sameAudience is the refusal of audience, which the broker at base names, where this
 // machine kept another one (audienceFileWords). Both audiences are text a broker's settings
 // answer wrote, so it prints them as base lets that text print (cipheraddr.Address.Words).
 func sameAudience(base cipheraddr.Address, detector identity.Detector, audience, kept string) error {

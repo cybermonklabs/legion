@@ -158,12 +158,10 @@ export interface IdentitySource {
 }
 
 /**
- * Every identity this client can prove, in the order a refusal lists them. Each entry reads the
- * variables Go's `MachineIdentity` reads for it
- * (`packages/envoy/internal/cipherclient/environment.go`), in the same order, and names the
- * broker provider that verifies its tokens, which the broker's own
- * `TestClientSourcesAgree` holds to the server's registry. A device login, which Go has no kind
- * for, reads the broker it was made at and the file that keeps it, and names no provider.
+ * The sources this client accepts, in the order a refusal lists them. `TestClientSourcesAgree`
+ * checks their names and provider kinds against Go. For `github-actions`, TypeScript reads the
+ * runner endpoint variables; Go also accepts a token file. A device login is TypeScript-only
+ * and names no provider.
  */
 export const IDENTITY_SOURCES: readonly IdentitySource[] = [
   {

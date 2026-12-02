@@ -2,8 +2,8 @@
 //
 // The identity of a machine with no Google service account of its own, minted through a workload
 // identity pool. It is a port of the Go client's `PoolIdentity`
-// (`packages/envoy/internal/cipherclient/pool.go`), and asks the two services Go asks with the
-// bodies Go sends, so a deployment that names a pool gets one identity from either client.
+// (`packages/envoy/internal/cipher/identity/google/pool.go`), and sends the same requests to
+// both services. The same pool configuration works in either client.
 
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { errorClass, requestForText, urlForText } from "@legion/contracts/log-text";

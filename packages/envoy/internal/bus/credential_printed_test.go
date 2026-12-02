@@ -91,6 +91,29 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 	}
 }
 
+func TestCredentialNamePrintsOnlyCleanAudiences(t *testing.T) {
+	t.Parallel()
+	const setting = "NATS_SERVICE_GOOGLE_AUDIENCE"
+	for _, row := range []struct {
+		name, audience string
+		printsAudience bool
+	}{
+		{"plain URL", "https://example.invalid/nats", true},
+		{"non-URL", "example-test-audience", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := CredentialName(lookupOf(map[string]string{setting: row.audience}))
+			if row.printsAudience {
+				require.Contains(t, got, row.audience)
+			} else {
+				require.NotContains(t, got, row.audience)
+				require.Contains(t, got, setting)
+			}
+		})
+	}
+}
+
 // TestTheBusCredentialPrintsNoSeedOrToken: the bus prints no part of the NATS credential its
 // environment names. A made-up nkey seed, an account's seed, the seed with a letter mistyped, a
 // made-up service token and a made-up opaque token go where a person could put them, and the error

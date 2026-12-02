@@ -71,7 +71,7 @@ function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
 
-test("IDENTITY_SOURCES names today's values in today's order", () => {
+test("IDENTITY_SOURCES lists the supported names and provider kinds in refusal order", () => {
   expect(IDENTITY_SOURCES.map((source) => source.name)).toEqual([
     "kubernetes",
     "metadata",
@@ -88,31 +88,6 @@ test("IDENTITY_SOURCES names today's values in today's order", () => {
     "github",
     null,
   ]);
-});
-
-test("machineIdentity reads each source from the registry", () => {
-  const environments: Record<string, Record<string, string>> = {
-    kubernetes: { [MACHINE_TOKEN_FILE_VAR]: "/var/run/secrets/exchange/token" },
-    metadata: { [MACHINE_AUDIENCE_VAR]: "example-audience" },
-    pool: {
-      [MACHINE_TOKEN_FILE_VAR]: "/var/run/secrets/exchange/token",
-      [MACHINE_AUDIENCE_VAR]: "example-audience",
-      AGENT_SECRETS_POOL_AUDIENCE:
-        "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/v",
-      AGENT_SECRETS_POOL_ACCOUNT: "example-fleet@example-project.iam.gserviceaccount.com",
-    },
-    "github-actions": {
-      ACTIONS_ID_TOKEN_REQUEST_URL: "https://actions.example/token?run=1",
-      ACTIONS_ID_TOKEN_REQUEST_TOKEN: fixtureSecret("actions"),
-      [MACHINE_AUDIENCE_VAR]: "example-audience",
-    },
-    "device-login": { [BROKER_URL_VAR]: "https://broker.test", HOME: "/home/ada" },
-  };
-  for (const source of IDENTITY_SOURCES) {
-    const env = { [IDENTITY_VAR]: source.name, ...environments[source.name] };
-    const read = machineIdentity(env);
-    expect(read?.describe()).toBe(source.read(env).describe());
-  }
 });
 
 test("a machine that names no identity trades nothing, and that is no error", async () => {

@@ -174,7 +174,7 @@ func TestConfigDerivesDefaultsAndServeRequiresURL(t *testing.T) {
 
 // TestHelperConfigWithNoMachineSettingAsksNoMetadataServer: the helper's machine identity is the
 // one AGENT_SECRETS_MACHINE_IDENTITY names and nothing else. `agent-secrets` finds a machine's
-// identity with no setting (cipherclient.DetectMachineIdentity), but the helper does not: with no
+// identity with no setting, but the helper does not: with no
 // setting it proves no identity, and a metadata server standing by is never asked.
 func TestHelperConfigWithNoMachineSettingAsksNoMetadataServer(t *testing.T) {
 	var requests atomic.Int64

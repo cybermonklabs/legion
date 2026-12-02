@@ -46,12 +46,12 @@ func TestAMachineWithNowhereToKeepItsSessionTradesNothing(t *testing.T) {
 	}
 }
 
+const googleKeptFile = "google-exchange-audience"
+
 // TestKeepFirstKeepsTheFirstOfManyWriters: writers that keep an audience at once each answer the
 // one that was kept first, the file holds it alone in mode 0600, and nothing else is left in the
 // directory but the lock that orders them. keepFirst takes no hard link, so a home on a file system
 // without them keeps an audience too.
-const googleKeptFile = "google-exchange-audience"
-
 func TestKeepFirstKeepsTheFirstOfManyWriters(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

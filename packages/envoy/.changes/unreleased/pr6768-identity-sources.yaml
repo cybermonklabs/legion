@@ -4,9 +4,11 @@ body: |-
   machine's identity source from one registry each, and a service of the bus connects to the NATS
   auth service through the same registry. `AGENT_SECRETS_MACHINE_IDENTITY` takes the same values
   and `NATS_SERVICE_GOOGLE_AUDIENCE` the same audience; the public `cipherclient` package no
-  longer re-exports the per-source constants. Go callers can read the pod source and its token
-  file setting through `cipherclient.PodIdentitySettings()`. A hub whose providers share one
-  issuer, which a local stack has, now tries each of them.
+  longer re-exports the per-source constants and `natscred.ServiceGoogle` is removed. Go callers
+  can read the pod source and its token file setting through `cipherclient.PodIdentitySettings()`.
+  A hub tries matching verifiers in order when providers share an issuer with distinct audiences.
+  Credential diagnostics omit workflow token file paths and service audiences that are not safe
+  to print.
 time: 2026-11-25T06:20:09Z
 custom:
     Issue: identity-sources

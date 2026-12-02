@@ -49,8 +49,7 @@ func (g serviceToken) Read() (string, error) {
 }
 
 // ServiceTokenSource is this provider's entry of the service-token registry: the variable a
-// process of the bus names it by, natsprobe's flag, the row `envoy-dispatch settings` prints, and
-// the words bus.CredentialName names it by, each the text they held before the registry.
+// process of the bus names it by, natsprobe's flag, the settings row, and the credential label.
 func ServiceTokenSource() identity.ServiceTokenSource {
 	return identity.ServiceTokenSource{
 		Provider:    Kind,

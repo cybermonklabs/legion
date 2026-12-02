@@ -346,7 +346,7 @@ func TestInstallWritesTheResolvedSignInDirectoryIntoTheUnit(t *testing.T) {
 }
 
 // TestInstallWritesThisMachinesIdentityIntoTheUnit: without these the installed helper proves
-// no identityEnv of its own — it falls back to the device-grant machine login, which a broker with
+// no identity of its own — it falls back to the device-grant machine login, which a broker with
 // BROKER_MACHINE_LOGIN_URL unset does not serve — and knows no sign-in client, so it ignores
 // every `agent-secrets login` on the box. Each is written when set, with the same escaping and
 // absolute-path rules as the helper's own files.
@@ -394,13 +394,13 @@ func TestInstallWritesThisMachinesIdentityIntoTheUnit(t *testing.T) {
 		t.Fatalf("a refused install wrote the unit: %v", err)
 	}
 
-	// An identityEnv's own words are not paths, so a value with no leading slash is no refusal:
+	// An identity's own words are not paths, so a value with no leading slash is no refusal:
 	// a pool audience begins `//iam.googleapis.com/`, and a client id and a person never do.
 	relative := newInstallRig(t)
 	relative.env[cipherclient.IdentityVar] = "metadata"
 	relative.env[identity.MachineAudienceVar] = "https://secrets.example"
 	if err := relative.run("--url", "https://secrets.example"); err != nil {
-		t.Fatalf("install with a metadata identityEnv: %v; want it written, since neither value is a path", err)
+		t.Fatalf("install with a metadata identity: %v; want it written, since neither value is a path", err)
 	}
 }
 

@@ -15,10 +15,9 @@ import (
 // Deps.ServiceToken, with the identity registry's NATS verifiers (identity.UseNATS): one per
 // kind of token the broker sets a NATS audience for. The token's own issuer, read before it is
 // verified, picks the verifiers whose Issuer is exactly that string, so a token is never judged
-// by a verifier of another issuer; a token of an issuer no verifier holds is refused. Where two
-// providers hold one issuer — a local stack whose stand-in issuer mints both a cluster's and a
-// machine's tokens — each is asked in rank order until one verifies the token, and the refusal
-// of a token none of them takes is the first one's own.
+// by a verifier of another issuer. Matching verifiers run in rank order and the first success
+// decides the token's kind. Providers that share an issuer must use distinct audiences.
+// If all matching verifiers refuse the token, Verify returns the first refusal.
 type PlatformTokens struct {
 	Verifiers []identity.CallerVerifier
 }

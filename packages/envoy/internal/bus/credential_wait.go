@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // The waits of a start that waits out a refusal of its credential (WithCredentialWait): a second
@@ -146,10 +147,9 @@ func withLastRefusal(err, refusal error) error {
 // CredentialName names the NATS user the environment names its credential as (credential), for
 // the line an operator reads to find the user a server refused: "nkey user" and the public key of
 // a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that names a service's token, or a
-// provider's own service-token variable in that source's words (identity.ServiceTokenSource.Named)
-// beside its value, "no credential" when none is set, and the reason a credential is unusable. It
-// never carries a seed or a token: nats.Nkey keeps the public key in the options it sets, which is
-// all this reads of the seed's option.
+// provider's service-token credential beside its audience when safe to print or its setting
+// otherwise. It reports "no credential" when none is configured and gives the reason when
+// one is unusable. For nkeys, it reads only the public key from the connection options.
 func CredentialName(environment func(string) (string, bool)) string {
 	option, err := credential(environment)
 	switch {
@@ -163,7 +163,10 @@ func CredentialName(environment func(string) (string, bool)) string {
 	}
 	for _, source := range providers.ServiceTokenSources() {
 		if value, set := environment(source.Variable); set {
-			return source.Named + " " + strings.TrimSpace(value)
+			if audience := strings.TrimSpace(value); redact.Clean(audience) {
+				return source.Named + " " + audience
+			}
+			return source.Named + " the setting " + source.Variable + " names"
 		}
 	}
 	var options nats.Options

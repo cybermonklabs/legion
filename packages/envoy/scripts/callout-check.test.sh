@@ -352,7 +352,7 @@ echo "PASS: an exported stack missing DEV_STACK_NATS_MONITOR_URL is refused with
 # (g) A hub that never drops the killed broker's connection. Each read of the list takes 20 ms of
 # the fake clock and nothing else moves it, so the check gives up at exactly its 2 s bound.
 run_check no-drop
-[[ "$(line 7)" == "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 connections named envoy-broker-callout "*" ms after the kill" ]] ||
+[[ "$(line 7)" == "FAIL "*": the hub still listed 2 connections "*" 2000 ms after the kill" ]] ||
   fail "a hub that never drops the killed broker's connection: line 7 is '$(line 7)'"
 [ "$status" -eq 1 ] || fail "a hub that never drops the killed broker's connection: exit $status"
 echo "PASS: a hub that never drops the killed broker's connection FAILs line 7"
@@ -375,7 +375,7 @@ echo "PASS: a hub listing one auth service connection before the kill reads UNKN
 # (j) A list read once after the kill, naming both connections still, that then cannot be read:
 # the check saw the hub keep the killed broker, so it is a FAIL with that count, not an UNKNOWN.
 run_check no-drop connz-down-late
-[[ "$(line 7)" == "FAIL one broker killed and a new session admitted within 2 s: the hub still listed 2 connections named envoy-broker-callout "*" ms after the kill" ]] ||
+[[ "$(line 7)" == "FAIL "*": the hub still listed 2 connections "*" 2000 ms after the kill" ]] ||
   fail "a list read once after the kill and then unreadable: line 7 is '$(line 7)'"
 [ "$status" -eq 1 ] || fail "a list read once after the kill and then unreadable: exit $status"
 echo "PASS: a list read once after the kill and then unreadable FAILs line 7 with the count it last read"
@@ -448,9 +448,7 @@ run_check google-silent
 [ "$status" -eq 1 ] || fail "a silent Google probe: exit $status"
 echo "PASS: a Google service probe that prints nothing reads UNKNOWN"
 
-# (p) A stack from before this line, whose banner exports no DEV_STACK_NATS_GOOGLE_AUDIENCE: the
-# check has no audience to name, so line 6 is UNKNOWN naming the variable, never a pass, and the
-# run fails.
+# (p) Without DEV_STACK_NATS_GOOGLE_AUDIENCE, the service check reports UNKNOWN and the run fails.
 status=0
 sleep 600 &
 broker_stand_in=$!

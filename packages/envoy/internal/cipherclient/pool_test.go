@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/identity/google/pool_test.go
-//
 // The workload identity pool's whole path, which is an acceptance clause of
 // dispatch://INFRA-958: the credential this machine already holds is traded at Google's security
 // token service for a federated access token, that token is spent on one IAM Credentials

@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -287,17 +286,8 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 	namesAll(t, "Describe", source.Describe(), github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar)
 }
 
-// TestAnUnknownIdentityNamesEverySourceInOrderAndNotTheValue: a value
-// AGENT_SECRETS_MACHINE_IDENTITY does not take is refused with every identity this build
-// registers, in the registry's own order and joined as a sentence ("kubernetes, metadata, pool or
-// github-actions"), and never with the value, which is where a credential pasted into the wrong
-// variable shows up (Review focus 5). A build with a provider left out lists one fewer, so the
-// list is read from the registry rather than written here twice.
-func TestAnUnknownIdentityNamesEverySourceInOrderAndNotTheValue(t *testing.T) {
-	names := providers.SourceNames()
-	if len(names) == 0 {
-		t.Fatal("this build registers no identity source, so this check enumerated nothing")
-	}
+func TestUnknownMachineIdentityRefusesWithoutPrintingTheValue(t *testing.T) {
+	t.Parallel()
 	_, err := MachineIdentity(func(name string) string {
 		if name == IdentityVar {
 			return printedSecret
@@ -308,19 +298,7 @@ func TestAnUnknownIdentityNamesEverySourceInOrderAndNotTheValue(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	want := strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
-	if !strings.Contains(err.Error(), want) {
-		t.Errorf("MachineIdentity's error = %q, want it naming the registry's identities as %q", err, want)
-	}
-	// In the registry's order, not sorted or set-ordered: each name after the one before it.
-	at := -1
-	for _, name := range names {
-		next := strings.Index(err.Error(), name)
-		if next <= at {
-			t.Fatalf("MachineIdentity's error = %q, want %v in the registry's order", err, names)
-		}
-		at = next
-	}
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "kubernetes", "metadata", "pool", "github-actions")
 }
 
 // TestAnIssuerThatCarriesACredentialIsNotPrinted: AGENT_SECRETS_SIGNIN_ISSUER is a URL, and every

@@ -122,8 +122,9 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		// every later line of the job's log.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
 	}
-	// The child gets the placeholder, not the run's platform identity. buildChildEnv removes
-	// the broker environment. Remove the runner's token request variables here.
+	// Give the child only the result grant, not the ability to mint the workflow's own
+	// identity token. Unlike exec, it does not need the runner's request variables for
+	// a signer. buildChildEnv removes the broker settings separately.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.ContainsFunc(entry.Variables, func(v identity.Variable) bool {

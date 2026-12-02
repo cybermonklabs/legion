@@ -351,24 +351,22 @@ type Detector struct {
 	Detect func(ctx context.Context, audience string, client *http.Client) (Source, []Skipped, error)
 }
 
-// TokenReader reads a service's own platform token for the NATS auth service; it is natscred's
-// TokenReader shape, which cannot be named here because natscred reads this registry.
+// TokenReader reads a service's platform token and satisfies natscred.TokenReader.
 type TokenReader interface {
 	Read() (string, error)
 }
 
 // ServiceTokenSource is one way a service of the bus proves itself to the NATS auth service with
 // a token of its provider's kind, declared by that provider: the variable a process names it by,
-// natsprobe's flag for it, the row `envoy-dispatch settings` prints, and the words a line naming
-// the credential a process connects as (bus.CredentialName) puts before the variable's value.
+// natsprobe's flag, the row `envoy-dispatch settings` prints, and the credential label.
 type ServiceTokenSource struct {
 	Provider    Kind
 	Variable    string
 	Flag        string
 	Usage       string
 	Description string
-	// Named is how bus.CredentialName names this credential, followed by the variable's value:
-	// "the Google identity token for the audience".
+	// Named is the prefix of the credential label. The bus adds the configured value only
+	// if it is safe to print.
 	Named  string
 	Reader func(value, setting string) TokenReader
 }

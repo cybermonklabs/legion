@@ -47,16 +47,19 @@ is the broker's own, which no provider verifies. A source a provider adds goes i
    questions in; its listingRank, the order its listed identities join the exchange's policy and
    the order the providers are built in; its zero configuration and its loader; and the account
    readers and account form where its settings name an account.
-3. Run the contract: a `contract_test.go` in the provider's package that calls
+3. If the provider supplies client sources, register them in
+   `internal/cipher/identity/providers/<kind>.go`, behind the same build tag. Add each source's
+   name, provider kind and reader to `IDENTITY_SOURCES` in `packages/cipher-client/src/environment.ts`.
+4. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
-4. Add the kind to the vets of the build that leaves it out (`.github/ci-gates/envoy-go.py`,
+5. Add the kind to the vets of the build that leaves it out (`.github/ci-gates/envoy-go.py`,
    which lists the kinds), which run `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`,
    `./cmd/cipher/`, `./cmd/cipher-helper/`, `./internal/cipher/...` and
    `./internal/cipherclient/...`. Such a build reads none of that provider's variables, so a value
    set for one is ignored, and an account of that kind in a setting is refused as an account of no
    form this build reads (`boot.AccountFormError`), which lists the forms it does read.
-5. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
+6. The reference pages are generated: `bun scripts/generate.ts` in `docs/site` must leave no
    diff, and `cipher-refgen` refuses a variable the code reads that no comment documents.
 
 `internal/cipher/config` imports no provider package outside its tests. It holds the registry's

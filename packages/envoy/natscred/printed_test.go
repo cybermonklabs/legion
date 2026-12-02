@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -279,7 +280,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			for _, name := range row.names {
 				require.Contains(t, printed, name, "the error does not name what it is about")
 			}
-			require.NotContains(t, printed, cipherclient.MachineAudienceVar, "the error names agent-secrets' own setting, which no caller of natscred reads")
+			require.NotContains(t, printed, identity.MachineAudienceVar, "the error names agent-secrets' own setting, which no caller of natscred reads")
 			if strings.Contains(printed, "could not be read") {
 				require.NotContains(t, printed, dir, "a file that could not be read is named by its setting, never its path")
 			}

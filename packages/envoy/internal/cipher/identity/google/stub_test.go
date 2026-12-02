@@ -1,8 +1,6 @@
 // packages/envoy/internal/cipher/identity/google/stub_test.go
 //
-// The stand-in servers this provider's own source tests are built on, moved here with them from
-// internal/cipherclient: Google's security token service, IAM Credentials and the metadata server
-// each answer on one of these.
+// Stand-in servers for Google's Security Token Service, IAM Credentials, and metadata.
 
 package google
 

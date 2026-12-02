@@ -346,7 +346,7 @@ const callBound = contracts.SpecCheckResultBound + 15*time.Second
 const callWaitDelay = 5 * time.Second
 
 // oidcRequest names the variables of GitHub's OIDC token request. `agent-secrets result-grant`
-// gives its command neither (oidcRequestVars in packages/envoy/cmd/cipher), so under the action
+// gives its command neither, so under the action
 // the reporter gets neither; the reporter drops them too, so the dispatch command gets neither
 // whatever runs the reporter. The command writes with DISPATCH_URL and DISPATCH_RESULTS_TOKEN and
 // reads neither of these (packages/envoy-client/src/dispatch-config.ts), and without them it

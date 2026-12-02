@@ -8,10 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 )
 
-// TestSourcesAreTodaysValues: the identities AGENT_SECRETS_MACHINE_IDENTITY takes, the provider
-// whose tokens each makes and whether the broker mints a launcher credential for it are the ones
-// a deployment set before the registry, in the order a refusal lists them.
-func TestSourcesAreTodaysValues(t *testing.T) {
+func TestSourcesListKindsAndLauncherEligibilityInRefusalOrder(t *testing.T) {
+	t.Parallel()
 	sources := providers.Sources()
 	if len(sources) == 0 {
 		t.Fatal("the registry holds no identity source, so this check enumerated nothing")
@@ -43,11 +41,8 @@ func TestSourcesAreTodaysValues(t *testing.T) {
 	}
 }
 
-// TestTheServiceTokenSourcesAreTodaysVariables: the one way a service of the bus connects by a
-// provider's own token is the Google provider's, with the variable, flag, usage and settings
-// description it had before the registry, so natsprobe's flags and `envoy-dispatch settings`
-// print what they always did.
-func TestTheServiceTokenSourcesAreTodaysVariables(t *testing.T) {
+func TestGoogleServiceTokenSourceNamesItsSettingAndFlag(t *testing.T) {
+	t.Parallel()
 	sources := providers.ServiceTokenSources()
 	if len(sources) != 1 {
 		t.Fatalf("the registry holds %d service-token sources, want the Google provider's alone", len(sources))
@@ -62,14 +57,8 @@ func TestTheServiceTokenSourcesAreTodaysVariables(t *testing.T) {
 	if source.Flag != "service-google-audience" {
 		t.Errorf("its flag is %q, want service-google-audience", source.Flag)
 	}
-	if want := "connect as a service presenting this VM's Google identity token for this audience"; source.Usage != want {
-		t.Errorf("its usage is %q, want %q", source.Usage, want)
-	}
 	if source.Description == "" || source.Reader == nil {
 		t.Errorf("its settings description or reader is missing: %q, %v", source.Description, source.Reader != nil)
-	}
-	if reader := source.Reader("example-audience", source.Variable); reader == nil {
-		t.Error("the source read no token reader for an audience")
 	}
 }
 

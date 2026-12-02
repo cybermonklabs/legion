@@ -198,7 +198,17 @@ func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 		write("second.run.token\n")
 	}
 	write("  \n")
-	if _, _, err := source.Token(context.Background()); err == nil || !strings.Contains(err.Error(), path+" is empty") {
-		t.Errorf("Token from an empty file: %v, want an error naming %s", err, path)
+	if _, _, err := source.Token(context.Background()); err == nil {
+		t.Error("Token accepted an empty file")
+	} else {
+		namesAll(t, "Token's error", err.Error(), "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+		if strings.Contains(err.Error(), path) {
+			t.Error("Token's error printed the configured file path")
+		}
+	}
+	description := source.Describe()
+	namesAll(t, "Describe", description, "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	if strings.Contains(description, path) {
+		t.Error("Describe printed the configured file path")
 	}
 }

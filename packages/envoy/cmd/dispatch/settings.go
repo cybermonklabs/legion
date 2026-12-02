@@ -100,9 +100,7 @@ var settings = append(append([]setting{
 		Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect, and the connection moves to a later token before the one it presented lapses. Set beside a seed variable, it refuses startup naming both."},
 }, serviceTokenRows()...), settingsAfterServiceTokens...)
 
-// serviceTokenRows are the rows of the providers' own service-token variables
-// (providers.ServiceTokenSources), each printed where NATS_SERVICE_GOOGLE_AUDIENCE's row stood
-// before the registry: a provider left out of this build prints none.
+// serviceTokenRows lists the service-token settings available in this build.
 func serviceTokenRows() []setting {
 	var rows []setting
 	for _, source := range providers.ServiceTokenSources() {

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/identity/google/pool_printed_test.go
-//
 // What a workload identity pool identity prints of its settings, in every trade log line and
 // error that names it: the token audience as internal/redact's allow-list prints a URL, beside
 // AGENT_SECRETS_MACHINE_AUDIENCE; the pool audience whole only where it is a provider's resource

@@ -1960,6 +1960,7 @@ grep -q "nats-token=${work_dir}/dispatch-nats-token$" "${work_dir}/logs/dispatch
   fail "the --callout run's Dispatch was not started with its NATS token"
 for pair in "DEV_STACK_CALLOUT=1" "NATS_AUTH=broker" "DEV_STACK_NATS_SERVICE_TOKEN_FILE=${work_dir}/listener-nats-token" \
   "DEV_STACK_EXCHANGE_SESSION=example-worker-session" \
+  "DEV_STACK_NATS_GOOGLE_AUDIENCE=dev-stack-machine" \
   "DEV_STACK_BROKER_PIDS=\"${process_port[broker]} ${second_broker_port}\"" \
   "DEV_STACK_NATS_MONITOR_URL=http://127.0.0.1:${process_port[natsd]}"; do
   [[ "$(exported "$log1" "${pair%%=*}")" == "${pair#*=}" ]] ||
