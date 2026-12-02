@@ -129,6 +129,7 @@ const sections: Section[] = [
       const list = spyOn(api, "getSignIns").mockResolvedValue({
         signins: [
           {
+            approve: false,
             created_at: "2026-10-03T12:00:00Z",
             last_used_at: "2026-10-03T12:30:00Z",
             machine: "devbox.example.com",
@@ -156,6 +157,35 @@ async function renderSection(section: Section): Promise<HTMLElement> {
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
 }
+
+test("a sign-in holding approve is marked, and one without is not", async () => {
+  const signIn = {
+    created_at: "2026-10-03T12:00:00Z",
+    last_used_at: "2026-10-03T12:30:00Z",
+    thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+  };
+  const list = spyOn(api, "getSignIns").mockResolvedValue({
+    signins: [
+      { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
+      { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
+    ],
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SignInsSection />
+      </QueryClientProvider>
+    );
+    const marked = within(await screen.findByRole("row", { name: /first\.example\.com/ }));
+    const ordinary = within(screen.getByRole("row", { name: /second\.example\.com/ }));
+    expect(marked.getByRole("cell", { name: "approve" })).toBeInTheDocument();
+    expect(ordinary.queryByRole("cell", { name: "approve" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    list.mockRestore();
+  }
+});
 
 for (const section of sections) {
   // While the revoke is out Revoke is held (`heldPress`), never `disabled`: a `disabled` button
