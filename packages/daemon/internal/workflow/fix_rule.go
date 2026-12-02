@@ -156,7 +156,7 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		if err != nil {
 			return err
 		}
-		reader := stepReaderOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(role)})
+		reader := readerOf(readers, roleRecipient{issue: issue.Key, role: claim.Role(role)}, true)
 		if reader == nil {
 			return nil
 		}

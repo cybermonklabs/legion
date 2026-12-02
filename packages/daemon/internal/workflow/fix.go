@@ -227,12 +227,14 @@ func fixReader(fix record.TaskFix) *record.CIReader {
 	return &record.CIReader{Fix: fix.Fix, Entry: fix.Entry}
 }
 
-// stepReaderOf is the work to reads its task's CI news for at a step, among readers (ciReaders),
-// nil where to's step is no current reader. It never answers a fix's reader, which is the
-// implementer's work for the fix, not for a step of its own.
-func stepReaderOf(readers []ciReader, to roleRecipient) *record.CIReader {
+// readerOf is the work to reads its task's CI news for, among readers (ciReaders), nil where to is
+// no current reader. ofStep says whether only the work of a step answers: a start told of a fix
+// (tellStepsOfFix's reader) and a repair assigned to an implementation step take the step's own
+// work, never a fix's reader, which is the implementer's work for the fix (fixReader); a report of
+// the runs (reportRuns) goes to whatever work to reads for, the fix's among them.
+func readerOf(readers []ciReader, to roleRecipient, ofStep bool) *record.CIReader {
 	for _, r := range readers {
-		if r.role == to.role && r.issue == to.issue && r.reader.Fix == 0 {
+		if r.role == to.role && r.issue == to.issue && (!ofStep || r.reader.Fix == 0) {
 			reader := r.reader
 			return &reader
 		}
@@ -248,9 +250,8 @@ func stepReaderOf(readers []ciReader, to roleRecipient) *record.CIReader {
 // (fixReader). A task held at its end runs no step, so a hold for its CI or its fix prompts no
 // retro that was never made: the hold's own release decides. A released claim is a reader all the
 // same, which the row wakes. It is the one owner of who reads a task's CI news and for which work:
-// a settlement's receivers (ciReceivers, readerOf), the fix rule's repair assignment in a step
-// (fixFailure) and the fix-started rows (tellStepsOfFix, stepReaderOf) each take their reader from
-// it.
+// a settlement's receivers (ciReceivers), the fix rule's repair assignment in a step (fixFailure)
+// and the fix-started rows (tellStepsOfFix) each take their reader from it, through readerOf.
 func (e *Engine) ciReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]ciReader, error) {
 	var readers []ciReader
 	standsAt := record.StandsAt(issue)
@@ -593,7 +594,7 @@ func (e *Engine) tellStepsOfFix(ctx context.Context, tx pgx.Tx, issue record.Iss
 				continue
 			}
 		}
-		reader := stepReaderOf(readers, to)
+		reader := readerOf(readers, to, true)
 		if e.toldByStart(start, fix) {
 			continue
 		}
