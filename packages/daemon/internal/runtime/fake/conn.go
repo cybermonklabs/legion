@@ -65,9 +65,6 @@ type Conn struct {
 	state        runtime.ConnState
 	unresulted   string
 	failures     map[string]error
-	// olderShim is whether AdoptWorkingCopy answers as a shim built before an adoption named a
-	// fix's commit and the task's move (AnswerAdoptionsAsAnOlderShim).
-	olderShim bool
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -130,7 +127,7 @@ func (c *Conn) Shutdown(_ context.Context) error {
 }
 
 // AdoptWorkingCopy records the adoption with its members and answers a scripted failure, else the
-// echo a shim of this release gives (Echo), else, told to answer as an older shim, none.
+// echo a shim of this release gives (Echo).
 func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, adoption runtime.Adoption, timeout time.Duration) (runtime.Adopted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -138,19 +135,7 @@ func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, adopt
 	if err := c.failures["AdoptWorkingCopy"]; err != nil {
 		return runtime.Adopted{}, err
 	}
-	if c.olderShim {
-		return runtime.Adopted{}, nil
-	}
 	return Echo(adoption), nil
-}
-
-// AnswerAdoptionsAsAnOlderShim makes every later AdoptWorkingCopy answer as a shim built before
-// an adoption named a fix's commit and the task's move: ok, with neither echo. false puts back the
-// shim of this release.
-func (c *Conn) AnswerAdoptionsAsAnOlderShim(older bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.olderShim = older
 }
 
 // Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked

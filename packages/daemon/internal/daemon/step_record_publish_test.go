@@ -312,9 +312,8 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 			})
 			return
 		}
-		// The record names its commits, which the record's commits route takes after the record
-		// (TestAnOlderDispatchKeepsTheRowWaiting holds that route's own wait); a Dispatch that
-		// serves the step route here serves that one too.
+		// The record names its commits, which the record's commits route takes after the record;
+		// a Dispatch that serves the step route here serves that one too.
 		if req.URL.Path == route+"/commit-set" {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 			return
