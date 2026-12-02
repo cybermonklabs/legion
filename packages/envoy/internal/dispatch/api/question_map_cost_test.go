@@ -17,13 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// questionMapAnswer is the body of GET /api/v1/references/questions as a client reads it.
 type questionMapAnswer struct {
 	Document  string             `json:"document"`
 	Questions []questionMapEntry `json:"questions"`
 }
 
-// questionMapEntry is one question block of a question map answer.
 type questionMapEntry struct {
 	BlockID   string `json:"block_id"`
 	Ask       string `json:"ask"`
@@ -40,7 +38,6 @@ var threeQuestionBlocks = []struct{ id, question string }{
 	{"q3", "Ship on Monday?"},
 }
 
-// questionBlockText is the question block id asking question, as threeQuestionBlocks writes it.
 func questionBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
@@ -154,8 +151,6 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	}
 }
 
-// countedQuestionMapRead reads the question map of source kind id as login, on a request a
-// roundTrips counts.
 func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httptest.ResponseRecorder {
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet,

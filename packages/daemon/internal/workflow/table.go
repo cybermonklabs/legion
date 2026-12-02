@@ -17,10 +17,14 @@ const (
 	TriggerTesterFailed        TriggerKind = "tester_failed"
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
-	TriggerRetroCompleted      TriggerKind = "retro_completed"
-	TriggerPullRequestMerged   TriggerKind = "pull_request_merged"
-	TriggerSignOff             TriggerKind = "sign_off"
-	TriggerBackward            TriggerKind = "backward"
+	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
+	// the deployment defines: its verdict pass moves the task on, and fail sends the work back.
+	TriggerStepPassed        TriggerKind = "step_passed"
+	TriggerStepFailed        TriggerKind = "step_failed"
+	TriggerRetroCompleted    TriggerKind = "retro_completed"
+	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
+	TriggerSignOff           TriggerKind = "sign_off"
+	TriggerBackward          TriggerKind = "backward"
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
@@ -67,9 +71,9 @@ var Table = TableOf(phase.Order)
 
 // stepRows are the rows each phase of a line carries on its own role's trigger, in the table's
 // order: the step's move on to the next phase of the line (to ""), whichever phase the line puts
-// there, and the two returns, the tester's fail and a review's request for changes, to
-// implementing. A phase the line does not hold carries none of them. Retro's move on is to
-// merging, the phase after it in every line.
+// there, and the three returns, the tester's fail, a review's request for changes and the fail of
+// a step that runs as step, to implementing. A phase the line does not hold carries none of them.
+// Retro's move on is to merging, the phase after it in every line.
 var stepRows = []struct {
 	from    phase.Phase
 	trigger TriggerKind
@@ -83,6 +87,8 @@ var stepRows = []struct {
 	{phase.Reviewing, TriggerReviewApproved, allow, ""},
 	{phase.Accepting, TriggerSignOff, allow, ""},
 	{phase.Reviewing, TriggerReviewRejected, allow, phase.Implementing},
+	{phase.Step, TriggerStepPassed, allow, ""},
+	{phase.Step, TriggerStepFailed, allow, phase.Implementing},
 	{phase.Retro, TriggerRetroCompleted, allow, ""},
 }
 
@@ -153,7 +159,9 @@ func backwardRows(line []phase.Phase) []Row {
 // that Legion works it, and merging keeps the retro that the phase before it wrote. The phases
 // where an issue waits rather than works have no status of their own: the issue keeps the one it
 // already shows, which is what the empty status does, since no write is enqueued for one
-// (Engine.status).
+// (Engine.status). Two waits have a status of their own: verifying shows testing, since what it
+// waits for is the checks of the merged work, and awaiting_children shows in_progress, since the
+// parent's work is under way (dispatch://INFRA-3320 R11).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
@@ -178,7 +186,10 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
-	phase.Done:             "done",
+	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
+	// testing on a production-like surface.
+	phase.Verifying: "testing",
+	phase.Done:      "done",
 	// The issue waits on an unfinished Dispatch issue and runs nothing.
 	phase.Held: "",
 }

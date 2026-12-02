@@ -85,9 +85,11 @@ import (
 // leaves as well.
 //
 // A role's session ends with a SIGKILL its role-init sends: once the role's shim has exited,
-// role-init sends SIGTERM over the role's namespace, waits up to its drain for the role's processes
-// to go, and sends SIGKILL to each one left (kill(-1)), which shows in ShdPnd as the kernel's does;
-// on the stop path it sends that kill(-1) as soon as it has reaped the shim. So the watch keeps,
+// role-init sends SIGTERM to every process of the role, waits up to its drain for them to go, and
+// sends SIGKILL to each one left, a descendant of its own, through a pidfd on it
+// (internal/launcher's killDescendants; the launcher's sweep of the role's user namespace ends
+// whatever outlives role-init), which shows in ShdPnd as the kernel's does; on the stop path it
+// sends that SIGKILL as soon as it has reaped the shim. So the watch keeps,
 // for each role, the time it last saw a session process of that role (Class.Session) leave /proc
 // (leftAt): its stat gone or back with another start time (gone), where a zombie has not left.
 // Every such SIGKILL comes after a session process of its role has left, so each pass reads the
