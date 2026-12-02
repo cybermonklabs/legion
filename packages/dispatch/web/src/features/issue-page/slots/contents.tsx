@@ -1,6 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
+import { createPath, parsePath, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
@@ -12,7 +21,9 @@ import { producingMessages } from "../contents-entries";
 import { entryAtOrBefore, useReaderPlaceNode } from "../current-point";
 import { useDecisionsEntries } from "../decisions-filter/decisions-entries";
 import { decisionsIndex } from "../decisions-filter/decisions-index";
+import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DECISIONS_STATES, narrowedParts, partWord } from "../decisions-filter/decisions-states";
+import { useLastFocusedNodeId } from "../focused-node";
 import {
   ContentsList,
   contentsEntryIds,
@@ -33,10 +44,12 @@ import type { SlotProps } from "../slot-props";
 import { specIndex, statementNumbers } from "../spec-filter/spec-index";
 import { markWord, SPEC_STATES } from "../spec-filter/spec-states";
 import { specSummary } from "../spec-summary";
+import { pathTo } from "../tree-fold";
 import { verificationReading } from "../verification-filter/statement-state";
 import { NO_STATEMENT_GROUP, verificationIndex } from "../verification-filter/verification-index";
 import { narrowedReading, VERIFICATION_STATES } from "../verification-filter/verification-states";
 import { stateIn, useStateOn } from "../view-row-tools";
+import type { ReaderRow } from "./body";
 import { useVerificationReads } from "./view-verification";
 
 /**
@@ -52,10 +65,20 @@ import { useVerificationReads } from "./view-verification";
  * (`useReaderPlace`).
  *
  * The list reads the tree the outline draws (`useIssueTree`), as the Conversation view leaves it
- * with the words filter's `?q=`. An entry chosen sends the outline to its node through the
- * outline's own request (`useAskOutline`), then closes the Outline sheet the list is drawn in
- * (`useContentsChosen`), which does nothing in the pane. Focus branch is the outline's own
- * (`useFocusBranch`), so the pane and the sheet share it.
+ * with the words filter's `?q=`. An entry chosen writes one entry of the reader's history: the
+ * address of its node in the conversation (`conversationPath`, the address Spec, Plan's chart and
+ * Decisions go to a node by: an ask's, a comment's or a message's own), with the words filter
+ * kept, which the outline lands on as it lands on every address that names a node. Before it,
+ * the entry the reader leaves records the row they had there (`body.tsx`'s `ReaderRow`): the node
+ * the focus was last on, else the row at the column's top; the entry it writes records the
+ * entry's own node. The browser's Back comes back to the address the reader was at and lands on
+ * the row it records, and Forward on the entry's (plan v22, check `c-contents-back`). A choice at
+ * the address the reader is at replaces it, as a link to it does (`RowText.tsx`'s
+ * `useFollowInPlace`), so a second choice of an entry adds nothing to Back. It also sends the
+ * outline to the node through the outline's own request (`useAskOutline`), which Focus branch
+ * zooms by, then closes the Outline sheet the list is drawn in (`useContentsChosen`), which does
+ * nothing in the pane. Focus branch is the outline's own (`useFocusBranch`), so the pane and the
+ * sheet share it.
  */
 export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const tree = useContentsTree({ issue, route });
@@ -77,7 +100,12 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const [focusBranch, setFocusBranch] = useFocusBranch();
   const chosen = useContentsChosen();
   const sentences = useContext(ContentsSentences);
-  const { entry } = usePlaceIn(tree);
+  const { entry, node: placeNode } = usePlaceIn(tree);
+  const navigate = useNavigate();
+  // The address the reader is at, which a choice of the entry it already names replaces.
+  const here = useLocation();
+  // The node the focus was last on, the row the reader had (`LastFocusedRow`).
+  const lastFocused = useRef<string | undefined>(undefined);
   // A line of the index closes the sheet, then brings its group to the top of the column, a frame
   // later, once the sheet has given the focus back, and puts the focus on the group's first row.
   const toGroup = useCallback(
@@ -95,6 +123,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   );
   return (
     <NoTooltips>
+      <LastFocusedRow into={lastFocused} />
       {sentences ? (
         <IssueThreeThings
           counts={counts}
@@ -121,6 +150,29 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
         }}
         onGo={(id) => {
           ask(id, focusBranch);
+          const node = pathTo(tree.view, id)?.at(-1);
+          const path = node === undefined ? undefined : conversationPath(node);
+          if (path !== undefined) {
+            const words =
+              address.filter === "" ? "" : `?${new URLSearchParams({ q: address.filter })}`;
+            const to = createPath({ ...parsePath(path), search: words });
+            const entryRow: ReaderRow = { readerRow: id };
+            if (to === createPath(here)) {
+              navigate(to, { replace: true, state: entryRow });
+            } else {
+              // The row the reader had - the node the focus was last on, else the row at the
+              // column's top - recorded on the entry they leave, beside what it holds already,
+              // as the words box's mark of its following (`slots/following.ts`).
+              const had = lastFocused.current ?? placeNode;
+              if (had !== undefined) {
+                const held: ReaderRow = { readerRow: had };
+                const kept =
+                  typeof here.state === "object" && here.state !== null ? here.state : {};
+                navigate(createPath(here), { replace: true, state: { ...kept, ...held } });
+              }
+              navigate(to, { state: entryRow });
+            }
+          }
           chosen();
         }}
         producing={tree.producing}
@@ -128,6 +180,17 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
       />
     </NoTooltips>
   );
+}
+
+/** Keeps in `into` the id of the node the focus was last on (`useLastFocusedNodeId`), the row
+ *  the reader had, which a choice of an entry records on the entry of the history it leaves. A
+ *  component of its own, so a move of the focus draws it alone and not the whole list. */
+function LastFocusedRow({ into }: { into: RefObject<string | undefined> }): ReactNode {
+  const id = useLastFocusedNodeId();
+  useEffect(() => {
+    into.current = id;
+  }, [id, into]);
+  return null;
 }
 
 /**

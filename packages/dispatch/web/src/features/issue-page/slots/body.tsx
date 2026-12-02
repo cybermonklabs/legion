@@ -42,6 +42,7 @@ import type { SlotProps } from "../slot-props";
 import { statementNumbers } from "../spec-filter/spec-index";
 import { specSummary } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
+import { pathTo } from "../tree-fold";
 import { nodesInOrder } from "../tree-keys";
 import { FailedReadLine } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -51,7 +52,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // The outline: the issue's one tree as the Conversation view leaves it, every level drawn, in
   // place of the rows drawn with every branch open before it. The spec's summary callout is no
   // row of it: the Spec view draws it as the issue's three sentences.
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const following = useFollowing();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
@@ -92,6 +93,15 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // address's own node; and a block or the children the tree holds no node of are said to be
   // so, in the outline's place.
   const addressed = useAddressTarget(root, address);
+  // The row the reader had on this entry of their history, which a choice of a Contents entry
+  // recorded on it as it left it, and on the entry it wrote (`slots/contents.tsx`): coming back to
+  // the entry, by Back or Forward, lands on that row before the node the address names, where the
+  // whole tree holds it, and the view keeps it as it keeps the address's own node.
+  const readerRow = readerRowOf(state);
+  const recorded = useMemo(
+    () => (readerRow === undefined ? undefined : pathTo(root, readerRow)),
+    [readerRow, root]
+  );
   const fallback = useAddressFallback({
     address,
     issue,
@@ -107,7 +117,15 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     () => (ancestor === undefined ? undefined : namedBy(ancestor)),
     [ancestor]
   );
-  const named = ancestorNamed ?? addressed.named;
+  const addressNamed = ancestorNamed ?? addressed.named;
+  const recordedId = recorded?.at(-1)?.id;
+  const named = useMemo(
+    () =>
+      recordedId === undefined || addressNamed.has(recordedId)
+        ? addressNamed
+        : new Set([...addressNamed, recordedId]),
+    [addressNamed, recordedId]
+  );
   const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
   const view = useMemo(
     () => presetView(root, "conversation", address.filter, named, memo),
@@ -182,14 +200,16 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             // The words filter's Escape comes before the outline is left.
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
-            {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+            {...(ancestor === undefined || recorded !== undefined
+              ? {}
+              : { landingReport: KEY_REPORTS.agents_thread })}
             onEditing={onEditing}
             point={point}
             published={published}
             readsHeld={readsHeld}
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
-            reveal={ancestor ?? addressed.reveal}
+            reveal={recorded ?? ancestor ?? addressed.reveal}
             root={view.root}
             rootRow={view.rootRow}
             statementNumbers={numbers}
@@ -199,6 +219,24 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
       {panels}
     </NoTooltips>
   );
+}
+
+/** What a choice of a Contents entry records on an entry of the reader's history, beside what
+ *  the entry's state already holds (`slots/contents.tsx`): the node id of the row the reader had
+ *  there, which the outline lands on when the reader comes back to the entry (`BodySlot`). */
+export interface ReaderRow {
+  readonly readerRow: string;
+}
+
+/** The row the history state `state` records the reader had (`ReaderRow`), or undefined where it
+ *  records none. */
+export function readerRowOf(state: unknown): string | undefined {
+  return typeof state === "object" &&
+    state !== null &&
+    "readerRow" in state &&
+    typeof state.readerRow === "string"
+    ? state.readerRow
+    : undefined;
 }
 
 /**
