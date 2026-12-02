@@ -138,6 +138,8 @@ function RefRow({
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // The picker is a popover with a scroll box of its own: this brings its highlighted row into
+    // that box, and moves no box the page's place-keeping watches.
     if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
   return (
