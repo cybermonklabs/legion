@@ -422,18 +422,10 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // detail and the task the start carries, the task that start carries from now on. nil rewrites
 // no task.
 type ReleaseCancelPause struct {
-	At        time.Time
-	Backstop  time.Duration
-	OpenRoles func(phase.Phase, bool) []claim.Role
-	// OpenPhaseRole is the rule before this release, the one role of the open phase, which a
-	// caller that has not been changed yet still sets; openRolesOf reads it where OpenRoles is
-	// nil, and D1 takes it out with the last such caller.
-	OpenPhaseRole func(phase.Phase) claim.Role
-	// GetsBackstop is held as any until D1: a caller of the release before sets the shape that
-	// reads no fix, func(ctx, tx, at, generation, c) (bool, error), and a caller of this
-	// release the shape this field's own text above describes. getsBackstopOf reads whichever
-	// is set.
-	GetsBackstop      any
+	At                time.Time
+	Backstop          time.Duration
+	OpenRoles         func(phase.Phase, bool) []claim.Role
+	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error)
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
 }
@@ -446,7 +438,7 @@ func (p ReleaseCancelPause) checkBackstopRules() error {
 		return nil
 	}
 	var missing []string
-	if p.OpenRoles == nil && p.OpenPhaseRole == nil {
+	if p.OpenRoles == nil {
 		missing = append(missing, "ReleaseCancelPause.OpenRoles, the workflow's rule of which roles work an issue's open phase")
 	}
 	if p.GetsBackstop == nil {
@@ -500,12 +492,12 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 		}
 		rec := PauseStopRecord{Pause: held, Stop: PauseStopClaim{Claim: r.token, Tree: r.tree, Issue: issue,
 			Role: r.role, Generation: r.generation}, At: at, LaunchOwed: owed, HoldPod: true}
-		if !owed && paused.Backstop > 0 && slices.Contains(paused.openRolesOf(standing.phase, standing.fixRunning), r.role) {
+		if !owed && paused.Backstop > 0 && slices.Contains(paused.OpenRoles(standing.phase, standing.fixRunning), r.role) {
 			c, err := ClaimTx(ctx, tx, r.token)
 			if err != nil {
 				return err
 			}
-			gets, err := paused.getsBackstopOf(ctx, tx, standing.phase, standing.fixRunning, standing.generation, c)
+			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.fixRunning, standing.generation, c)
 			if err != nil {
 				return err
 			}
@@ -845,30 +837,4 @@ func dropWakesUnderRelease(ctx context.Context, tx pgx.Tx, project, issue string
 		return nil, fmt.Errorf("delete the wakes taken while the release of %s stood: %w", issue, err)
 	}
 	return dropped, nil
-}
-
-// openRolesOf is the roles that work the open phase: the rule this release gives (OpenRoles)
-// where the caller sets it, and the one role of the rule before it (OpenPhaseRole)
-// otherwise. D1 takes it out with the last caller of the old rule.
-func (p ReleaseCancelPause) openRolesOf(at phase.Phase, fixRunning bool) []claim.Role {
-	if p.OpenRoles != nil {
-		return p.OpenRoles(at, fixRunning)
-	}
-	if p.OpenPhaseRole == nil {
-		return nil
-	}
-	return []claim.Role{p.OpenPhaseRole(at)}
-}
-
-// getsBackstopOf asks whether the released worker gets a backstop: the shape this release
-// gives where the caller sets it, and the shape before it, which reads no fix, otherwise.
-// D1 takes it out with the last caller of the old shape.
-func (p ReleaseCancelPause) getsBackstopOf(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error) {
-	switch answer := p.GetsBackstop.(type) {
-	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, fixRunning bool, generation uint64, c supervise.Claim) (bool, error):
-		return answer(ctx, tx, at, fixRunning, generation, c)
-	case func(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error):
-		return answer(ctx, tx, at, generation, c)
-	}
-	return false, nil
 }
