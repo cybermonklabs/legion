@@ -662,6 +662,12 @@ export function IssueTree({
   useEffect(() => {
     if (wanted === undefined) return;
     setWanted(undefined);
+    // A request made from inside an open modal dialog - Focus branch pressed in the Outline sheet,
+    // which stays open as a toggle of the sheet (part J) - leaves the focus where the reader is:
+    // the row is drawn under the dialog, and a focus moved there is one the reader cannot see
+    // (part N's R25). An entry of the sheet closes it in the same render, so its row takes the
+    // focus as before.
+    if (document.activeElement?.closest('[aria-modal="true"]') != null) return;
     body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted))?.focus();
   }, [wanted]);
 
