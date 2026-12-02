@@ -38,11 +38,16 @@ function setModelStepsText(counts: SetModelSteps | undefined): string {
   return `on set model ${counts.on} off ${counts.off} unknown ${counts.unknown}`;
 }
 
-/** One finished issue: its close, plan, ratings, time, failed steps and its step records counted
- *  against their set model, and last the experiment a draw put it in with the variant drawn, where
- *  its newest run's records name one. A Dispatch older than the two fields answers an issue without
- *  them, which names none either. */
+/** One finished issue: its close, plan, ratings, time, failed steps, its step records counted
+ *  against their set model and its count of fixes, and last the experiment a draw put it in with
+ *  the variant drawn, where its newest run's records name one. A Dispatch older than those two
+ *  fields answers an issue without them, which names none either. */
 function issueLine(issue: FinishedIssue): string {
+  // A Dispatch older than the count of fixes answers no `fixes` at all, which the read's
+  // generated type does not admit, so the count is read as it may arrive: the pair is left out
+  // where none came, rather than printed against a value no Dispatch answered. A count of 0 is a
+  // count, and prints.
+  const fixes: number | undefined = issue.fixes;
   return [
     issue.issue,
     "closed",
@@ -53,6 +58,7 @@ function issueLine(issue: FinishedIssue): string {
     "failed steps",
     issue.failed_steps,
     setModelStepsText(issue.set_model_steps),
+    ...(fixes === undefined ? [] : ["fixes", fixes]),
     ...(issue.experiment == null || issue.variant == null
       ? []
       : [`variant ${issue.experiment}/${issue.variant}`]),
@@ -60,8 +66,8 @@ function issueLine(issue: FinishedIssue): string {
 }
 
 /** `dispatch plans`: finished issues of a project with their plan, their ratings, their time, their
- *  count of failed steps, their step records counted against their set model and their variant,
- *  newest close first, as Dispatch lists them. With no `since`, the newest
+ *  count of failed steps, their step records counted against their set model, their count of fixes
+ *  and their variant, newest close first, as Dispatch lists them. With no `since`, the newest
  *  DISPATCH_PLANS_DEFAULT_COUNT that have a plan or a rating, which Dispatch keeps and counts
  *  (`planned_or_rated` and `limit`), under a header that counts them and every finished issue; with
  *  `since`, every finished issue of the window, so that read sends neither. A blank `since`, or one

@@ -58,7 +58,6 @@ import {
   refuseUnsavedDueDate,
   refuseUnsavedRepository,
 } from "./older-server";
-import { oneLineJson } from "./one-line-json";
 import {
   claimText,
   holdsSession,
@@ -646,11 +645,14 @@ function breaksRow(value: string): boolean {
 }
 
 /** One part of a row as `breaksRow` says: as written, or quoted as JSON quotes it, with the three
- *  separators JSON leaves raw (U+0085, U+2028, U+2029) escaped too (`oneLineJson`), so no quoted
- *  part splits the row for a reader that breaks lines on them. */
+ *  separators JSON leaves raw (U+0085, U+2028, U+2029) escaped too, so no quoted part splits the
+ *  row for a reader that breaks lines on them. */
 function rowPart(value: string): string {
   if (!breaksRow(value)) return value;
-  return oneLineJson(value);
+  return JSON.stringify(value).replace(
+    /[\u0085\u2028\u2029]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
 }
 
 /** A member of a `dispatch issues` row's details: `{ [name]: value }`, null where Dispatch
@@ -737,11 +739,8 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
 
 /** Whether a call prints JSON that a program reads without the CLI's own lines. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { project, json } = args;
-  return (
-    json === true &&
-    (tool === "dispatch_issues" || (tool === "dispatch_results" && project === undefined))
-  );
+  const { json } = args;
+  return json === true && (tool === "dispatch_issues" || tool === "dispatch_results");
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
