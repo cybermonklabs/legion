@@ -230,8 +230,8 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
-			// No verdict: a plugin one contract behind this daemon's is built after the check
-			// states' change (CheckStatesContract), so its tester completes with none.
+			// A plugin one contract behind this daemon's is built after the check states' change
+			// (testingMovesByCheckStatesContract), so its tester completes with a verdict.
 			completed := h.complete(HandoffCompleteRequest{
 				GrantID: grantID, Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1,
 			})

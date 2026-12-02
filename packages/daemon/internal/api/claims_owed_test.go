@@ -974,7 +974,7 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 // while one runs its implementer owes it, whatever phase the issue stands in, and the answer names
 // the fix. The control is the same implementer of the same issue in reviewing with no running fix,
 // which owes nothing: reviewing is the reviewer's phase. The position is the one handoffPosition
-// reads for the implementer, its fix as RunningFixOf answers it.
+// reads for the implementer, its fix as record.RunningFixOf answers it.
 func TestClaimOwedIsTheRunningFixOfItsImplementerWhateverThePhase(t *testing.T) {
 	implementer := supervise.Claim{Role: claim.RoleImplementer, GivenEntry: 4}
 	reviewing := func(fix *record.TaskFix) completionPosition {

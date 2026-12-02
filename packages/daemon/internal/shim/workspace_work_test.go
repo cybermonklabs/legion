@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // workIssue is the issue the workspace read's fixtures belong to: its branch on the remote is
@@ -146,7 +147,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 // still on the disk afterwards, unchanged.
 func TestAStaleFixCopysUnrecordedEditStaysOnTheDisk(t *testing.T) {
 	f := newWorkFixture(t)
-	fix := f.ws + "-fix"
+	fix := workspace.FixDir(f.ws)
 	name := filepath.Base(fix)
 	f.jj(f.ws, "workspace", "add", "--name", name, "-r", "main", fix, "-R", f.ws)
 	// Another workspace rewrites the commit the fix's copy stands on: the copy is now stale.
@@ -180,7 +181,7 @@ func TestAStaleFixCopysUnrecordedEditStaysOnTheDisk(t *testing.T) {
 // the copy alone keeps no pod.
 func TestAReleaseKeepsTheRunningFixsCopy(t *testing.T) {
 	f := newWorkFixture(t)
-	fix := f.ws + "-fix"
+	fix := workspace.FixDir(f.ws)
 	// The adoption makes the fix's copy so: a workspace of the clone, named for its directory, at
 	// the commit the fix starts from.
 	f.jj(f.ws, "workspace", "add", "--name", filepath.Base(fix), "-r", "main", fix, "-R", f.ws)

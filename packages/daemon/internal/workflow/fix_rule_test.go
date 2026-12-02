@@ -68,8 +68,8 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 		seedStepsPlan(t, pool, root.Key, root.Generation, words...)
 	}
 	firstStep(t, pool, engine, root.Key)
-	// Until ON's hunk in takeFirstPlan marks a run started in this release, the rig marks its own,
-	// so the fix's tests run the fix's code while main, where nothing is marked, opens no fix
+	// While takeFirstPlan marks no run, the rig marks its own, so the fix's tests run the fix's
+	// code while main, where nothing is marked, opens no fix
 	// (TestATaskOfTheReleaseBeforeStartsNoFix writes the mark the other way).
 	if _, err := pool.Exec(t.Context(), `update plan_tasks set fixes_ci = true where issue = $1 and generation = $2`,
 		root.Key, root.Generation); err != nil {

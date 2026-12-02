@@ -1014,8 +1014,8 @@ type ClaimView struct {
 	// Copies is each working copy the delivery the claim serves touches, pending or confirmed and
 	// not yet retired, and CopyIssue where it serves none (servedCopies): the copies its send in
 	// flight may be rewriting and its turn may be writing in. A reader deciding who may adopt a
-	// working copy counts only a claim that touches a copy the adoption rewrites (the daemon's
-	// claimInTurn, supervise's Deps.IssueInTurn): a fix's task that rewrites only the fix's own copy
+	// working copy can count only a claim that touches a copy the adoption rewrites (the
+	// three-argument shape of Deps.IssueInTurn): a fix's task that rewrites only the fix's own copy
 	// holds no adoption of the shared copy, and a turn there holds no such fix's; a task that moves
 	// the shared copy touches it, whatever else it does.
 	Copies WorkingCopies
@@ -1207,11 +1207,10 @@ type Deps struct {
 	// PhaseRole names the role working the current phase of issue, which the gate's order puts
 	// first among the starts no request raised that wait behind another (podQueue.next): the first
 	// start to reach a pod that holds nothing goes at once whatever its role (PodStarts.grant). It
-	// is the workflow's own reading of the issue record (the first of internal/workflow's
-	// OpenRoles), "" for an issue it does not record, for a phase no role works, and for a phase
-	// the architect works (admitted, accepting), which has no phase worker, so the order falls back
-	// to claim.Roles there; where a fix runs in such a phase it names the fix's implementer. It is
-	// read at each start into a gated pod that no request raised, before the gate
+	// is the workflow's own reading of the issue record (internal/workflow's OpenPhaseRole), "" for
+	// an issue it does not record, for a phase no role works, and for a phase the architect works
+	// (admitted, accepting), which has no phase worker, so the order falls back to claim.Roles
+	// there. It is read at each start into a gated pod that no request raised, before the gate
 	// answers, since the order reads it of no other, bounded by Timeouts.RPC; an error is logged
 	// and read as no phase worker, so the start waits in the order of claim.Roles. nil is a daemon
 	// with no workflow, where no role is the phase worker.
@@ -1240,12 +1239,12 @@ type Deps struct {
 	// The daemon answers it from the state its machines publish — a claim is StateWorking from its
 	// turn's start to its turn's end, and carries a send in flight from the moment its own prompt
 	// and that prompt's adoption go out (ClaimView.SendInFlight) — which is read without waiting on
-	// any decision in flight (Machine.View). nil holds no delivery back.
+	// any decision in flight (Machine.View).
 	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(issue, except) (claim.Token, bool), which reads no
-	// working copies. issueInTurn reads whichever is set, and D1 writes the type back with
-	// the last caller of the old shape.
+	// The field is held as any for the callers that still set the shape before the working
+	// copies, func(issue, except) (claim.Token, bool), which counts a claim in any copy of the
+	// issue; issueInTurn reads either shape. nil, and a nil function of either shape, which an any
+	// holds as no nil any, hold no delivery back.
 	IssueInTurn any
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
@@ -1264,12 +1263,12 @@ type Deps struct {
 	// of the phase, so it holds while its fix runs, whatever phase the issue stands in. It is asked
 	// only about a delivery that names a phase; a task an operator delivered by hand names none and
 	// is never put to it, which the machine decides rather than this answer. generation is 0 for a
-	// task of no run. nil holds every delivery.
+	// task of no run.
 	//
-	// Until D1 the field is held as any, so a caller that has not been changed yet sets the
-	// shape before this release, func(ctx, issue, p, generation) (bool, error), which reads no
-	// fix, and a caller of this release sets the shape above. phaseHolds reads whichever is
-	// set, and D1 writes the type back with the last caller of the old shape.
+	// The field is held as any for the callers that still set the shape before the fix,
+	// func(ctx, issue, p, generation) (bool, error), which reads no fix; phaseHolds reads either
+	// shape. nil, and a nil function of either shape, which an any holds as no nil any, hold every
+	// delivery: a daemon with no workflow sets the field from a function it leaves nil.
 	PhaseHolds any
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue
@@ -1763,6 +1762,12 @@ type Machine struct {
 	// again at every sweep, hello and turn end; the claim's process in another pod, the one its
 	// update round builds, is sent it. It is memory only: a restart asks the pod once more.
 	olderShimPod string
+	// fixCopyPod is the pod (podOf) whose shim answered an adoption of a fix's head with the fix's
+	// working copy (adopt), "" for none. Until the claim's pod is that one, an adoption that names a
+	// fix's head waits for the turns in the shared working copy too (copiesOf), since a shim built
+	// before the members would adopt the shared copy instead. It is memory only: a restart holds the
+	// first such adoption once more.
+	fixCopyPod string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -3404,7 +3409,7 @@ func StoredClaim(c Claim) Claim {
 // load-end lines are its record). The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil,
-		Copies: servedCopies(m.claim.Pending)}}
+		Copies: m.servedCopies()}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}

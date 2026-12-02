@@ -48,7 +48,7 @@ func TestAPodUpdateTaskBesideAFixHoldsItsOwnBranchAndItsPushCommand(t *testing.T
 	}
 }
 
-// Until D1 UpdateTask keeps #6589's four-argument form so callers above X5 compile and compose
+// UpdateTask keeps its four-argument form for the callers that still pass no push: they compose
 // the same update ask as main does.
 func TestUpdateTaskWithNoPush(t *testing.T) {
 	endsAt := time.Date(2026, 11, 25, 9, 30, 0, 0, time.UTC)
