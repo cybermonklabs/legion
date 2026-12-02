@@ -15,8 +15,8 @@
 // # What these numbers are, and what they are not
 //
 // The relation read is held to counts of work, not to a time (speedWork): the rows every node of
-// the statement's plan produced or read and threw away, and the shared buffers it accessed, as
-// Postgres counts them while it runs the statement. A busy box makes the same plan do the same
+// the statement's plan produced or read and threw away, and the shared buffers its scans accessed,
+// as Postgres counts them while it runs the statement. A busy box makes the same plan do the same
 // work more slowly, and the plan is made from the corpus's own statistics (settleSpeedCorpus),
 // not from the box, so the counts do not move with its load. They are taken under both plans the
 // server runs the statement with (speedCustomPlans): the plan made for the page's own arguments
@@ -122,12 +122,12 @@ const (
 // speedWork is the work Postgres did to answer one statement under one plan, by its own count.
 // EXPLAIN (ANALYZE, BUFFERS) runs the statement and reports, for each node of the plan it ran, how
 // many times the node ran, the rows it produced each time and the rows its filters read and threw
-// away; and, for the whole statement, how many times it accessed a shared buffer, each access one
-// read of one page of a table or an index, cached or not, so a page read twice is counted twice.
-// rows is the first summed over every node and every run of it, and buffers the second; neither
-// is a time. Postgres writes a node's rows as the average of one of its runs, so each is
-// multiplied by the node's runs, and a node's buffer accesses cover the nodes below it, so only the
-// top node's are read. answered is the rows the statement answered, which countSpeedPage holds to
+// away, and how many times it accessed a shared buffer, each access one read of one page of a
+// table or an index, cached or not, so a page read twice is counted twice. rows is the first
+// summed over every node and every run of it, and buffers the second over the plan's scan nodes
+// (scanBuffers); neither is a time. Postgres writes a node's rows as the average of one of its
+// runs, so each is multiplied by the node's runs, and a node's buffer accesses cover the nodes
+// below it, so each scan node's own are its accesses less its children's. answered is the rows the statement answered, which countSpeedPage holds to
 // the page, and walks the parent walks (Recursive Union nodes) its plan holds, which
 // measureSpeedCorpus holds to speedPageWalks on the page with the relation and without it: a plan
 // this read could not see into whole holds fewer.
@@ -137,7 +137,13 @@ type speedWork struct {
 	walks    int
 	answered float64
 	rows     float64
-	buffers  float64
+	// buffers is the shared buffer accesses of the plan's scan nodes, each node's own with its
+	// children's taken out (scanBuffers): the counted tables' pages the statement read. The
+	// other nodes' own accesses, which are catalog lookups such as a Sort's of its operators and
+	// collations when it starts, are other: they are not the statement's work on the corpus, and
+	// a reset of the backend's catalog caches between two reads moves them.
+	buffers float64
+	other   float64
 }
 
 func (w speedWork) String() string {
@@ -304,9 +310,9 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // over speedCorpusMoreRelations more, the faults it answers the same at both. What it allocates
 // whatever the store holds is held by no bound.
 //
-// Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timed bound took those
-// in, and no bound holds them now.
+// Buffer accesses are the hit and read shared blocks of the plan's scan nodes (scanBuffers). A
+// statement that spills a hash or a sort to temporary files reads and writes local blocks no count
+// here reads; the timed bound took those in, and no bound holds them now.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
 	// the process.
@@ -533,18 +539,27 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 // analyzeGenericListingPlan reads it.
 //
 // The two counts must agree on the plan's shape and its rows — the nodes, the walks, the rows the
-// plan produces and reads and throws away, and the rows it answers — and on the buffer accesses,
-// which is the statement's work and what the machine cannot move, and the test stops where they do
-// not: two counts that answer different rows are counts of two plans, and two that access
-// different buffers over one plan are not the statement's work alone. What a statement accesses
-// moves with the state of the pages it reads, so the tables it reads are held still
-// (settleSpeedCorpus): no autovacuum reaches them, each of their pages that holds a row is
-// all-visible and none of their rows is dead, so nothing changes them between the two counts. Before they were, two
-// counts of the body's unplaced fault on a loaded arm64 CI runner accessed 3,135 and then 3,069
-// buffers over the same rows (job 137443445998, 2026-11-23). A plan that reads a table no settle
-// holds still (speedCountedTables) could move the same way, so the test stops on one. A count of
-// no rows or no buffer accesses is a plan this read could not see into, so the test stops on
-// that too.
+// plan produces and reads and throws away, and the rows it answers — and on the buffer accesses of
+// its scan nodes (scanBuffers), which is the statement's work on the corpus and what the machine
+// cannot move, and the test stops where they do not: two counts that answer different rows are
+// counts of two plans, and two whose scans access different buffers over one plan are not the
+// statement's work alone. What a scan accesses moves with the state of the pages it reads, so the
+// tables it reads are held still (settleSpeedCorpus): no autovacuum reaches them, each of their
+// pages that holds a row is all-visible and none of their rows is dead, so nothing changes them
+// between the two counts, and the test reads their rows, vacuum and analyze counters and
+// all-visible pages before and after the counts to show that nothing did (speedCorpusState).
+// Before they were, two counts of the body's unplaced fault on a loaded arm64 CI runner accessed
+// 3,135 and then 3,069 buffers over the same rows (job 137443445998, 2026-11-23). A plan that
+// reads a table no settle holds still (speedCountedTables) could move the same way, so the test
+// stops on one. A count of no rows or no scan buffer accesses is a plan this read could not see
+// into, so the test stops on that too.
+//
+// The other nodes' own accesses are not counted. They are catalog lookups, such as a Sort's of its
+// operators and collations when it starts, which hit the backend's catalog caches and read the
+// catalogs only after a reset of those caches. Beside a leg's 900 other tests, which create and
+// drop databases and tables on the same server, a count read 4,465 and the next 4,456 over the
+// same plan: 9 more in two Sort nodes' own work, and the same in every scan node, with no counted
+// table changed (envoy-go-race-api's leg 1 at 3c96e250 in a build Job, 2026-12-02).
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
@@ -564,6 +579,8 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 		}()
 		statement, bound = "explain (analyze, buffers, format json) execute speed_statement"+speedLiterals(t, arguments), nil
 	}
+	stateBefore := speedCorpusState(t, connection)
+	var plansRead []analyzedNode
 	explain := func() speedWork {
 		var raw []byte
 		if err := connection.QueryRow(ctx, statement, bound...).Scan(&raw); err != nil {
@@ -576,7 +593,9 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 			t.Fatalf("read the plan of %s: %d plans, %v", name, len(plans), err)
 		}
 		top := plans[0].Plan
-		work := speedWork{name: name, answered: top.Rows, buffers: top.SharedHitBlocks + top.SharedReadBlocks}
+		plansRead = append(plansRead, top)
+		work := speedWork{name: name, answered: top.Rows}
+		work.buffers, work.other = scanBuffers(top)
 		for _, node := range top.everyNode() {
 			if node.RelationName != "" && !slices.Contains(speedCountedTables, node.RelationName) {
 				t.Fatalf("%s reads %s, which is not among the tables a settle holds still (speedCountedTables), so a count of it can move with what autovacuum does to that table",
@@ -597,13 +616,99 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 			name, first.rows, first.answered, first.nodes, first.walks, second.rows, second.answered, second.nodes, second.walks)
 	}
 	if second.buffers != first.buffers {
-		t.Fatalf("two counts of %s differ: %.0f buffer accesses and then %.0f", name, first.buffers, second.buffers)
+		t.Fatalf("two counts of %s differ: %.0f buffer accesses of its scans and then %.0f (and %.0f and then %.0f of its other nodes); each node's own accesses, warm-up, first and second: %s",
+			name, first.buffers, second.buffers, first.other, second.other, nodeBuffers(plansRead))
+	}
+	if stateAfter := speedCorpusState(t, connection); stateAfter != stateBefore {
+		t.Fatalf("the counted tables changed while %s was counted: %s before and %s after", name, stateBefore, stateAfter)
 	}
 	if first.rows == 0 || first.buffers == 0 {
-		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses over %d plan nodes: the plan was not read, so nothing was measured",
+		t.Fatalf("%s counted %.0f rows and %.0f buffer accesses of its scans over %d plan nodes: the plan was not read, so nothing was measured",
 			name, first.rows, first.buffers, first.nodes)
 	}
 	return first
+}
+
+// scanBuffers answers the shared buffer accesses of plan's scan nodes and of its other nodes, each
+// node's own: its accesses less its children's. A scan node is one whose type is a scan of a
+// relation or of an index (Seq Scan, Index Scan, Index Only Scan, Bitmap Heap Scan, Bitmap Index
+// Scan and the like), which names a relation or an index; a Subquery, CTE, Function or Values Scan
+// names neither and reads no table of its own.
+func scanBuffers(plan analyzedNode) (scans, other float64) {
+	for _, node := range plan.everyNode() {
+		own := ownBuffers(node)
+		if strings.HasSuffix(node.NodeType, "Scan") && (node.RelationName != "" || node.IndexName != "") {
+			scans += own
+		} else {
+			other += own
+		}
+	}
+	return scans, other
+}
+
+// ownBuffers is node's shared buffer accesses less those of its children.
+func ownBuffers(node analyzedNode) float64 {
+	own := node.SharedHitBlocks + node.SharedReadBlocks
+	for _, child := range node.Plans {
+		own -= child.SharedHitBlocks + child.SharedReadBlocks
+	}
+	return own
+}
+
+// nodeBuffers is each node's own accesses in each of reads, in the plan's order, for a failure
+// line: index, type, relation or index, and the accesses of each read.
+func nodeBuffers(reads []analyzedNode) string {
+	if len(reads) == 0 {
+		return ""
+	}
+	nodes := make([][]analyzedNode, len(reads))
+	for i, read := range reads {
+		nodes[i] = read.everyNode()
+	}
+	var out []string
+	for i, node := range nodes[0] {
+		counts := make([]string, len(reads))
+		for r := range reads {
+			if i < len(nodes[r]) {
+				counts[r] = fmt.Sprintf("%.0f", ownBuffers(nodes[r][i]))
+			}
+		}
+		out = append(out, fmt.Sprintf("%d %s %s%s=%s", i, node.NodeType, node.RelationName, node.IndexName, strings.Join(counts, "/")))
+	}
+	return strings.Join(out, "; ")
+}
+
+// speedCorpusState reads, on connection, each counted table's (speedCountedTables) rows, as their
+// count and their newest xmin, its vacuum and analyze counters and the pages pg_class records
+// all-visible: two reads that answer the same are a corpus nothing changed between them. A write
+// of a row moves its table's count or its newest xmin at its commit. The cumulative statistics'
+// insert, update and delete counts would not do: a backend reports them when it next flushes its
+// pending statistics, which can be seconds after its commit, so a read after the corpus's writes
+// can find them still moving. Beside the forcing of 5,000 catalog changes, two reads of 5 found
+// components, issue_components and issue_component_members at 0 inserts before the counts and
+// 24, 2,658 and 2,724 after them, the rows the corpus wrote before it settled (a build Job at
+// 3c96e250 with this change, 2026-12-02). A vacuum and an analyze write their counts at their end.
+func speedCorpusState(t *testing.T, connection *pgx.Conn) string {
+	t.Helper()
+	ctx := context.Background()
+	var counters string
+	if err := connection.QueryRow(ctx, `
+		select coalesce(string_agg(format('%s vac=%s avac=%s an=%s aan=%s allvisible=%s',
+			s.relname, s.vacuum_count, s.autovacuum_count, s.analyze_count, s.autoanalyze_count,
+			c.relallvisible), '; ' order by s.relname), '')
+		from pg_stat_all_tables s join pg_class c on c.oid = s.relid
+		where s.schemaname = 'public' and s.relname = any($1)`, speedCountedTables).Scan(&counters); err != nil {
+		t.Fatalf("read the counted tables' counters: %v", err)
+	}
+	rows := make([]string, 0, len(speedCountedTables))
+	for _, table := range speedCountedTables {
+		var count, newest int64
+		if err := connection.QueryRow(ctx, `select count(*), coalesce(max(xmin::text::bigint), 0) from public.`+pgx.Identifier{table}.Sanitize()).Scan(&count, &newest); err != nil {
+			t.Fatalf("read the rows of %s: %v", table, err)
+		}
+		rows = append(rows, fmt.Sprintf("%s rows=%d newest_xmin=%d", table, count, newest))
+	}
+	return strings.Join(rows, "; ") + "; " + counters
 }
 
 // speedRequestWork is the work of one request: the statements the server sent to answer it, in

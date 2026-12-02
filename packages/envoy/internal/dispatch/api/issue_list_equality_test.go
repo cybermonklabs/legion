@@ -264,9 +264,9 @@ func mainListingText(t *testing.T, sent string) string {
 // every kind (attachListCorpusComponents), each request below is made of the server, its answer is
 // held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
 // main's text of the same statement (mainListingText) are each read with the arguments it sent,
-// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
-// no more shared buffers than main's, so the byte-order component terms are counted against main's
-// collated terms over the attachments. Each count is two reads of one plan that must agree, over
+// under the plan made for them and under the generic plan (countSpeedStatement): today's scans may
+// read no more shared buffers than main's, so the byte-order component terms are counted against
+// main's collated terms over the attachments. Each count is two reads of one plan that must agree, over
 // tables nothing changes between them (settleSpeedCorpus), so it repeats exactly while the plan
 // does, and the bound is main's count itself with no allowance. The shapes are the dashboard's
 // pages (every issue, the open ones, one project's), the unpaged list of open issues, and the
@@ -303,10 +303,10 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 			}
 			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
 			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
-			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+			t.Logf("%s (%s) under %s answers main's bytes and its scans read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 			if today.buffers > then.buffers {
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+				t.Errorf("%s (%s) under %s its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 			}
 		}
