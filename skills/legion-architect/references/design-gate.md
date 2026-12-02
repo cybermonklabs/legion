@@ -23,7 +23,8 @@ Read this before you write a root spec, before any edit to an approved one, and 
 
 - Review the spec requirements and Verification checks before you request approval or register a spec without approval.
   Refuse any requirement or check that permits an unknown or unmeasured outcome without a bound on the effect or a specific missing access, record or person.
-  A failed search does not identify a blocker.
+  An unmatched link or unrecorded cause does not name a blocker.
+  A count of unknowns is not a bound on their effect.
 
 ## A check CI proves
 
