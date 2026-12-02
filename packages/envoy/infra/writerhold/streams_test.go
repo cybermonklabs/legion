@@ -382,7 +382,7 @@ func TestHoldSources(t *testing.T) {
 		config.Sources = []*jetstream.StreamSource{{Name: "FEED", SubjectTransforms: []jetstream.SubjectTransformConfig{{Source: "feed.*", Destination: "$KV." + bus.SessionBucket + ".{{wildcard(1)}}"}}}}
 	})
 	_, err = ReadProtectedStreams(ctx, prepare, nil)
-	requireRefusal(t, err, StepPreflight, sessions, "sources from FEED")
+	requireRefusal(t, err, StepPreflight, sessions, `sources from "FEED"`)
 	t.Logf("step 1 with the check: %v", err)
 
 	// Control: the source, with no check run, writes K's record into the bucket during the hold,
@@ -401,11 +401,43 @@ func TestHoldSources(t *testing.T) {
 	// After the command's mutation: the postcheck refuses the source, and once the source is gone
 	// its last_seq check stops the command on its own.
 	_, err = Postcheck(ctx, held, step1, changes)
-	requireRefusal(t, err, StepPostcheck, sessions, "sources from FEED")
+	requireRefusal(t, err, StepPostcheck, sessions, `sources from "FEED"`)
 	updateStream(t, js, sessions, func(config *jetstream.StreamConfig) { config.Sources = nil })
 	_, err = Postcheck(ctx, held, step1, changes)
 	requireRefusal(t, err, StepPostcheck, sessions, "last_seq", "plus the command's 1 writes")
 	t.Logf("the postcheck after the source is gone: %v", err)
+}
+
+// The preflight's refusal of a protected stream the server writes prints each setting's value
+// quoted (%q): a source's or a mirror's name and a republish's or a subject transform's subjects,
+// which a client holding the stream's STREAM.UPDATE chooses, holding an escape, a carriage return
+// or a newline, neither colours the operator's terminal nor forges a line of its output. A
+// responder on a server with no JetStream (infoResponder) answers the stream's STREAM.INFO, so the
+// values reach the preflight as an answer carries them, whatever checks a server makes of them.
+func TestHoldPreflightQuotesAServerWritesValue(t *testing.T) {
+	_, url := testnats.StartConfig(t, "", nil, true)
+	plain, err := testnats.ConnectSeed(t, url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
+	require.NoError(t, err)
+	t.Cleanup(plain.Close)
+	infos := newInfoResponder(t, url)
+	stream := kvStreamPrefix + bus.LegionAgentBucket
+	source, mirror := "FEED\x1b[2J", "MIRROR\nenvoy-infra hold set: forged"
+	republish := jetstream.RePublish{Source: ">", Destination: "plant\x1b[31m.>"}
+	transform := jetstream.SubjectTransformConfig{Source: ">", Destination: "moved\r.>"}
+	body, err := json.Marshal(jetstream.StreamInfo{
+		Config: jetstream.StreamConfig{Name: stream, Sources: []*jetstream.StreamSource{{Name: source}}, Mirror: &jetstream.StreamSource{Name: mirror},
+			RePublish: &republish, SubjectTransform: &transform},
+		Created: time.Now(), State: jetstream.StreamState{LastSeq: 1, Msgs: 1},
+	})
+	require.NoError(t, err)
+	infos.answer(stream, string(body))
+
+	_, err = ReadProtectedStreams(t.Context(), plain, nil)
+	requireRefusal(t, err, StepPreflight, "the protected stream "+stream+" has ",
+		fmt.Sprintf("sources from %q; ", source), fmt.Sprintf("mirror of %q; ", mirror),
+		fmt.Sprintf("republish %q; ", republish.Source+" -> "+republish.Destination),
+		fmt.Sprintf("subject_transform %q: ", transform.Source+" -> "+transform.Destination))
+	require.False(t, strings.ContainsAny(err.Error(), "\x1b\r\n"), "the refusal printed a value raw: %q", err.Error())
 }
 
 // scheduleSubject is where TestHoldMessageSchedules persists its schedule: a key of the bucket

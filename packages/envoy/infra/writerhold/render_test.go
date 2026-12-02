@@ -199,14 +199,14 @@ func TestHoldTheRender(t *testing.T) {
 		requireRefusal(t, err, StepPreflight, "auth_callout places its clients in account OTHER, not $G")
 	})
 	t.Run("an include outside the ConfigMap is UNKNOWN", func(t *testing.T) {
-		// The reader's directory is made under TMPDIR, so a file beside it parses: the parse
-		// succeeds, and only the check of each value's source file refuses it. In the pod the same
-		// include reads a file of the image the operator cannot see.
+		// The reader's directory is made under TMPDIR, beside a file outside.conf that parses, so
+		// the include check alone refuses it, before any file is written or parsed. In the pod the
+		// same include reads a file of the image the operator cannot see.
 		scratch := t.TempDir()
 		t.Setenv("TMPDIR", scratch)
 		require.NoError(t, os.WriteFile(filepath.Join(scratch, "outside.conf"), []byte("max_payload: 1024\n"), 0o600))
 		_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include ../outside.conf;", 1), authConf)
-		requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes ../outside.conf, which is not a file of the ConfigMap")
+		requireUnknown(t, err, StepPreflight, `the render envoy/envoy-nats-config includes "../outside.conf", which is not a file of the ConfigMap`)
 	})
 	t.Run("a render that does not parse is UNKNOWN", func(t *testing.T) {
 		_, err := precondition(t, natsConf+"broken: \"no end\n", authConf)
@@ -214,7 +214,7 @@ func TestHoldTheRender(t *testing.T) {
 	})
 	t.Run("an include the ConfigMap does not hold is UNKNOWN", func(t *testing.T) {
 		_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include params.conf;", 1), authConf)
-		requireUnknown(t, err, StepPreflight, "parse the render envoy/envoy-nats-config as envoy-nats-0 reads it", "params.conf")
+		requireUnknown(t, err, StepPreflight, `the render envoy/envoy-nats-config includes "params.conf", which is not a file of the ConfigMap`)
 	})
 }
 
@@ -503,13 +503,22 @@ func TestHoldARenderVariableTheContainerDoesNotDeclareIsUnknown(t *testing.T) {
 	require.NoError(t, err, "a variable the render defines itself")
 }
 
-// TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile shows that an include naming an
-// absolute path or holding `..` is refused before the render writes or parses any file, so a
-// ConfigMap cannot make the reader open a file outside the ConfigMap.
+// TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile shows that an include whose path is not
+// exactly a key of the ConfigMap is refused, its path quoted, before the render writes or parses
+// any file, so a ConfigMap cannot make the reader open a file outside the ConfigMap: an absolute
+// path or one holding `..`, quoted or not; a quoted path holding white space, which nats-server's
+// lexer reads whole to its closing quote and whose `..` the parse's filepath.Join cleans; the
+// keyword in a case strings.ToLower folds to include, as the lexer reads it; and an include in an
+// included file. A file x beside the render's temp dir holds invalid syntax, so a parse that opened
+// it would fail on it rather than on the include. The controls: the production render's
+// `include auth.conf;`, and the same include quoted either way, are admitted.
 func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	natsConf := holdtest.ChartNatsConf
 	authConf := holdtest.AuthConf(t, keys)
+	refused := func(path string) string {
+		return fmt.Sprintf("the render envoy/envoy-nats-config includes %q, which is not a file of the ConfigMap", path)
+	}
 
 	for _, c := range []struct {
 		name, directive, want string
@@ -518,16 +527,17 @@ func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
 		{"quoted absolute path", `INCLUDE "/etc/passwd"`, "/etc/passwd"},
 		{"parent traversal", "include ../x;", "../x"},
 		{"quoted parent traversal", `include '../x'`, "../x"},
+		{"a quoted path holding a space", `include "a b/../x"`, "a b/../x"},
+		{"a single-quoted path holding a space", `include 'a b/../x'`, "a b/../x"},
+		{"the keyword in a case strings.ToLower folds to include", "İnclude ../x;", "../x"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			scratch := t.TempDir()
 			t.Setenv("TMPDIR", scratch)
-			// A file beside the render's temp dir holding invalid syntax: if the parser opens it,
-			// Precondition fails with a parse error rather than refusing the include beforehand.
 			require.NoError(t, os.WriteFile(filepath.Join(scratch, "x"), []byte("canary: \"unterminated\n"), 0o600))
 
 			_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  "+c.directive, 1), authConf)
-			requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes "+c.want+", which is not a file of the ConfigMap")
+			requireUnknown(t, err, StepPreflight, refused(c.want))
 		})
 	}
 
@@ -537,12 +547,39 @@ func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(scratch, "x"), []byte("canary: \"unterminated\n"), 0o600))
 
 		_, err := precondition(t, natsConf, authConf+"\ninclude ../x;\n")
-		requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes ../x, which is not a file of the ConfigMap")
+		requireUnknown(t, err, StepPreflight, refused("../x"))
 	})
 
-	t.Run("no temp dir is created or file read before refusal", func(t *testing.T) {
-		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
-		_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include ../x;", 1), authConf)
-		requireUnknown(t, err, StepPreflight, "the render envoy/envoy-nats-config includes ../x, which is not a file of the ConfigMap")
+	// With TMPDIR a directory that does not exist, a render whose check passed would stop at its
+	// temp dir's make, before it writes or parses a file.
+	for _, c := range []struct{ name, directive, want string }{
+		{"parent traversal", "include ../x;", "../x"},
+		{"a quoted path holding a space that climbs to /etc/passwd", `include "a b/../../../../etc/passwd"`, "a b/../../../../etc/passwd"},
+	} {
+		t.Run("no temp dir is created or file read before refusing "+c.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+			_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  "+c.directive, 1), authConf)
+			requireUnknown(t, err, StepPreflight, refused(c.want))
+		})
+	}
+
+	// A file that includes itself, or two that include each other, would make the parser recurse
+	// until the run runs out of stack: refused before any file is written or parsed.
+	for _, c := range []struct{ name, auth, want string }{
+		{"a file that includes itself", authConf + "\ninclude auth.conf;\n", `"auth.conf" includes itself`},
+		{"two files that include each other", authConf + "\ninclude nats.conf;\n", `includes itself`},
+	} {
+		t.Run("refused before any file is read: "+c.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+			_, err := precondition(t, natsConf, c.auth)
+			requireUnknown(t, err, StepPreflight, c.want)
+		})
+	}
+
+	t.Run("control: an include of a file the ConfigMap holds is admitted, quoted or not", func(t *testing.T) {
+		for _, directive := range []string{"include auth.conf;", `include "auth.conf";`, `include 'auth.conf'`} {
+			_, err := precondition(t, strings.Replace(natsConf, "include auth.conf;", directive, 1), authConf)
+			require.NoError(t, err, "%s", directive)
+		}
 	})
 }

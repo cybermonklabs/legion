@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats-server/v2/conf"
 	appsv1 "k8s.io/api/apps/v1"
@@ -455,25 +457,119 @@ func variableReferences(text string) []string {
 	return refs
 }
 
-// checkIncludes refuses, before any file is written or parsed, a render whose files name an
-// include whose path is absolute or holds `..`, so conf.ParseFileWithChecks never reads a file
-// outside the ConfigMap. It reads every `include` word at a token boundary, in a comment or a
-// string too, so it refuses whatever nats-server's lexer could take as an include, and more.
+// checkIncludes refuses, before any file is written or parsed, a render whose files hold an
+// include whose path is not exactly a key of r.Files: a ConfigMap key holds no `/` (Kubernetes
+// validates it, and readRender refuses one that does), so conf.ParseFileWithChecks, which joins
+// an include's path to the directory of the file that holds it, opens no file but the ConfigMap's
+// own. It reads as an include every place nats-server v2.15.1's lexer could take one
+// (includePaths), in a comment or a string too, so it reads more includes than the lexer and
+// never fewer, and it refuses an include whose path it cannot read as the lexer does, a quoted one
+// whose quote does not close. It also refuses a file that includes itself, directly or through
+// other files of the ConfigMap: the parser follows includes with no check for a cycle, so one
+// would recurse until the operator's run ran out of stack.
 func checkIncludes(r *Render) error {
+	includes := map[string][]string{}
 	for _, name := range sortedKeys(r.Files) {
-		for _, match := range includeDirective.FindAllStringSubmatch(r.Files[name], -1) {
-			if inc := match[1]; filepath.IsAbs(inc) || strings.Contains(inc, "..") {
-				return unknownf(StepPreflight, nil, "the render %s/%s includes %s, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, inc)
+		for _, inc := range includePaths(r.Files[name]) {
+			if !inc.read {
+				return unknownf(StepPreflight, nil, "the render %s/%s's %q holds an include whose quoted path does not close", r.Namespace, r.ConfigMapName, name)
 			}
+			if _, ok := r.Files[inc.path]; !ok {
+				return unknownf(StepPreflight, nil, "the render %s/%s includes %q, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, inc.path)
+			}
+			includes[name] = append(includes[name], inc.path)
+		}
+	}
+	const (
+		reading = 1
+		read    = 2
+	)
+	state := map[string]int{}
+	var visit func(name string) error
+	visit = func(name string) error {
+		switch state[name] {
+		case reading:
+			return unknownf(StepPreflight, nil, "the render %s/%s's %q includes itself, through its includes", r.Namespace, r.ConfigMapName, name)
+		case read:
+			return nil
+		}
+		state[name] = reading
+		for _, next := range includes[name] {
+			if err := visit(next); err != nil {
+				return err
+			}
+		}
+		state[name] = read
+		return nil
+	}
+	for _, name := range sortedKeys(r.Files) {
+		if err := visit(name); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// includeDirective matches the word include, in any case, at the start of the text or after a
-// character that ends a token in nats-server's configuration, then the path that follows it,
-// quoted or not, after any white space.
-var includeDirective = regexp.MustCompile(`(?i)(?:^|[\s,;:=\[\]{}()])include\s*['"]?([^'"\s;}]*)`)
+// includeKeyword is the key nats-server's lexer reads as an include once strings.ToLower lowers it
+// (v2.15.1 conf/lex.go keyCheckKeyword).
+const includeKeyword = "include"
+
+// includePath is the path of one include as nats-server's lexer reads it, and read false for a
+// quoted path whose quote does not close.
+type includePath struct {
+	path string
+	read bool
+}
+
+// includePaths are the paths of every include text can hold, each read as nats-server v2.15.1's
+// lexer reads one (conf/lex.go:478-583). The lexer takes for the keyword a key that
+// strings.ToLower makes include, followed by a space as unicode.IsSpace reads one; here every
+// such word counts, whatever stands before it and wherever it stands. After the keyword the lexer
+// skips blanks and tabs; a path in single or double quotes runs to the next same quote, white
+// space and newlines included, and any other to a newline, a blank, a tab, ';', '}', a single
+// quote or the end of the text.
+func includePaths(text string) []includePath {
+	var paths []includePath
+	for at, r := range text {
+		if unicode.IsSpace(r) && endsWithIncludeKeyword(text[:at]) {
+			paths = append(paths, readIncludePath(text[at:]))
+		}
+	}
+	return paths
+}
+
+// endsWithIncludeKeyword reports whether before ends in as many characters as includeKeyword has
+// that strings.ToLower makes it: the lexer lowers a key whole, character by character, and a
+// character outside ASCII can lower to an ASCII letter (İ to i).
+func endsWithIncludeKeyword(before string) bool {
+	start := len(before)
+	for range utf8.RuneCountInString(includeKeyword) {
+		if start == 0 {
+			return false
+		}
+		_, size := utf8.DecodeLastRuneInString(before[:start])
+		start -= size
+	}
+	return strings.ToLower(before[start:]) == includeKeyword
+}
+
+// readIncludePath reads the path of the include whose keyword after follows, after beginning with
+// the space after the keyword (conf/lex.go lexIncludeStart, lexInclude, lexIncludeQuotedString,
+// lexIncludeDubQuotedString and lexIncludeString).
+func readIncludePath(after string) includePath {
+	rest := strings.TrimLeft(after, " \t")
+	if rest != "" && (rest[0] == '"' || rest[0] == '\'') {
+		end := strings.IndexByte(rest[1:], rest[0])
+		if end < 0 {
+			return includePath{}
+		}
+		return includePath{path: rest[1 : 1+end], read: true}
+	}
+	if end := strings.IndexAny(rest, "\n\r \t;}'"); end >= 0 {
+		rest = rest[:end]
+	}
+	return includePath{path: rest, read: true}
+}
 
 // configDigest is the digest nats-server 2.15.1 reports as /varz config_digest for a configuration
 // whose parse is parsed: conf's configDigest (v2.15.1 conf/parse.go:117-125), the sha256 of
@@ -586,7 +682,7 @@ func plainRender(m map[string]any, dir string, r *Render) (map[string]any, error
 			if err != nil {
 				rel = file
 			}
-			return nil, unknownf(StepPreflight, nil, "the render %s/%s includes %s, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, rel)
+			return nil, unknownf(StepPreflight, nil, "the render %s/%s includes %q, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, rel)
 		}
 	}
 	return out, nil

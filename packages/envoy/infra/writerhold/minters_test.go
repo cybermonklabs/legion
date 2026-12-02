@@ -188,7 +188,7 @@ func TestHoldPreflightTheMinterReport(t *testing.T) {
 		requireUnknown(t, preflightErr(ctx, client(list), minterReportFile(t, reportAt(fresh, nil, unknown)), now), StepPreflight, "exited 2 (Error)")
 		// Beside a finding it exits 1, and the report's unknown step stops the hold.
 		report := minterReportFile(t, reportAt(fresh, []map[string]any{finding(applier, adminRole, infraProject, createToken)}, unknown))
-		requireUnknown(t, preflightErr(ctx, client(list), report, now), StepPreflight, "could not read: project IAM policy (legion-reader lacks resourcemanager.projects.getIamPolicy)")
+		requireUnknown(t, preflightErr(ctx, client(list), report, now), StepPreflight, `could not read: "project IAM policy" ("legion-reader lacks resourcemanager.projects.getIamPolicy")`)
 	})
 	for _, c := range []struct {
 		name  string
@@ -418,8 +418,9 @@ func TestHoldPreflightTheScriptsOwnMinterReport(t *testing.T) {
 }
 
 // TestHoldMinterOutputQuotesUntrustedFields shows that principals, rights, residuals, policies,
-// allowances and renders from the auditor's log are printed quoted (%q) so control characters
-// cannot inject terminal escapes or forge lines in the operator's output.
+// allowances, renders and unknown steps with their reasons from the auditor's log are printed
+// quoted (%q) so control characters cannot inject terminal escapes or forge lines in the
+// operator's output.
 func TestHoldMinterOutputQuotesUntrustedFields(t *testing.T) {
 	ctx := t.Context()
 	now := func() time.Time { return minterNow }
@@ -432,6 +433,15 @@ func TestHoldMinterOutputQuotesUntrustedFields(t *testing.T) {
 	}, nil))
 	err := preflightErr(ctx, client, report, now)
 	requireRefusal(t, err, StepPreflight, fmt.Sprintf("%q (role %q on %q)", evil, "role\x1b[0m", "res\ninjected"))
+	require.NotContains(t, err.Error(), "\x1b")
+	require.NotContains(t, err.Error(), "\n")
+
+	// An unknown step beside a finding, as the check exits 1 with one: the step and its reason are
+	// the auditor's text too.
+	step, reason := "live: RBAC\x1b[2J", "refused\nenvoy-infra hold set: forged"
+	report = minterReportFile(t, reportAt(fresh, []map[string]any{finding(evil, "role", "res", createToken)}, []MinterUnknown{{Step: step, Reason: reason}}))
+	err = preflightErr(ctx, client, report, now)
+	requireUnknown(t, err, StepPreflight, fmt.Sprintf("could not read: %q (%q)", step, reason))
 	require.NotContains(t, err.Error(), "\x1b")
 	require.NotContains(t, err.Error(), "\n")
 

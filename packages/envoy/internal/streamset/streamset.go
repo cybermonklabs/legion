@@ -227,18 +227,19 @@ type ServerWrite struct {
 	Off string
 }
 
-// String is w as a finding names it: sources from <names>, mirror of <name>, republish or
-// subject_transform <source> -> <destination>, or allow_msg_schedules.
+// String is w as a finding names it, its value quoted (%q), since a client holding the stream's
+// STREAM.UPDATE chooses it: sources from "<names>", mirror of "<name>", republish or
+// subject_transform "<source> -> <destination>", or allow_msg_schedules.
 func (w ServerWrite) String() string {
 	switch w.Setting {
 	case SettingSources:
-		return "sources from " + w.Value
+		return fmt.Sprintf("sources from %q", w.Value)
 	case SettingMirror:
-		return "mirror of " + w.Value
+		return fmt.Sprintf("mirror of %q", w.Value)
 	case SettingMsgSchedules:
 		return w.Setting
 	}
-	return w.Setting + " " + w.Value
+	return fmt.Sprintf("%s %q", w.Setting, w.Value)
 }
 
 // ServerWrites names each setting of info's configuration through which the server writes with no
@@ -307,7 +308,13 @@ func Drift(s Stream, info Info) []Difference {
 		add("num_replicas", true, want.Replicas, got.Replicas)
 	}
 	for _, write := range ServerWrites(info) {
-		add(write.Setting, false, write.Off, write.Value)
+		// The value is the stream's own text, which a client holding its STREAM.UPDATE chose, so it
+		// is quoted wherever a report prints it; allow_msg_schedules holds only true.
+		value := fmt.Sprintf("%q", write.Value)
+		if write.Setting == SettingMsgSchedules {
+			value = write.Value
+		}
+		add(write.Setting, false, write.Off, value)
 	}
 	if got.Sealed {
 		add("sealed", false, false, true)

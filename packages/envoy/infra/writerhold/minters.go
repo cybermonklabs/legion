@@ -213,7 +213,7 @@ func checkMinterReport(ctx context.Context, client kubernetes.Interface, source 
 	if len(unknown) > 0 {
 		steps := make([]string, len(unknown))
 		for i, u := range unknown {
-			steps[i] = fmt.Sprintf("%s (%s)", u.Step, u.Reason)
+			steps[i] = fmt.Sprintf("%q (%q)", u.Step, u.Reason)
 		}
 		return MinterReading{}, unknownf(StepPreflight, nil, "the minter report %s could not read: %s", source, strings.Join(steps, "; "))
 	}

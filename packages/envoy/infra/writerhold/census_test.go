@@ -99,7 +99,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 		config.Sources = []*jetstream.StreamSource{{Name: "AUDIT"}}
 	})
 	_, err = TakeCensus(ctx, held, ProtectedStreams(), nil)
-	requireRefusal(t, err, StepCensus, sessions, "sources from AUDIT")
+	requireRefusal(t, err, StepCensus, sessions, `sources from "AUDIT"`)
 	t.Logf("with the check: %v", err)
 }
 

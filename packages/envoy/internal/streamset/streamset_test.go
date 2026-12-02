@@ -43,3 +43,23 @@ func TestEveryDeclaredStreamIsHeldToTheDeploymentsCopies(t *testing.T) {
 	}
 	require.Equal(t, 1, measured, "the declared set holds no ENVOY_MEASURE, so its row above read nothing")
 }
+
+// A setting through which the server writes with no client is reported with its value quoted,
+// since a client holding the stream's STREAM.UPDATE chooses that value: a republish whose
+// destination holds a newline and an escape reads as one quoted string, not as a second line. The
+// control is the same drift read with its value printed raw, which would hold the newline.
+func TestADriftedServerWriteIsReportedQuoted(t *testing.T) {
+	t.Parallel()
+	stream, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+	require.True(t, ok)
+	info := deployed(stream, 1)
+	info.Config.RePublish = &nats.RePublish{Source: ">", Destination: "out\n\x1b[2J"}
+	var got string
+	for _, d := range streamset.Drift(stream, info) {
+		if d.Setting == streamset.SettingRePublish {
+			got = d.Got
+		}
+	}
+	require.Equal(t, `"> -> out\n\x1b[2J"`, got)
+	require.NotContains(t, got, "\n")
+}

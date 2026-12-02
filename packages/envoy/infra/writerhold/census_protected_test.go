@@ -60,7 +60,7 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 
 	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowStreamsCensus), "--reason", "a census over a republish")
 	require.Equal(t, 1, code, "hold set over a protected stream's republish")
-	require.Contains(t, stderr, "the protected stream "+interests+" has republish $KV."+bus.InterestBucket+".> -> plant.interests.>")
+	require.Contains(t, stderr, "the protected stream "+interests+` has republish "$KV.`+bus.InterestBucket+`.> -> plant.interests.>"`)
 	require.Contains(t, stderr, "nats stream edit "+interests+" --no-republish --force")
 	require.Contains(t, stderr, "that listener's or Dispatch's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false")
 	require.Contains(t, stderr, "no client outside a hold can remove it, and a person decides")
