@@ -5,8 +5,7 @@ package docs
 // on every spec of a directory of markdown specs, at two revisions, and dumps what each write
 // answered and left, so a change to how the writes read and render the document can be judged by
 // comparing the two dumps byte for byte (cmp). The test skips unless DISPATCH_TOKEN_CORPUS names
-// the directory. The file is copied unchanged into the older revision, so it uses only what both
-// revisions have: the service's exported writes and reads, and the package's own test helpers.
+// the directory. It uses the service's exported writes and reads and the package's own helpers.
 // runWriteCorpus is shared with the reads test, which observes every operation it runs.
 
 import (
@@ -140,7 +139,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	`, artifactID, canonical, authors); err != nil {
 		t.Fatalf("write the document's first version: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors}, canonical)
+	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload: %v", err)
 	}

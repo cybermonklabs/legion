@@ -49,15 +49,13 @@ Next step is a benchmark of each write path at the base and at the head.`
 // BenchmarkTheWritePathsThatStoreADisplayTree measures the four write paths A6 bounds - "each
 // write path's added cost is at most 1.5 times the base by benchmark", over the document version
 // write, an upload, a comment write and the event append - each as one request through the mux
-// Register mounts, so what is timed is the whole write a caller waits for, the display tree its
-// commit stores included.
+// Register mounts, so what is timed is the whole write a caller waits for, including any display
+// trees it stores.
 //
 // The four sub-benchmarks are those four paths:
 //
 //   - "the document version write" is POST /api/v1/artifacts/{id}/edits, the route that writes a
-//     version through the document service's one version path (docs' writeVersionTx), whose
-//     ledger stores that version's markdown tree when the transaction commits
-//     (docs.Ledger.storeVersionTrees).
+//     version through the document service (docs' writeVersionTx) without storing a display tree.
 //   - "an upload" is POST /api/v1/issues/{key}/artifacts, the next version of a document that is
 //     already there, which renders the uploaded markdown and writes the version row itself.
 //   - "a comment write" is POST /api/v1/issues/{key}/comments, whose commit stores the body's
@@ -69,12 +67,10 @@ Next step is a benchmark of each write path at the base and at the head.`
 //
 // Each path writes to an issue of its own, so one path's growing document or comment list never
 // moves another's cost, and each iteration writes text the one before it did not: a run that
-// wrote the same text twice would measure a tree store that finds its row already there, which
-// is not what a write costs.
+// wrote the same text twice could measure a tree store that finds its row already there, which
+// is not what the first write costs.
 //
-// The base arm is this same file at the branch's fork point, where no write stores a tree; the
-// head arm is this file here. Both run the same requests, so the ratio between them is the added
-// cost the bound is about.
+// To measure the change in cost, compare runs that send the same requests at both revisions.
 func BenchmarkTheWritePathsThatStoreADisplayTree(b *testing.B) {
 	logtest.SetDefault(b, slog.NewTextHandler(io.Discard, nil))
 	// An hour's settlement delay keeps the document closer out of the timed writes: a settlement

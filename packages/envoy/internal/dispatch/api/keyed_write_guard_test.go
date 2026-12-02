@@ -80,9 +80,9 @@ var keyedWriteGuardAllowed = map[string]string{
 	// then reaches the row at the pull request's next event.
 	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
 	// The display tree of a text a committed write stored, written after that write's transaction
-	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
-	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
-	// statement below. It is the reading of a text, keyed by the text itself and inserted
+	// marked the key (api's storeDisplayTrees), and the trees a read made for itself, stored in
+	// the background (api's displayTreeReader). Both end in the same statement. It is the
+	// reading of a text, keyed by the text itself and inserted
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is
 	// undone for it.

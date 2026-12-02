@@ -249,10 +249,8 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 		return WrittenText{}, err
 	}
 	// The version credits the writer alone, and holds the write to the document, which clears the
-	// credit of every edit that write read when it changed the document. It carries the markdown
-	// it stored, whose display tree the commit stores (Ledger.storeVersionTrees), since this write
-	// queues the row itself.
-	ledger.WroteVersion(artifactID, version, stored)
+	// credit of every edit that write read when it changed the document.
+	ledger.WroteVersion(artifactID, version)
 	readBack := ledger.ReadBackOf(artifactID, stored)
 	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored); err != nil {
 		return WrittenText{}, err

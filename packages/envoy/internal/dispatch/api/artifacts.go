@@ -1249,10 +1249,8 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	// clients read this route for its markdown, and a tree they discard would cost them the
 	// read and evict from the cache what a browser is reading.
 	//
-	// Where this markdown is a document version's own text (unsettled false), the ledger stored
-	// its tree behind the commit that wrote it (docs.Ledger.storeVersionTrees), so a browser
-	// opening a document this process has not served since it started copies those bytes. An
-	// unsettled text is no version's stored markdown, so no commit stored its tree.
+	// A document's write stores no display tree. On a miss, the reader builds the tree from
+	// the markdown it answers and stores it for later reads, unless this is a read at a cut.
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)
@@ -1621,12 +1619,8 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// A past version's text is read in the version mode: the attributes the server wrote
 		// into that text are part of what that version said (pmdoc.DisplayVersion).
 		//
-		// No write stores that mode - every writer stores the latest one, and the two modes read
-		// one text into two different trees - so this read is where a version's tree first
-		// reaches the table: it reads the table, and stores what the table did not hold on a
-		// goroutine of its own, beside the rest of the request. A version is read again far
-		// more often than it is written, which is what makes the first read's store worth its
-		// one statement.
+		// No write stores a document version's tree. On a miss, the reader builds it from
+		// the markdown it answers and stores it in the background, unless this is a read at a cut.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)

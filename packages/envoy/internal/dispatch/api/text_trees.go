@@ -14,22 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// storeDisplayTrees stores the display tree of every text a committed write stored, so a read of
-// that text copies the stored bytes instead of reading the markdown again (texttrees). Every call
-// stands right after the write's own commit, in the request that made it and before its response:
-// never inside the transaction, because a tree that cannot be stored must never fail the write,
-// and the read makes it then exactly as it does for a text whose row is not written yet.
+// storeDisplayTrees stores the display trees of the supplied texts after the write that stored
+// them commits, before its response. A read then copies the stored bytes instead of reading the
+// markdown again (texttrees). The store runs outside the transaction because a tree that cannot
+// be stored must never fail the write; a reader can build it on a miss.
 //
 // A failure is logged under subject - the issue, or the id of the row the texts were written for -
 // and changes no answer. Nothing else is reported: the answer a reader is given is the same either
 // way.
 //
-// Every write stores the latest mode, which is what a reader of a comment, a message, an ask or a
-// document's head is shown. A past version is read in the version mode, which no write produces,
-// so its tree is stored by the first read of it (getArtifactVersion) and by nothing else.
+// These writes store the latest mode, which is what reads of comments, messages and asks serve.
+// No write stores a document version's tree in either mode. A read that serves the document's
+// text stores the tree on a miss (displayTreeReader), unless the read is at a cut.
 //
-// The store itself is texttrees.StoreFor, the one policy every path that writes a stored text
-// keeps, which is also why a caller still holding a pooled connection stores nothing.
+// The store itself is texttrees.StoreFor, which stores nothing while a caller holds a pooled
+// connection.
 func (s *server) storeDisplayTrees(ctx context.Context, subject string, texts ...string) {
 	if err := texttrees.StoreFor(ctx, s.deps.Store, pmdoc.DisplayLatest, texts...); err != nil {
 		slog.Warn("dispatch: store display trees failed", "subject", subject, "error", err)
@@ -97,19 +96,17 @@ type readDisplayText struct {
 	verdict bool
 }
 
-// readDisplayTrees is the reader of a request that answers stored texts in the latest mode,
-// which is everything a write stores: a comment, a message, an ask, a broadcast, a document's
-// head. trees is what the caller asked for (wantsDisplayTrees), a false answering no reader at
-// all.
+// readDisplayTrees is the reader of a request that answers texts in the latest mode, such as a
+// comment, message, ask, broadcast or a document's head. It returns no reader if the caller
+// asked for no trees (wantsDisplayTrees).
 func (s *server) readDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayLatest, trees)
 }
 
 // readVersionDisplayTrees is readDisplayTrees for a past version's text, which is read in the
 // version mode because the attributes the server wrote into that text are part of what the
-// version said. No write stores that mode, so the first read of a version stores its tree and
-// every later read of it copies those bytes - the one place a read, rather than a write, is
-// where a tree first reaches the table.
+// version said. On a miss, a read can store that tree for later reads, but a read at a cut
+// stores nothing.
 func (s *server) readVersionDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	return s.readDisplayTreesIn(ctx, pmdoc.DisplayVersion, trees)
 }
@@ -122,11 +119,9 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 }
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
-// own response, which carries the text the request has just written and stored the tree of, a
-// live frame, which is no request, and the cuts and pieces of a stored text a read answers (an
-// edge's excerpt, an Inbox row's subject, a candidate's first line, a handoff's fields), which no
-// writer stores. It reads no row and stores none - for a write, the write beside it does both -
-// and is the same reader otherwise, so one shaping serves a read and a write alike.
+// own response, a live frame, or a piece of a stored text (an edge's excerpt, an Inbox row's
+// subject, a candidate's first line, a handoff's fields). It neither reads nor stores rows.
+// It otherwise works like the reader backed by the table, so both can shape the same answer.
 func builtDisplayTrees(trees bool) *displayTreeReader {
 	if !trees {
 		return nil

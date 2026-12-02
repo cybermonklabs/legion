@@ -343,9 +343,9 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	requireAnsweredTree(t, answered, "recipients.0.message.body_tree", unstoredBody)
 }
 
-// A past version is read in the version mode, which keeps the attributes the server wrote, and
-// no write stores that mode: the first read of a version is where its tree reaches the table,
-// and the latest mode's row of the same text is a row of its own.
+// A past version is read in the version mode, which keeps the attributes the server wrote.
+// The first read stores its version-mode tree, and neither the version write nor that read
+// stores a latest-mode tree.
 func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -367,8 +367,8 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	if want := sameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(sameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
 	}
-	if _, latest := storedTreeIn(t, database, pmdoc.DisplayLatest, version.Markdown); !latest {
-		t.Errorf("the version write stored no latest-mode tree of %q, which the document's own reads answer", version.Markdown)
+	if _, latest := storedTreeIn(t, database, pmdoc.DisplayLatest, version.Markdown); latest {
+		t.Errorf("the table holds a latest-mode tree of %q before the document's own text is read", version.Markdown)
 	}
 }
 

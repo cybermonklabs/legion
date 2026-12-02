@@ -1,13 +1,8 @@
-// Package texttrees is the stored display tree of a stored text: the text_trees table, written by
-// every path that stores a text and read by every path that answers one (migration
-// 20261105121325).
-//
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
-// server, because neither of the two packages that write stored texts can own it: api and docs
-// both write them, and docs cannot import api. Everything either of them needs is here, so a
-// third writer - the architecture importer is one - reaches the table the same way, and the one
-// walk of an ask's stored texts that every path touching one must agree with lives here too
-// (VisitAskTexts).
+// Package texttrees reads and writes display trees in the text_trees table. The API and the
+// architecture importer share its write policy, and the background fill uses the same table.
+// A document version's tree is stored only by the API read that serves its text on a miss,
+// never by a write or a read at a cut. The package also holds the shared walk of an ask's
+// stored texts (VisitAskTexts).
 package texttrees
 
 import (
@@ -58,12 +53,11 @@ type Tree struct {
 	Tree json.RawMessage
 }
 
-// StoreFor stores the display trees of texts through st's pool, under the one policy every path
-// that writes a stored text keeps (api's storeDisplayTrees, docs' storeVersionTrees,
-// architecture's storeComponentTrees): the store stands behind that write's own commit, never
-// inside its transaction, and what it answers is logged by its caller under a subject of that
-// caller's and changes no answer, because a tree that cannot be stored costs a later reader a
-// markdown read and nothing more.
+// StoreFor stores the display trees of texts through st's pool, under the policy shared by
+// api's storeDisplayTrees and architecture's storeComponentTrees: the store runs after the
+// write's own commit, never inside its transaction. A caller logs any error without changing
+// its answer, because a tree that cannot be stored costs a later reader a markdown read and
+// nothing more.
 //
 // It stores nothing and answers nil in the two cases that are no failure. There is no text to
 // store; or the caller still holds a pooled connection, where taking a second one is the
