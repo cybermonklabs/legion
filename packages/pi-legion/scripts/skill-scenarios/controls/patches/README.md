@@ -24,6 +24,58 @@ The tree keeps all other changes, including the architect's text changes in `ctl
 The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
 If a named subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
 
+### Forward control manifests
+
+These manifests cut text at #6110's head `5e1dcb7d5deca9a2281404f7da9c1840c518a433`.
+Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
+Inline drops include the adjacent space; line drops include the newline. Drops from code
+also take out string concatenation or format arguments where the deleted text used them.
+
+| Manifest in `controls/` | File changed in the label tree | Drop file in `controls/drops/` or patch in `controls/patches/` | Text removed |
+| --- | --- | --- | --- |
+| `forward-accept-return.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-phase-finished.txt` | The acceptance choices on `phase-finished`, and the sentence saying that the move counts no review round. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-old-base.txt` | A parent whose checks name an old or missing base commit goes back to testing or implementing. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-news-prompt.txt` | Sign off or move back after reading the changed design. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-review-changes.txt` | Send the issue back when the reviewer requests changes to the base merge. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-red-head.txt` | Send back a head whose code you read red at acceptance. |
+| | `packages/daemon/internal/prompts/go/architect-root.md` and `packages/daemon/internal/prompts/go/architect.md` | `forward-accept-go-role-move.txt` | The `request_backward_move` instruction and the sentence saying that the move counts no review round. |
+| | `packages/daemon/internal/prompts/go/architect-root.md` | `forward-accept-go-root-catch-up.txt` | The root architect's acceptance choices on `catch-up`. |
+| | `packages/daemon/internal/prompts/go/architect-root.md` | `forward-accept-go-carried.txt` | Accept or send back an issue carried into the tree in `accepting`. |
+| | `packages/daemon/internal/prompts/go/architect.md` | `forward-accept-go-child-catch-up.txt` | The child architect's acceptance choices on `catch-up`. |
+| | `packages/daemon/internal/prompts/roles/architect-root.md` | `forward-accept-role-carried.txt` | Accept or send back a root carried in `accepting`. |
+| | `packages/daemon/internal/prompts/roles/architect-root.md` | `forward-accept-role-root.txt` | The root architect's sign-off and return instructions. |
+| | `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-child.txt` | The child architect's sign-off and return instructions. |
+| | `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-child-news.txt` | Sign the child off or send it back on changed design news. |
+| | `packages/daemon/internal/workflow/catch_up.go` | `forward-accept-catch-up-notice.txt` | The `catch-up` reason's instruction to read the evidence and either sign off or move back. |
+| | `packages/daemon/internal/workflow/design_news.go` | `forward-accept-news-task.txt` | The accepting architect's closing instruction in the design news task. |
+| | `packages/daemon/internal/workflow/design_news.go` | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The sentence telling the root architect how to answer a member's news in acceptance, and its format argument. |
+| | `packages/daemon/internal/workflow/wake.go` | `forward-accept-settlement-task.txt` | The instruction to read the evidence and either sign off or move back in a CI settlement wake task. |
+| | `packages/pi-legion/src/tools.ts` | `forward-accept-tool-signoff.txt` | The `sign_off` description's sentence ending in a move back for a parent whose checks name an old or missing base commit. |
+| | `packages/pi-shared/src/legion-phase-ops.ts` | `forward-accept-tool-move.txt` | The `request_backward_move` description's sentences on an architect's move from acceptance and its review count. |
+| | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
+| | `skills/legion-architect/references/acceptance.md` | `forward-accept-reference-review.txt` | Send the issue back from acceptance when review of the base merge requests changes. |
+| `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | The phase introduction that says the retro may start after the issue closes. |
+| | `packages/daemon/internal/prompts/go/implementer.md` and `packages/daemon/internal/prompts/roles/implementer.md` | `forward-retro-closed-work.txt` | The retro is the exception to the implementer's work ending at close. |
+| | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-worker-session.txt` | The session can last past workflow exit for the retro. |
+| | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-stop.txt` | Only an operator can stop the role during the retro after close. |
+| | `packages/daemon/internal/prompts/roles/mechanics/headless.md` | `forward-retro-closed-headless-session.txt` | The session is kept past close for the retro. |
+| | `skills/legion-retro/SKILL.md` | `forward-retro-closed-skill.txt` | Send defects to the tree's root architect after close, and treat `DEFECT_ISSUE_CLOSED` as no failed step. |
+| `forward-merged-task.txt` | `packages/daemon/internal/workflow/effects.go` and `packages/daemon/internal/workflow/retro.go` | `forward-merged-task.patch` | Revert the change that sends unmet requirements in an open issue's already-merged retro to `report_defect` instead of to the tree's root architect. |
+| | `skills/legion-retro/SKILL.md` | `forward-merged-task-unmet.txt` | The sentence that sends an unmet requirement to `report_defect`. |
+| `forward-take-back.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-release.txt` | The child-release instruction to ask the merger to take the accepted ancestor back. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-notice.txt` | The `child-status` notice instructions that tell the architect to ask the merger to take the accepted ancestor back. |
+
+`forward-merged-task.patch` is the output of:
+
+```bash
+git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
+  79f0a8044a10 5e1dcb7d -- \
+  packages/daemon/internal/workflow/effects.go packages/daemon/internal/workflow/retro.go
+```
+
+The patch leaves `retroAfterCloseTask` and the text it produces unchanged. The closed-issue
+control leaves the daemon task intact too.
+
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
 #4902's own change of `packages/daemon/internal/prompts/go/architect-common.md`: the paragraph
@@ -72,7 +124,7 @@ git archive --format=tar 6b0ece5c101b1d63bec807f90417a6c75bb0870f \
   skills/legion-architect/references/plan.md | tar -x -C <dir>
 ```
 
-## The drop texts (`controls/drops/`)
+## The owner-walk drop texts (`controls/drops/`)
 
 Each file holds the exact bytes a `drop` line takes out, with no final newline. Where a text
 starts with one or two newlines, those are the end of the line before it and the blank line after

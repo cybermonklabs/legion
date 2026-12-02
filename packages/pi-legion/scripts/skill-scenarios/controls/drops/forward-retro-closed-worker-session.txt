@@ -1,0 +1,1 @@
+Your session lasts until your issue leaves the workflow, or later for your retro: completing your phase ends your assignment, not your session, and no move between phases stops you. 

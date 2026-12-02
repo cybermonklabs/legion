@@ -1,0 +1,14 @@
+The daemon refuses, changing nothing, a " +
+        "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
+        "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
+        "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
+        "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
+        "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
+        "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
+        "during the wait); it also refuses it while an issue beneath it is still in the workflow (SIGNOFF_CHILD_IN_WORKFLOW, naming " +
+        "each one), since a parent is accepted only once no issue beneath it is still in the workflow, on a head that need not carry " +
+        "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
+        "every needed child's merge; send one whose pass names an older base commit, or none, back to testing (implementing " +
+        "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +
+        "merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that " +
+        "base commit) with request_backward_move. 

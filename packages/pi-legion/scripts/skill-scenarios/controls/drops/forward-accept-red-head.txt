@@ -1,0 +1,1 @@
+So does your own read before you accept: you accept no head whose code you read red, and send it back with `request_backward_move`. 

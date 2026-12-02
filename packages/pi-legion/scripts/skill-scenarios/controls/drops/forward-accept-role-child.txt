@@ -1,0 +1,5 @@
+Then accept with `sign_off`, which moves the task to its next step, or to retro where your
+acceptance is its last step, or send it back with
+`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`), a
+parent whose pass names an older base commit, or none, to `testing` (`implementing` where no tester
+step comes before acceptance); a parent's code fix goes to a child.

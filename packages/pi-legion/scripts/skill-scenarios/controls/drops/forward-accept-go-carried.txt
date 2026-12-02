@@ -1,0 +1,1 @@
+The daemon has already started the role of its current phase, or, for a held root, sends you a `held` notice to retry or escalate; resume the tree from there, and one carried in `accepting` is yours to accept with `sign_off`, as above, or send back. 

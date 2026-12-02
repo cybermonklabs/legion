@@ -1,0 +1,1 @@
+Your session is kept until your issue closes, including every production check that starts before that close, or later for a retro that comes to it after the close, so other roles on this issue may ask you questions through Envoy; answer them. 
