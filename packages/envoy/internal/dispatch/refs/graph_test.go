@@ -721,6 +721,40 @@ func edgesStatement(t *testing.T, q Queryer, query Query) recordedStatement {
 	return recorder.statements[0]
 }
 
+// TestEveryEdgeReadStatementStartsWithItsTag holds readEdgeRows to EdgesTag: the statement it
+// sends for the in and the out read of a node of every kind nodeRegistry resolves (nodeKinds),
+// and for a document's in read with WholeDocuments true, starts with the tag, so the query text
+// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
+// node loads that follow it. The node read is addressed by a uuid, as an ask, a comment and a
+// message are, so that the arms over an item's blocks are in the statements too. The database is
+// empty: only the text the read sends is judged, and Postgres still runs every statement.
+func TestEveryEdgeReadStatementStartsWithItsTag(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const id = "00000000-0000-4000-8000-000000000001"
+	var queries []Query
+	for _, kind := range nodeKinds {
+		for _, direction := range []string{"in", "out"} {
+			queries = append(queries, Query{Direction: direction, Kind: kind, ID: id})
+		}
+	}
+	queries = append(queries, Query{Direction: "in", Kind: "artifact", ID: id, WholeDocuments: true})
+	for _, query := range queries {
+		recorder := &statementRecorder{Queryer: pool}
+		if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+			t.Fatalf("read the edge rows of %+v: %v", query, err)
+		}
+		if len(recorder.statements) == 0 {
+			t.Errorf("readEdgeRows sent no statement for %+v; want its one", query)
+		}
+		for _, statement := range recorder.statements {
+			if !strings.HasPrefix(statement.sql, EdgesTag) {
+				t.Errorf("readEdgeRows' statement for %+v does not start with EdgesTag %q:\n%s", query, EdgesTag, statement.sql)
+			}
+		}
+	}
+}
+
 // edgeStatementRows runs an in statement and answers its rows, in the order it gave them.
 func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []edgeKey {
 	t.Helper()
