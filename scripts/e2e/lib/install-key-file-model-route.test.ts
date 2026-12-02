@@ -196,7 +196,7 @@ describe("the key-file model route installer", () => {
   test("removing --key-dir (the caller's own unconditional cleanup) leaves nothing under --dest that can serve the key", async () => {
     const { dest, keyDir, keyContents } = install();
     rmSync(keyDir, { recursive: true, force: true });
-    expect(existsSync(dest)).toBe(true); // the call record survives, as evidence does
+    expect(existsSync(dest)).toBe(true);
     for (const entry of readdirSync(dest)) {
       expect(entry).not.toBe("anthropic-key");
       expect(readFileSync(join(dest, entry), "utf8")).not.toContain(keyContents);

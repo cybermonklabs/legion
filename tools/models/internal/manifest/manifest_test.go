@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,34 @@ func (f *fixture) declareTemporal() {
 
 func TestFixtureNeedsNoGoTests(t *testing.T) { newFixture(t).valid(1) }
 
+func TestSimLimitIsOptionalAndMustBePositive(t *testing.T) {
+	f := newFixture(t)
+	f.valid(1)
+	depths := f.model["depths"].(fields)
+	depths["sim"] = fields{"limit": "2s"}
+	if got := f.load().Models()[0].Depths["sim"].Limit; got != "2s" {
+		t.Fatalf("sim limit = %q", got)
+	}
+	depths["sim"] = fields{"limit": "0s"}
+	f.refused("depths.sim.limit", "expected a positive Go duration")
+}
+
+func TestGoTestPostgresRequiresTrue(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	addComparison(f.model, "agrees", "replay")
+	for _, value := range []any{false, "true", 1, nil, []any{}, fields{}} {
+		t.Run(fmt.Sprintf("%T-%v", value, value), func(t *testing.T) {
+			test["postgres"] = value
+			f.refused("go_tests[0].postgres", "expected true")
+		})
+	}
+	test["postgres"] = true
+	if got := f.load().Models()[0].GoTests[0].Postgres; !got {
+		t.Fatal("postgres true missing from runner settings")
+	}
+}
+
 func TestQuintMainAcceptsUniversalNewlines(t *testing.T) {
 	f := newFixture(t)
 	// The line comment ends at the lone CR, before the invariant.
@@ -234,6 +263,18 @@ func TestGoSeedMustFitUint64(t *testing.T) {
 	}
 }
 
+func TestModelsExposeDecimalSeedsForBothDepths(t *testing.T) {
+	f := newFixture(t)
+	f.depth("ci")["seeds"] = []string{"0x51a7", "00020", "0O17", "0B101"}
+	model := f.load().Models()[0]
+	if got, want := model.Depths["ci"].Seeds, []string{"20903", "20", "15", "5"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ci seeds = %v, want %v", got, want)
+	}
+	if deep, ok := model.Depths["deep"]; !ok || len(deep.Seeds) != 0 {
+		t.Fatalf("deep seeds = %v, depth present = %t", deep.Seeds, ok)
+	}
+}
+
 func TestDeepSimulateRefusesFixedSeed(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["simulate"].(fields)["seed"] = "0x51a7"
@@ -293,6 +334,14 @@ func TestLeanProofsAcceptUniversalNewlines(t *testing.T) {
 	f.addLean()
 	f.write(fixtureDir+"/Proofs.lean", "-- note\rtheorem verified : True := by trivial\r\n")
 	f.valid(2)
+}
+
+func TestLinesNormalizesLineEndings(t *testing.T) {
+	got := slices.Collect(Lines("first\r\nsecond\r\n\rthird\nlast\n"))
+	want := []string{"first", "second", "", "third", "last"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
 }
 
 func TestLeanProofsWithInvalidUTF8NameField(t *testing.T) {
