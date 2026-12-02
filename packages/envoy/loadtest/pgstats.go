@@ -7,16 +7,19 @@ package main
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -848,4 +851,122 @@ func writePGJSON(path string, v any) error {
 		return err
 	}
 	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// --- the window read of pg_stat_statements (Part D of dispatch://INFRA-7159's plan) -------------
+//
+// The judge's statements diagnostic is a window read, not the reset-and-cumulative read above:
+// every row of pg_stat_statements for the database is read, with no limit, at the measured
+// window's start and at its end, subtracted by queryid (never a reset), and ranked by the increase
+// of total execution time. The list is marked partial when pg_stat_statements_info.dealloc rose
+// between the two reads, since a statement the server evicted between them loses its start figures.
+// Each read is psql -X --csv of queryid, calls, total_exec_time, rows, shared_blks_read,
+// shared_blks_hit and left(query, 200); pgStatementReading holds one row.
+
+// pgStatementReading is one row of a window read of pg_stat_statements.
+type pgStatementReading struct {
+	QueryID        int64
+	Calls          int64
+	TotalExecTime  float64
+	Rows           int64
+	SharedBlksRead int64
+	SharedBlksHit  int64
+	Query          string
+}
+
+// pgStatementColumnsCSV are the columns each window read asks for, in order, as the CSV header
+// names them.
+var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}
+
+// pgStatementsWindowQuery is the read of every row of pg_stat_statements for the current database,
+// with no limit, so both edges of the window read the same population.
+func pgStatementsWindowQuery() string {
+	return "select queryid, calls, total_exec_time, rows, shared_blks_read, shared_blks_hit, left(query, " +
+		strconv.Itoa(pgStatementTextMax) + ") as query\nfrom " + pgStatementsExtension +
+		"\nwhere dbid = (select oid from pg_database where datname = current_database())"
+}
+
+// parsePGStatementCSV reads the rows of one window read from psql's --csv output: a header row of
+// pgStatementColumnsCSV, then one row per statement. A row whose queryid or a figure is not a
+// number is an error, so a malformed read is never counted as no statement.
+func parsePGStatementCSV(r io.Reader) ([]pgStatementReading, error) {
+	cr := csv.NewReader(r)
+	cr.FieldsPerRecord = len(pgStatementColumnsCSV)
+	records, err := cr.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("the statements CSV did not parse: %w", err)
+	}
+	if len(records) == 0 {
+		return nil, errors.New("the statements CSV is empty, with no header row")
+	}
+	if !slices.Equal(records[0], pgStatementColumnsCSV) {
+		return nil, fmt.Errorf("the statements CSV header is %v, want %v", records[0], pgStatementColumnsCSV)
+	}
+	var rows []pgStatementReading
+	for i, rec := range records[1:] {
+		qid, err1 := strconv.ParseInt(rec[0], 10, 64)
+		calls, err2 := strconv.ParseInt(rec[1], 10, 64)
+		total, err3 := strconv.ParseFloat(rec[2], 64)
+		nrows, err4 := strconv.ParseInt(rec[3], 10, 64)
+		read, err5 := strconv.ParseInt(rec[4], 10, 64)
+		hit, err6 := strconv.ParseInt(rec[5], 10, 64)
+		if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+			return nil, fmt.Errorf("statements CSV row %d: %w", i+1, err)
+		}
+		rows = append(rows, pgStatementReading{QueryID: qid, Calls: calls, TotalExecTime: total,
+			Rows: nrows, SharedBlksRead: read, SharedBlksHit: hit, Query: rec[6]})
+	}
+	return rows, nil
+}
+
+// rankedStatement is one statement's increase over the window: its figures at the window's end
+// minus its figures at the start, by queryid. A statement with no start row is new in the window
+// and counts from zero.
+type rankedStatement struct {
+	QueryID                int64   `json:"queryid"`
+	Query                  string  `json:"query"`
+	CallsIncrease          int64   `json:"calls_increase"`
+	TotalExecTimeIncrease  float64 `json:"total_exec_time_increase"`
+	RowsIncrease           int64   `json:"rows_increase"`
+	SharedBlksReadIncrease int64   `json:"shared_blks_read_increase"`
+	SharedBlksHitIncrease  int64   `json:"shared_blks_hit_increase"`
+}
+
+// topStatementsByIncrease subtracts the window's two reads by queryid and ranks the statements by
+// the increase of their total execution time, the greatest first, keeping top of them. A statement
+// in the end read and not the start counts from zero; one only in the start (the server evicted it)
+// is dropped, since its window increase cannot be read. deallocRose, true when
+// pg_stat_statements_info.dealloc rose between the reads, marks the list partial: a statement the
+// server evicted lost its start figures. Only statements whose total time grew are kept.
+func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, top int) (ranked []rankedStatement, partial bool) {
+	startByID := map[int64]pgStatementReading{}
+	for _, s := range start {
+		startByID[s.QueryID] = s
+	}
+	for _, e := range end {
+		base := startByID[e.QueryID] // zero value when the statement is new in the window
+		increase := e.TotalExecTime - base.TotalExecTime
+		if increase <= 0 {
+			continue
+		}
+		ranked = append(ranked, rankedStatement{
+			QueryID:                e.QueryID,
+			Query:                  e.Query,
+			CallsIncrease:          e.Calls - base.Calls,
+			TotalExecTimeIncrease:  increase,
+			RowsIncrease:           e.Rows - base.Rows,
+			SharedBlksReadIncrease: e.SharedBlksRead - base.SharedBlksRead,
+			SharedBlksHitIncrease:  e.SharedBlksHit - base.SharedBlksHit,
+		})
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].TotalExecTimeIncrease != ranked[j].TotalExecTimeIncrease {
+			return ranked[i].TotalExecTimeIncrease > ranked[j].TotalExecTimeIncrease
+		}
+		return ranked[i].QueryID < ranked[j].QueryID
+	})
+	if top > 0 && len(ranked) > top {
+		ranked = ranked[:top]
+	}
+	return ranked, deallocRose
 }

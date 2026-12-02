@@ -268,6 +268,12 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 		}
 	}
 
+	// Recompute search_text_versions.search for private/author rows after body and artifact_versions
+	// markdown have been replaced, since search_text_versions has no trigger maintaining search.
+	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, privateProjects); err != nil {
+		return nil, fmt.Errorf("recompute private search_text_versions.search: %w", err)
+	}
+
 	// Replace embeddings vectors with fixed-seed deterministic vectors and updated hashes.
 	if err := scrubPrivateEmbeddings(ctx, database.Pool, privateProjects, seedBase); err != nil {
 		return nil, fmt.Errorf("scrub private embeddings: %w", err)
@@ -626,6 +632,27 @@ func formatPgVector(vec []float32) string {
 	}
 	b.WriteByte(']')
 	return b.String()
+}
+
+func recomputePrivateSearchTextVersions(ctx context.Context, pool *store.Pool, privateProjects []string) error {
+	rule, ok := copyRules["search_text_versions"]
+	if !ok {
+		return nil
+	}
+	where, err := scrubWhereClause(rule)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx, fmt.Sprintf(`
+		update search_text_versions t
+		set search = case t.kind
+			when 'issue' then issue_search_vector(t.id, t.body,
+				(select a.markdown from public.artifact_versions a
+				 where a.artifact_id = t.spec_artifact_id and a.number = t.spec_version))
+			else search_vector('', search_text(t.body))
+		end
+		where %s`, where), privateProjects)
+	return err
 }
 
 // reseedPrivateDocuments deletes doc_updates, doc_snapshots, and doc_checkpoints for every private

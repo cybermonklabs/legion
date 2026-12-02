@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "copy_id": "copy-fixture",
+  "started_at": "2026-12-01T05:00:00Z",
+  "finished_at": "2026-12-01T06:00:00Z",
+  "clone": {"instance": "example-instance", "recovery_point": "2026-12-01T04:00:00Z", "tier": "db-custom-8-32768", "postgres_version": "17"},
+  "multiple": 2,
+  "key_rule": "replica r in 1..m-1 of issue P-n is P-(n + r*N_P), N_P the project's next_number - 1; a project document's slug gets -r<r>, a stored session's id -r<r>",
+  "id_rule": "replica r of uuid id is md5(id || ':' || r)::uuid; every event gets a new id from events_id_seq in its source order, its per-issue seq kept",
+  "time_shift_seconds": 3600,
+  "kinds": [{"kind": "issues", "clone": 500, "copy": 1000}],
+  "census": {
+    "issues_by_project_status": [],
+    "events_by_type_hour": [],
+    "search_windows": [],
+    "sizes": {
+      "clone": {"issue_bytes": {"count": 500, "p50": 3000, "p90": 9000, "p95": 15000, "p99": 40000, "max": 120000}, "versions_per_document": {"count": 0, "p50": 0, "p90": 0, "p95": 0, "p99": 0, "max": 0}, "backlinks_per_issue": {"count": 0, "p50": 0, "p90": 0, "p95": 0, "p99": 0, "max": 0}, "age_bands": []},
+      "copy": {"issue_bytes": {"count": 1000, "p50": 3000, "p90": 9000, "p95": 15000, "p99": 40000, "max": 120000}, "versions_per_document": {"count": 0, "p50": 0, "p90": 0, "p95": 0, "p99": 0, "max": 0}, "backlinks_per_issue": {"count": 0, "p50": 0, "p90": 0, "p95": 0, "p99": 0, "max": 0}, "age_bands": []}
+    }
+  },
+  "private_projects": [],
+  "probe": {"projects": [], "readers": [], "nonce": "", "counts": [], "expected": []},
+  "largest": {"rule": "", "candidates": 0, "clone": [], "copy": []},
+  "project_spans": [{"project": "FIXT", "issues": 400}, {"project": "FIXT2", "issues": 100}],
+  "write_targets": {
+    "from": "2026-11-30T04:00:00Z",
+    "to": "2026-12-01T04:00:00Z",
+    "targets": [
+      {"event_type": "comment.created", "project": "FIXT", "count": 2000},
+      {"event_type": "issue.created", "project": "FIXT", "count": 90},
+      {"event_type": "issue.created", "project": "FIXT2", "count": 10}
+    ]
+  },
+  "disk": {"database_bytes": 0, "instance_free_bytes": 0}
+}

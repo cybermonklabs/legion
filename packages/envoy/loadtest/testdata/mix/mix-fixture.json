@@ -1,0 +1,208 @@
+{
+  "schema": 1,
+  "families_version": 1,
+  "source": {
+    "view": "projects/example-project/locations/global/buckets/example-bucket/views/example-view",
+    "from": "2026-11-30T04:00:00Z",
+    "to": "2026-12-01T04:00:00Z",
+    "filter": "resource.type=\"k8s_container\" textPayload:\"msg=\\\"dispatch: request\\\"\"",
+    "sample": {"windows": 96, "window_seconds": 60, "slot_seconds": 900, "seed": 20261201, "starts": [], "weight": 15},
+    "pages_read": 1,
+    "lines_read": 1,
+    "complete": true,
+    "sha256": ""
+  },
+  "totals": {"request_lines": 2273300, "log_entries": 0, "log_entries_metric": "logging.googleapis.com/log_entry_count"},
+  "hours": [90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 181864, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932, 90932],
+  "routes": [
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}", "family": "issue-read", "kind": "read",
+      "requests_per_day": 250000, "basis": "sample",
+      "requests_per_hour": [10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 20000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000],
+      "statuses": {"2xx": 225000, "3xx": 25000}, "not_modified_share": 0.1, "conditional": true,
+      "caller_kinds": {"user": 50000, "session": 200000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 50000, "callers": 7}, "session": {"requests": 200000, "callers": 900}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.30}, {"key": "FIXT-2", "weight": 0.10}, {"key": "FIXT-999", "weight": 0.05}], "distinct": 300, "rest_weight": 0.55}],
+      "answer_bytes": {"p50": 6000, "p95": 60000},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}/events", "family": "events", "kind": "read",
+      "requests_per_day": 125000, "basis": "sample",
+      "requests_per_hour": [5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 10000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000],
+      "statuses": {"2xx": 100000, "3xx": 25000}, "not_modified_share": 0.2, "conditional": true,
+      "caller_kinds": {"shared-token": 125000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"shared-token": {"requests": 125000, "callers": 1}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.5}], "distinct": 50, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 3757, "p95": 20000},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/references/questions", "family": "question-map", "kind": "read",
+      "requests_per_day": 50000, "basis": "sample",
+      "requests_per_hour": [2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 4000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000],
+      "statuses": {"2xx": 50000}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 50000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 50000, "callers": 5}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 67, "p95": 400},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/agents/{session_id}/answers", "family": "answers-poll", "kind": "read",
+      "requests_per_day": 1728000, "basis": "sample",
+      "requests_per_hour": [69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 138240, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120, 69120],
+      "statuses": {"2xx": 1728000}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 1728000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 1728000, "callers": 2289}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "session_id", "top": [{"key": "session-1", "weight": 0.001}], "distinct": 2289, "rest_weight": 0.999}],
+      "answer_bytes": {"p50": 30, "p95": 30},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/ws/live", "family": "websockets", "kind": "read",
+      "requests_per_day": 2500, "basis": "exact",
+      "requests_per_hour": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, 100, 100, 100, 100, 100, 100, 100, 100, 100],
+      "statuses": {"1xx": 2500}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 2500},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 2500, "callers": 7}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 0, "p95": 0},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/ws/doc/{room}", "family": "websockets", "kind": "read",
+      "requests_per_day": 2500, "basis": "exact",
+      "requests_per_hour": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, 100, 100, 100, 100, 100, 100, 100, 100, 100],
+      "statuses": {"1xx": 2500}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 2500},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 2500, "callers": 7}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "room", "top": [{"key": "00000000-0000-4000-8000-000000000001", "weight": 0.5}], "distinct": 20, "rest_weight": 0.5}],
+      "answer_bytes": {"p50": 0, "p95": 0},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/issues/{key}/references", "family": "references", "kind": "read",
+      "requests_per_day": 25000, "basis": "sample",
+      "requests_per_hour": [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 2000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
+      "statuses": {"2xx": 17250, "3xx": 7500, "5xx": 250}, "not_modified_share": 0.3, "conditional": true,
+      "caller_kinds": {"session": 25000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 25000, "callers": 300}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.2}], "distinct": 100, "rest_weight": 0.8}],
+      "answer_bytes": {"p50": 2551, "p95": 30000},
+      "modeled": ["query"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues/{key}/comments", "family": "comments", "kind": "write",
+      "requests_per_day": 2500, "basis": "exact",
+      "requests_per_hour": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 200, 100, 100, 100, 100, 100, 100, 100, 100, 100],
+      "statuses": {"2xx": 2500}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"shared-token": 2500},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"shared-token": {"requests": 2500, "callers": 1}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 0.4}], "distinct": 40, "rest_weight": 0.6}],
+      "answer_bytes": {"p50": 900, "p95": 4000},
+      "modeled": ["body"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/search", "family": "search", "kind": "read",
+      "requests_per_day": 12500, "basis": "exact",
+      "requests_per_hour": [500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 1000, 500, 500, 500, 500, 500, 500, 500, 500, 500],
+      "statuses": {"2xx": 12500}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"session": 12500},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"session": {"requests": 12500, "callers": 200}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 5000, "p95": 40000},
+      "modeled": ["query", "search_text"],
+      "search_shapes": {"meaning-every": 9000, "keyword": 2500, "meaning-scoped": 1000}
+    },
+    {
+      "method": "GET", "route": "unmatched", "family": "none", "kind": "read",
+      "requests_per_day": 25000, "basis": "sample",
+      "requests_per_hour": [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 2000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
+      "statuses": {"4xx": 25000}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"anonymous": 25000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"anonymous": {"requests": 25000, "callers": 1}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 19, "p95": 19},
+      "modeled": ["query"]
+    },
+    {
+      "method": "GET", "route": "/api/v1/priorities", "family": "other", "kind": "read",
+      "requests_per_day": 50000, "basis": "sample",
+      "requests_per_hour": [2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 4000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000],
+      "statuses": {"2xx": 50000}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 50000},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 50000, "callers": 3}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 151, "p95": 20751},
+      "forms": [
+        {"form": "summary", "per_day": 37500, "per_hour": [1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 3000, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500]},
+        {"form": "full", "per_day": 12500, "per_hour": [500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 1000, 500, 500, 500, 500, 500, 500, 500, 500, 500]}
+      ],
+      "modeled": ["query"]
+    },
+    {
+      "method": "POST", "route": "/api/v1/issues", "family": "other", "kind": "write",
+      "requests_per_day": 250, "basis": "exact",
+      "requests_per_hour": [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 10, 10, 10, 10, 10, 10, 10, 10, 10],
+      "statuses": {"2xx": 250}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 250},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 250, "callers": 4}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "answer_bytes": {"p50": 2000, "p95": 9000},
+      "modeled": ["body"]
+    },
+    {
+      "method": "PATCH", "route": "/api/v1/issues/{key}", "family": "other", "kind": "write",
+      "requests_per_day": 50, "basis": "exact",
+      "requests_per_hour": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+      "statuses": {"2xx": 50}, "not_modified_share": 0, "conditional": false,
+      "caller_kinds": {"user": 50},
+      "user_agents": [],
+      "peers": {"agents": [], "caller_kinds": {"user": {"requests": 50, "callers": 2}}, "credentials": {}, "room_schema": "unavailable", "issuer": "unavailable"},
+      "keys": [{"hole": "key", "top": [{"key": "FIXT-1", "weight": 1}], "distinct": 1, "rest_weight": 0}],
+      "answer_bytes": {"p50": 2000, "p95": 9000},
+      "modeled": ["body"]
+    }
+  ],
+  "sockets": [
+    {"route": "/ws/live", "ended_per_day": 2500, "mean_concurrent": 40, "lifetime_p50_seconds": 600, "lifetime_p95_seconds": 7200},
+    {"route": "/ws/doc/{room}", "ended_per_day": 2500, "mean_concurrent": 12, "lifetime_p50_seconds": 300, "lifetime_p95_seconds": 1800}
+  ],
+  "sessions": {
+    "metric": "prometheus.googleapis.com/envoy_active_sessions/gauge",
+    "day": {"mean": 1800, "peak": 2289, "answers_polls_per_second": 20},
+    "hours": [
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1500, "peak": 1650, "answers_polls_per_second": 38.4},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 2000, "peak": 2289, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2},
+      {"mean": 1700, "peak": 1600, "answers_polls_per_second": 19.2}
+    ]
+  }
+}

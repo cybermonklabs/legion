@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The Prometheus endpoint that DISPATCH_METRICS_ADDR names (GET /metrics). The 5 s sampler
@@ -362,4 +363,338 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	out.SettlementsWaitingMax = ptr(maxOf(single("dispatch_settlements_waiting")), "")
 	out.LogDropped = ptr(deltaOf(single("dispatch_log_dropped_total")), "")
 	return out
+}
+
+// --- the judge's per-process sampler (Part D of dispatch://INFRA-7159's plan) --------------------
+//
+// The judge reads the four series envoy_dispatch_* (not the load test's own dispatch_*) from each
+// Dispatch process's API port over the measured window. cluster.sh adds a headless Service whose
+// addresses are the processes; the sampler resolves it on each scrape and scrapes every address,
+// each process identified by its address and its first scrape. A counter that goes down is a new
+// process (the registry is fresh). The load stops at the window's end; every process stays up for a
+// drain of 60 s and two scrape intervals, and the last scrape is taken after the drain, so each
+// frame written in the window is in the live histogram, stamped or at +Inf, and the unstamped
+// count is read after the drain too. The judge sums, per bucket, each process's scrape after the
+// drain minus its first scrape at the window's start (warm-up and setup out).
+
+// envoyMetricsPrefix is the series prefix the judge's sampler keeps, the server's own
+// (internal/metrics), as against the load test's dispatch_* instruments.
+const envoyMetricsPrefix = "envoy_dispatch_"
+
+// judgeScrapeInterval is how often the sampler scrapes each process, and judgeDrain how long the
+// processes stay up after the window's end. A gap of more than two intervals between a process's
+// scrapes is a lost scrape, which marks the measures it feeds unmeasured.
+const (
+	judgeScrapeInterval = 5 * time.Second
+	judgeDrain          = 60 * time.Second
+)
+
+// processScrape is one scrape of one Dispatch process's /metrics: its moment and its
+// envoy_dispatch_* series by metricKey, nil Series for a scrape that failed (unanswered, or did
+// not parse).
+type processScrape struct {
+	At     time.Time
+	Series map[string]float64
+}
+
+// finalMetrics is a process's final metrics log, read from its pod's log once it ended: the four
+// series its shutdown wrote (DISPATCH_FINAL_METRICS_LOG=1) and whether the end line said complete.
+// A process that ended but whose log carries no complete end line (a kill) has none, which marks
+// the measures it feeds unmeasured.
+type finalMetrics struct {
+	Series   map[string]float64
+	Complete bool
+}
+
+// dispatchProcess is one Dispatch process over the window as the sampler saw it: its address, the
+// scrapes of it in time order (over the window and the drain), its container's start time from the
+// Kubernetes API (zero when the process was already up at the window's start), whether it ended
+// inside the window (a rollout, a drain, a kill), its final metrics log when it ended whole, and
+// the unstamped total it last reported. A process that ended with no complete final log (a kill)
+// is not whole, and the measures it feeds are unmeasured.
+type dispatchProcess struct {
+	Address   string
+	StartTime time.Time
+	Ended     bool
+	Scrapes   []processScrape
+	Final     *finalMetrics
+	Unstamped int64
+}
+
+// windowSeries is the window's summed per-process deltas of every envoy_dispatch_* series, the
+// summed unstamped total, and whether a process the measures need is not whole (Unmeasured, with
+// Reason): a lost scrape, a process whose start or end is not whole. A series the delta map does
+// not hold had no observation in the window.
+type windowSeries struct {
+	Delta      map[string]float64
+	Unstamped  int64
+	Unmeasured bool
+	Reason     string
+}
+
+// processCounter is a process's monotone request counter: the sum of every envoy_dispatch_* _count
+// series of a scrape. A scrape whose counter is below the previous scrape's at the same address
+// comes from a fresh process (groupByProcess).
+func processCounter(series map[string]float64) float64 {
+	total := 0.0
+	for key, v := range series {
+		name, _ := splitMetricKey(key)
+		if strings.HasSuffix(name, "_count") {
+			total += v
+		}
+	}
+	return total
+}
+
+// groupByProcess splits one address's scrapes, oldest first, into processes: a scrape whose
+// monotone counter is below the previous good scrape's starts a new process, since a process's
+// registry is fresh. A failed scrape (nil Series) stays with the open process so its gap is seen.
+func groupByProcess(address string, scrapes []processScrape) []dispatchProcess {
+	var procs []dispatchProcess
+	var cur *dispatchProcess
+	last := math.Inf(-1)
+	for _, s := range scrapes {
+		if s.Series != nil {
+			if c := processCounter(s.Series); cur == nil || c < last {
+				procs = append(procs, dispatchProcess{Address: address})
+				cur = &procs[len(procs)-1]
+			}
+			last = processCounter(s.Series)
+		}
+		if cur == nil {
+			procs = append(procs, dispatchProcess{Address: address})
+			cur = &procs[len(procs)-1]
+		}
+		cur.Scrapes = append(cur.Scrapes, s)
+	}
+	return procs
+}
+
+// sampleWindow sums, per envoy_dispatch_* series, each process's delta over the window: its last
+// value (its final metrics log when it ended, else its last scrape after the drain) minus its
+// first value (0 for a process that started inside the window, since its registry began empty,
+// else its first scrape at the window's start). A process that is not whole -- a lost scrape, a
+// start or end not whole -- marks the whole window unmeasured, which the request measures read.
+func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
+	out := windowSeries{Delta: map[string]float64{}}
+	for _, p := range procs {
+		var good []processScrape
+		for _, s := range p.Scrapes {
+			if s.Series != nil {
+				good = append(good, s)
+			}
+		}
+		if len(good) == 0 && p.Final == nil {
+			out.Unmeasured, out.Reason = true, "a process at "+p.Address+" had no scrape"
+			continue
+		}
+		// A gap of more than two intervals between good scrapes is a lost scrape.
+		for i := 1; i < len(good); i++ {
+			if good[i].At.Sub(good[i-1].At) > 2*interval {
+				out.Unmeasured, out.Reason = true, "a scrape of the process at "+p.Address+" was lost for more than two intervals"
+			}
+		}
+
+		startedInWindow := !p.StartTime.IsZero() && !p.StartTime.Before(windowStart)
+		var first map[string]float64
+		if startedInWindow {
+			first = nil // the registry began empty: count from zero
+			if len(good) == 0 || good[0].At.Sub(p.StartTime) > 2*interval {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" started in the window but its first scrape was not within two intervals of its start"
+			}
+		} else {
+			first = good[0].Series
+		}
+
+		var last map[string]float64
+		switch {
+		case p.Final != nil:
+			if !p.Final.Complete {
+				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
+			}
+			last = p.Final.Series
+		case p.Ended:
+			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
+			if len(good) > 0 {
+				last = good[len(good)-1].Series
+			}
+		case len(good) > 0:
+			last = good[len(good)-1].Series
+		default:
+			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" has no last scrape and no final metrics line"
+		}
+
+		for key, v := range last {
+			out.Delta[key] += v - first[key]
+		}
+		out.Unstamped += p.Unstamped
+	}
+	return out
+}
+
+// seriesHist aggregates, from the window's delta map, the buckets, count and sum of a histogram
+// metric over every label combo keep accepts (the le label dropped). The buckets are the
+// cumulative counts the exposition carries, by upper bound (math.Inf(1) for +Inf).
+type seriesHist struct {
+	Buckets []histBucket
+	Count   float64
+	Sum     float64
+}
+
+func aggregateHistogram(delta map[string]float64, metric string, keep func(labels map[string]string) bool) seriesHist {
+	byLE := map[float64]float64{}
+	var h seriesHist
+	for key, v := range delta {
+		name, labels := splitMetricKey(key)
+		switch name {
+		case metric + "_bucket":
+			if !keep(labels) {
+				continue
+			}
+			le := math.Inf(1)
+			if labels["le"] != "+Inf" {
+				parsed, err := strconv.ParseFloat(labels["le"], 64)
+				if err != nil {
+					continue
+				}
+				le = parsed
+			}
+			byLE[le] += v
+		case metric + "_count":
+			if keep(labels) {
+				h.Count += v
+			}
+		case metric + "_sum":
+			if keep(labels) {
+				h.Sum += v
+			}
+		}
+	}
+	for le, count := range byLE {
+		h.Buckets = append(h.Buckets, histBucket{le: le, count: count})
+	}
+	sort.Slice(h.Buckets, func(i, j int) bool { return h.Buckets[i].le < h.Buckets[j].le })
+	return h
+}
+
+// atOrBelow is the cumulative count of observations at or below le: the count of the bucket whose
+// upper bound is le, or, when no bucket has that exact bound, the count of the greatest bound at or
+// below it (the buckets are cumulative). The judge's percentile verdict reads it at the limit's
+// bucket, which is one of metrics.LimitBuckets.
+func (h seriesHist) atOrBelow(le float64) float64 {
+	count := 0.0
+	for _, b := range h.Buckets {
+		if b.le <= le {
+			count = b.count
+		}
+	}
+	return count
+}
+
+// interpolatedPercentile is the p-th percentile of a cumulative histogram, interpolated inside the
+// bucket it falls in (Prometheus's histogram_quantile): the value is shown, labelled interpolated,
+// while the verdict is the count at or below the limit's bucket. Zero observations give 0, false.
+func (h seriesHist) interpolatedPercentile(p float64) (float64, bool) {
+	if h.Count <= 0 || len(h.Buckets) == 0 {
+		return 0, false
+	}
+	rank := p * h.Count
+	lowerBound, lowerCount := 0.0, 0.0
+	for _, b := range h.Buckets {
+		if b.count >= rank {
+			if math.IsInf(b.le, 1) {
+				return lowerBound, true
+			}
+			if b.count == lowerCount {
+				return b.le, true
+			}
+			return lowerBound + (b.le-lowerBound)*(rank-lowerCount)/(b.count-lowerCount), true
+		}
+		lowerBound, lowerCount = b.le, b.count
+	}
+	return lowerBound, true
+}
+
+// scrapeEnvoyMetrics GETs base/metrics and keeps its envoy_dispatch_* series, the judge's four
+// series; an error when the GET fails, answers other than 200, does not parse, or holds no such
+// series (a process the scrape did not reach).
+func scrapeEnvoyMetrics(base string) (map[string]float64, error) {
+	url := base + "/metrics"
+	body, err := getOK(context.Background(), shortClient, url)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	m, err := parseMetrics(body, envoyMetricsPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
+	}
+	if len(m) == 0 {
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), envoyMetricsPrefix)
+	}
+	return m, nil
+}
+
+// The final metrics log a process writes at its shutdown (cmd/dispatch's writeFinalMetrics under
+// DISPATCH_FINAL_METRICS_LOG=1), as slog's text records: one finalMetricsLine per exposition line,
+// then the finalMetricsEnd line with its count of lines and complete. The unstamped total is the
+// unstampedMessage line (events.UnstampedMessage). These are the strings the server writes; the
+// sampler follows each pod's log (kubectl logs -f) and reads them after the pod goes.
+const (
+	finalMetricsLinePrefix = "dispatch: final metrics "
+	finalMetricsEndMessage = "dispatch: final metrics end"
+	unstampedMessage       = "dispatch: live delivery unstamped"
+)
+
+// readFinalMetricsLog reads a process's final metrics log from r: its four series from the
+// exposition lines each finalMetricsLinePrefix line carries, whether the end line was read with
+// its count of lines matching and complete=true (a process whose end is whole), and the last
+// unstamped total. A log with no end line (a kill) gives complete=false. It parses slog's text
+// key=value records (parseLineFields), the exposition line unquoted from msg, not a bare prefix.
+func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
+	series := map[string]float64{}
+	var unstamped int64
+	read, endLines, endSeen, endComplete := 0, 0, false, false
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 1<<16), 1<<20)
+	for sc.Scan() {
+		fields, err := parseLineFields(strings.TrimSpace(sc.Text()))
+		if err != nil {
+			continue
+		}
+		var msg string
+		values := map[string]string{}
+		for _, f := range fields {
+			values[f.Key] = f.Value
+			if f.Key == "msg" {
+				msg = f.Value
+			}
+		}
+		switch {
+		case msg == finalMetricsEndMessage:
+			endSeen = true
+			endComplete = values["complete"] == "true"
+			endLines, _ = strconv.Atoi(values["lines"])
+		case msg == unstampedMessage:
+			if n, err := strconv.ParseInt(values["total"], 10, 64); err == nil {
+				unstamped = n
+			}
+		default:
+			line, ok := strings.CutPrefix(msg, finalMetricsLinePrefix)
+			if !ok {
+				continue
+			}
+			read++
+			name, labels, value, err := parseMetricLine(strings.TrimSpace(line))
+			if err == nil && strings.HasPrefix(name, envoyMetricsPrefix) {
+				series[metricKey(name, labels)] = value
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, 0, err
+	}
+	// The end is whole when the end line was read with its count of lines and complete=true.
+	complete := endSeen && endComplete && endLines == read
+	return &finalMetrics{Series: series, Complete: complete}, unstamped, nil
 }

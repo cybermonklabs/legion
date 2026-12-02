@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,14 @@ type copyOptions struct {
 	Candidates       int
 	ScrubSeed        uint64
 	CheckTargetOnly  bool
+	ProbeProjects    bool
+	ProbeNonce       string
+	Rank             bool
+	RankSide         string
+	ServerURL        string
+	TokenFile        string
+	ServiceUser      string
+	HTTPClient       *http.Client
 	SkipMigrate      bool
 	Logger           *log.Logger
 	// Probe overrides pgCopyProbe{database.Pool} in unit tests that check guard rules without
@@ -90,6 +99,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	if database == nil {
 		return nil, errors.New("copyDatabase cannot run past the guard without a database connection")
+	}
+	if opts.ProbeProjects {
+		return runCopyProbeProjects(ctx, database, opts, logger)
+	}
+	if opts.Rank {
+		return runCopyRank(ctx, database, opts, logger)
 	}
 
 	multiple := opts.Multiple
@@ -204,12 +219,149 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 
 	if opts.OutDir != "" {
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
+			if len(rec.Largest.Clone) == 0 && len(rec.Largest.Copy) == 0 {
+				rec.Largest = existing.Largest
+			}
+			if len(rec.Probe.Projects) == 0 {
+				rec.Probe = existing.Probe
+			}
+		}
 		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
 			return nil, err
 		}
 		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
 	}
 	return rec, nil
+}
+
+func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
+	rec, err := loadOrNewCopyRecord(opts.OutDir)
+	if err != nil {
+		return nil, err
+	}
+	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+	if err != nil {
+		return nil, err
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	if err := writeProbeProjects(ctx, database, rec, client, opts.ServerURL, header, opts.ProbeNonce); err != nil {
+		return nil, fmt.Errorf("probe projects: %w", err)
+	}
+	logger.Printf("wrote probe projects %v (nonce=%s, expectations=%d)", rec.Probe.Projects, rec.Probe.Nonce, len(rec.Probe.Expected))
+	if opts.OutDir != "" {
+		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
+			return nil, err
+		}
+		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
+	}
+	return rec, nil
+}
+
+func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
+	rec, err := loadOrNewCopyRecord(opts.OutDir)
+	if err != nil {
+		return nil, err
+	}
+	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+	if err != nil {
+		return nil, err
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	candidates := opts.Candidates
+	if candidates <= 0 {
+		candidates = 500
+	}
+	read := httpAnswerReader(client, opts.ServerURL, header)
+	side := strings.ToLower(strings.TrimSpace(opts.RankSide))
+	if side == "" || side == "auto" {
+		if rec.Multiple > 0 && len(rec.ProjectSpans) > 0 && (len(rec.Largest.Clone) > 0 || (len(rec.Kinds) > 0 && rec.Kinds[0].Copy > 0)) {
+			side = "copy"
+		} else {
+			side = "clone"
+		}
+	}
+	switch side {
+	case "clone":
+		if err := rankCloneLargest(ctx, database.Pool, rec, candidates, read); err != nil {
+			return nil, fmt.Errorf("rank clone largest: %w", err)
+		}
+		logger.Printf("ranked %d clone largest issues (candidates=%d)", len(rec.Largest.Clone), candidates)
+	case "copy":
+		if len(rec.ProjectSpans) == 0 {
+			return nil, errors.New("rank copy requires project_spans in copy.json (run loadgen copy first)")
+		}
+		if err := rankCopyLargest(ctx, database.Pool, rec, candidates, read); err != nil {
+			return nil, fmt.Errorf("rank copy largest: %w", err)
+		}
+		logger.Printf("ranked %d copy largest issues (candidates=%d)", len(rec.Largest.Copy), candidates)
+	default:
+		return nil, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
+	}
+	if opts.OutDir != "" {
+		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
+			return nil, err
+		}
+		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
+	}
+	return rec, nil
+}
+
+func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
+	h := http.Header{}
+	if strings.TrimSpace(tokenFile) != "" {
+		raw, err := os.ReadFile(strings.TrimSpace(tokenFile))
+		if err != nil {
+			return nil, fmt.Errorf("read -token-file %s: %w", tokenFile, err)
+		}
+		tok := strings.TrimSpace(string(raw))
+		if tok == "" {
+			return nil, fmt.Errorf("-token-file %s is empty", tokenFile)
+		}
+		h.Set("Authorization", "Bearer "+tok)
+		return h, nil
+	}
+	user := strings.TrimSpace(serviceUser)
+	if user == "" {
+		user = "dispatch-copy"
+	}
+	h.Set("X-Dispatch-User", user)
+	return h, nil
+}
+
+func readCopyRecordFile(outDir string) (*copyRecord, error) {
+	if strings.TrimSpace(outDir) == "" {
+		return nil, os.ErrNotExist
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, copyRecordFile))
+	if err != nil {
+		return nil, err
+	}
+	var rec copyRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", filepath.Join(outDir, copyRecordFile), err)
+	}
+	return &rec, nil
+}
+
+func loadOrNewCopyRecord(outDir string) (*copyRecord, error) {
+	rec, err := readCopyRecordFile(outDir)
+	if err == nil {
+		if rec.Schema == 0 {
+			rec.Schema = copySchema
+		}
+		return rec, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return &copyRecord{Schema: copySchema}, nil
 }
 
 func writeCopyRecordFile(outDir string, rec *copyRecord) error {
@@ -249,6 +401,13 @@ type copyCLIConfig struct {
 	copyID           string
 	candidates       int
 	scrubSeed        uint64
+	probeProjects    bool
+	probeNonce       string
+	rank             bool
+	rankSide         string
+	serverURL        string
+	tokenFile        string
+	serviceUser      string
 }
 
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
@@ -273,6 +432,13 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs.StringVar(&cfg.copyID, "copy-id", "", "identifier recorded in copy.json and public.loadtest_copy_progress")
 	fs.IntVar(&cfg.candidates, "candidates", 500, "candidate list size per ranking arm for largest issues")
 	fs.Uint64Var(&cfg.scrubSeed, "scrub-seed", 20261201, "deterministic seed for private-text replacement")
+	fs.BoolVar(&cfg.probeProjects, "probe-projects", false, "write the PROBEA and PROBEB probe projects through -server and update copy.json")
+	fs.StringVar(&cfg.probeNonce, "probe-nonce", "", "optional fixed nonce for probeb<nonce> and probepop<nonce>")
+	fs.BoolVar(&cfg.rank, "rank", false, "rank the largest issues through -server and update copy.json")
+	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
+	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
+	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
+	fs.StringVar(&cfg.serviceUser, "service-user", "dispatch-copy", "X-Dispatch-User value for -server when -token-file is empty")
 	return fs
 }
 
@@ -309,12 +475,51 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		Candidates:      cfg.candidates,
 		ScrubSeed:       cfg.scrubSeed,
 		CheckTargetOnly: cfg.checkTarget,
+		ProbeProjects:   cfg.probeProjects,
+		ProbeNonce:      strings.TrimSpace(cfg.probeNonce),
+		Rank:            cfg.rank,
+		RankSide:        strings.TrimSpace(cfg.rankSide),
+		ServerURL:       strings.TrimSpace(cfg.serverURL),
+		TokenFile:       strings.TrimSpace(cfg.tokenFile),
+		ServiceUser:     strings.TrimSpace(cfg.serviceUser),
+	}
+
+	modeCount := 0
+	if cfg.checkTarget {
+		modeCount++
+	}
+	if cfg.probeProjects {
+		modeCount++
+	}
+	if cfg.rank {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -probe-projects, or -rank")
 	}
 
 	if cfg.checkTarget {
 		return target, opts, nil
 	}
-
+	if cfg.probeProjects || cfg.rank {
+		if opts.ServerURL == "" {
+			return nil, copyOptions{}, errors.New("-server is required for -probe-projects and -rank")
+		}
+		if opts.OutDir == "" {
+			return nil, copyOptions{}, errors.New("-out is required")
+		}
+		if cfg.rank {
+			if opts.Candidates < 1 {
+				return nil, copyOptions{}, fmt.Errorf("-candidates must be >= 1, got %d", opts.Candidates)
+			}
+			switch strings.ToLower(opts.RankSide) {
+			case "", "auto", "clone", "copy":
+			default:
+				return nil, copyOptions{}, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
+			}
+		}
+		return target, opts, nil
+	}
 	if cfg.multiple < 1 {
 		return nil, copyOptions{}, fmt.Errorf("-multiple must be >= 1, got %d", cfg.multiple)
 	}

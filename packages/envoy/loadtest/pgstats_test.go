@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -611,4 +612,61 @@ func TestPGSizeRefusesBadFlags(t *testing.T) {
 			t.Errorf("runPGSize(%v): want an error naming %q, got %v", tc.args, tc.want, err)
 		}
 	}
+}
+
+// TestTopStatementsRankByTheirIncreaseInTheWindow: the statements diagnostic is a window read, two
+// reads of every row subtracted by queryid and ranked by the increase of total execution time, not
+// the reset-and-cumulative read. Against two synthetic reads where one statement has a small
+// cumulative total at the window's start but ran the most during it, that statement ranks first by
+// its increase though it is outside the cumulative top; a dealloc rise marks the list partial. The
+// expected increase is computed from the fixtures' own fields by hand.
+func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
+	start := readStatementCSV(t, "testdata/pg-statements/start-synthetic.csv")
+	end := readStatementCSV(t, "testdata/pg-statements/end-synthetic.csv")
+
+	ranked, partial := topStatementsByIncrease(start, end, false, 20)
+	if partial {
+		t.Error("no dealloc rise: the list is not partial")
+	}
+	if len(ranked) == 0 {
+		t.Fatal("the read ranked no statement")
+	}
+	// queryid 1003 ran most in the window: its cumulative total is 50 at the start and 90000 at
+	// the end, an increase of 89950, the greatest of any statement, though its cumulative total is
+	// far below the two statements at 900000 and 400000.
+	if ranked[0].QueryID != 1003 {
+		t.Fatalf("the statement ranked first is queryid %d, want 1003 (the one that ran most in the window)", ranked[0].QueryID)
+	}
+	if ranked[0].TotalExecTimeIncrease != 89950 {
+		t.Errorf("its increase is %g, want 90000 - 50 = 89950", ranked[0].TotalExecTimeIncrease)
+	}
+	// The two cumulative-top statements increased little (10 and 200), so they rank below it.
+	for _, r := range ranked {
+		if r.QueryID == 1001 && r.TotalExecTimeIncrease >= ranked[0].TotalExecTimeIncrease {
+			t.Error("the cumulative-top statement ranks no higher than the one that ran most in the window")
+		}
+	}
+	// A statement that only ran in the window (queryid 1005) is counted from zero.
+	if !slices.ContainsFunc(ranked, func(r rankedStatement) bool { return r.QueryID == 1005 && r.TotalExecTimeIncrease == 300 }) {
+		t.Error("a statement new in the window is counted from zero")
+	}
+	// A dealloc rise between the two reads marks the list partial.
+	if _, partial := topStatementsByIncrease(start, end, true, 20); !partial {
+		t.Error("a dealloc rise must mark the list partial")
+	}
+}
+
+// readStatementCSV reads a window read's rows from a --csv fixture.
+func readStatementCSV(t *testing.T, path string) []pgStatementReading {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := parsePGStatementCSV(f)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return rows
 }

@@ -23,6 +23,8 @@ commands:
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
+                   (-source mix replays a saved mix of loadgen mix-fetch on the copy of loadgen copy:
+                   -mix, -copy, -rate-multiple, -session-multiple, -mix-hour, -mix-change, -mix-only)
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);
@@ -45,7 +47,13 @@ commands:
   vm-sample        sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into
                    a cgroup.jsonl, the file cgroup-merge reads
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
-                   the step's cloudsql-cpu.json
+                   the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
+  judge            read a run's four series from each Dispatch process, the clone's CPU and the
+                   probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
+  effects          judge a run's six effects from the step's effects.json (no lost or doubled write,
+                   dense issue numbers, no cross-project cycle, every owed frame in owner order)
+  prod-latency     a route family's p95 from production's latency histogram (Managed Prometheus) and
+                   from the same hour's request lines (the request-log view), side by side, for c-metrics
   pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
                    over it, and write the step's pg-statements.json when the step ends (SIGTERM)
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
@@ -74,7 +82,8 @@ commands:
   replay-logical-dump
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
-                   -replay-* flags and -rng-seed), as JSON counts
+                   -replay-* flags and -rng-seed), as JSON counts; with -source mix, the requests,
+                   sessions, polls and sockets a mix run would send over -duration (run's mix flags)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -90,6 +99,12 @@ func main() {
 		err = runProxy(os.Args[2:])
 	case "copy":
 		err = runCopy(os.Args[2:])
+	case "mix-fetch":
+		err = runMixFetch(os.Args[2:])
+	case "mix-redact":
+		err = runMixRedact(os.Args[2:])
+	case "route-census":
+		err = runRouteCensus(os.Args[2:])
 	case "seed":
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
@@ -124,6 +139,12 @@ func main() {
 		err = runVMSample(os.Args[2:])
 	case "cloudsql-cpu":
 		err = runCloudSQLCPU(os.Args[2:])
+	case "judge":
+		err = runJudge(os.Args[2:])
+	case "effects":
+		err = runEffects(os.Args[2:])
+	case "prod-latency":
+		err = runProdLatency(os.Args[2:])
 	case "pg-statements":
 		err = runPGStatements(os.Args[2:])
 	case "pg-size":
@@ -157,7 +178,7 @@ func main() {
 	case "replay-logical-dump":
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
-		err = runReplayPlan(os.Args[2:])
+		err = runReplayPlanCommand(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":

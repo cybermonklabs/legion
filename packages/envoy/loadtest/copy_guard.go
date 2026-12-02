@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// cloudSQLAdminBase is the default Cloud SQL Admin API v1 base URL.
+// cloudSQLAdminBase is the default Cloud SQL Admin API base URL.
 const cloudSQLAdminBase = "https://sqladmin.googleapis.com"
 
 // cloudSQLAllowedDatabases are the only databases a Cloud SQL clone target may hold once
@@ -269,7 +269,10 @@ func (t cloudSQLCopyTarget) fetchInstance(ctx context.Context) (cloudSQLInstance
 	if base == "" {
 		base = cloudSQLAdminBase
 	}
-	endpoint := base + "/v1/projects/" + url.PathEscape(t.Project) + "/instances/" + url.PathEscape(t.Instance)
+	endpoint, err := url.JoinPath(base, "sql", "v1beta4", "projects", t.Project, "instances", t.Instance)
+	if err != nil {
+		return cloudSQLInstanceResponse{}, fmt.Errorf("build Cloud SQL instances.get URL: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return cloudSQLInstanceResponse{}, fmt.Errorf("build Cloud SQL instances.get request: %w", err)

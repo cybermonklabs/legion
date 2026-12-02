@@ -31,6 +31,10 @@ type liveFrame struct {
 	// replay is set by a resuming socket (-live-resume) on a frame its subscription replayed: one
 	// whose id is at or below the event log's max(id) read just before the socket opened.
 	replay bool
+	// ownerOutOfOrder is set when the frame's event id is not above the previous frame's of the
+	// same owner (its issue, else its document, else its project) on the same connection: the
+	// order a reader of one owner's events is owed.
+	ownerOutOfOrder bool
 }
 
 // liveFrames builds the frames of one connection in order: each frame's marker and created_at come
@@ -40,6 +44,8 @@ type liveFrames struct {
 	nonce    int64
 	prevID   int64
 	havePrev bool
+	// lastByOwner is each owner's highest event id so far on the connection.
+	lastByOwner map[string]int64
 }
 
 // framedEvent is one event of the feed as the server writes it (model.Event), read for its id and
@@ -69,10 +75,32 @@ func (fs *liveFrames) frame(at, id int64, event []byte, idFromEvent bool) liveFr
 		if !ev.CreatedAt.IsZero() {
 			f.created = ev.CreatedAt.UnixNano()
 		}
+		if owner := eventOwner(ev.Event); owner != "" {
+			if fs.lastByOwner == nil {
+				fs.lastByOwner = map[string]int64{}
+			}
+			last, seen := fs.lastByOwner[owner]
+			f.ownerOutOfOrder = seen && f.id <= last
+			fs.lastByOwner[owner] = max(last, f.id)
+		}
 	}
 	f.outOfOrder = fs.havePrev && f.id <= fs.prevID
 	fs.prevID, fs.havePrev = f.id, true
 	return f
+}
+
+// eventOwner is the owner whose order an event keeps: its issue, else its document, else its
+// project; "" for none.
+func eventOwner(ev model.Event) string {
+	switch {
+	case ev.IssueKey != nil && *ev.IssueKey != "":
+		return "issue:" + *ev.IssueKey
+	case ev.ArtifactID != nil && *ev.ArtifactID != "":
+		return "artifact:" + *ev.ArtifactID
+	case ev.Project != "":
+		return "project:" + ev.Project
+	}
+	return ""
 }
 
 // parseLiveID is a live frame's decimal id, 0 when it names none.

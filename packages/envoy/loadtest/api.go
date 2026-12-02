@@ -276,6 +276,31 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 
 // callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.send(ctx, method, path, w, contentType, payload, key, sendOptions{})
+}
+
+// sendOptions are what a request of the mix replay sends beside the rest: the validator of its
+// reader's last 2xx answer (If-None-Match, "" for none), and no credential at all for a caller the
+// request line names anonymous.
+type sendOptions struct {
+	ifNoneMatch string
+	anonymous   bool
+}
+
+// callMix sends one request of the mix replay with a JSON body (none when body is nil) under opts.
+func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
+	if body == nil {
+		return a.send(ctx, method, path, w, "", nil, "", opts)
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return callResult{err: err}
+	}
+	return a.send(ctx, method, path, w, "application/json", payload, "", opts)
+}
+
+// send sends one request and reads the whole response.
+func (a *api) send(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, opts sendOptions) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -310,10 +335,15 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case opts.anonymous:
+	case w.person != "":
 		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)
