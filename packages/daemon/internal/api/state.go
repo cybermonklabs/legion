@@ -47,7 +47,7 @@ type State struct {
 	// served whole and says by this which contract it was built at.
 	Contract            *ContractView        `json:"contract,omitempty"`
 	Admission           Admission            `json:"admission"`
-	Issues              map[string]Issue     `json:"issues"` // the issue record, keyed by issue key
+	Issues              map[string]Issue     `json:"issues"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
 	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
@@ -820,7 +820,7 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.StepRole): a role of the deployment, which no
+	// its hold took it out of step (record.Issue.WorkerAt): a role of the deployment, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`

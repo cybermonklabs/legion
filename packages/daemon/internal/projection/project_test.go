@@ -1389,16 +1389,24 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 
 // An issue at step is worked by the role of its running step, which no phase names
 // (phase.RoleFor answers none for step), so the served issue names that role (`stepRole`,
-// record.Issue.StepRole) and carries that role's entry and the entry its claim was given, as an
+// record.Issue.WorkerAt) and carries that role's entry and the entry its claim was given, as an
 // issue at testing carries its tester's; a child at step carries that role's handshake too, as a
 // child at testing carries its tester's. An issue held from step names the role too, as it names
 // `heldFrom`, and carries neither number, as every held issue does. An issue at a phase of
 // Legion's names no `stepRole`, whatever its plan rows say runs there: its phase names the role.
 func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
+	// issue stands at p with one running step of role at place 2, the step its phase, or the phase
+	// its hold is from, runs (record.RunningStep, as a read of its plan rows answers it).
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
+		at := p
+		if p == phase.Held {
+			at = phase.Step
+		}
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key, StepRole: running}
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
+			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
+				Phase: at, Agent: claim.Agent(running)}}}
 	}
 	held := issue("LEGION-71", phase.Held, checker)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}

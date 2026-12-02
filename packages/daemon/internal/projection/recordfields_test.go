@@ -220,7 +220,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			Ask: "9a8fd348-55d5-4d72-a793-3cd037f75f13", Since: record.EventMark{Seq: 12, At: projectedAt.Add(-time.Hour)},
 			AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		},
-		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt, StepRole: "checker",
+		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
+		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+			Phase: phase.Step, Agent: "checker"}},
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
@@ -336,7 +338,9 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	const atStep = "LEGION-505"
 	stepIssue := record.Issue{
 		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", StepRole: "checker",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+			Phase: phase.Step, Agent: "checker"}},
 	}
 
 	store := projectionStore{

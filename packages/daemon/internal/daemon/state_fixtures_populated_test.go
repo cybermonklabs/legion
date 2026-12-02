@@ -204,7 +204,7 @@ func populatedRecord(s *seeding) {
 	childAtWork.Parent = new("LEGION-208")
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
-	// role the deployment defines, which the phase alone does not name (record.Issue.StepRole, read
+	// role the deployment defines, which the phase alone does not name (record.Issue.WorkerAt, read
 	// from the plan rows below). It holds a slot and is at work, and no claim of the checker exists
 	// yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)

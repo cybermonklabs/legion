@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -453,7 +452,6 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		issue.StepRole = "checker"
 		r.put(t, issue)(ctx, tx)
 		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-50",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-50-architect", GivenAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
@@ -471,25 +469,25 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 		// the issue last in every transaction that moves its task.
 		r.put(t, issue)(ctx, tx)
 	})
-	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
+	moveTo := func(p phase.Phase, place record.TaskPlace) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
 			if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", place, record.TaskRunning); err != nil {
 				t.Fatalf("move the task of %s to %+v: %v", issue.Key, place, err)
 			}
-			issue.Phase, issue.StepRole = p, claim.Role(role)
+			issue.Phase = p
 			r.put(t, issue)(ctx, tx)
 		}
 	}
 
-	from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Step, at(3), "linter")), stepRoleField)
+	from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Step, at(3))), stepRoleField)
 	if from[stepRoleField] != `"checker"` || to[stepRoleField] != `"linter"` {
 		t.Fatalf("the move of %s from the checker's step to the linter's names its step role from %s to %s, want \"checker\" to \"linter\"",
 			issue.Key, from[stepRoleField], to[stepRoleField])
 	}
 	// The control: the same write again moves nothing Dispatch observes.
 	assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)))
-	from, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "")),
+	from, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})),
 		record.StateFieldPhase, stepRoleField)
 	if from[stepRoleField] != `"linter"` || to[stepRoleField] != "null" {
 		t.Fatalf("the move of %s out of the linter's step names its step role from %s to %s, want \"linter\" to null",
