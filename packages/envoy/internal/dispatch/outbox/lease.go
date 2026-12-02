@@ -26,6 +26,10 @@ const (
 	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
 	// inserts events, whichever process committed it.
 	eventsChannel = "dispatch_events"
+	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
+	// that inserts delivery intents, waking the holder for intents committed with no new event
+	// (a Retry, an adoption).
+	intentsChannel = "dispatch_delivery_intents"
 	// natsLossGrace is how long the holder's NATS connection may stay down before the holder gives
 	// the hold up, so that a process whose NATS works can publish instead.
 	natsLossGrace = 3 * time.Second
@@ -297,7 +301,7 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalStandby()
@@ -307,7 +311,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == eventsChannel:
+			case channel == eventsChannel || channel == intentsChannel:
 				o.signal()
 			case payload == publisherHold:
 				o.signalStandby()
