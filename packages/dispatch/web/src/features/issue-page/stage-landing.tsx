@@ -12,8 +12,10 @@ import {
 import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
+import { pageColumn } from "../../theme/classes";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
+import { ItemMatchList } from "../issue/ItemMatchList";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { firstHighlightTerm } from "../search/search-model";
@@ -47,7 +49,9 @@ import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding"
  * does not land itself: `instead`, the address replaced where it writes an id short beside a view's
  * address (`?ask=`, `?comment=`) or under `?mark=`, with the whole id under the same parameter, and
  * nothing while that id or an ask the address names is still read; `document`, the document or file
- * the address opens in place of the outline and of every view (`OpenedDocument.tsx`); and
+ * the address opens in place of the outline and of every view (`OpenedDocument.tsx`), under the
+ * list of the items a `?mark=` id written short names where it names several (`ItemMatchList`), as
+ * today's page lists them for an ambiguous `?comment=`; and
  * `outline`, the route the outline is drawn at in place of the address's, which is the issue's own
  * for an approval request's address, whose entry the header draws, so the outline lands on no item
  * of it. None, and the stage draws the outline or the view. Every other item an address names - on
@@ -95,7 +99,11 @@ export function useStageLanding({ issue, route }: SlotProps): {
   // address that opens its document reads them here (a view's address draws the view), under the
   // key the outline reads them by and kept fresh by events as it keeps them, so it costs no request
   // of its own. A short id is resolved here and written whole under `?mark=`, so the document lands
-  // on the item under its whole id.
+  // on the item under its whole id; one that names several items lists them over the document.
+  // While the comments read stands failed, nothing says whether a whole id is a comment's, so it is
+  // taken as an ask, as an id no comment holds is, and the document lands on it where it is one;
+  // the comments, once read, decide it again. An id written short waits for them: an ask's lookup
+  // of it could name an ask that only shares its first characters.
   const listed = opened === undefined ? undefined : address.documentItem;
   const marked = listed?.kind === "mark" ? listed.id : undefined;
   const comments = useQuery({
@@ -104,17 +112,21 @@ export function useStageLanding({ issue, route }: SlotProps): {
     enabled: marked !== undefined,
   });
   const markedItem =
-    marked === undefined || comments.data === undefined
+    marked === undefined
       ? undefined
-      : {
-          id: marked,
-          kind: comments.data.some(
-            (comment) =>
-              comment.id === marked || (isIdPrefix(marked) && comment.id.startsWith(marked))
-          )
-            ? ("comment" as const)
-            : ("ask" as const),
-        };
+      : comments.data === undefined
+        ? comments.isError && !isIdPrefix(marked)
+          ? { id: marked, kind: "ask" as const }
+          : undefined
+        : {
+            id: marked,
+            kind: comments.data.some(
+              (comment) =>
+                comment.id === marked || (isIdPrefix(marked) && comment.id.startsWith(marked))
+            )
+              ? ("comment" as const)
+              : ("ask" as const),
+          };
   const markLanding = useAddressedItem(owner, markedItem, "mark");
   const documentItem =
     listed?.kind !== "mark"
@@ -179,6 +191,14 @@ export function useStageLanding({ issue, route }: SlotProps): {
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
         item={documentItem}
+        matches={
+          markLanding.candidates === undefined || markedItem === undefined
+            ? undefined
+            : {
+                candidates: markLanding.candidates,
+                route: { id: markedItem.id, key: issue.key, kind: markedItem.kind },
+              }
+        }
       />
     ),
   };
@@ -188,7 +208,9 @@ export function useStageLanding({ issue, route }: SlotProps): {
  * The document the address opens (`useStageLanding`'s `document`), with the page's toolbars and
  * diffs. It is an element of its own, so a toolbar an editor publishes as the reader types
  * (`useDocumentToolbars`) draws it alone, and not the stage with the outline and each of its
- * rows, whose editors report through the sink alone for that reason (`useToolbarSink`).
+ * rows, whose editors report through the sink alone for that reason (`useToolbarSink`). Over it,
+ * in the document's column, it lists `matches`: the items a `?mark=` id written short names,
+ * where it names several, each linked to its own address, with today's list (`ItemMatchList`).
  */
 function OpenedDocumentSlot({
   artifact,
@@ -197,37 +219,45 @@ function OpenedDocumentSlot({
   isClosed,
   issueKey,
   item,
+  matches,
 }: Pick<
   ComponentProps<typeof OpenedDocument>,
   "artifact" | "artifactRoute" | "highlightTerm" | "isClosed" | "issueKey" | "item"
->): ReactNode {
+> & { readonly matches: ComponentProps<typeof ItemMatchList> | undefined }): ReactNode {
   const openDocument = useOpenDocument(issueKey);
   const { diffs, showDiff, toolbarSink } = useDocumentToolbars();
   const openedId = artifact?.id ?? "";
   return (
-    <OpenedDocument
-      artifact={artifact}
-      artifactRoute={artifactRoute}
-      highlightTerm={highlightTerm}
-      isClosed={isClosed}
-      issueKey={issueKey}
-      item={item}
-      onShowDiff={(next) => showDiff(openedId, next)}
-      onToolbarChange={toolbarSink(openedId)}
-      // A version picked in the document's own editor opens it at that version, which goes back
-      // where the document does (`useOpenDocument`).
-      onVersionChange={(version) =>
-        openDocument(
-          buildIssuePath({
-            key: issueKey,
-            kind: "artifact",
-            slug: artifactRoute.slug,
-            ...(version === null ? {} : { version }),
-          })
-        )
-      }
-      showDiff={diffs.has(openedId)}
-    />
+    <>
+      {matches === undefined ? null : (
+        <div className={pageColumn}>
+          <ItemMatchList {...matches} />
+        </div>
+      )}
+      <OpenedDocument
+        artifact={artifact}
+        artifactRoute={artifactRoute}
+        highlightTerm={highlightTerm}
+        isClosed={isClosed}
+        issueKey={issueKey}
+        item={item}
+        onShowDiff={(next) => showDiff(openedId, next)}
+        onToolbarChange={toolbarSink(openedId)}
+        // A version picked in the document's own editor opens it at that version, which goes back
+        // where the document does (`useOpenDocument`).
+        onVersionChange={(version) =>
+          openDocument(
+            buildIssuePath({
+              key: issueKey,
+              kind: "artifact",
+              slug: artifactRoute.slug,
+              ...(version === null ? {} : { version }),
+            })
+          )
+        }
+        showDiff={diffs.has(openedId)}
+      />
+    </>
   );
 }
 

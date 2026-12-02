@@ -1,4 +1,5 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
+import { ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1238,6 +1239,105 @@ test("IssuePage keeps Documents on after it rewrites a cold-loaded document's ?m
     view.unmount();
     listComments.mockRestore();
     getReferences.mockRestore();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+// A `?mark=` written short that two comments start with names neither: the opened document lists
+// the matches, one entry for each with a link to it, as today's page lists them for an ambiguous
+// `?comment=` (`ItemMatchList`), and the address stays as the reader wrote it.
+test("IssuePage lists the matches of a ?mark= written short that two comments share", async () => {
+  const restore = stubIssuePage(issue);
+  const twin = `${SHORT_ID}-9999-4999-8999-999999999999`;
+  const listComments = spyOn(api, "listComments").mockResolvedValue([
+    { ...itemComment, id: WHOLE_ID },
+    { ...itemComment, body: "The twin note.", id: twin },
+  ]);
+  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+    new ApiError(409, {
+      candidates: [WHOLE_ID, twin].map((id, index) => ({
+        first_line: index === 0 ? "Anchored note." : "The twin note.",
+        id,
+        issue_key: "CORE-1",
+        kind: "comment",
+        ref: `dispatch://CORE-1/comment/${id}`,
+      })),
+      code: ID_AMBIGUOUS,
+      error: `the id prefix "${SHORT_ID}" names 2 items; write more of the id`,
+    })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "The spec",
+    token: "sha256:spec",
+    version: 1,
+    unsettled: false,
+  });
+  const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${SHORT_ID}`);
+
+  try {
+    expect(await screen.findByTestId("opened-artifact")).toBeInTheDocument();
+    const list = (await screen.findByRole("heading", { name: "Several items match that link" }))
+      .parentElement;
+    if (list === null) throw new Error("the matches' heading stands in no list");
+    expect(within(list).getByRole("link", { name: "Anchored note." })).toHaveAttribute(
+      "href",
+      `/issues/CORE-1/comments/${WHOLE_ID}`
+    );
+    expect(within(list).getByRole("link", { name: "The twin note." })).toHaveAttribute(
+      "href",
+      `/issues/CORE-1/comments/${twin}`
+    );
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      `/issues/CORE-1/artifacts/spec?mark=${SHORT_ID}`
+    );
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    getReferences.mockRestore();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+// Whether a `?mark=` id is a comment's is the issue's comments' to say. While their read stands
+// failed, a whole id is taken as an ask, as an id no comment holds is, so the document lands on
+// it where it is one rather than opening with no landing.
+test("IssuePage takes a whole ?mark= id as an ask while the issue's comments cannot be read", async () => {
+  const restore = stubIssuePage(issue);
+  const anchoredAsk: IssueAskThreadRow = {
+    ...landingAsk,
+    anchor: { ...itemComment.anchor, mark_id: "m-2" },
+    artifact_id: "artifact-1",
+    id: "ask-anchored",
+  };
+  const listComments = spyOn(api, "listComments").mockRejectedValue(
+    new ApiError(500, { code: "SERVER_ERROR", error: "boom" })
+  );
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ...anchoredAsk.thread,
+    ask: anchoredAsk,
+  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "The spec",
+    token: "sha256:spec",
+    version: 1,
+    unsettled: false,
+  });
+  const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${anchoredAsk.id}`);
+
+  try {
+    expect(await screen.findByTestId("opened-artifact")).toBeInTheDocument();
+    await waitFor(() => expect(listComments).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() => expect(getAsk).toHaveBeenCalledWith(anchoredAsk.id));
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      `/issues/CORE-1/artifacts/spec?mark=${anchoredAsk.id}`
+    );
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    getAsk.mockRestore();
     getArtifactText.mockRestore();
     restore();
   }
