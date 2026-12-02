@@ -54,14 +54,17 @@ describe_project() {
 case "${words[*]}" in
   "iam roles describe "*)
     role="${words[3]}"
-    [ ! -e "$world/refuse-describe" ] || refuse iam.roles.describe "Permission 'iam.roles.get' denied on resource (or it may not exist)."
     # The role's description, which the test wrote with the role table (edit_roles, in
     # operator-token-minters.test.sh): describe/role-<the role, each % made %25, each / %2F and
     # each line break %0A>, none for a role the table does not hold. The shell reads it whole and
-    # prints it, so no process starts.
+    # prints it, so no process starts. refuse-describe refuses every role; refuse-describe-role-<file>
+    # refuses that role alone.
     answer="${role//%/%25}"
     answer="${answer//\//%2F}"
-    answer="$world/describe/role-${answer//$'\n'/%0A}"
+    answer="role-${answer//$'\n'/%0A}"
+    [ ! -e "$world/refuse-describe" ] && [ ! -e "$world/refuse-describe-role-$answer" ] ||
+      refuse iam.roles.describe "Permission 'iam.roles.get' denied on resource (or it may not exist)."
+    answer="$world/describe/$answer"
     [ -e "$answer" ] || {
       echo "ERROR: (gcloud.iam.roles.describe) NOT_FOUND: The role named $role was not found." >&2
       exit 1
