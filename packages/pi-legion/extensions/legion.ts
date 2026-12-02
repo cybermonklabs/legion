@@ -1062,7 +1062,8 @@ export default function legionExtension(pi: PiApi): void {
 
   // A turn that has settled: a content filter the host did not walk is walked here, a clean turn
   // puts the model's wait back to the base, and any other provider failure leaves it alone. It
-  // makes no return. The timer, `before_agent_start`, or `context` can make the return instead
+  // makes no return because a turn's end can be followed at once by a continuation that reads
+  // its model. The timer, `before_agent_start`, or `context` can make the return instead
   // (`ModelFallback.maybeRestore`).
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;

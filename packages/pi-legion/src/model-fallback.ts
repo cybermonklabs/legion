@@ -246,7 +246,8 @@ export interface ModelFallback {
    * the run's first settled end. If the host already walked for that refusal, the plugin keeps
    * that step and does not take another. A run with no reply of its own (`createRunEnds`)
    * neither walks the fallback chain nor resets a cooldown. A run's end does not trigger a
-   * return (`maybeRestore`).
+   * return (`maybeRestore`) because a turn's end can be followed at once by a continuation that
+   * reads its model.
    */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
