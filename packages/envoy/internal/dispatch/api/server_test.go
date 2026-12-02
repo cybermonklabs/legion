@@ -236,8 +236,11 @@ type testServerOptions struct {
 	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
 	// passes a clocktest.Fake.
 	clock clock.Clock
-	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
+	// streamHeartbeat replaces the live socket's fifteen-second ping and heartbeat frame.
 	streamHeartbeat time.Duration
+	// credentialCheck replaces the sockets' one-second check of their caller
+	// (Deps.CredentialCheck).
+	credentialCheck time.Duration
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
@@ -494,6 +497,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
+		CredentialCheck:  options.credentialCheck,
 		EnvoyURL:         options.envoyURL,
 		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
@@ -2359,9 +2363,10 @@ func newCookieServer(t *testing.T) (http.Handler, *store.PgSessionStore, *http.C
 	return handler, sessions, cookie, request
 }
 
-// newCookieServerOn is newCookieServer on database, with heartbeat as the API's StreamHeartbeat
-// (zero leaves it unset), also returning the server's document service.
-func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Duration) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
+// newCookieServerOn is newCookieServer on database, with check as the API's CredentialCheck, how
+// often its sockets resolve their caller again (zero leaves it unset), also returning the server's
+// document service.
+func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration) (http.Handler, *store.PgSessionStore, *http.Cookie, cookieRequest, *docs.Service) {
 	t.Helper()
 	sessions := store.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
@@ -2372,7 +2377,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
+		Docs: documentService, Events: broker, CredentialCheck: check,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

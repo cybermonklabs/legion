@@ -59,21 +59,25 @@ type documentSocketTokenRig struct {
 const documentSocketPerson = "alice@d.example"
 
 // newDocumentSocketTokenRig signs documentSocketPerson in with a session cookie on a server whose
-// sockets resolve their caller every heartbeat. The verifier is built as newBrokerTokenRig builds
-// its own (stubBrokerTokens), so it is the one every broker-token test drives: a stub broker, the
-// replay table on this rig's database, and the switches cmd/dispatch sets on it. The rig builds
-// that one server only, where newBrokerTokenRig would build a second that no row sends a request.
-// The server's heartbeats (Deps.Clock) and the verifier's remembered answers (Options.Now, through
-// verifierClock) both run on fake, which a row moves a heartbeat at a time (driveHeartbeats). A
-// live socket's pings (Deps.LiveSocketPingClock) and read deadline (Deps.LiveSocketClock) run on
-// fakes no one moves, so no ping goes out and no pong the runner holds back ends one: the
-// heartbeats the rows move through are the server's clock's alone.
-func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *clocktest.Fake) *documentSocketTokenRig {
+// sockets resolve their caller every check (Deps.CredentialCheck). The verifier is built as
+// newBrokerTokenRig builds its own (stubBrokerTokens), so it is the one every broker-token test
+// drives: a stub broker, the replay table on this rig's database, and the switches cmd/dispatch
+// sets on it. The rig builds that one server only, where newBrokerTokenRig would build a second
+// that no row sends a request. The server's checks (Deps.Clock) and the verifier's remembered
+// answers (Options.Now, through verifierClock) both run on fake, which a row moves a check at a
+// time (driveHeartbeats). The cookie identity keeps no identity cache, so each check reads the
+// session. A live socket's pings (Deps.LiveSocketPingClock) and read deadline
+// (Deps.LiveSocketClock) run on fakes no one moves, so no ping goes out and no pong the runner
+// holds back ends one: the checks the rows move through are the server's clock's alone. Each of
+// verifierOptions is applied to the verifier's options after the clock, for a row that needs a
+// bucket it can reach (Options.AddressLimit).
+func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktest.Fake, verifierOptions ...func(*ciphertoken.Options)) *documentSocketTokenRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}, broker: ciphertokentest.NewStubBroker(t)}
 	database := storetest.Open(t)
-	rig.verifier = stubBrokerTokens(t, rig.broker, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })(database)
+	options := append([]func(*ciphertoken.Options){func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now }}, verifierOptions...)
+	rig.verifier = stubBrokerTokens(t, rig.broker, options...)(database)
 	rig.sessions = store.NewPgSessionStore(database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
@@ -83,7 +87,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker,
-		BrokerTokens: rig.verifier, StreamHeartbeat: heartbeat, Clock: fake,
+		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: fake,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -306,12 +310,12 @@ func presentedHeaders(presented *http.Request) http.Header {
 	return headers
 }
 
-// driveHeartbeats moves fake through n of the server's heartbeats from first, each one heartbeat
-// after the one before, waiting before each move for every one of the sockets open to have armed
-// it there, and answers the heartbeat after them once one is armed. The server arms its next
-// heartbeat before it resolves its caller again and receives that heartbeat only once the check has
-// returned, so each heartbeat seen armed proves every check two or more heartbeats before it found
-// the caller still resolving.
+// driveHeartbeats moves fake through n of the server's credential checks from first, each one
+// check after the one before, waiting before each move for every one of the sockets open to have
+// armed it there, and answers the check after them once one is armed. The server arms its next
+// check before it resolves its caller again and receives that check only once the one before has
+// returned, so each check seen armed proves every check two or more before it found the caller
+// still resolving.
 func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -389,7 +393,7 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			// Five heartbeats ran, the four the row moved through and the one after the sign-out,
 			// and each looks the cookie up.
 			if lookups := rig.logins.looked.Load() - looked; lookups < 5 {
-				t.Fatalf("the socket's heartbeat looked the cookie up %d times over five heartbeats, want once each: it asks less often than StreamHeartbeat", lookups)
+				t.Fatalf("the socket's checks looked the cookie up %d times over five checks, want once each: it asks less often than CredentialCheck", lookups)
 			}
 			// The heartbeat cancels the connection's context with no close code, so ygo drops
 			// the socket without a close frame. The peer can read that drop as the end of the

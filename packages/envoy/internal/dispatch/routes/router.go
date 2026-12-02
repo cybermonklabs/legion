@@ -199,6 +199,9 @@ type AppContextOptions struct {
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
+	// CredentialCheck replaces how often the document and live sockets resolve their caller
+	// again; zero keeps the server's one second. See api.Deps.CredentialCheck.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced; zero keeps the server's twelve seconds. See api.Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -307,6 +310,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,
+		CredentialCheck:        opts.CredentialCheck,
 		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
 		HorizonStallAfter:      opts.HorizonStallAfter,
 		HorizonWarnEvery:       opts.HorizonWarnEvery,

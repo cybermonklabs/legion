@@ -2079,6 +2079,27 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_ROUTE_ROSTER_TTL": "1m"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CredentialCheck != 0 {
+				t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK unset: CredentialCheck = %v, want 0 (the server's own one second)", boot.CredentialCheck)
+			}
+			const longCheck = 15 * time.Second
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_HOOKS":            "1",
+				"DISPATCH_TEST_CREDENTIAL_CHECK": longCheck.String(),
+			})
+			if boot.CredentialCheck != longCheck {
+				t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK: CredentialCheck = %v, want %v", boot.CredentialCheck, longCheck)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.CredentialCheck != longCheck {
+				t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK: the router is handed CredentialCheck = %v, want %v", options.CredentialCheck, longCheck)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CREDENTIAL_CHECK": invalid},
+					fmt.Sprintf("DISPATCH_TEST_CREDENTIAL_CHECK=%q (expected a positive Go duration)", invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.ListenerTakeoverWindow != 0 {
 				t.Errorf("DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW unset: ListenerTakeoverWindow = %v, want 0 (the server's own twelve seconds)", boot.ListenerTakeoverWindow)

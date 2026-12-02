@@ -325,6 +325,12 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 // goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
 // hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
 // hub sends under), so the replacement's frames follow the replaced view's last answer.
+//
+// ctx is the request's, which whileCallerResolves cancels at the check that refuses the caller.
+// Go's select picks at random among the cases ready at once, so a frame queued when the cancel
+// lands could otherwise go out after it: the writer reads ctx before each frame it writes, a hub
+// frame, a stream frame, one the pick took out of the stream earlier, and a heartbeat's ping and
+// frame, and once it is done closes as its own case does (closeForCaller) and writes nothing more.
 func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
 	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
 	defer ticker.Stop()
@@ -344,7 +350,7 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			if queued.from.stopped.Load() {
 				continue // its subscription has stopped, and what replaced it may already have written
 			}
-			if !socket.writeFrame(queued.frame) {
+			if !socket.writeFrame(ctx, queued.frame) {
 				return
 			}
 			continue
@@ -373,19 +379,19 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			socket.close(gws.CloseServiceRestart, "")
 			return
 		case <-ctx.Done():
-			if errors.Is(context.Cause(ctx), errCredentialExpired) {
-				socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
-			} else {
-				socket.close(gws.ClosePolicyViolation, "")
-			}
+			socket.closeForCaller(ctx)
 			return
 		case <-ticker.C():
 			ticker.Took()
+			if ctx.Err() != nil {
+				socket.closeForCaller(ctx)
+				return
+			}
 			if err := socket.conn.WriteControl(gws.PingMessage, nil, time.Now().Add(liveSocketWriteWait)); err != nil {
 				socket.endReads(0)
 				return
 			}
-			if !socket.writeFrame(liveHeartbeat) {
+			if !socket.writeFrame(ctx, liveHeartbeat) {
 				return
 			}
 			ticker.Next()
@@ -404,15 +410,31 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, h
 			}
 			frame = queued.frame
 		}
-		if !socket.writeFrame(frame) {
+		if !socket.writeFrame(ctx, frame) {
 			return
 		}
 	}
 }
 
-// writeFrame writes frame to the page, and answers false once the socket is done: a frame that did
-// not encode closes it, and a failed write ends its reads.
-func (socket *liveSocket) writeFrame(frame any) bool {
+// closeForCaller closes the socket once ctx, the request's context, is done: with 4001 when the
+// credential its upgrade carried has expired (errCredentialExpired), on which the page reopens it
+// with a fresh one, and with 1008 when its caller no longer resolves (whileCallerResolves).
+func (socket *liveSocket) closeForCaller(ctx context.Context) {
+	if errors.Is(context.Cause(ctx), errCredentialExpired) {
+		socket.close(contracts.LiveSocketMaxAgeClose, liveSocketCredentialExpiredReason)
+	} else {
+		socket.close(gws.ClosePolicyViolation, "")
+	}
+}
+
+// writeFrame writes frame to the page, and answers false once the socket is done: a socket whose
+// request's context ctx has ended writes nothing and closes as that end asks (closeForCaller), a
+// frame that did not encode closes it, and a failed write ends its reads.
+func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
+	if ctx.Err() != nil {
+		socket.closeForCaller(ctx)
+		return false
+	}
 	data, err := json.Marshal(frame)
 	if err != nil {
 		slog.Error("dispatch: live socket closed: a frame did not encode", "frame", fmt.Sprintf("%T", frame), "error", err)
@@ -517,7 +539,9 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 // or answers the error frame refusing it, which names the frame's sub when it has one Dispatch can
 // send back. Every frame passes the input layer's checks first: a U+0000 anywhere in its JSON
 // (unstorableJSON), and a delivery view's query as the GET routes' wrapper checks theirs
-// (unstorableQuery).
+// (unstorableQuery). Once the socket's context is done, because its caller no longer resolves
+// (whileCallerResolves) or its writer has ended, it takes no subscribe and no unsubscribe: the
+// socket is closing, and a view started then would serve a caller already refused.
 func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	var head struct {
 		Type string `json:"type"`
@@ -533,6 +557,9 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 			sub = ""
 		}
 		socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+		return
+	}
+	if (head.Type == "subscribe" || head.Type == "unsubscribe") && socket.ctx.Err() != nil {
 		return
 	}
 	switch head.Type {

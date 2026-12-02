@@ -3,11 +3,11 @@ package api
 // broker_token.go is the credential that is not a bearer: an access token the secrets broker
 // issued, presented under RFC 9449's DPoP scheme. internal/ciphertoken decides it; what is here
 // is where that decision is made on a request, how it is carried to every layer that resolves
-// the caller, what each refusal says, and what an open connection's heartbeat asks instead.
+// the caller, what each refusal says, and what an open connection's check asks instead.
 //
 // A DPoP proof is single use by its 'jti' and 'htu' (store.DPoPProofs), which is what the two
 // pieces below are for: decideBrokerToken decides a request's presentation once however many
-// times its handler resolves the caller, and callerStillResolves asks a connection's broker only
+// times its handler resolves the caller, and callerStillResolves asks at a connection's check only
 // whether the token is still live, never checking the proof the upgrade already spent.
 
 import (
@@ -54,21 +54,25 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // callerStillResolves answers whether the caller a live socket was admitted as still resolves,
-// which is what whileCallerResolves asks on that socket's every heartbeat. For every credential
+// which is what whileCallerResolves asks at each of that socket's checks. For every credential
 // but one that is the request's own resolution, unchanged. The document socket asks something
 // narrower, the sign-in cookie alone, which is all it is admitted by (signInStillResolves).
 //
-// The exception is a broker-issued token. The heartbeat's copy of the request still carries the
+// The exception is a broker-issued token. The check's copy of the request still carries the
 // proof that opened the connection, and that proof is spent: checking it again would be the
-// replay it looks like and would close a sound socket on its first heartbeat. It authenticated
-// the upgrade, so what is left to ask is whether the broker still holds the token live, which is
-// ciphertoken.Verifier.Live. Nothing is admitted through this, only kept.
+// replay it looks like and would close a sound socket at its first check. It authenticated the
+// upgrade, so what is left to ask is whether the broker still holds the token live, which is
+// ciphertoken.Verifier.LiveUntil: the verifier's kept answer, or a fresh introspection once that
+// answer has ended, as Live reads it. Unlike Live it spends nothing of the source address's
+// bucket. The upgrade spent it, and a check each second would otherwise spend it at each kept
+// answer's end, so a stranger who empties an address's bucket would close every socket opened
+// from that address at its next introspection. Nothing is admitted through this, only kept.
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {
 			return errNoBrokerConfigured()
 		}
-		_, err := s.deps.BrokerTokens.Live(r.Context(), r)
+		_, _, err := s.deps.BrokerTokens.LiveUntil(r.Context(), r)
 		return err
 	}
 	_, _, err := s.optionalActor(r)

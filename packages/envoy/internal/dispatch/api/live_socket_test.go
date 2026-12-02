@@ -811,26 +811,28 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 	}
 }
 
-// A bearer revoked while its socket is open loses the socket at the next heartbeat's resolution, as
+// A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
 // resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
-// runner holds back ends the socket before the revocation.
+// runner holds back ends the socket before the revocation. The revoke runs on the socket's own
+// server, which drops the token's entry from its identity cache once the revoke commits
+// (revokeAgentTokenOf), so the check after it reads the revoked row.
 func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
 	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
-	heartbeat := rig.served.deps.StreamHeartbeat
+	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
 	client := rig.dial(t, withBearer(minted.Token))
 
-	// Three resolutions while the token resolves. The socket arms its next heartbeat before it
-	// resolves its caller again and takes that heartbeat only once the resolution has returned, so
-	// the heartbeat after the three, seen armed, says each resolution before the last found the token
+	// Three resolutions while the token resolves. The socket arms its next check before it
+	// resolves its caller again and takes that check only once the resolution has returned, so
+	// the check after the three, seen armed, says each resolution before the last found the token
 	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
-	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
+	next := driveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)
 	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
 	// is read here without a wait.
 	client.sentNothingUnread(t, "the idle socket of a token that resolves")

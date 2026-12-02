@@ -155,12 +155,13 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	}
 }
 
-// A socket that outlives its request resolves its caller again on every heartbeat, and that
+// A socket that outlives its request resolves its caller again at every credential check, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
 // open until ten of those resolutions have returned, so the line is written after them. The
-// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
-// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
+// checks are the server's own, at the production interval (CredentialCheck), on the server's
+// clock: a fake the handler moves through ten of them (driveHeartbeats), each only once the socket
+// has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	fake := clocktest.New(time.Now())
@@ -168,7 +169,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	logged := captureLog(t)
 	served := directServer(deps)
-	heartbeat := deps.StreamHeartbeat
+	check := deps.CredentialCheck
 	var resolved atomic.Int32
 	stillResolves := func(r *http.Request) error {
 		defer resolved.Add(1)
@@ -177,13 +178,13 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		// The socket arms its next heartbeat as each one fires, before it resolves its caller
-		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
-		// on its own.
-		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
-		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
+		// The socket arms its next check as each one fires, before it resolves its caller again,
+		// so the eleventh seen armed proves the tenth fired; its resolution is waited for on its
+		// own.
+		driveHeartbeats(t, fake, opened.Add(check), 10, check, 1)
+		testwait.Until(t, "ten checks to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
-				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
+				t.Fatalf("the socket closed after %d check resolutions: %v", resolved.Load(), context.Cause(r.Context()))
 			}
 			n := resolved.Load()
 			return n, n >= 10

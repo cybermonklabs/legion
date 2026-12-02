@@ -53,6 +53,10 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # The same service for the broker rig the credential revocation row runs its broker token
+      # against (ciphertest.NewRig, credential_revoke_multiprocess_test.go), which skips without
+      # BROKER_TEST_DATABASE_URL: a row that skipped would pass with its broker token never tried.
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

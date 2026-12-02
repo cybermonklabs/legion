@@ -187,10 +187,17 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files            files.Store
 	TestHooksEnabled bool
-	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
-	// pings its page and sends it a heartbeat frame.
+	// StreamHeartbeat is how often a live socket pings its page and sends it a heartbeat frame;
+	// the page's pong deadline is two of them (serveLiveSocket). It is not how often a socket
+	// resolves its caller again, which is CredentialCheck.
 	StreamHeartbeat time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller again
+	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
+	// reads the identity cache (IdentityCache) and a broker token's kept answer
+	// (ciphertoken.Verifier.LiveUntil), so a check inside an entry's life costs no statement and
+	// no introspection; a revoked credential's socket closes at most one check after the entry
+	// that still held it ends.
+	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
 	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
@@ -229,7 +236,7 @@ type Deps struct {
 	// limit, liveSocketCloseWait too, which takes the pong deadline's place (endReads). Nil is
 	// clock.Real(), as a deployment leaves it; only a test sets another, a clocktest fake on which
 	// no page's reads end until the test moves it there. It is not Clock, so a test that moves the
-	// server's clock through its heartbeats or to a socket's age ends no read with it.
+	// server's clock through its credential checks or to a socket's age ends no read with it.
 	LiveSocketClock clock.Clock
 	// LiveSocketPingClock is what a GET /ws/live socket's heartbeat runs on: the ping, and the
 	// heartbeat frame beside it, its writer sends every StreamHeartbeat, arming each next one once
@@ -286,7 +293,7 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
-	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
+	// Clock is the clock these timers of this package run on: the check on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
 	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
@@ -325,6 +332,12 @@ type Deps struct {
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
 const defaultStreamHeartbeat = 15 * time.Second
+
+// defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
+// credential's revocation closes its sockets on every process at most the identity cache's five
+// seconds (identity.IdentityCacheTTL), or a broker token's kept answer
+// (ciphertoken.AffirmativeCacheTTL), and then one second after it commits.
+const defaultCredentialCheck = time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
@@ -418,10 +431,13 @@ type DepsInput struct {
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
-	// StreamHeartbeat replaces the heartbeat of the document and live sockets
-	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
-	// sets a short one.
+	// StreamHeartbeat replaces the live socket's ping and heartbeat frame
+	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds.
 	StreamHeartbeat time.Duration
+	// CredentialCheck replaces how often the document and live sockets resolve their caller again
+	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
+	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
+	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
 	// agents lists; see Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -518,10 +534,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
 	}
-	heartbeat := input.StreamHeartbeat
-	if heartbeat == 0 {
-		heartbeat = defaultStreamHeartbeat
-	}
+	heartbeat := cmp.Or(input.StreamHeartbeat, defaultStreamHeartbeat)
+	check := cmp.Or(input.CredentialCheck, defaultCredentialCheck)
 	identityCache := input.IdentityCache
 	switch {
 	case input.IdentityCacheOff:
@@ -557,6 +571,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
+		CredentialCheck:        check,
 		RouteRosterTTL:         input.RouteRosterTTL,
 		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
 		HorizonStallAfter:      input.HorizonStallAfter,
@@ -1244,7 +1259,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if websocket, ok := deps.Docs.(interface {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
-		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
+		// The document service admits a socket by its sign-in cookie alone, so its check
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
 		const pattern = "/ws/doc/{room}"
 		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
@@ -1435,7 +1450,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves).
+// its check resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
@@ -1476,7 +1491,7 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // whileCallerResolves serves a connection that outlives its request, a websocket, only while the
-// credential it was admitted with resolves: on every StreamHeartbeat it asks stillResolves of the
+// credential it was admitted with resolves: every CredentialCheck it asks stillResolves of the
 // request again, and once that refuses (a logout, a membership the sign-in issuer no longer
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
@@ -1488,6 +1503,9 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 // the handler, which holds pooled connections of its own while it admits the socket, so it marks a
 // context of its own for the pool (store.ErrNestedAcquire), and it resolves on a context detached
 // from the access-log line, which names the caller the socket was admitted as (accesslog.Detached).
+// The check is apart from StreamHeartbeat, the live socket's ping, so a check each second costs the
+// page no frame; it reads the process's identity cache and a broker token's kept answer, so it
+// costs no statement and no introspection while the entry it reads stands.
 //
 // A refusal that is only the credential's own life ending (identity.ErrCredentialExpired: an IAP
 // assertion, which lives about ten minutes while IAP signs a fresh one for every request it
@@ -1504,16 +1522,16 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 		defer closeConnection(nil)
 		check := r.WithContext(store.WithTransactionTracking(accesslog.Detached(ctx)))
 		go func() {
-			// The heartbeat runs on the server's clock, so a test that drives a fake decides
-			// when the caller is resolved again rather than shortening the interval.
-			heartbeat := s.clock().NewTimer(s.deps.StreamHeartbeat)
-			defer heartbeat.Stop()
+			// The check runs on the server's clock, so a test that drives a fake decides when
+			// the caller is resolved again rather than shortening the interval.
+			checks := s.clock().NewTimer(s.deps.CredentialCheck)
+			defer checks.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-heartbeat.C():
-					heartbeat.Reset(s.deps.StreamHeartbeat)
+				case <-checks.C():
+					checks.Reset(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
@@ -1555,7 +1573,7 @@ func (credentialExpired) CloseCode() (int, string) {
 
 // signInStillResolves answers whether the browser credential a document socket was admitted with
 // still resolves - the sign-in cookie, or under IAP identity the upgrade's IAP assertion - which
-// is what whileCallerResolves asks on that socket's every heartbeat. The document service admits a
+// is what whileCallerResolves asks at each of that socket's checks. The document service admits a
 // socket by that credential and nothing else (docs.Service.requestActor, Identity.Login), and this
 // asks the API's Identity the same question; cmd/dispatch hands the API and the document service
 // one Identity, so the two read one credential the same way. It reads no Authorization header. A
