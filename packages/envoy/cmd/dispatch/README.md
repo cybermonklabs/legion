@@ -1411,7 +1411,8 @@ a tab still open, and every `dispatch` client, which sends a failed write again 
 Fix forward instead; if you must roll back, stop this release first, knowing a write in flight at that moment may land twice.
 A rollback to a build whose keyed layer passes a caller it cannot resolve on to the handler, rather than answering that caller itself, brings the double write back too, for every `dispatch` client that sends a failed write again with no `/healthz` read (`packages/envoy-client/README.md`), for as long as that build serves:
 that build can run a keyed write with no key, so a write whose answer was lost, sent again under its key, can land twice.
-Once a deployment's sessions run such a client, do not roll Dispatch back past `b1c42d1d7d` (the first build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll back below the rollback floor in "Two builds at once"; fix forward instead.
+The floor also includes the keyed-layer fix that answers an unresolved caller itself (cybermonklabs/legion#4350).
 Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this release also loses broadcasts:
 the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:
@@ -1961,6 +1962,39 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A lapse drains nothing unless a process whose signing keys differ registers inside it: its admission does not see this build's rows, and each lapsed process of this build is then refused at its next renew, drains and exits 1, and a cookie minted on one side fails on the other.
   Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
   This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
+
+- **Dependency locks.**
+  A build at dependency-lock protocol 1 writes `store.DependencyLockProtocol` to `dashboard_builds.dependency_lock_protocol` at publish and to `server_processes.dependency_lock_protocol` at registration.
+  Earlier builds omit the columns and read as protocol 0 (migration `20261202050203_dependency_lock_protocol`).
+  A protocol 0 build counts from its dashboard publish, before the boot's parent-status fix can write, and while it has a heartbeat in the last 10 minutes (`processes.PruneAge`) or an arrival mark less than an hour old.
+  An insert at 0, including a repeat publish or the return of a lapsed registration, takes the dependency arrival gate exclusively and stamps `dependency_lock_earlier_mark` in the same transaction.
+  The migration seeds the mark from the latest earlier publish if it is within the hour.
+  The gate (`store.DependencyLockGateNamespace`, key 0) is separate from the owner-lock gate.
+
+  Before taking locks for a dependency write, a protocol 1 build reads the fleet.
+  If it sees no protocol 0 process or mark, it tries the dependency gate shared without waiting and reads the fleet again after a grant, in a separate statement.
+  A failed try counts as an earlier build because its arrival holds the gate or is queued for it.
+  The write holds a granted gate to transaction end, outside the savepoints for tree locks, so an arrival cannot commit past a write that has already decided to use only tree locks.
+  A publish waits up to its own deadline; registration waits at most 5 seconds for the gate.
+  A registration that times out fails with `55P03` and the process exits, so it can start again after the gate is free.
+
+  Beside a live or arriving protocol 0 build, protocol 1 takes the exclusive project locks of protocol 0 first (`dispatch-issue-dependencies`, in lock-id order for the written issue's project and the foreign projects of the parent and blockers it names), then the exclusive `dispatch-issue-dependencies-deployment` lock, then the tree-lock rounds.
+  The earlier build does not take tree locks, so taking its locks first prevents it from moving a root or changing an edge between the new build's walk and commit.
+  Both builds continue accepting writes during a rolling release or rollback; they do not refuse writes just because the protocols differ.
+  Without an earlier build, a dependency write skips the earlier locks and uses transaction advisory locks keyed by the `hashtext` of each relevant tree's root issue key.
+  If the tree-lock rounds cannot finish in three tries, the issue transaction applies nothing and returns `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`.
+  A status-change step may return that refusal after earlier steps committed; repeat the request under the same `Idempotency-Key` to resume the keyed change.
+
+  The fence does not see a protocol 0 process's lapsed row after 10 minutes of silence, once its arrival mark has also expired, until a heartbeat registers it again.
+  That heartbeat waits at most 2 seconds before trying again on its next tick; a process can still serve during the lapse.
+  A boot that takes more than an hour after publish is not counted between the mark's expiry and registration, unless another protocol 0 arrival or row keeps the fleet in compatibility mode.
+  A build with no dashboard first counts at registration, which is after its boot's parent-status fix; the shipped image always serves a dashboard.
+
+  **Rollback floor: `91be99d7ce57`, the first build with `/api/v2`.**
+  It includes `8b0f29b971df` (the shared deployment lock needed for dependency walks across projects), `dca0357eb174` (owner-lock protocol 1) and `c9af8be14` (dependency locking for priority writes).
+  Older builds can miss the locks needed to order a cross-project walk or a priority change against a reparent; the deployment's image floor already excludes them.
+  Keep the earlier protocol's locks and the `dispatch-two-builds` pin `earlierDependencyRelease` (`legion-envoy-v35.83.0`) until the rollback floor requires dependency-lock protocol 1 and no protocol 0 build can still serve.
+  The pin keeps the mixed-protocol rows running even after the previous release reports protocol 1; those rows read the protocol from the running build's registration, not its tag.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
@@ -2851,8 +2885,40 @@ the runner applies the versions it has not recorded and reads no other (`interna
 So an earlier release left serving after `0113`, or started again over it by a rollback, writes as it always did, and can build a chain past the limit again.
 Such a chain, or one written by direct SQL, fails every read of its issues with `500`, a project's list included.
 The API repairs an acyclic one: `PATCH` an ancestor that still reads (its `GET` answers `200`) with `{"parent": null}`.
-The `PATCH` reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members reads, which only direct SQL can write, needs a database repair:
-`update issues set parent_key = null where key = '<a member>'`.
+The `PATCH` reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members reads, which only direct SQL can write, needs a database repair.
+Stop Dispatch and any other issue writers before the repair: a loop has no root, and a protocol 0 writer does not take tree locks.
+In one transaction, take the exclusive tree locks for the old and new roots in lock-id order before clearing `parent_key`.
+For an existing loop, lock every key on the repeated parent chain in place of the missing old root; the detached member is the new root.
+Replace `EXAMPLE-1` with the member to detach.
+
+```sql
+begin;
+do $$
+declare
+    member_key constant text := 'EXAMPLE-1';
+    lock_id integer;
+begin
+    for lock_id in
+        with recursive parent_chain(key, parent_key) as (
+            select key, parent_key from public.issues where key = member_key
+            union
+            select i.key, i.parent_key
+            from public.issues i join parent_chain c on i.key = c.parent_key
+        )
+        select distinct pg_catalog.hashtext(key)
+        from parent_chain
+        where key = member_key or parent_key is null
+            or not exists (select 1 from parent_chain where parent_key is null)
+        order by 1
+    loop
+        perform pg_catalog.pg_advisory_xact_lock(1414677829, lock_id); -- 0x54524545, store.DependencyTreeLockNamespace
+    end loop;
+    update public.issues set parent_key = null where key = member_key;
+end
+$$;
+commit;
+```
+
 The auto-deployer (`packages/envoy/deploy/README.md`) keeps both rules.
 Compose stops and removes the old `dispatch` container before it starts the new one.
 When a deploy fails, the auto-deployer stops the failed image and confirms the stop before it reads the schema, and when the schema has moved past the one the previous image runs against, it refuses to start that image again and exits `1` for a forward recovery.
@@ -6883,8 +6949,10 @@ Each item below names a path with its method and identity, then its purpose.
     Before it settles documents on a close (`status: done`), Dispatch checks whether a request without `p0` would make work P0 (`refuseP0BeforeSettlement`).
     If so, Dispatch refuses the close unless the verified controller exception applies.
     A close whose priorities move between that read and the owner's lock can settle the documents and is then refused, as a close the spec-writer check refuses can be.
-    Every `PATCH` that names a priority or a parent takes the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite` in `internal/dispatch/api/issue_parent.go`), as a create under a parent and each step of a status change that unlinks a child do.
-    So no other write of a priority or a parent changes what this check reads, or what the `issue.updated` events that the write appends on the issues under it (below) say, before the write commits.
+    Every `PATCH` that names a priority or a parent locks the issue's current tree exclusively and, for a move, the new parent's tree exclusively, before any rank or owner lock (`lockDependencyWrite` in `internal/dispatch/api/dependency_rounds.go`).
+    An unlink step of a status change uses the same locks as `parent: null`, and a create under a parent takes that parent's tree lock shared without blockers or exclusive with blockers.
+    The writes also follow the fleet rule in "Two builds at once".
+    So another write of a priority or a parent in those trees cannot change what this check reads, or what the `issue.updated` events on the issues under it (below) say, before the write commits.
 
   - With `DISPATCH_LEGION_STATUS_SCOPE` on, three writes of a Legion issue need a credential that holds the `person` scope or `legion-status`: a status write, the removal of its `legion` label, and a move after which it is no longer a Legion issue.
     A Legion issue carries the `legion` label, in any letter case, or is under an issue of its own project that carries it, and Dispatch judges the issue before the call and after it.

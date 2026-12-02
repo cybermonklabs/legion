@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch no longer serializes blocker, parent, acceptance and priority writes across the
+  deployment once no earlier build is live or arriving: those writes lock only the issue trees
+  they need. If tree locks cannot stabilize after three rounds, Dispatch returns
+  `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`. A walk that exceeds the tree-lock limit
+  is refused with "the dependency graph reads more than 256 issue trees".
+time: 2026-12-02T09:11:58Z
+custom:
+    Issue: INFRA-7305

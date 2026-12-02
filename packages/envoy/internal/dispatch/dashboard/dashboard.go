@@ -135,8 +135,10 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	}); err != nil {
 		return Published{}, fmt.Errorf("read build %s's assets: %w", build, err)
 	}
-	// Name this build's lock protocols so the insert does not take the arrival gates that
-	// earlier builds, whose inserts leave the columns at their default 0, take.
+	// The arrival triggers from 20261115200014_owner_lock_legacy_gate and
+	// 20261202050203_dependency_lock_protocol read these columns before the upsert.
+	// Write store.OwnerLockProtocol and store.DependencyLockProtocol so this build does
+	// not take the gates that an earlier build's default 0 takes.
 	if _, err := tx.Exec(ctx, `
 		insert into dashboard_builds (build, entry, commit, owner_lock_protocol, dependency_lock_protocol)
 		values ($1, $2, $3, $4, $5)

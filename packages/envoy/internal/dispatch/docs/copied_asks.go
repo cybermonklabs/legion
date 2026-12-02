@@ -273,10 +273,10 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the dependency
 // lock gate's (store.DependencyLockGateNamespace), the dependency tree locks'
-// (store.DependencyTreeLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
-// that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
+// (store.DependencyTreeLockNamespace), the earlier protocol's project locks (api's
+// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')) and deployment lock
+// (api's lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')),
+// which dependency writes take in that order before tree locks only beside an earlier build, and the
 // boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
 // with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and

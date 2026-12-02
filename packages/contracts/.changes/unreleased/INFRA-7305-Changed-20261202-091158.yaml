@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents describe `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`
+  on issue create and PATCH in both API versions and the `/api/v1` issue status-change POST.
+  Retry a keyed status change with the same `Idempotency-Key` to resume its contended step.
+time: 2026-12-02T09:11:58Z
+custom:
+    Issue: INFRA-7305
