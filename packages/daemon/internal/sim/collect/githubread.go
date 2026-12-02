@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -73,17 +75,21 @@ var nextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 // is set the reader leaves them part of it and where rate is set it spaces its own requests; a
 // read the rate limit refuses waits out the time GitHub names, which it tells on stderr.
 type githubReader struct {
-	api     *url.URL
+	api      *url.URL
+	commands map[string]string
+	client   *http.Client
+	wait     func(ctx context.Context, d time.Duration) error
+	stderr   io.Writer
+	now      func() time.Time
+	reserve  int
+	rate     float64
+	share    *githubShare
+	reads    *int
+	mu       *sync.Mutex
+	// tokens is the token each entry's reads carry now, under tokenMu, which a command of
+	// commands replaces (renew).
+	tokenMu sync.Mutex
 	tokens  map[string]string
-	client  *http.Client
-	wait    func(ctx context.Context, d time.Duration) error
-	stderr  io.Writer
-	now     func() time.Time
-	reserve int
-	rate    float64
-	share   *githubShare
-	reads   *int
-	mu      *sync.Mutex
 }
 
 // githubShare is what the reader keeps of its use of the quota, under mu: the moment the reserve
@@ -113,21 +119,115 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 	if stderr == nil {
 		stderr = os.Stderr
 	}
+	tokens := maps.Clone(cfg.GitHubTokens)
+	if tokens == nil {
+		tokens = map[string]string{}
+	}
 	return &githubReader{
-		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait,
+		api: api, tokens: tokens, commands: maps.Clone(cfg.GitHubTokenCommands),
+		client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait,
 		stderr: stderr, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
 	}, nil
 }
 
-// tokenFor is the token the reads of the owner's repositories carry: the owner's own, else the
-// one given for every owner no entry names. held is false where the collection holds neither,
-// and reads nothing of that owner's repositories.
-func (r *githubReader) tokenFor(owner string) (token string, held bool) {
-	if token, held = r.tokens[owner]; held {
-		return token, true
+// entryOf is the entry of tokens and commands whose token the reads of the owner's repositories
+// carry: the owner's own, else the one given for every owner no entry names. held is false where
+// the collection holds neither, and reads nothing of that owner's repositories.
+func (r *githubReader) entryOf(owner string) (entry string, held bool) {
+	for _, entry := range []string{owner, ""} {
+		_, token := r.tokens[entry]
+		_, command := r.commands[entry]
+		if token || command {
+			return entry, true
+		}
 	}
-	token, held = r.tokens[""]
-	return token, held
+	return "", false
+}
+
+// canRead says whether the collection holds a token, or a command that prints one, for the
+// owner's repositories.
+func (r *githubReader) canRead(owner string) bool {
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	_, held := r.entryOf(owner)
+	return held
+}
+
+// tokenFor is the token the reads of the owner's repositories carry now: the one given, or the
+// one the entry's command printed last, which it runs here for the entry's first read where no
+// token was given.
+func (r *githubReader) tokenFor(ctx context.Context, owner string) (string, error) {
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	entry, held := r.entryOf(owner)
+	if !held {
+		return "", fmt.Errorf("collect: no GitHub token of %s is given", owner)
+	}
+	if token := r.tokens[entry]; token != "" {
+		return token, nil
+	}
+	return r.runCommand(ctx, entry)
+}
+
+// renew replaces the token the owner's reads carry, which GitHub refused as stale, with the one
+// the entry's command prints now, and says whether the owner's reads carry another token than
+// stale: false where the entry has no command, so the refusal stands. A token another read
+// renewed since stale was sent is kept, and the command is not run again for it.
+func (r *githubReader) renew(ctx context.Context, owner, stale string) (bool, error) {
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	entry, held := r.entryOf(owner)
+	if _, command := r.commands[entry]; !held || !command {
+		return false, nil
+	}
+	if r.tokens[entry] != stale {
+		return true, nil
+	}
+	fmt.Fprintf(r.stderr, "collect: GitHub refused the token of %s as stale (401); running its token command again\n",
+		cmpOr(entry, "every owner"))
+	if _, err := r.runCommand(ctx, entry); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// tokenCommandOutput bounds what a token command may print: a token is a few hundred bytes.
+const tokenCommandOutput = 64 << 10
+
+// runCommand runs the token command of entry, under tokenMu, and keeps the token it printed on
+// its standard output, which it answers. Its standard error goes to the reader's; its output,
+// the token, is written nowhere, and a refusal names neither.
+func (r *githubReader) runCommand(ctx context.Context, entry string) (string, error) {
+	who := cmpOr(entry, "every owner")
+	command := exec.CommandContext(ctx, "sh", "-c", r.commands[entry])
+	var out limitedBuffer
+	out.limit = tokenCommandOutput
+	command.Stdout, command.Stderr = &out, r.stderr
+	if err := command.Run(); err != nil {
+		return "", fmt.Errorf("collect: the GitHub token command of %s failed: %w", who, err)
+	}
+	token := strings.TrimSpace(out.String())
+	if out.over || token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return "", fmt.Errorf("collect: the GitHub token command of %s printed no one token", who)
+	}
+	r.tokens[entry] = token
+	return token, nil
+}
+
+// limitedBuffer keeps what is written to it up to limit bytes, and says whether more came.
+type limitedBuffer struct {
+	bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if room := b.limit - b.Len(); len(p) > room {
+		b.over = true
+		b.Buffer.Write(p[:max(room, 0)])
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
 }
 
 // clock is the reader's time now.
@@ -250,16 +350,34 @@ func (r *githubReader) pages(ctx context.Context, owner string, first *url.URL) 
 
 // read reads one page, carrying the token of owner. A read GitHub refuses for now (a 5xx, no
 // answer) is tried again with a growing wait, and one GitHub's rate limit refuses is tried again
-// after the wait GitHub names, each wait told on stderr, at most rateLimitWaits times.
+// after the wait GitHub names, each wait told on stderr, at most rateLimitWaits times. A read
+// GitHub answers 401 is sent once more where the owner's entry has a token command, with the
+// token that command prints now (renew).
 func (r *githubReader) read(ctx context.Context, owner string, page *url.URL) (json.RawMessage, string, error) {
+	renewed := false
 	for waited := 0; ; waited++ {
+		token, err := r.tokenFor(ctx, owner)
+		if err != nil {
+			return nil, "", fmt.Errorf("collect: GET %s: %w", page.Path, err)
+		}
 		var body []byte
 		var link string
-		err := retry(ctx, r.wait, retryableGitHub, func() (err error) {
-			body, link, err = r.get(ctx, owner, page)
+		err = retry(ctx, r.wait, retryableGitHub, func() (err error) {
+			body, link, err = r.get(ctx, token, page)
 			return err
 		})
 		var refusal *serverRefusal
+		if errors.As(err, &refusal) && refusal.status == http.StatusUnauthorized && !renewed {
+			again, renewErr := r.renew(ctx, owner, token)
+			if renewErr != nil {
+				return nil, "", renewErr
+			}
+			if again {
+				renewed = true
+				waited--
+				continue
+			}
+		}
 		if !errors.As(err, &refusal) || !rateLimited(refusal) {
 			return body, link, err
 		}
@@ -283,14 +401,10 @@ func (r *githubReader) read(ctx context.Context, owner string, page *url.URL) (j
 	}
 }
 
-// get sends one GET to GitHub, carrying the token of the owner whose repositories it reads: its
+// get sends one GET to GitHub with token, the token of the owner whose repositories it reads: its
 // body and its Link header. It sends the request once the reader's share of the quota lets it
 // (hold), and reads the quota the answer leaves (spent).
-func (r *githubReader) get(ctx context.Context, owner string, page *url.URL) ([]byte, string, error) {
-	token, held := r.tokenFor(owner)
-	if !held {
-		return nil, "", fmt.Errorf("collect: GET %s: no GitHub token of %s is given", page.Path, owner)
-	}
+func (r *githubReader) get(ctx context.Context, token string, page *url.URL) ([]byte, string, error) {
 	if err := r.hold(ctx, page); err != nil {
 		return nil, "", err
 	}
@@ -447,7 +561,7 @@ func (c *collection) chooseRepositories() {
 			c.skipped = append(c.skipped, raw.RawSkipped{Repo: repo, Issues: sortedKeys(naming[repo])})
 			continue
 		}
-		if _, held := c.github.tokenFor(owner); !held {
+		if !c.github.canRead(owner) {
 			c.cannotRead("repository", repo, ReasonNoToken, fmt.Sprintf("no GitHub token of %s was given", owner))
 			continue
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type collectFlags struct {
 	concurrency   int
 	githubAPI     string
 	githubTokenIn []string
+	githubTokenCm []string
 	reserve       int
 	rate          float64
 
@@ -66,6 +68,9 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
 		"the environment variable holding a GitHub token, as <owner>=<VARIABLE> for the repositories of that owner "+
 			"or <VARIABLE> for those of every owner no other names (repeatable)")
+	set.StringArrayVar(&f.githubTokenCm, "github-token-command", nil,
+		"a command that prints a fresh GitHub token on its standard output, run with sh -c for the first read and again "+
+			"when GitHub refuses a token as stale, as <owner>=<command> or =<command> for every owner no other names (repeatable)")
 	set.IntVar(&f.reserve, "github-reserve", collect.DefaultGitHubReserve,
 		"how many requests of GitHub's quota the collection leaves the daemon and the other roles (0 for no reserve)")
 	set.Float64Var(&f.rate, "github-rate", collect.DefaultGitHubRate,
@@ -112,9 +117,9 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	switch {
 	case f.tokenFile == "":
 		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in the environment")}
-	case len(f.githubTokenIn) == 0:
-		return collect.Config{}, usageError{errors.New(
-			"--github-token-env is required: the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>")}
+	case len(f.githubTokenIn) == 0 && len(f.githubTokenCm) == 0:
+		return collect.Config{}, usageError{errors.New("--github-token-env or --github-token-command is required: " +
+			"the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>, or a command that prints one")}
 	case needsOut && f.out == "":
 		return collect.Config{}, usageError{errors.New("--out is required")}
 	case f.project == "":
@@ -134,6 +139,9 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
 	}
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
+		return collect.Config{}, err
+	}
+	if cfg.GitHubTokenCommands, err = readGitHubTokenCommands(f.githubTokenCm); err != nil {
 		return collect.Config{}, err
 	}
 	if cfg.GitDirs, err = readGitDirs(f.gitDirs); err != nil {
@@ -206,6 +214,27 @@ func readGitHubTokens(values []string) (map[string]string, error) {
 		tokens[owner] = token
 	}
 	return tokens, nil
+}
+
+// readGitHubTokenCommands is the command each --github-token-command flag gives, by owner:
+// <owner>=<command> prints a fresh token of that owner's repositories, and =<command> one of
+// every owner no other flag names, which the empty owner holds. A GitHub App's installation token
+// ends an hour after it is made, so a collection that reads for longer takes a command that asks
+// for a new one. The command's output is never printed.
+func readGitHubTokenCommands(values []string) (map[string]string, error) {
+	commands := make(map[string]string, len(values))
+	for _, value := range values {
+		owner, command, found := strings.Cut(value, "=")
+		if !found || strings.TrimSpace(command) == "" || strings.ContainsAny(owner, " /") {
+			return nil, usageError{fmt.Errorf("--github-token-command %q is no <owner>=<command> and no =<command>", value)}
+		}
+		if _, taken := commands[owner]; taken {
+			return nil, usageError{fmt.Errorf("--github-token-command names two commands for %s",
+				cmp.Or(owner, "every owner no other names"))}
+		}
+		commands[owner] = command
+	}
+	return commands, nil
 }
 
 // readParts is the parts the --part flags name: each one's start, release, commit and rule.

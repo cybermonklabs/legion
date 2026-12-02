@@ -57,9 +57,16 @@ type Config struct {
 	// Authorization header, by owner, and which is written nowhere: a window's pull requests lie
 	// in the repositories of several owners, and a deployment's broker releases the token of one
 	// owner at a time. The entry of the empty owner is the token of every owner no entry names.
-	// A repository whose owner no entry holds is read of nothing, and the window lists it among
-	// the inputs it lacks.
+	// A repository whose owner neither this nor GitHubTokenCommands holds an entry of is read of
+	// nothing, and the window lists it among the inputs it lacks.
 	GitHubTokens map[string]string
+	// GitHubTokenCommands is, by owner as GitHubTokens is, a command that prints a fresh token of
+	// that owner's repositories on its standard output, run as `sh -c <command>`: a GitHub App's
+	// installation token ends an hour after it is made, and a collection can read for longer. The
+	// reader runs it for the owner's first read where GitHubTokens holds no token of the owner, and
+	// again when GitHub answers a read 401, which it then sends once more with the new token. The
+	// command's output, the token, is written nowhere.
+	GitHubTokenCommands map[string]string
 	// Reserve and Rate are the collection's share of the GitHub quota the daemon and the other
 	// roles share: the requests it leaves them, and the most requests a second it sends; 0 turns
 	// either off.
@@ -269,8 +276,8 @@ func (cfg Config) check() error {
 		return errors.New("collect: no file of the daemon's lines is named")
 	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
 		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
-	case len(cfg.GitHubTokens) == 0:
-		return errors.New("collect: no GitHub token is given")
+	case len(cfg.GitHubTokens) == 0 && len(cfg.GitHubTokenCommands) == 0:
+		return errors.New("collect: no GitHub token and no command that prints one is given")
 	case cfg.Collector == "":
 		return errors.New("collect: the collector's commit is not known")
 	case cfg.TickInterval <= 0:
@@ -284,6 +291,11 @@ func (cfg Config) check() error {
 	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubTokens)) {
 		if cfg.GitHubTokens[owner] == "" {
 			return fmt.Errorf("collect: the GitHub token of %s is empty", cmpOr(owner, "every owner no entry names"))
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubTokenCommands)) {
+		if strings.TrimSpace(cfg.GitHubTokenCommands[owner]) == "" {
+			return fmt.Errorf("collect: the GitHub token command of %s is empty", cmpOr(owner, "every owner no entry names"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GitDirs)) {
