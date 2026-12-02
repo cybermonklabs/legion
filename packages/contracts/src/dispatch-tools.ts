@@ -2403,11 +2403,12 @@ export const dispatchToolSpecs = [
       "token names: what the document header's Approve and Request changes record. A review " +
       "records an approval or a changes request in the person's name at that version, so it " +
       "works only with a token that names a person who holds approve; Dispatch refuses it to " +
-      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. On a box where " +
-      "the person signed in with agent-secrets login, the review goes through Cipher's proxy " +
-      "instead, with the approve placeholder the session trades that sign-in for; a secrets " +
-      "broker that serves no approve capability refuses that trade 400 invalid_request, with a " +
-      "reason that says so, and nothing is sent to Dispatch. --version is the " +
+      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
+      "whose person confirmed approve in Dispatch after agent-secrets login --approve sends " +
+      "the review straight to Dispatch. Any other box sign-in sends the review through Cipher's " +
+      "proxy with the approve placeholder. A broker that serves no approve capability refuses " +
+      "the placeholder trade with 400 invalid_request and explains why. The session sends no " +
+      "review to Dispatch in that case. --version is the " +
       "version you read, sent in the review route's path, and it must be the version the review " +
       "would record: the document's latest settled version, or, while an approval request is " +
       "open on it, the version that request names for it. Any other is refused 409 " +
@@ -2417,8 +2418,7 @@ export const dispatchToolSpecs = [
       "answers it when that build was stamped with one. With a request open the review answers " +
       "it, and records the same verdict on every document the " +
       "request names, each at the version the request names. A later version makes an approval " +
-      "stale. A review is the one browser action this command takes for a person; every other " +
-      "browser action is dispatch://INFRA-910's. " +
+      "stale. A review is the one browser action this command takes for a person. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
