@@ -216,7 +216,7 @@ describe("a record an older build wrote", () => {
   };
 
   test("due at once is due a cooldown after its failure, with the model's cooldown and level this build keeps", () => {
-    const upgraded = upgradeRecordedArming(legacy, OPUS, DEFAULT_FALLBACK_COOLDOWN);
+    const upgraded = upgradeRecordedArming(legacy, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN);
     expect(upgraded).toEqual({
       arming: {
         restoreTo: OPUS,
@@ -236,7 +236,7 @@ describe("a record an older build wrote", () => {
       arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000, cause: "other" },
       levels: {},
     };
-    expect(upgradeRecordedArming(older, OPUS, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
+    expect(upgradeRecordedArming(older, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN).arming?.dueAt).toBe(
       5_000 + HOUR
     );
   });
@@ -246,7 +246,7 @@ describe("a record an older build wrote", () => {
       arming: { restoreTo: OPUS, entryId: "e1", dueAt: 5_000 + HOUR, cause: "refusal" },
       levels: { [OPUS]: 2 },
     };
-    expect(upgradeRecordedArming(refusal, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toEqual({
+    expect(upgradeRecordedArming(refusal, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN)).toEqual({
       ...refusal,
       cooldowns: { [OPUS]: 5_000 + HOUR },
     });
@@ -260,17 +260,13 @@ describe("a record an older build wrote", () => {
       },
       levels: { [OPUS]: 2 },
     };
-    const upgraded = upgradeRecordedArming(waited, OPUS, DEFAULT_FALLBACK_COOLDOWN);
+    const upgraded = upgradeRecordedArming(waited, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN);
     expect(upgraded).toEqual({ ...waited, cooldowns: { [OPUS]: 5_000 + HOUR } });
     expect(inCooldown(upgraded, OPUS, 5_000 + HOUR - 1)).toBe(true);
-    // A deadline already over is recorded all the same, and cools nothing.
-    const past = upgradeRecordedArming(
-      { arming: { restoreTo: OPUS, entryId: "e1", dueAt: 1_000, cause: "refusal" }, levels: {} },
-      OPUS,
-      DEFAULT_FALLBACK_COOLDOWN
+    // A deadline already over cools nothing, and the record stands.
+    expect(upgradeRecordedArming(refusal, OPUS, 5_000 + HOUR, DEFAULT_FALLBACK_COOLDOWN)).toBe(
+      refusal
     );
-    expect(past.cooldowns).toEqual({ [OPUS]: 1_000 });
-    expect(inCooldown(past, OPUS, 1_000)).toBe(false);
   });
 
   test("a record this build wrote stands, and a fallback model's failure after the deadline charges no one", () => {
@@ -279,11 +275,11 @@ describe("a record an older build wrote", () => {
     const late = refused(refused(EMPTY, OPUS, 0), SONNET, 2 * HOUR, "e2", OPUS);
     expect(late.arming?.dueAt).toBe(HOUR);
     expect(late.levels).toEqual({ [OPUS]: 2, [SONNET]: 2 });
-    expect(upgradeRecordedArming(late, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(late);
+    expect(upgradeRecordedArming(late, OPUS, 2 * HOUR, DEFAULT_FALLBACK_COOLDOWN)).toBe(late);
     expect(restoreDue(late, 2 * HOUR)).toEqual(late.arming);
     const first = refused(EMPTY, OPUS, 5_000);
-    expect(upgradeRecordedArming(first, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(first);
-    expect(upgradeRecordedArming(EMPTY, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(EMPTY);
+    expect(upgradeRecordedArming(first, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(first);
+    expect(upgradeRecordedArming(EMPTY, OPUS, 6_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(EMPTY);
   });
 });
 
@@ -329,7 +325,7 @@ describe("an arming on a host that owns every fallback's cooldown and return", (
         },
       ])
     ).toEqual(state);
-    expect(upgradeRecordedArming(state, OPUS, DEFAULT_FALLBACK_COOLDOWN)).toBe(state);
+    expect(upgradeRecordedArming(state, OPUS, 2_000, DEFAULT_FALLBACK_COOLDOWN)).toBe(state);
   });
 });
 

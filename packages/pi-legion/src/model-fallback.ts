@@ -1041,6 +1041,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
           const upgraded = upgradeRecordedArming(
             state,
             modelKey(ctx, recorded.restoreTo),
+            deps.now(),
             deps.limits
           );
           if (upgraded.arming !== undefined) handToHost(ctx, upgraded.arming);

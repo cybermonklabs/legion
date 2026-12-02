@@ -273,7 +273,8 @@ export function restoreDue(state: FallbackCooldownState, now: number): FallbackA
  * cooldown, while every arming this build's machine makes holds one (`stepFallbackCooldown`).
  *
  * - An arming that waited out a cooldown of its own, a content filter's or any due later than the
- *   moment it was armed: its due time is that model's deadline, past or not.
+ *   moment it was armed: its due time is that model's deadline while it is still to come at `now`.
+ *   One already past cools nothing, and the state stands as it is.
  * - Any other arming was due at once: every older build armed a fallback for anything but a
  *   content filter with `dueAt` the moment it was armed (`armedAt`, where it recorded one), its
  *   wait the host's own suppression. Read as it stands, it would put a resumed session back on the
@@ -287,6 +288,7 @@ export function restoreDue(state: FallbackCooldownState, now: number): FallbackA
 export function upgradeRecordedArming(
   state: FallbackCooldownState,
   restoreModel: string,
+  now: number,
   limits: FallbackCooldownLimits
 ): FallbackCooldownState {
   const arming = state.arming;
@@ -295,7 +297,9 @@ export function upgradeRecordedArming(
     arming.cause === "refusal" ||
     (arming.armedAt !== undefined && arming.dueAt > arming.armedAt)
   ) {
-    return { ...state, cooldowns: { ...state.cooldowns, [restoreModel]: arming.dueAt } };
+    return arming.dueAt > now
+      ? { ...state, cooldowns: { ...state.cooldowns, [restoreModel]: arming.dueAt } }
+      : state;
   }
   return stepFallbackCooldown(
     state,
