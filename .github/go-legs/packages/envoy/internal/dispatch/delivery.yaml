@@ -261,6 +261,8 @@
   - TestABurstOfJobsOfOneRunReadsItsJobsOnce  # 0.3 s
   - TestABurstThatKeepsComingStillReadsWithinTenSeconds  # 0.5 s
   - TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver  # 4.8 s
+  - TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine  # 161.1 s
+  - TestACandidateBuiltFromANewerBuildsPredecessorIsAdoptedWithItsSettings  # 60.6 s
   - TestAClosedPullRequestLeavesTheRetainedSet  # 0.7 s
   - TestAClosedPullRequestStaysClosedWhateverEventFollows  # 0.9 s
   - TestACommitHoldsAMergeIsReadOnceAndKeptForGood  # 0.4 s

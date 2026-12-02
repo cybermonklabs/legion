@@ -784,8 +784,16 @@ func awaitDelivering(t *testing.T, hub *freshHub, pool *store.Pool, logical stri
 	return current
 }
 
-// awaitHandled waits for every sequence of want to have been handed to one of the processes.
+// awaitHandled waits up to a minute for every sequence of want to have been handed to one of the
+// processes (awaitHandledWithin).
 func awaitHandled(t *testing.T, want []uint64, processes ...*durableProcess) {
+	t.Helper()
+	awaitHandledWithin(t, time.Minute, want, processes...)
+}
+
+// awaitHandledWithin waits up to within for every sequence of want to have been handed to one of
+// the processes.
+func awaitHandledWithin(t *testing.T, within time.Duration, want []uint64, processes ...*durableProcess) {
 	t.Helper()
 	missing := func() []uint64 {
 		var missing []uint64
@@ -802,7 +810,7 @@ func awaitHandled(t *testing.T, want []uint64, processes ...*durableProcess) {
 		}
 		return missing
 	}
-	waitFor(t, 60*time.Second, func() bool { return len(missing()) == 0 }, func() string {
+	waitFor(t, within, func() bool { return len(missing()) == 0 }, func() string {
 		return fmt.Sprintf("messages %v never reached a process", missing())
 	})
 }

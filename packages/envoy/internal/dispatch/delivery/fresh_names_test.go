@@ -987,7 +987,9 @@ func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstM
 // and is killed as the server answers its create, so the server holds its candidate, created at 1,
 // and the process never reads the answer, as a process killed between the two leaves it. A third
 // process's Step 0 adopts the candidate, both messages reach a process (the killed one may have
-// been handed them before it died), and the line names the start read, 21, and the one saved, 1.
+// been handed them before it died, and one the server pushed to its connection as it closed comes
+// back only after the candidate's ack wait), and the line names the start read, 21, and the one
+// saved, 1.
 // A line written only once a create's answer is read is written by no process here.
 func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testing.T) {
 	const before = 20
@@ -1043,8 +1045,11 @@ func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testi
 				t.Fatalf("the current is %s, want the killed process's candidate %s adopted", adopted, candidate)
 			}
 			// The killed process subscribed its candidate before the create, so it may have been
-			// handed the messages before it died.
-			awaitHandled(t, after, killed, third)
+			// handed the messages before it died. A message the server pushed to its connection as
+			// it closed is pending on the candidate, and the server sends it again only once the
+			// candidate's ack wait has passed (5 minutes for the events durable), so the wait lasts
+			// that long and a minute more.
+			awaitHandledWithin(t, made.Config.AckWait+time.Minute, after, killed, third)
 			requireStartMovedBack(t, logs, kind, before+1, after[0])
 		})
 	}
@@ -1388,9 +1393,9 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // candidate stamped with the configuration generation after this build's, as a newer build's
 // create stamps it: the check holds a candidate to the create createFresh would send for its
 // operation, built from the predecessor, here this build's, never to the candidate's own config.
-// Control: at the build before this check, the first is adopted and the second delivers on the
-// other filter; at de2a9f184fc5, which held a stamped candidate to itself, both stamped cases are
-// adopted as made.
+// Control: with no adoption check, the first is adopted and the second delivers on the other
+// filter; with adoptionCreate building the create from the candidate itself, both stamped cases
+// are adopted as made.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 	newer := func(c *natsgo.ConsumerConfig) {
 		c.Metadata[generationKey] = strconv.Itoa(consumerConfigGeneration + 1)
@@ -1476,6 +1481,85 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 				awaitHandled(t, sent, next)
 			})
 		}
+	}
+}
+
+// A candidate built from a newer build's predecessor is adopted with that predecessor's settings.
+// The current carries the configuration generation after this build's, with an ack wait and a
+// pending bound this build does not set. A standby's take-over creates its candidate from that
+// current, so with the newer build's settings, and is killed as the server answers the create,
+// before it deletes the current, which the server still holds. The next process's Step 0 adopts the
+// candidate: the check holds it to the create createFresh would send for its operation, built from
+// that predecessor (adoptionCreate), so the candidate is neither refused nor corrected, keeps the
+// newer build's settings and delivers every message published since.
+// Control: with adoptionCreate building the create from this build's config alone, the adopted
+// candidate is corrected to this build's ack wait and pending bound.
+func TestACandidateBuiltFromANewerBuildsPredecessorIsAdoptedWithItsSettings(t *testing.T) {
+	newerGeneration := strconv.Itoa(consumerConfigGeneration + 1)
+	const newerAckWait, newerMaxAckPending = 7 * time.Minute, 9
+	newerSettings := func(info *natsgo.ConsumerInfo) bool {
+		return info.Config.Metadata[generationKey] == newerGeneration &&
+			info.Config.AckWait == newerAckWait && info.Config.MaxAckPending == newerMaxAckPending
+	}
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			holder := startDurableProcess(t, hub, pool, kind, freshNames)
+			current := awaitDelivering(t, hub, pool, kind.logical)
+			_, js := hub.admin(t)
+			info, err := js.ConsumerInfo(bus.Stream, current)
+			if err != nil {
+				t.Fatalf("read the current %s: %v", current, err)
+			}
+			newer := info.Config
+			newer.Metadata = bus.OwnMetadata(info.Config.Metadata, 1)
+			newer.Metadata[generationKey] = newerGeneration
+			newer.AckWait, newer.MaxAckPending = newerAckWait, newerMaxAckPending
+			if _, err := js.UpdateConsumer(bus.Stream, &newer); err != nil {
+				t.Fatalf("give the current %s the newer build's settings: %v", current, err)
+			}
+
+			killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(stepCreated))
+			holder.stop()
+			waitFor(t, 30*time.Second, killed.leases.cut.Load, func() string {
+				return "the standby's take-over never reached " + stepCreated
+			})
+			reserved := selectionRecord(t, pool, kind.logical)
+			if reserved.Op == nil || reserved.Op.Candidate == "" || reserved.Op.Old != current {
+				t.Fatalf("the killed take-over left no replace of %s with a candidate: %+v", current, reserved)
+			}
+			candidate := reserved.Op.Candidate
+			if _, err := js.ConsumerInfo(bus.Stream, current); err != nil {
+				t.Fatalf("control: read the predecessor %s the server still holds: %v", current, err)
+			}
+			made, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil {
+				t.Fatalf("control: read the killed process's candidate %s: %v", candidate, err)
+			}
+			if !newerSettings(made) {
+				t.Fatalf("control: the killed process created %s at generation %q, ack_wait %s, max_ack_pending %d, want the newer build's %q %s %d",
+					candidate, made.Config.Metadata[generationKey], made.Config.AckWait, made.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+
+			// Published once the standby is killed, so none reaches its connection.
+			sent := hub.publish(t, kind, 2)
+			next := startDurableProcess(t, hub, pool, kind, freshNames)
+			if adopted := awaitSuccessor(t, hub, pool, kind, current, logs); adopted != candidate {
+				t.Fatalf("the current is %s, want the killed process's candidate %s adopted", adopted, candidate)
+			}
+			// The correction of an adopted candidate runs before its bind, so once the messages
+			// reach the next holder, any correction has run.
+			awaitHandled(t, sent, next)
+			adopted, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil {
+				t.Fatalf("read the adopted candidate %s: %v", candidate, err)
+			}
+			if !newerSettings(adopted) {
+				t.Errorf("the adopted candidate %s is at generation %q, ack_wait %s, max_ack_pending %d, want its predecessor's, the newer build's %q %s %d",
+					candidate, adopted.Config.Metadata[generationKey], adopted.Config.AckWait, adopted.Config.MaxAckPending, newerGeneration, newerAckWait, newerMaxAckPending)
+			}
+		})
 	}
 }
 
