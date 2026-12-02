@@ -79,7 +79,7 @@ func launchPath(specPath, panePath, daemonPath, launcher string) string {
 	if len(added) == 0 && (!leads || paneLeads) {
 		return panePath
 	}
-	entries := make([]string, 0, 1+len(added)+len(pane))
+	var entries []string
 	if leads {
 		entries = append(entries, launcher)
 	}
