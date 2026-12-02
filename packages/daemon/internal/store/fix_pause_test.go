@@ -15,9 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// fixWorkers is the workers of an issue's open phase as workflow.OpenRolesOf names them for the
-// phases these tests use: the reviewer while the issue reviews, and the implementer beside it
-// where a fix runs.
+// fixWorkers is the workers of an issue's open phase for the phases these tests use: the reviewer
+// while the issue reviews, and the implementer beside it where a fix runs.
 func fixWorkers(p phase.Phase, fixRunning bool) []claim.Role {
 	var roles []claim.Role
 	if p == phase.Reviewing {
