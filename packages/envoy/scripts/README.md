@@ -776,7 +776,8 @@ none ran, else 0, and 2 when a tool it needs is missing (`go`, `jq`, GNU `patch`
 step "Mutants of the airlock, its proxy, its policy and its request states", behind the
 `airlock_mutants` filter, which names the patches, this script and the packages whose tests a
 mutant is held to, so the step runs only when one of them changes; that job's step before it
-starts the Postgres the request-state mutants need. No patch ever touches this
+starts the Postgres the request-state mutants need, and the step sets `AIRLOCK_MUTANT_RUN_TIMEOUT`
+to `40s`, its comment says why. No patch ever touches this
 repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of

@@ -143,13 +143,23 @@ jobs:
       # neither caught nor missed, and the script exits 3 for one.
       # Each named test of a proxy, policy or request-state mutant runs in a test binary run of its
       # own, in each run of TestMain it is held to, under the script's deadline
-      # (AIRLOCK_MUTANT_RUN_TIMEOUT, 90s by default) and a kill a minute past it, and the comparison
-      # fuzz test of a go-* or lean-* mutant under a -timeout of a minute, so a mutant that makes a
-      # test wait ends at its deadline, where go test's default ten minutes once ran this step 27
-      # minutes and past the job's timeout above (dispatch://INFRA-5796).
+      # (AIRLOCK_MUTANT_RUN_TIMEOUT) and a kill a minute past it, and the comparison fuzz test of a
+      # go-* or lean-* mutant under a -timeout of a minute, so a mutant that makes a test wait ends
+      # at its deadline, where go test's default ten minutes once ran this step 27 minutes and past
+      # the job's timeout above (dispatch://INFRA-5796).
+      # The deadline here is 40 s, not the script's 90 s. A named test that a mutant makes wait gives
+      # up at internal/testwait's margin, 30 s before the binary's deadline: under 90 s, at 60.06 s.
+      # In job 143165894912 (every-job run 46794456777) four proxy mutants spent 812 s of the step
+      # on such waits (proxy-no-call-watcher 368 s, proxy-carry-ignores-slot 248 s,
+      # proxy-cut-leaves-command-open 128 s, proxy-cut-leaves-upload-open 68 s), the step took
+      # 1,134 s and the job 22.18 minutes. Under 40 s they give up at 10 s. The slowest of the job's
+      # 97 unpatched runs of a named test took 0.87 s; an unpatched run past 40 s fails the baseline
+      # and reads UNKNOWN, never caught, and the script refuses 30 s or less
+      # (dispatch://INFRA-5796/comment/559ce94b-8411-4a60-8f1c-a77e73d66cb2).
       - name: Mutants of the airlock, its proxy, its policy and its request states
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"airlock_mutants"')
         env:
+          AIRLOCK_MUTANT_RUN_TIMEOUT: 40s
           BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
         run: bash packages/envoy/scripts/airlock-mutants.sh
       # Keep each Go run's test2json events, including on failure.

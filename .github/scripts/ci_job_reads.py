@@ -891,9 +891,10 @@ AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
 # test for the model's own package, run under .github/scripts/go-test.sh with a -timeout of a
 # minute, and build_tests' `go test -c` of one test binary per package for the rest, whose each
 # named test the script runs alone, in each run of TestMain it is held to, under the deadline
-# AIRLOCK_MUTANT_RUN_TIMEOUT gives (90s by default) and a kill a minute past it, so a mutant that
-# makes a test wait ends at that deadline rather than at go test's default ten minutes, which once
-# ran this step past the job's timeout (dispatch://INFRA-5796); the script's header says more.
+# AIRLOCK_MUTANT_RUN_TIMEOUT gives (40s in that step, the script's 90s by default) and a kill a
+# minute past it, so a mutant that makes a test wait ends at that deadline rather than at go
+# test's default ten minutes, which once ran this step past the job's timeout
+# (dispatch://INFRA-5796); the script's header says more.
 AIRLOCK_MUTANTS_RUNS = {
     "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -timeout "$COMPARE_TIMEOUT" -run FuzzAirlock ./internal/cipher/proxyrules/',
     "./internal/cipher/proxy/": 'go test -c -o "$bin" ./internal/cipher/proxy/',
