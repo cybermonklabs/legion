@@ -390,6 +390,13 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// ObservedStepRole is the step role the issue's last write recorded (issues.observed_step_role:
+	// the role of the step the issue's task stands at where the issue stands at step, held or not,
+	// whatever state the task is in, as pods.StepRoleSQL reads it from the plan rows; empty at every
+	// other phase). It is read only: PutIssue writes the column from the plan rows and nothing of
+	// this field. It is the step role a state event compares (scanObservedIssue), so the state route
+	// serves it (ObservationOf), and the route and the events answer with one value.
+	ObservedStepRole claim.Role
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and

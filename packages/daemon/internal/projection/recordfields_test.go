@@ -338,9 +338,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	const atStep = "LEGION-505"
 	stepIssue := record.Issue{
 		Key: atStep, Tree: atStep, Project: "OTHER", Phase: phase.Step, Generation: 3, Status: "in_progress",
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
-			Phase: phase.Step, Agent: "checker"}},
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", ObservedStepRole: "checker",
 	}
 
 	store := projectionStore{

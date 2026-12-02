@@ -1445,9 +1445,9 @@ type entryBehind struct {
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
 // phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
 // that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, as
-// record.Issue.WorkerAt reads it. An issue whose current phase names no role at all, a held one
-// among them, carries neither number and is never named for them: the projection writes them only
-// where a role works the issue's phase, and that is the role this reads back for the line.
+// record.Issue.ObservedStepRole records it. An issue whose current phase names no role at all, a
+// held one among them, carries neither number and is never named for them: the projection writes
+// them only where a role works the issue's phase, and that is the role this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {

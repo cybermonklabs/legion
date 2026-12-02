@@ -495,6 +495,52 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 }
 
+// The route and the state events name one step role for an issue whose task its owner stopped at
+// a step, though a stopped task has no running step (record.Issue.Running): the route serves the
+// role the issue's last write recorded (record.Issue.ObservedStepRole), which is the value the
+// event compares (issues.observed_step_role). The checker's step 2 of `implementer checker linter`
+// runs, and the route names the checker; the stop holds the issue, task-stopped, from step, and
+// the one transaction that writes it queues a change of the phase alone, while the route still
+// names the checker after it.
+func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	r := newChangeRig(t)
+	issue := changeIssue("LEGION-51", phase.Step)
+	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		r.put(t, issue)(ctx, tx)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: checkerStep}}
+		var steps []record.PlanStep
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
+		}
+		steps[0].Type = "implementation"
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			t.Fatalf("put the plan of %s: %v", issue.Key, err)
+		}
+		r.put(t, issue)(ctx, tx)
+	})
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
+	}
+
+	stop := func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", checkerStep, record.TaskStopped); err != nil {
+			t.Fatalf("stop the task of %s: %v", issue.Key, err)
+		}
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+		r.put(t, issue)(ctx, tx)
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
+	}
+}
+
 // A write of a slot queues, in its own transaction, one state change naming the slot when it moved
 // the index the state route serves at the slot's issue: from null to the index for a grant, from
 // one index to the other for a move, and from the index to null for a release, whether ordinary
