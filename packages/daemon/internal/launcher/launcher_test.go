@@ -1254,7 +1254,7 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}})
+	got := m.start(ctx, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
 	if got.OK || !strings.Contains(got.Error, "stopping") {
 		t.Fatalf("start after the container's stop = %#v, want a refusal", got)
 	}
