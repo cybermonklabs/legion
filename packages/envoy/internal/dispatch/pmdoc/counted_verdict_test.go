@@ -345,8 +345,8 @@ func countedWrapFailure(leaf countedLeaf, sample countedSample, what string) str
 		leaf.name, sample.busiestBlock, sample.busiest, sample.units, leaf.unit, what)
 }
 
-// countedAlternatingBounds compares the write with the work ygo necessarily does at each
-// replaced index. The Update reading includes its read-back, which only tightens the comparison.
+// countedAlternatingBounds compares the write alone with ygo's Delete and Insert
+// at each replaced index, so their unavoidable walks do not look like excess work.
 func countedAlternatingBounds(name string, sample countedSample) (failures []string, reading string) {
 	walks := ygoWalks(sample.units)
 	allowed := walks + alternatingAllowance*uint64(sample.units)
@@ -366,9 +366,9 @@ func countedAlternatingBounds(name string, sample countedSample) (failures []str
 	}
 	if comparison.operation == 0 {
 		failures = append(failures, at+": ygo's Delete and Insert comparison counted no statements")
-	} else if sample.operation > 0 && (sample.operation-1)/alternatingAllowance >= comparison.operation {
-		failures = append(failures, fmt.Sprintf("%s: Update counted %d statements, more than %d times ygo's %d",
-			at, sample.operation, alternatingAllowance, comparison.operation))
+	} else if float64(sample.operation) > alternatingStatementRatio*float64(comparison.operation) {
+		failures = append(failures, fmt.Sprintf("%s: Update counted %d statements, more than %g times ygo's %d",
+			at, sample.operation, alternatingStatementRatio, comparison.operation))
 	}
 	return failures, reading
 }
@@ -768,11 +768,11 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			{"too many statements per item", func(s *countedSample) {
 				ceiling := alternatingCeiling
 				s.operation = (uint64(ceiling) + 1) * s.updateItems
-				s.walks.operation = (s.operation + alternatingAllowance - 1) / alternatingAllowance
+				s.walks.operation = s.operation
 			}, []string{"statements per item allowed"}},
 			{"too many statements compared to ygo", func(s *countedSample) {
-				s.walks.operation = (s.operation - 1) / alternatingAllowance
-			}, []string{"more than 4 times ygo's"}},
+				s.walks.operation = s.operation*4/5 - 1
+			}, []string{"more than 1.25 times ygo's"}},
 			{"wrap in ygo", func(s *countedSample) { s.walks.busiest = countedBlockLimit }, []string{"coverage counter can wrap"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -781,7 +781,7 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 					sample := &samples[i]
 					sample.updateItems = ygoWalks(sample.units) + alternatingAllowance*uint64(sample.units)
 					sample.operation = 12 * sample.updateItems
-					sample.walks = &countedSample{units: sample.units, operation: sample.operation / alternatingAllowance}
+					sample.walks = &countedSample{units: sample.units, operation: sample.operation*4/5 + 1}
 				}
 				if tc.change != nil {
 					tc.change(&samples[0])

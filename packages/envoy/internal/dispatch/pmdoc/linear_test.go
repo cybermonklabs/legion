@@ -609,9 +609,14 @@ var updateReadings = map[string]linearReading{
 // alternatingBlocks uses a fourfold step for the index walks this shape cannot avoid.
 var alternatingBlocks = [2]int{512, 2048}
 
-// alternatingAllowance permits that many items reached per block beside ygo's own walks, and
-// that many times ygo's counted statements for Update.
+// alternatingAllowance gives Update room to reach items outside ygo's index walks.
 const alternatingAllowance = 4
+
+// alternatingStatementRatio allows for building and comparing blocks, which takes
+// linear work beside ygo's quadratic index walks. At the two measured sizes, Update
+// uses 1.04 to 1.16 times ygo's statements; one more walk to each replaced index
+// raises that to 1.49 to 1.59.
+const alternatingStatementRatio = 1.25
 
 // alternatingFloor and alternatingCeiling bound the counted statements per reached item allowed.
 // At the same reading as updateReadings, 512 blocks took 14.957489 statements per allowed item
