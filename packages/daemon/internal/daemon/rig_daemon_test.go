@@ -45,6 +45,8 @@ import (
 //	-run '^TestRigDaemon$/^the_route$'
 //	-run '^TestRigDaemon$/^the_transfer$'
 //	-run '^TestRigDaemon$/^the_stacked_merge$'
+//	-run '^TestRigDaemon$/^the_moments$'
+//	-run '^TestRigDaemon$/^the_retro_after_a_close$'
 //	-run '^TestRigDaemon$/^the_stacked_merge_before_merging$'
 func TestRigDaemon(t *testing.T) {
 	t.Parallel()
@@ -164,6 +166,9 @@ func TestRigDaemon(t *testing.T) {
 		r.retro()
 		r.wantStackedMergeNotice()
 	})
+
+	t.Run("the moments", testRigMoments)
+	t.Run("the retro after a close", testRigRetroAfterClose)
 }
 
 // rigDaemonSteps is the Steps line of the task in TestRigDaemon.
@@ -179,6 +184,8 @@ const rigDefectRoute = "/legion/v1/defects/report"
 // line, as plan.Step strings.
 type rigDaemonWorld struct {
 	issue, title string
+	parent       *rigDispatchIssue
+	child        *rigDispatchIssue
 	number       int
 	head, base   string
 	steps        []string
@@ -196,7 +203,9 @@ type rigDaemon struct {
 	controllerSession, controllerSecret string
 	// daemonLog is where the booted daemon writes its log, the rig's quiet one (liveProof.log) when
 	// nil.
-	daemonLog *slog.Logger
+	daemonLog         *slog.Logger
+	personStatus      func(issue, status string) createdIssue
+	releaseRetroStart func()
 }
 
 // newRigDaemon is TestRigDaemon's daemon: issue ACME-1, its pull request at
@@ -207,6 +216,13 @@ type rigDaemon struct {
 // (start).
 func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	t.Helper()
+	return newFakeRigDaemon(t, rigDaemonWorld{
+		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: base, steps: steps,
+	}, "", "", rigWorldFile{})
+}
+
+func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, specText, verification string, file rigWorldFile) *rigDaemon {
+	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts.
 	// Dispatch reconciles that stream to its own settings as it starts, and a create of the
@@ -214,9 +230,7 @@ func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
-	r := rigDaemonOver(t, proof, dispatch, standIn, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: base, steps: steps,
-	})
+	r := rigDaemonOver(t, proof, dispatch, standIn, world)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -226,16 +240,11 @@ func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
-	created, spec := r.approvedIssue(r.title)
-	if created.Key != r.key {
-		t.Fatalf("Dispatch made the project's first issue %q, want %s", created.Key, r.key)
-	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
-		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
-	var handed createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &handed)
+	handed, spec := r.seedRigDispatch(specText, verification, file)
 	r.built = &built{}
-	r.start(fakeRuntime(r.rt, r.built), handed, spec)
+	o := fakeRuntime(r.rt, r.built)
+	r.configureMoment(&o, file)
+	r.start(o, handed, spec)
 	return r
 }
 
@@ -269,6 +278,11 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	r.rt.InPod = true
 	r.issues = []walkIssue{{key: world.issue, title: world.title, number: world.number}}
 	r.on(world.issue)
+	if r.world.base == "" {
+		r.world.base = "main"
+	}
+	// Dispatch checks that a result's commit exists before it records the world's passes.
+	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
 }
 
@@ -280,10 +294,6 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
-	if r.world.base == "" {
-		r.world.base = "main"
-	}
-	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, liveRepo, claim.IssueBranch(r.key), r.world.head, opened)
@@ -325,7 +335,9 @@ func (r *rigDaemon) bootRig(o overrides) {
 		log = r.log()
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, log)
-	r.calls = newRigCalls(t, r.d.base)
+	if r.calls == nil {
+		r.calls = newRigCalls(t, r.d.base)
+	}
 	r.d.base = r.calls.url
 }
 
@@ -334,6 +346,7 @@ func (r *rigDaemon) restart() {
 	r.t.Helper()
 	r.d.stop()
 	rebindHeldPorts(r.t, &r.cfg)
+	r.calls = nil
 	r.bootRig(fakeRuntime(r.rt, r.built))
 	// The daemon serves HTTP before its boot fact is necessarily applied.
 	var bootID int64
@@ -371,11 +384,29 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	ctx := context.Background()
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
-			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
-			Title: r.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		}); err != nil {
+		issue := r.fixtureIssue(r.key, r.title, rank, seq, "in_progress", phase.Admitted)
+		if parent := r.world.parent; parent != nil {
+			root := r.fixtureIssue(parent.Key, parent.Title, parent.Rank, parent.LastSeq, parent.Status, phase.Admitted)
+			if err := r.records.PutIssue(ctx, tx, root); err != nil {
+				return err
+			}
+			issue.Parent = &parent.Key
+			if err := r.records.PutGate(ctx, tx, record.DesignGate{
+				Issue: parent.Key, ArtifactID: parent.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+			}); err != nil {
+				return err
+			}
+		}
+		if child := r.world.child; child != nil {
+			// An unrecorded backlog child prevents its parent's sign-off. This child is parked
+			// by the workflow before the walk; its later todo actually re-enters the tree.
+			parked := r.fixtureIssue(child.Key, child.Title, child.Rank, child.LastSeq, child.Status, phase.Done)
+			parked.Parent = &r.key
+			if err := r.records.PutIssue(ctx, tx, parked); err != nil {
+				return err
+			}
+		}
+		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
@@ -389,11 +420,11 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.treeKey(), treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.treeKey(), err)
 	}
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
+		Token: r.token(claim.RoleArchitect), Project: r.project, Tree: r.treeKey(), Issue: r.key, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch on %s: %v", r.key, err)
@@ -425,7 +456,9 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "implementer":
 		r.stepOn(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: r.world.head}, next)
 	case "tester":
-		r.stepOn(claim.RoleTester, "test", testCompletion, next)
+		report := testCompletion
+		report.Commit = r.world.head
+		r.stepOn(claim.RoleTester, "test", report, next)
 	case "reviewer":
 		r.reviewOf(r.key, r.number, r.world.head, next)
 	case "acceptance:owner":

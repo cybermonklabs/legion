@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -243,7 +245,11 @@ type rigDaemonRequest struct {
 }
 
 // rigMomentRoles is the role the real pane runs at each moment of transfer.
-var rigMomentRoles = map[string]claim.Role{"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect}
+var rigMomentRoles = map[string]claim.Role{
+	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
+	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
+	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
+}
 
 // decodeRigDaemonRequest reads a daemon request, refusing by its name a field this test does not
 // handle, a field it needs that the request lacks, a value it does not know, and a path the test
@@ -275,7 +281,7 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	role, known := rigMomentRoles[req.Moment]
 	switch {
 	case !known:
-		return rigDaemonRequest{}, fmt.Errorf("moment is %q, want retro, merging or notice", req.Moment)
+		return rigDaemonRequest{}, fmt.Errorf("moment is %q, want one of %s", req.Moment, strings.Join(slices.Sorted(maps.Keys(rigMomentRoles)), ", "))
 	case req.Role != string(role):
 		return rigDaemonRequest{}, fmt.Errorf("role is %q, and the moment %s is the %s's", req.Role, req.Moment, role)
 	case req.PaneDaemon != "label" && req.PaneDaemon != "intercept-report":
@@ -323,14 +329,40 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // architect's real pane is ready in defect-notice.
 // MergeForward prepares a base change and makes the test synchronize pushes from the bare origin.
 type rigWorldFile struct {
-	Daemon       string   `json:"daemon"`
-	Issue        string   `json:"issue"`
-	Title        string   `json:"title"`
-	Repository   string   `json:"repository"`
-	Pull         int      `json:"pull"`
-	Passes       []string `json:"passes"`
-	Reported     []string `json:"reported"`
-	MergeForward bool     `json:"mergeForward"`
+	Daemon       string         `json:"daemon"`
+	Issue        string         `json:"issue"`
+	Role         string         `json:"role"`
+	Moment       string         `json:"moment"`
+	Steps        []string       `json:"steps"`
+	Title        string         `json:"title"`
+	Repository   string         `json:"repository"`
+	Pull         int            `json:"pull"`
+	Passes       []string       `json:"passes"`
+	Reported     []string       `json:"reported"`
+	MergeForward bool           `json:"mergeForward"`
+	Parent       string         `json:"parent"`
+	RootPhase    phase.Phase    `json:"rootPhase"`
+	Child        *rigWorldChild `json:"child"`
+	MoveBack     *rigMoveBack   `json:"moveBack"`
+	MergeHolds   bool           `json:"mergeHolds"`
+}
+
+type rigWorldChild struct {
+	Issue string `json:"issue"`
+	Title string `json:"title"`
+}
+
+type rigMoveBack struct {
+	From   phase.Phase `json:"from"`
+	Reason string      `json:"reason"`
+}
+
+func (w rigWorldFile) paneStartsFirst() bool {
+	return w.Moment == "merging" || w.Moment == "reviewing" || (w.Moment == "implementing" && w.MoveBack == nil)
+}
+
+func (w rigWorldFile) watchesPushes() bool {
+	return w.MergeForward || w.Moment == "implementing"
 }
 
 // rigDaemonPush is evidence from the run's bare origin, not from a pane's local commits.
@@ -388,11 +420,9 @@ func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
 	read(offset, "")
 }
 
-// readRigWorld reads world.json in the world's directory, and refuses a world this test cannot
-// run for req: one whose daemon is not the label's, one of another issue, one on a repository
-// other than the one the rig's GitHub stand-in serves, and one with no pull request.
-func readRigWorld(req rigDaemonRequest) (rigWorldFile, error) {
-	path := filepath.Join(req.World, "world.json")
+// readRigWorld reads the label daemon's fields from world.json in the world's directory.
+func readRigWorld(dir string) (rigWorldFile, error) {
+	path := filepath.Join(dir, "world.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return rigWorldFile{}, err
@@ -404,12 +434,21 @@ func readRigWorld(req rigDaemonRequest) (rigWorldFile, error) {
 	switch {
 	case world.Daemon != "label":
 		return rigWorldFile{}, fmt.Errorf("%s names the daemon %q, and only a world of the label's daemon runs here", path, world.Daemon)
-	case world.Issue != req.Issue:
-		return rigWorldFile{}, fmt.Errorf("%s is of the issue %q, and the request of %s", path, world.Issue, req.Issue)
+	case rigMomentRoles[world.Moment] == "" || string(rigMomentRoles[world.Moment]) != world.Role:
+		return rigWorldFile{}, fmt.Errorf("%s has no role %q for moment %q", path, world.Role, world.Moment)
 	case world.Repository != liveRepo:
 		return rigWorldFile{}, fmt.Errorf("%s is on the repository %q, and the rig's GitHub stand-in serves %s alone", path, world.Repository, liveRepo)
 	case world.Pull <= 0 || world.Title == "":
 		return rigWorldFile{}, fmt.Errorf("%s names no pull request number or no title", path)
+	case world.Issue == "" || len(world.Steps) == 0:
+		return rigWorldFile{}, fmt.Errorf("%s names no issue or no steps", path)
+	case world.MoveBack != nil && (world.Moment != "implementing" || world.MoveBack.From != phase.Merging || strings.TrimSpace(world.MoveBack.Reason) == ""):
+		return rigWorldFile{}, fmt.Errorf("%s must give an implementing moveBack from merging with a reason", path)
+	case (world.Moment == "retro-closed" || world.Moment == "retro-merged") && world.Parent == "":
+		return rigWorldFile{}, fmt.Errorf("%s names no parent for %s", path, world.Moment)
+	case world.Moment == "child-status" && (world.Child == nil || world.Child.Issue == "" || world.Child.Title == "" ||
+		(world.RootPhase != phase.Retro && world.RootPhase != phase.Merging)):
+		return rigWorldFile{}, fmt.Errorf("%s must give child-status a child issue and title and a rootPhase of retro or merging", path)
 	}
 	return world, nil
 }
@@ -417,10 +456,11 @@ func readRigWorld(req rigDaemonRequest) (rigWorldFile, error) {
 // rigChecksSession is the session the world's passes are recorded as.
 const rigChecksSession = "rig-checks"
 
-// rigDispatch is the run's Dispatch, read and written with the agent's bearer, the one credential
-// the request gives.
+// rigDispatch reads and writes the run's Dispatch as the daemon's bearer or the fixture's person.
 type rigDispatch struct {
 	base, token string
+	cookie      *http.Cookie
+	origin      string
 }
 
 // call sends one request with body, nil for none, decodes the answer into into when it is not
@@ -439,7 +479,12 @@ func (d rigDispatch) call(method, path string, body, into any, want int) error {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+d.token)
+	if d.cookie == nil {
+		request.Header.Set("Authorization", "Bearer "+d.token)
+	} else {
+		request.AddCookie(d.cookie)
+		request.Header.Set("Origin", d.origin)
+	}
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
 		return err

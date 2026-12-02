@@ -313,7 +313,7 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 	}
 	g.parents[push.Head] = push.Parents
 	pull.rigReview = nil
-	if mergeable {
+	if mergeable && reviewer != "" {
 		review := &githubReview{ID: reviewID, State: "APPROVED", CommitID: push.Head,
 			SubmittedAt: pull.updatedAt, Body: "Approved the merge forward." + legionFooter(reviewer, push.Head)}
 		review.User.Login = reviewAppLogin

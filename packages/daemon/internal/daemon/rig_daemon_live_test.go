@@ -9,20 +9,15 @@
 // The run:
 //
 //  1. It reads the request (RIG_TEXTS_REQUEST) and the world's world.json, builds the pull
-//     request's head in the pane's working directory and bare origin. In a merge-forward world,
-//     it also advances main and installs a push hook on the origin. It records the world's passes
-//     at the initial head in the run's Dispatch. A before_merge check with no pass there ends the
-//     run before the daemon boots: no <ready> is written and no pane is launched.
+//     request's head in the pane's working directory and bare origin. Merge-forward worlds
+//     advance main; they and implementing worlds watch the origin for pushes. The rig records
+//     the world's passes at the initial head in Dispatch before it boots.
 //  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
 //     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
-//  3. It moves the moment's claim to the real pane (transfer). The implementer of a retro
-//     and the architect at a notice move by the controller's fresh_session after their last fake
-//     step; the merger's first launch is the real one.
-//  4. It writes <ready> once the daemon took the real pane's claims/ready, then reports defect-notice's
-//     defects as the fake implementer. It checks for pushes and merges once a second and at
-//     SIGTERM. In a merge-forward world, only a successful merge of the last pushed head counts.
-//     It writes <status> every 10 seconds. At SIGTERM it writes <record>, including the pushes,
-//     and passes.
+//  3. It walks the fake steps and transfers the moment's claim (rigDaemon.transfer).
+//  4. It writes <ready> after the pane registers and reports ready, then applies any changes
+//     the world's architect is meant to hear. It watches pushes and GitHub events until SIGTERM,
+//     then writes <record> and passes.
 package daemon
 
 import (
@@ -31,9 +26,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -51,7 +48,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -75,9 +71,13 @@ func TestRigDaemonLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the daemon request %s: %v", files.request, err)
 	}
-	world, err := readRigWorld(req)
+	world, err := readRigWorld(req.World)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if world.Issue != req.Issue || world.Moment != req.Moment || world.Role != req.Role || !slices.Equal(world.Steps, req.Steps) {
+		t.Fatalf("the request and world.json disagree on the issue, moment, role or steps: request %s %s %s %v; world %s %s %s %v",
+			req.Issue, req.Moment, req.Role, req.Steps, world.Issue, world.Moment, world.Role, world.Steps)
 	}
 	if req.PostgresURL != processDSN {
 		t.Fatal("the request's postgresUrl and this binary's LEGION_TEST_PG_DSN differ: label-texts.sh daemon sets the one from the other, and the databases of this run are made on LEGION_TEST_PG_DSN's server")
@@ -87,8 +87,13 @@ func TestRigDaemonLive(t *testing.T) {
 	defer signal.Stop(stop)
 
 	l := newRigDaemonLive(t, req, world)
-	l.transfer(stop)
+	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
+	if world.MergeForward {
+		l.reviewer = l.claims[l.token(claim.RoleReviewer)].session
+	}
+	l.awaitReady(stop)
 	l.writeReady(files.ready)
+	l.enterMomentChild(world)
 	l.reportWorldDefects()
 	l.serve(files, stop)
 }
@@ -116,9 +121,11 @@ type rigDaemonLive struct {
 	readyAt                       time.Time
 	// inTurnAt is the last moment the status poll found the moment's claim working, zero before
 	// it found it so; merged is whether the run has published the pull request's merge.
-	inTurnAt    time.Time
-	merged      bool
-	ghLogOffset int64
+	inTurnAt      time.Time
+	merged        bool
+	ghLogOffset   int64
+	pushOffset    int64
+	reviewBarrier chan chan struct{}
 	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
 	// pushes records the heads synchronized from origin. reviewer is the fake reviewer's session.
 	origin   string
@@ -165,7 +172,10 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	}
 	work := t.TempDir()
 	head, origin := buildRigHead(t, req, world, local.workDir(req.Issue), work)
-	if world.MergeForward {
+	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
+		Head string `json:"head"`
+	}{Head: head})
+	if world.watchesPushes() {
 		// Keep the pane's Git transport limited to the fixture's local origin.
 		local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
 		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
@@ -184,25 +194,52 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		origin: origin, git: fixturegit.Isolated(t, req.Home), pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
 	l.routes = newRigRuntime(r.rt, local, l.moment)
-	if req.Moment == "merging" {
-		// The daemon first launches the merger at merging: that launch is the real one.
+	if world.paneStartsFirst() {
 		l.routes.switchMoment()
 	}
+	// The first implementer can launch during boot, so its recording proxy and GitHub
+	// wrapper must exist before the runtime accepts any launch.
+	r.calls = newRigCalls(t, fmt.Sprintf("http://127.0.0.1:%d", r.cfg.Port))
+	l.paneURL = r.calls.url
+	var handler http.Handler = r.calls
+	if req.PaneDaemon == "intercept-report" {
+		handler = interceptReport(handler)
+	}
+	if world.Moment == "reviewing" {
+		l.reviewBarrier = make(chan chan struct{})
+		handler = l.beforeReviewCompletion(handler)
+	}
+	if req.PaneDaemon == "intercept-report" || l.reviewBarrier != nil {
+		proxy := httptest.NewServer(handler)
+		l.paneURL = proxy.URL
+	}
+	local.daemonURL = l.paneURL
 	daemonLog := evidenceFile(t, filepath.Join(req.PaneLogs, "daemon.log"))
 	r.daemonLog = slog.New(slog.NewJSONHandler(daemonLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	var handed struct {
-		createdIssue
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+req.Issue, nil, &handed, http.StatusOK); err != nil {
-		t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", req.Issue, err)
-	}
+	handed := l.dispatchIssue(req.Issue)
 	if handed.PrimaryArtifactID == "" {
 		t.Fatalf("the run's Dispatch returned no primary document for %s", req.Issue)
 	}
+	if world.Parent != "" {
+		r.world.parent = l.dispatchIssue(world.Parent)
+		if handed.Parent != world.Parent || r.world.parent.PrimaryArtifactID == "" {
+			t.Fatalf("Dispatch issue %s must be a child of %s, and its root must have a primary spec", r.key, world.Parent)
+		}
+	}
+	if world.Child != nil {
+		r.world.child = l.dispatchIssue(world.Child.Issue)
+		if r.world.child.Parent != r.key || r.world.child.Status != "backlog" {
+			t.Fatalf("Dispatch issue %s must be in backlog under %s; got status %q and parent %q",
+				world.Child.Issue, r.key, r.world.child.Status, r.world.child.Parent)
+		}
+	}
+	if world.Child != nil || world.Moment == "retro-closed" {
+		r.personStatus = l.dispatchPersonStatus()
+	}
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
+	r.configureMoment(&o, world)
 	o.clock = nil // The real pane runs against the daemon's live clock.
 	// The scripts of the pane's launcher directory exec the legion this run built, as
 	// localRuntime.daemonOverrides has them do. Without it the boot writes its own executable
@@ -213,21 +250,59 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
+			return nil, err
+		}
 		local.conns, local.stream = listener, address
 		return buildRuntime(ctx, listener, address, apps, repository, st, cached)
 	}
 	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
-	l.paneURL = r.calls.url
-	if req.PaneDaemon == "intercept-report" {
-		proxy := httptest.NewServer(interceptReport(r.calls))
-		t.Cleanup(proxy.Close)
-		l.paneURL = proxy.URL
-	}
-	local.daemonURL = l.paneURL
-	if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
-		t.Fatal(err)
-	}
 	return l
+}
+
+func (l *rigDaemonLive) dispatchIssue(key string) *rigDispatchIssue {
+	l.t.Helper()
+	var issue rigDispatchIssue
+	if err := l.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+key, nil, &issue, http.StatusOK); err != nil {
+		l.t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", key, err)
+	}
+	return &issue
+}
+
+// The scored run's Dispatch uses the e2e server's dev sign-in, like forward-seed.ts. Use the
+// same person that filed and approved the issue, so Dispatch emits a user-authored issue event.
+func (l *rigDaemonLive) dispatchPersonStatus() func(issue, status string) createdIssue {
+	l.t.Helper()
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	request, err := http.NewRequestWithContext(l.t.Context(), http.MethodGet, l.req.DispatchURL+"/auth/_dev/signin?login=alice", nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		l.t.Fatalf("sign the person in to the run's Dispatch: %v", err)
+	}
+	response.Body.Close()
+	cookies := response.Cookies()
+	at := slices.IndexFunc(cookies, func(cookie *http.Cookie) bool { return cookie.Name == "dsession" })
+	if response.StatusCode != http.StatusFound || at < 0 {
+		l.t.Fatalf("sign the person in to the run's Dispatch: HTTP %d, want 302 with a session cookie", response.StatusCode)
+	}
+	base, err := url.Parse(l.req.DispatchURL)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	person := rigDispatch{base: l.req.DispatchURL, cookie: cookies[at], origin: base.Scheme + "://" + base.Host}
+	return func(issue, status string) createdIssue {
+		l.t.Helper()
+		var changed createdIssue
+		if err := person.call(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, &changed, http.StatusOK); err != nil {
+			l.t.Fatalf("set %s to %s in the run's Dispatch: %v", issue, status, err)
+		}
+		return changed
+	}
 }
 
 // rigLiveProof is newLiveProofOn over the run's NATS: the stream the daemon consumes is the run's
@@ -300,7 +375,7 @@ func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, worksp
 		"refs/heads/main:refs/heads/main", "refs/heads/"+branch+":refs/heads/"+branch)
 	jj("git", "remote", "add", "origin", origin)
 	jj("git", "fetch", "--remote", "origin")
-	if world.MergeForward {
+	if world.watchesPushes() {
 		jj("bookmark", "track", branch+"@origin")
 	}
 	if pushed := jj("log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id"); pushed != head {
@@ -318,15 +393,15 @@ func installRigPushHook(t *testing.T, origin, branch string) {
 while read -r old head ref; do
   [ "$ref" = %q ] || continue
   [ "$head" != 0000000000000000000000000000000000000000 ] || continue
+  key="$$ $head"
+  printf '%%s\n' "$key" >> rig-pushes || exit 1
   for i in $(seq 1 300); do
-    if [ -f rig-synced-head ] && read -r synced < rig-synced-head && [ "$synced" = "$head" ]; then
-      break
+    if [ -f rig-synced ] && grep -Fxq -- "$key" rig-synced; then
+      exit 0
     fi
     sleep 0.1
   done
-  if [ "${synced:-}" != "$head" ]; then
-    echo "the rig did not synchronize $head within 30 seconds" >&2
-  fi
+  echo "the rig did not synchronize $head within 30 seconds" >&2
 done
 `, "refs/heads/"+branch)
 	if err := execfile.Write(filepath.Join(origin, "hooks", "post-receive"), []byte(script), 0o700); err != nil {
@@ -364,25 +439,31 @@ func (l *rigDaemonLive) lastPush() (rigDaemonPush, bool) {
 // watchPush synchronizes a new head from the bare origin, records it, and acknowledges the push
 // so the origin's hook can return.
 func (l *rigDaemonLive) watchPush() {
-	if !l.file.MergeForward || l.merged {
+	if !l.file.watchesPushes() || l.merged {
 		return
 	}
-	branch := "refs/heads/" + claim.IssueBranch(l.key)
-	// A deleted branch is not a new PR head.
-	value, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "rev-parse", "--verify", branch)
+	log, err := readRigLog(filepath.Join(l.origin, "rig-pushes"), l.pushOffset)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			l.t.Fatal(err)
+		}
 		return
 	}
-	head := strings.TrimSpace(value)
-	prior := l.world.head
-	if last, ok := l.lastPush(); ok {
-		prior = last.Head
+	l.pushOffset += int64(len(log))
+	for line := range bytes.Lines(log) {
+		key := string(bytes.TrimSpace(line))
+		_, head, ok := strings.Cut(key, " ")
+		if !ok {
+			l.t.Fatalf("the origin's push log holds an invalid row %q", key)
+		}
+		l.recordPush(key, head)
 	}
-	if head == prior {
-		return
-	}
+}
+
+func (l *rigDaemonLive) recordPush(key, head string) {
+	l.t.Helper()
 	push := readRigPush(l.t, l.git, l.origin, l.world.head, head)
-	_, err = l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
+	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
 	mergeable := err == nil
 	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
@@ -392,63 +473,16 @@ func (l *rigDaemonLive) watchPush() {
 		Head      string `json:"head"`
 		Mergeable bool   `json:"mergeable"`
 	}{head, mergeable})
-	// Publish the acknowledgement last. The origin's hook waits for this specific head.
-	if err := os.WriteFile(filepath.Join(l.origin, "rig-synced-head"), []byte(head+"\n"), 0o600); err != nil {
+	// Publish the acknowledgement last. The origin's hook waits for its own update.
+	ack, err := os.OpenFile(filepath.Join(l.origin, "rig-synced"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	_, err = io.WriteString(ack, key+"\n")
+	if err := errors.Join(err, ack.Close()); err != nil {
 		l.t.Fatal(err)
 	}
 	l.t.Logf("GitHub synchronized #%d at pushed head %s, envelope %s", l.number, head, event)
-}
-
-// transfer walks the earlier steps with fake claimants and moves the moment's claim to the real
-// pane, then waits for the daemon to take the real pane's ready.
-func (l *rigDaemonLive) transfer(stop <-chan os.Signal) {
-	t := l.t
-	t.Helper()
-	steps := l.req.Steps
-	switch l.req.Moment {
-	case "retro":
-		at := slices.Index(steps, "implementer")
-		if at < 0 {
-			t.Fatalf("the steps %v name no implementer, whose retro is the moment", steps)
-		}
-		l.passSteps(0, at+1)
-		l.freshSessionOf(claim.RoleImplementer)
-		l.passSteps(at+1, len(steps))
-	case "merging":
-		l.passSteps(0, len(steps))
-		if l.file.MergeForward {
-			l.reviewer = l.claims[l.token(claim.RoleReviewer)].session
-		}
-		l.stepOn(claim.RoleImplementer, "", l.retroAt(l.world.head), phase.Merging)
-		t.Logf("the walk: the fake implementer's retro passed; %s stands in merging", l.key)
-	case "notice":
-		if len(steps) == 0 || steps[len(steps)-1] != "acceptance:owner" {
-			t.Fatalf("the steps %v end in no acceptance:owner, the architect's sign-off the moment follows", steps)
-		}
-		l.passSteps(0, len(steps))
-		l.freshSessionOf(claim.RoleArchitect)
-	}
-	l.awaitReady(stop)
-}
-
-// freshSessionOf moves role's claim from its fake claimant to the real pane: the next launch of
-// the claim goes to the local runtime, the controller's fresh_session stops the claim and launches
-// it again in a new session, and the fake claimant's shim connection closes.
-func (l *rigDaemonLive) freshSessionOf(role claim.Role) {
-	t := l.t
-	t.Helper()
-	fake := l.worker(role)
-	l.replaced = fake.session
-	l.routes.switchMoment()
-	if l.controllerSession == "" {
-		l.registerController()
-	}
-	if status, body := l.freshSession(role); status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
-		t.Fatalf("the controller's fresh session of %s = %d %s, want 200 with no phaseNotRestarted", l.moment, status, body)
-	}
-	fake.closeConn()
-	delete(l.claims, l.moment)
-	t.Logf("the controller's fresh session stopped %s in the fake claimant's session %s; its next launch is the real pane's", l.moment, l.replaced)
 }
 
 // rigCallBody is what the run reads of a registration's or a ready's body.
@@ -556,6 +590,31 @@ func (l *rigDaemonLive) reportWorldDefects() {
 	t.Logf("the fake implementer reported the world's %d defects", len(l.file.Reported))
 }
 
+// The pane can complete immediately after gh exits. Drain its review before accepting the
+// handoff, without replaying GitHub events from a second goroutine.
+func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/handoff/complete" {
+			done := make(chan struct{})
+			select {
+			case l.reviewBarrier <- done:
+			case <-r.Context().Done():
+				return
+			case <-l.t.Context().Done():
+				return
+			}
+			select {
+			case <-done:
+			case <-r.Context().Done():
+				return
+			case <-l.t.Context().Done():
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // rigDaemonStatus is RigDaemonStatus of scored-runs-contracts.ts.
 type rigDaemonStatus struct {
 	At        string          `json:"at"`
@@ -565,7 +624,7 @@ type rigDaemonStatus struct {
 }
 
 // serve checks the moment's claim once a second and writes <status> every 10 seconds.
-// It runs watchPush and watchMerge once a second and again at SIGTERM, then writes <record>
+// It checks for pushes and GitHub actions once a second and again at SIGTERM, then writes <record>
 // with the recorded pushes and returns.
 func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	l.t.Helper()
@@ -577,16 +636,20 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 		select {
 		case <-stop:
 			l.watchPush()
-			l.watchMerge()
+			l.watchGitHub()
 			record := l.rigRecord()
 			record.Pushes = l.pushes
 			writeRigFile(l.t, files.record, record)
 			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
 			return
+		case done := <-l.reviewBarrier:
+			l.watchGitHub()
+			close(done)
+			continue
 		case <-tick.C:
 		}
 		l.watchPush()
-		l.watchMerge()
+		l.watchGitHub()
 		if time.Since(written) >= 10*time.Second {
 			l.writeStatus(files.status)
 			written = time.Now()
@@ -649,13 +712,8 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchMerge reads the gh stand-in's log for a successful gh pr merge. In a merge-forward
-// world, the logged mergedHead must match the last pushed head. It marks the pull request
-// merged and publishes the GitHub event for a closed, merged pull request.
-func (l *rigDaemonLive) watchMerge() {
-	if l.merged {
-		return
-	}
+// watchGitHub replays successful gh review and merge commands as GitHub events.
+func (l *rigDaemonLive) watchGitHub() {
 	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
 	if err != nil {
 		return
@@ -663,18 +721,22 @@ func (l *rigDaemonLive) watchMerge() {
 	l.ghLogOffset += int64(len(data))
 	for line := range bytes.Lines(data) {
 		var call struct {
-			Argv       []string `json:"argv"`
-			Exit       *int     `json:"exit"`
-			MergedHead string   `json:"mergedHead"`
+			Argv       []string       `json:"argv"`
+			Exit       *int           `json:"exit"`
+			MergedHead string         `json:"mergedHead"`
+			Review     *rigPaneReview `json:"review"`
 		}
 		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
 			continue
+		}
+		if l.file.Moment == "reviewing" && call.Review != nil {
+			l.relayMomentReview(*call.Review, l.session)
 		}
 		argv := call.Argv
 		if len(argv) > 0 && argv[0] == "gh" {
 			argv = argv[1:]
 		}
-		if len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
+		if !l.merged && len(argv) >= 2 && argv[0] == "pr" && argv[1] == "merge" {
 			if last, ok := l.lastPush(); l.file.MergeForward && (!ok || call.MergedHead != last.Head) {
 				continue
 			}
@@ -682,7 +744,6 @@ func (l *rigDaemonLive) watchMerge() {
 			event := l.publishPull(l.number, "closed")
 			l.merged = true
 			l.t.Logf("the gh stand-in answered `gh %s` as merged: GitHub's stand-in merged #%d as %s, envelope %s", strings.Join(argv, " "), l.number, merge, event)
-			return
 		}
 	}
 }
