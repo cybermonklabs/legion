@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page } from "@playwright/test";
 
 import { onBody } from "./keyboard-issue";
 
@@ -47,15 +47,10 @@ interface ScrollOffsets {
   window: number[];
 }
 
-/**
- * Reads where the window and every box of the page that scrolls stand, each time the function
- * this answers is called. The boxes are those that scroll as this is called - a scroll size past
- * the client size on an axis whose overflow is not visible - held, so each later call reads its
- * offsets again from the same element. A row reads it before a change and after it, to see that
- * nothing scrolled.
- */
-export async function scrollOffsets(page: Page): Promise<() => Promise<ScrollOffsets>> {
-  const boxes = await page.evaluateHandle(() =>
+/** Every element of `page` that scrolls as this is called - a scroll size past the client size on
+ *  an axis whose overflow is not visible - held, so a later read reads the same elements. */
+function scrollingBoxes(page: Page): Promise<JSHandle<Element[]>> {
+  return page.evaluateHandle(() =>
     Array.from(document.querySelectorAll("*")).filter((element) => {
       const tall = element.scrollHeight > element.clientHeight;
       const wide = element.scrollWidth > element.clientWidth;
@@ -65,6 +60,16 @@ export async function scrollOffsets(page: Page): Promise<() => Promise<ScrollOff
       return (tall && style.overflowY !== "visible") || (wide && style.overflowX !== "visible");
     })
   );
+}
+
+/**
+ * Reads where the window and every box of the page that scrolls stand, each time the function
+ * this answers is called. The boxes are those that scroll as this is called (`scrollingBoxes`),
+ * so each later call reads its offsets again from the same element. A row reads it before a
+ * change and after it, to see that nothing scrolled.
+ */
+export async function scrollOffsets(page: Page): Promise<() => Promise<ScrollOffsets>> {
+  const boxes = await scrollingBoxes(page);
   return () =>
     page.evaluate(
       (scrolling) => ({
@@ -76,7 +81,18 @@ export async function scrollOffsets(page: Page): Promise<() => Promise<ScrollOff
 }
 
 /** Reads, once the change a row waits for has landed, that the focus is on the page's body, and
- *  still there two frames later, so a late move fails too, and that nothing scrolled since
+ *  still there two frames later, so a late move fails too. `landed` names the change in each
+ *  failure's message. */
+async function expectFocusStaysOnBody(page: Page, landed: string): Promise<void> {
+  await expect
+    .poll(() => onBody(page), `the focus did not stay on the page's body as ${landed}`)
+    .toBe(true);
+  await nextFrames(page);
+  expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
+}
+
+/** Reads, once the change a row waits for has landed, that the focus is on the page's body and
+ *  still there two frames later (`expectFocusStaysOnBody`), and that nothing scrolled since
  *  `before` was read through `offsets` (`scrollOffsets`). `landed` names the change in each
  *  failure's message. */
 export async function expectStillOnBody(
@@ -85,17 +101,15 @@ export async function expectStillOnBody(
   before: ScrollOffsets,
   landed: string
 ): Promise<void> {
-  await expect
-    .poll(() => onBody(page), `the focus did not stay on the page's body as ${landed}`)
-    .toBe(true);
-  await nextFrames(page);
-  expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
+  await expectFocusStaysOnBody(page, landed);
   expect(await offsets(), `the page or a box in it scrolled as ${landed}`).toEqual(before);
 }
 
-/** Where the window and every scroll box but one stand, and where each named element in that
- *  one box's view stands in it: `[name, distance of its top from the box's top edge]`. */
+/** Where the window and every scroll box but one stand, how far across that one box stands, and
+ *  where each named element in its view stands in it: `[name, distance of its top from the box's
+ *  top edge]`. */
 interface ViewPlaces {
+  across: number;
   boxes: number[][];
   inView: [string, number][];
   window: number[];
@@ -104,45 +118,43 @@ interface ViewPlaces {
 /**
  * Reads, each time the function this answers is called, where the window and every box of the
  * page that scrolls stand, as `scrollOffsets` does, but for the box that holds the elements
- * `items` selects: for that box it reads where each of those elements in its view stands, its
- * top's distance from the box's top edge, named by its `name` attribute. The box is the nearest
- * one that scrolls above the first element `items` selects, held with the others as this is
- * called. A box can keep the reader's view still by scrolling, as the page's anchor and the
- * browser's own scroll anchoring do when something is drawn above the view: its own offset then
- * moves by what was drawn, and what the reader sees in it does not.
+ * `items` selects: for that box it reads how far across it stands, and where each of those
+ * elements in its view stands, its top's distance from the box's top edge, named by its `name`
+ * attribute, which names each such element once. The box is the nearest box that scrolls
+ * (`scrollingBoxes`) above the first element `items` selects, held with the others as this is
+ * called. It throws where no box that scrolls holds that element, and where none of the elements
+ * stands in the box's view as this is called, so a row that reads it compares something. A box
+ * can keep the reader's view still by scrolling, as the page's anchor and the browser's own
+ * scroll anchoring do when something is drawn above the view: its own offset down then moves by
+ * what was drawn, and what the reader sees in it does not.
  */
 export async function viewPlaces(
   page: Page,
   items: string,
   name: string
 ): Promise<() => Promise<ViewPlaces>> {
-  const held = await page.evaluateHandle((selector) => {
-    const scrolls = (element: Element) => {
-      const tall = element.scrollHeight > element.clientHeight;
-      const wide = element.scrollWidth > element.clientWidth;
-      if (!tall && !wide) return false;
-      const style = getComputedStyle(element);
-      return (tall && style.overflowY !== "visible") || (wide && style.overflowX !== "visible");
-    };
-    let box = document.querySelector(selector)?.parentElement ?? null;
-    while (box !== null && !scrolls(box)) box = box.parentElement;
-    const others = Array.from(document.querySelectorAll("*")).filter(
-      (element) => element !== box && scrolls(element)
-    );
-    return { box, others };
-  }, items);
-  return () =>
+  const held = await page.evaluateHandle(
+    ({ scrolling, selector }) => {
+      let box = document.querySelector(selector)?.parentElement ?? null;
+      while (box !== null && !scrolling.includes(box)) box = box.parentElement;
+      if (box === null) throw new Error(`no box that scrolls holds ${selector}`);
+      return { box, others: scrolling.filter((element) => element !== box) };
+    },
+    { scrolling: await scrollingBoxes(page), selector: items }
+  );
+  const readViewPlaces = () =>
     page.evaluate(
       ({ scrolling, selector, attribute }) => {
         const inView: [string, number][] = [];
-        const edges = scrolling.box?.getBoundingClientRect();
-        for (const item of scrolling.box?.querySelectorAll(selector) ?? []) {
+        const edges = scrolling.box.getBoundingClientRect();
+        for (const item of scrolling.box.querySelectorAll(selector)) {
           const at = item.getBoundingClientRect();
-          if (edges !== undefined && at.bottom > edges.top && at.top < edges.bottom) {
+          if (at.bottom > edges.top && at.top < edges.bottom) {
             inView.push([item.getAttribute(attribute) ?? "", Math.round(at.top - edges.top)]);
           }
         }
         return {
+          across: scrolling.box.scrollLeft,
           boxes: scrolling.others.map((other) => [other.scrollTop, other.scrollLeft]),
           inView,
           window: [window.scrollX, window.scrollY],
@@ -150,30 +162,32 @@ export async function viewPlaces(
       },
       { attribute: name, scrolling: held, selector: items }
     );
+  // One read decides: a view empty as the places are held leaves the row nothing to compare.
+  if ((await readViewPlaces()).inView.length === 0) {
+    throw new Error(`no element ${items} stands in the view of the box that holds it`);
+  }
+  return readViewPlaces;
 }
 
-/** Reads, once the change a row waits for has landed, that the focus is on the page's body, and
- *  still there two frames later, that the window and every box but the one `places` reads the
- *  view of stand where they stood, and that each element that stood in that box's view as
- *  `before` was read stands at the same line of it (`viewPlaces`). The box's own offset is not
- *  compared: an element drawn above its view moves it by that element's height, and what the
- *  reader sees stands still. `landed` names the change in each failure's message. */
+/** Reads, once the change a row waits for has landed, that the focus is on the page's body and
+ *  still there two frames later (`expectFocusStaysOnBody`), that the window and every box but the
+ *  one `places` reads the view of stand where they stood, that box across included, and that each
+ *  element that stood in that box's view as `before` was read stands at the same line of it
+ *  (`viewPlaces`). The box's own offset down is not compared: an element drawn above its view
+ *  moves it by that element's height, and what the reader sees stands still. `landed` names the
+ *  change in each failure's message. */
 export async function expectViewStillOnBody(
   page: Page,
   places: () => Promise<ViewPlaces>,
   before: ViewPlaces,
   landed: string
 ): Promise<void> {
-  await expect
-    .poll(() => onBody(page), `the focus did not stay on the page's body as ${landed}`)
-    .toBe(true);
-  await nextFrames(page);
-  expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
+  await expectFocusStaysOnBody(page, landed);
   const after = await places();
   expect(
-    { boxes: after.boxes, window: after.window },
+    { across: after.across, boxes: after.boxes, window: after.window },
     `the page or a box in it scrolled as ${landed}`
-  ).toEqual({ boxes: before.boxes, window: before.window });
+  ).toEqual({ across: before.across, boxes: before.boxes, window: before.window });
   const now = new Map(after.inView);
   expect(
     before.inView.map(([item]) => [item, now.get(item)]),

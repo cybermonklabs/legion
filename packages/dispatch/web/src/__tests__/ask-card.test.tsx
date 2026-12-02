@@ -1521,7 +1521,7 @@ for (const surface of ["inside", "outside"] as const) {
 
       await act(async () => refused.reject(specFormRefusal()));
       expect((await within(shown).findByRole("alert")).textContent).toBe(cardRefusal);
-      await waitFor(() => expect(answer.hasAttribute("disabled")).toBe(false));
+      await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBeNull());
       await act(async () => {});
       expect(document.activeElement).toBe(document.body);
     } finally {
