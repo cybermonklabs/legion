@@ -266,13 +266,6 @@ func issuesOfLine(line raw.LogLine) []string {
 	return nil
 }
 
-// launcherLine is one launcher line as the raw directory holds it.
-type launcherLine struct {
-	Time time.Time `json:"time"`
-	Pod  string    `json:"pod"`
-	Text string    `json:"text"`
-}
-
 // readLauncherLogs writes the launcher's lines of the project's issue pods in the inputs' reach,
 // in time order, each once; a resume whose directory holds the file keeps it as it stands.
 func (c *collection) readLauncherLogs(digests gatheredDigests) error {
@@ -315,7 +308,7 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	slices.SortStableFunc(lines, func(a, b raw.LauncherLine) int { return a.Time.Compare(b.Time) })
 	content := make([]json.RawMessage, 0, len(lines))
 	for _, line := range lines {
-		element, err := json.Marshal(launcherLine{Time: line.Time.UTC(), Pod: line.Pod, Text: line.Text})
+		element, err := json.Marshal(raw.LauncherLine{Time: line.Time.UTC(), Pod: line.Pod, Text: line.Text})
 		if err != nil {
 			return fmt.Errorf("collect: encode a launcher line: %w", err)
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // This file holds the scorecard of the spec's R4: the measures of one window, with the name
@@ -27,18 +28,19 @@ var Causes = []string{
 	raw.CauseRedChecksOrConflict, raw.CauseOtherBackward,
 }
 
-// The words a wait on another issue ends by, which the scorecard counts the waits of each by.
+// The words a wait on another issue ends by, which the scorecard counts the waits of each by:
+// the words the record itself holds (window's own).
 const (
 	// EndedByBlockerDone is a blocked_by link whose blocker finished.
-	EndedByBlockerDone = "blocker_done"
+	EndedByBlockerDone = window.EndedByBlockerDone
 	// EndedByLinkRemoved is a link or a parent link that came off.
-	EndedByLinkRemoved = "link_removed"
+	EndedByLinkRemoved = window.EndedByLinkRemoved
 	// EndedByChildrenClosed is the last open child of the issue closing.
-	EndedByChildrenClosed = "children_closed"
+	EndedByChildrenClosed = window.EndedByChildrenClosed
 	// EndedByGateClosed is the design gate of the issue's tree closing.
-	EndedByGateClosed = "gate_closed"
+	EndedByGateClosed = window.EndedByGateClosed
 	// EndedByWindowEnd is a wait still standing at the end of the scorecard's span.
-	EndedByWindowEnd = "window_end"
+	EndedByWindowEnd = window.EndedByWindowEnd
 )
 
 // WaitEnders is every word a wait on another issue ends by, in the order the output lists them.

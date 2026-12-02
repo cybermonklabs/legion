@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -97,7 +98,7 @@ func (c *collection) gitNeeds(r *repoReads) ([]prGit, []string) {
 	reads := map[int][]headRead{}
 	for _, read := range r.reads {
 		for _, sha := range []string{read.headSHA, read.recordedHead} {
-			if commitSHA.MatchString(sha) {
+			if raw.IsCommitSHA(sha) {
 				reads[read.number] = append(reads[read.number], headRead{sha: sha, at: read.at})
 			}
 		}
@@ -200,7 +201,7 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 	}
 	// The lines go into the file as they are made, so that no whole file of a repository's
 	// git readings stands in memory.
-	out, err := c.open(rawPath(raw.RawGitDir, repoDir(r.name)+".jsonl"))
+	out, err := c.open(rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl"))
 	if err != nil {
 		return err
 	}
@@ -255,7 +256,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 			if git.given() {
 				detail = "the clone does not hold the commit, and a collection asks the remote for nothing"
 			}
-			if err := add(gitMissingLine{Kind: raw.GitMissingLine, Reason: raw.GitBaseUnreachable, Base: merge.SHA, Detail: detail}); err != nil {
+			if err := add(raw.GitMissingFields{Kind: raw.GitMissingLine, Reason: raw.GitBaseUnreachable, Base: merge.SHA, Detail: detail}); err != nil {
 				return nil, err
 			}
 		default:
@@ -272,24 +273,24 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 				continue
 			}
 			paths[merge.SHA] = changed
-			if err := add(gitCommitLine{Kind: raw.GitCommitLine, SHA: merge.SHA, Paths: changed}); err != nil {
+			if err := add(raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: merge.SHA, Paths: changed}); err != nil {
 				return nil, err
 			}
 		}
 	}
-	if err := add(gitDoneLine{Kind: raw.GitDoneLine}); err != nil {
+	if err := add(raw.GitDoneFields{Kind: raw.GitDoneLine}); err != nil {
 		return nil, err
 	}
 
 	// Each pull request's block: its heads, git's reading of each, and what git did not give.
 	for i := range pulls {
 		pull := &pulls[i]
-		if err := add(gitPullLine{Kind: raw.GitPullLine, PR: pull.number, Merge: pull.merge, Base: pull.base,
+		if err := add(raw.GitPullFields{Kind: raw.GitPullLine, PR: pull.number, Merge: pull.merge, Base: pull.base,
 			BaseChanges: orEmpty(pull.baseChanges), Heads: len(pull.heads)}); err != nil {
 			return nil, err
 		}
 		for _, head := range pull.heads {
-			if err := add(gitHeadLine{Kind: raw.GitHeadLine, PR: pull.number, SHA: head.SHA, At: head.At, From: head.From}); err != nil {
+			if err := add(raw.GitHeadFields{Kind: raw.GitHeadLine, PR: pull.number, SHA: head.SHA, At: head.At, From: head.From}); err != nil {
 				return nil, err
 			}
 		}
@@ -302,7 +303,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 				if git.given() {
 					detail = "the clone does not hold the head, and a collection asks the remote for nothing"
 				}
-				if err := add(gitMissingLine{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA,
+				if err := add(raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA,
 					Reason: raw.GitHeadUnreachable, Detail: detail}); err != nil {
 					return nil, err
 				}
@@ -313,7 +314,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 				if git.given() {
 					detail = "the clone does not hold the tip the head's verdicts run to"
 				}
-				if err := add(gitMissingLine{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA, Base: pull.tip,
+				if err := add(raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pull.number, Head: head.SHA, Base: pull.tip,
 					Reason: raw.GitBaseUnreachable, Detail: detail}); err != nil {
 					return nil, err
 				}
@@ -322,7 +323,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 			reading, missing := c.readHead(ctx, git.clone, pull, head, paths)
 			if reading != nil {
 				headPaths[head.SHA] = reading.Paths
-				if err := add(gitReadingLine{Kind: raw.GitReadingLine, PR: pull.number, SHA: reading.SHA, Tip: reading.Tip,
+				if err := add(raw.GitReadingFields{Kind: raw.GitReadingLine, PR: pull.number, SHA: reading.SHA, Tip: reading.Tip,
 					MergeBase: reading.MergeBase, Paths: reading.Paths,
 					Verdicts: orEmpty(reading.Verdicts)}); err != nil {
 					return nil, err
@@ -341,7 +342,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 			}
 		}
 		c.counts.Heads += len(pull.heads)
-		if err := add(gitDoneLine{Kind: raw.GitDoneLine, PR: pull.number}); err != nil {
+		if err := add(raw.GitDoneFields{Kind: raw.GitDoneLine, PR: pull.number}); err != nil {
 			return nil, err
 		}
 	}
@@ -354,7 +355,7 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 // is taken with it where the directory holds that too; a directory that holds the git file alone
 // stopped between the two, and the pairs are merged. It says whether it took the git file.
 func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) (bool, error) {
-	lines, reused, err := c.reuseLines(rawPath(raw.RawGitDir, repoDir(r.name)+".jsonl"))
+	lines, reused, err := c.reuseLines(rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl"))
 	if err != nil || !reused {
 		return false, err
 	}
@@ -378,7 +379,7 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) 
 			}
 		}
 	}
-	pairs, held, err := c.reuseLines(rawPath(raw.RawGitPairsDir, repoDir(r.name)+".jsonl"))
+	pairs, held, err := c.reuseLines(rawPath(raw.RawGitPairsDir, raw.RepoDir(r.name)+".jsonl"))
 	if err != nil {
 		return false, err
 	}
@@ -416,7 +417,7 @@ func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) 
 	}
 	run := git.clone.read(ctx, nil, "rev-parse", "--verify", pull.merge+"^1")
 	tip := strings.TrimSpace(string(run.stdout))
-	if run.ok() && commitSHA.MatchString(tip) {
+	if run.ok() && raw.IsCommitSHA(tip) {
 		pull.tip = tip
 		if !git.asked[tip] {
 			git.asked[tip] = true
@@ -434,13 +435,13 @@ func (c *collection) readTip(ctx context.Context, git *cloneReads, pull *prGit) 
 // give ends its verdicts and is a missing input of its own.
 func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit, head raw.GitHead,
 	paths map[string][]string,
-) (*raw.GitHead, []gitMissingLine) {
-	failed := func(run gitRun, base, what string) (*raw.GitHead, []gitMissingLine) {
-		return nil, []gitMissingLine{missingLine(pull.number, head.SHA, base, raw.GitError, run, what)}
+) (*raw.GitHead, []raw.GitMissingFields) {
+	failed := func(run gitRun, base, what string) (*raw.GitHead, []raw.GitMissingFields) {
+		return nil, []raw.GitMissingFields{missingLine(pull.number, head.SHA, base, raw.GitError, run, what)}
 	}
 	run := clone.read(ctx, nil, "merge-base", head.SHA, pull.tip)
 	mergeBase := strings.TrimSpace(string(run.stdout))
-	if !run.ok() || !commitSHA.MatchString(mergeBase) {
+	if !run.ok() || !raw.IsCommitSHA(mergeBase) {
 		return failed(run, pull.tip, "git merge-base of the head and its tip")
 	}
 	run = clone.read(ctx, nil, "diff", "--no-renames", "--name-only", "-z", mergeBase, head.SHA)
@@ -450,7 +451,7 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 	}
 	run = clone.read(ctx, nil, "rev-list", "--first-parent", "--reverse", pull.tip, "^"+head.SHA)
 	chain := strings.Fields(string(run.stdout))
-	if !run.ok() || slices.ContainsFunc(chain, func(sha string) bool { return !commitSHA.MatchString(sha) }) {
+	if !run.ok() || slices.ContainsFunc(chain, func(sha string) bool { return !raw.IsCommitSHA(sha) }) {
 		return failed(run, pull.tip, "git rev-list of the tip's first parents since the head")
 	}
 	read := raw.GitHead{SHA: head.SHA, At: head.At, From: head.From, Tip: pull.tip, MergeBase: mergeBase, Paths: changed}
@@ -465,7 +466,7 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 		pairs = append(pairs, commitPair{one: base, two: head.SHA})
 	}
 	refused := c.mergePairs(ctx, clone, pairs, true)
-	var missing []gitMissingLine
+	var missing []raw.GitMissingFields
 	for _, base := range bases {
 		pair := commitPair{one: base, two: head.SHA}
 		verdict, given := c.verdicts[pair]
@@ -613,7 +614,7 @@ func (c *collection) readPairs(ctx context.Context, r *repoReads, clone *gitClon
 		if !given {
 			run := refused[pair.heads]
 			if err := add(raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: one.number, Head1: one.stretchHead,
-				PR2: two.number, Head2: two.stretchHead, Reason: cmpOr(run.killed, raw.GitError),
+				PR2: two.number, Head2: two.stretchHead, Reason: cmp.Or(run.killed, raw.GitError),
 				Detail: strings.TrimSpace(fmt.Sprintf("git merge-tree of the two heads exited %d: %s",
 					run.code, stderrSummary(run.stderr)))}); err != nil {
 				return err
@@ -632,5 +633,5 @@ func (c *collection) readPairs(ctx context.Context, r *repoReads, clone *gitClon
 	if len(lines) == 0 {
 		return nil
 	}
-	return c.putLines(rawPath(raw.RawGitPairsDir, repoDir(r.name)+".jsonl"), lines, true)
+	return c.putLines(rawPath(raw.RawGitPairsDir, raw.RepoDir(r.name)+".jsonl"), lines, true)
 }

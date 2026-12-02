@@ -76,10 +76,6 @@ func movesBack(from, to Phase) bool {
 	return toIdx >= 0 && toIdx < slices.Index(phaseOrder, from)
 }
 
-func pastImplementing(p Phase) bool {
-	return slices.Index(phaseOrder, p) > slices.Index(phaseOrder, PhaseImplementing)
-}
-
 func beforeReview(p Phase) bool {
 	return p == PhaseAdmitted || p == PhasePlanning || p == PhaseImplementing || p == PhaseTesting || p == PhaseReviewing
 }

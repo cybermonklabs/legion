@@ -282,15 +282,6 @@ func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	if len(got.Signals) == 0 {
 		t.Error("the document gives no signal its recorded and forecast rate")
 	}
-	for _, row := range got.Rows {
-		if row.Interval == "" {
-			t.Errorf("%s has no 95%% interval", row.Measure)
-			break
-		}
-	}
-	if !got.RanWithRecorded {
-		t.Error("the forecast holds no run with the window's recorded lengths and outcomes")
-	}
 	for _, each := range got.Manifest.Windows {
 		if each.SHA256 == got.SHA256 {
 			t.Errorf("the fit manifest names the held-out window %s", each.Name)

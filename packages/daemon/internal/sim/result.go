@@ -1,6 +1,9 @@
 package sim
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // Result is what a run answers: the rules it took, each with the parameters its name gave, the
 // seed its draws read, what became of each issue of the window, and the measures of the spec's
@@ -40,4 +43,19 @@ type IssueResult struct {
 type SlotSpan struct {
 	Taken time.Time `json:"taken"`
 	Given time.Time `json:"given,omitzero"`
+}
+
+// Moment is a moment as the simulator writes one for a person to read: the record's own
+// format, and "none" for a moment no run reached.
+func Moment(at time.Time) string {
+	if at.IsZero() {
+		return "none"
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
+// Number is a value as the simulator writes one for a person to read: its shortest form that
+// reads back as the same number.
+func Number(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
 }

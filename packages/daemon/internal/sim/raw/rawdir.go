@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -247,9 +246,7 @@ func readRawDir(dir string) (*rawDirData, error) {
 		return nil, fmt.Errorf("read %s: %w", filepath.Join(dir, RawManifestFile), err)
 	}
 	var manifest RawManifest
-	dec := json.NewDecoder(bytes.NewReader(manifestBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&manifest); err != nil {
+	if err := decodeStrict(manifestBytes, &manifest); err != nil {
 		return nil, fmt.Errorf("decode %s: %w", filepath.Join(dir, RawManifestFile), err)
 	}
 	if manifest.Format != RawFormat {
@@ -430,30 +427,21 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 		}
 		d.repo(repo).pulls[pr.Number] = pr
 		return nil
-	case len(parts) == 3 && parts[0] == RawTimelinesDir && (strings.HasSuffix(parts[2], ".jsonl") || strings.HasSuffix(parts[2], ".json")):
+	case len(parts) == 3 && parts[0] == RawTimelinesDir && strings.HasSuffix(parts[2], ".jsonl"):
 		repo, ok := unsplitRepo(parts[1])
 		if !ok {
 			return fmt.Errorf("invalid repo dir %q", parts[1])
 		}
-		base := strings.TrimSuffix(strings.TrimSuffix(parts[2], ".jsonl"), ".json")
-		num, err := strconv.Atoi(base)
+		num, err := strconv.Atoi(strings.TrimSuffix(parts[2], ".jsonl"))
 		if err != nil || num < 1 {
 			return fmt.Errorf("invalid PR number in %q", parts[2])
 		}
 		var pages [][]byte
-		if strings.HasSuffix(parts[2], ".json") {
-			content, err := source.whole()
-			if err != nil {
-				return err
-			}
-			pages = [][]byte{content}
-		} else {
-			if err := scanJSONLines(source, func(_ int, line []byte) error {
-				pages = append(pages, bytes.Clone(line))
-				return nil
-			}); err != nil {
-				return err
-			}
+		if err := scanJSONLines(source, func(_ int, line []byte) error {
+			pages = append(pages, bytes.Clone(line))
+			return nil
+		}); err != nil {
+			return err
 		}
 		events, err := ParseTimeline(pages...)
 		if err != nil {
@@ -598,6 +586,14 @@ func scanJSONLines(source io.Reader, fn func(lineNo int, line []byte) error) err
 		}
 	}
 	return scanner.Err()
+}
+
+// RepoDir is the directory name a repository's pulls, timelines, runs and rulesets stand under
+// in a raw directory: owner__name, as the layout gives it. The collector writes the files
+// under it and unsplitRepo reads the name back.
+func RepoDir(name string) string {
+	owner, repo, _ := strings.Cut(name, "/")
+	return owner + "__" + repo
 }
 
 func unsplitRepo(s string) (string, bool) {

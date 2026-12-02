@@ -63,12 +63,12 @@ func ParseProviderMinute(line []byte) (ProviderMinute, error) {
 }
 
 // LauncherLine is one line the launcher of one of the project's issue pods wrote: when, in which
-// pod, and its text verbatim. The memory guard's lines among them are the record of its kills
-// (ParseMemoryGuard).
+// pod, and its text verbatim, as the raw directory holds one. The memory guard's lines among
+// them are the record of its kills (ParseMemoryGuard).
 type LauncherLine struct {
-	Time time.Time
-	Pod  string
-	Text string
+	Time time.Time `json:"time"`
+	Pod  string    `json:"pod"`
+	Text string    `json:"text"`
 }
 
 // ParseLauncherEntry reads one launcher line in any of the forms the collector reads one from: a

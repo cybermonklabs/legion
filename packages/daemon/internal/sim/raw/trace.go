@@ -79,8 +79,6 @@ type slotMove struct {
 	at     time.Time
 	issue  string
 	given  bool
-	slots  int
-	cap    int
 	kind   string
 	reason string
 }
@@ -141,8 +139,7 @@ type issueTrace struct {
 
 type traceResult struct {
 	project   string
-	from, to  time.Time
-	end       time.Time
+	from      time.Time
 	start     time.Time
 	parts     []window.Part
 	gateLines bool
@@ -225,7 +222,6 @@ func (s shownStates) stateAt(at time.Time) *DispatchIssueState {
 
 type traceBuilder struct {
 	t             *traceResult
-	held          map[string]bool
 	recordLines   bool
 	turns         map[string]turnAt
 	buffered      []slotMove
@@ -244,7 +240,6 @@ type traceBuilder struct {
 
 func buildTrace(manifest RawManifest, parts []window.Part, lines []LogLine, rawEvents map[string][]readEvent) traceResult {
 	start := manifest.From.Add(-time.Duration(manifest.Before))
-	end := manifest.To.Add(time.Duration(manifest.After))
 
 	held := make(map[string]bool)
 	if len(manifest.Lines) > 0 {
@@ -284,14 +279,11 @@ func buildTrace(manifest RawManifest, parts []window.Part, lines []LogLine, rawE
 		t: &traceResult{
 			project:   manifest.Project,
 			from:      manifest.From.UTC(),
-			to:        manifest.To.UTC(),
-			end:       end.UTC(),
 			start:     start.UTC(),
 			parts:     parts,
 			gateLines: held[gateOpenedMsg] && held[gateClosedMsg],
 			issues:    make(map[string]*issueTrace),
 		},
-		held:          held,
 		recordLines:   held[passMovedSlotsMsg],
 		turns:         make(map[string]turnAt),
 		backKind:      make(map[string]string),
@@ -430,7 +422,7 @@ func (iss *issueTrace) inFlight() [][2]time.Time {
 		if i+1 < len(iss.entries) {
 			next = iss.entries[i+1].At
 		}
-		within := func(at time.Time) bool { return !at.Before(e.At) && (next.IsZero() || at.Before(next)) }
+		within := func(at time.Time) bool { return standsAt(e.At, next, at) }
 		var start time.Time
 		for _, span := range iss.slots {
 			if within(span.Start) || span.Before && i == 0 {
@@ -453,9 +445,7 @@ func (iss *issueTrace) inFlight() [][2]time.Time {
 }
 
 func withinStretches(stretches [][2]time.Time, at time.Time) bool {
-	return slices.ContainsFunc(stretches, func(s [2]time.Time) bool {
-		return !at.Before(s[0]) && (s[1].IsZero() || at.Before(s[1]))
-	})
+	return slices.ContainsFunc(stretches, func(s [2]time.Time) bool { return standsAt(s[0], s[1], at) })
 }
 
 func standsAt(start, end, at time.Time) bool {
@@ -758,11 +748,11 @@ func (b *traceBuilder) onLine(line LogLine) {
 		b.reenter(b.issue(l.Issue))
 		kind := b.backKind[l.Issue]
 		delete(b.backKind, l.Issue)
-		b.slotMoved(slotMove{at: at, issue: l.Issue, given: true, slots: l.Slots, cap: l.Cap, kind: kind})
+		b.slotMoved(slotMove{at: at, issue: l.Issue, given: true, kind: kind})
 	case SlotReleased:
 		b.noteCap(at, l.Cap)
 		b.leaveGoesOn(l.Issue, at)
-		b.slotMoved(slotMove{at: at, issue: l.Issue, slots: l.Slots, cap: l.Cap})
+		b.slotMoved(slotMove{at: at, issue: l.Issue})
 	case PassMovedSlots:
 		b.noteCap(at, l.Cap)
 		for _, taken := range l.Taken {
@@ -786,10 +776,10 @@ func (b *traceBuilder) onLine(line LogLine) {
 		iss := b.issue(l.Issue)
 		b.reenter(iss)
 		b.generationIs(iss, l.Generation)
-		iss.waits = append(iss.waits, window.Wait{Kind: "children", Start: at, Told: true})
+		iss.waits = append(iss.waits, window.Wait{Kind: window.WaitChildren, Start: at, Told: true})
 	case WaitsOnPerson:
 		iss := b.issue(l.Issue)
-		wait := window.Wait{Kind: "person", Start: at, SinceSeq: l.SinceSeq, Reason: l.Reason}
+		wait := window.Wait{Kind: window.WaitPerson, Start: at, SinceSeq: l.SinceSeq, Reason: l.Reason}
 		wait.Ask, wait.Version = personWaitSubject(l.Reason)
 		if wait.Version > 0 {
 			wait.Artifact = latestArtifact(iss, at)
@@ -813,7 +803,7 @@ func (b *traceBuilder) onLine(line LogLine) {
 		})
 	case HoldReleased:
 		iss := b.issue(l.Issue)
-		switch w := iss.openWait("held"); {
+		switch w := iss.openWait(window.WaitHeld); {
 		case w != nil:
 			w.End, w.EndedBy = at, "released"
 		case l.Reason == operatorRetryReason:
@@ -966,7 +956,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		iss.visits = append(iss.visits, visit{phase: to, enter: at, in: &in})
 	}
 	if l.Trigger == TriggerChildrenOpen {
-		iss.waits = append(iss.waits, window.Wait{Kind: "children", Start: at})
+		iss.waits = append(iss.waits, window.Wait{Kind: window.WaitChildren, Start: at})
 	}
 }
 
@@ -1014,16 +1004,11 @@ func (b *traceBuilder) passMoved(l PassMovedSlots) {
 	}
 	b.t.slots = append(b.t.slots, b.buffered...)
 	b.buffered = b.buffered[:0]
-	before := l.Slots - len(l.Given)
-	for i, taken := range l.Taken {
-		b.t.slots = append(b.t.slots, slotMove{
-			at: l.Time, issue: taken.Issue, slots: before + len(l.Taken) - 1 - i, cap: l.Cap, reason: taken.Reason,
-		})
+	for _, taken := range l.Taken {
+		b.t.slots = append(b.t.slots, slotMove{at: l.Time, issue: taken.Issue, reason: taken.Reason})
 	}
-	for i, given := range l.Given {
-		b.t.slots = append(b.t.slots, slotMove{
-			at: l.Time, issue: given.Issue, given: true, slots: before + i + 1, cap: l.Cap, kind: given.Kind,
-		})
+	for _, given := range l.Given {
+		b.t.slots = append(b.t.slots, slotMove{at: l.Time, issue: given.Issue, given: true, kind: given.Kind})
 	}
 }
 
@@ -1048,15 +1033,15 @@ func latestArtifact(iss *issueTrace, at time.Time) string {
 }
 
 func (b *traceBuilder) holdBegins(iss *issueTrace, at time.Time, from Phase, role Role, reason string) {
-	if w := iss.openWait("held"); w != nil {
+	if w := iss.openWait(window.WaitHeld); w != nil {
 		w.Reason = reason
 		return
 	}
-	iss.waits = append(iss.waits, window.Wait{Kind: "held", Start: at, From: string(from), Role: string(role), Reason: reason})
+	iss.waits = append(iss.waits, window.Wait{Kind: window.WaitHeld, Start: at, From: string(from), Role: string(role), Reason: reason})
 }
 
 func (b *traceBuilder) holdWentOn(iss *issueTrace, at time.Time, role Role) bool {
-	w := iss.openWait("held")
+	w := iss.openWait(window.WaitHeld)
 	if w == nil || (role != "" && w.Role != string(role)) {
 		return false
 	}
@@ -1093,7 +1078,7 @@ func (b *traceBuilder) left(iss *issueTrace, at time.Time, status string) {
 	if v := iss.openVisit(); v != nil {
 		v.exit, v.left = at, true
 	}
-	if w := iss.openWait("held"); w != nil {
+	if w := iss.openWait(window.WaitHeld); w != nil {
 		w.End, w.EndedBy = at, "left_workflow"
 	}
 	if n := len(iss.mergeForwards); n > 0 && iss.mergeForwards[n-1].End.IsZero() {
@@ -1385,13 +1370,13 @@ func waitGivesBackAt(iss *issueTrace, at time.Time, rule ruleSpec) bool {
 			return false
 		}
 		switch w.Kind {
-		case "link":
+		case window.WaitLink:
 			return rule.linkWaitGivesBack
-		case "children":
+		case window.WaitChildren:
 			return rule.childrenWaitGivesBack
-		case "person":
+		case window.WaitPerson:
 			return !rule.phaseKeepsSlot(PhaseAwaitingPerson)
-		case "held":
+		case window.WaitHeld:
 			return !rule.phaseKeepsSlot(PhaseHeld)
 		}
 		return false
@@ -1401,7 +1386,7 @@ func waitGivesBackAt(iss *issueTrace, at time.Time, rule ruleSpec) bool {
 // readLinkWaitsAgain reads iss's link waits again from its slots as they stand (linkWaits), which
 // are read in the stretches it is in flight alone.
 func (b *traceBuilder) readLinkWaitsAgain(iss *issueTrace) {
-	iss.waits = slices.DeleteFunc(iss.waits, func(w window.Wait) bool { return w.Kind == "link" })
+	iss.waits = slices.DeleteFunc(iss.waits, func(w window.Wait) bool { return w.Kind == window.WaitLink })
 	b.linkWaits(iss)
 }
 

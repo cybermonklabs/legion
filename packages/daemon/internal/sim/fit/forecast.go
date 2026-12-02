@@ -62,7 +62,6 @@ type Row struct {
 	Mean          float64 `json:"mean"`
 	Low           float64 `json:"low"`
 	High          float64 `json:"high"`
-	Interval      string  `json:"interval"`
 	StandardError float64 `json:"standardError"`
 	Error         float64 `json:"error"`
 	Relative      float64 `json:"relativeError"`
@@ -83,7 +82,7 @@ type Miss struct {
 }
 
 // SignalRate is one signal of R11 with its recorded and its forecast rate and the error
-// between them, which R7 reads (reading 2 of the plan).
+// between them, which R7 reads.
 type SignalRate struct {
 	Signal   string  `json:"signal"`
 	Unit     string  `json:"unit"`
@@ -100,8 +99,8 @@ type PhaseConflicts struct {
 	Forecast float64     `json:"forecast"`
 }
 
-// Agreement is how far the reader's classifier agrees with GitHub's own removal reasons
-// (reading 8 of the plan), with the count of removals whose cause came from the classifier.
+// Agreement is how far the reader's classifier agrees with GitHub's own removal reasons, with
+// the count of removals whose cause came from the classifier.
 type Agreement struct {
 	Reasons  int `json:"reasons"`
 	Agreed   int `json:"agreed"`
@@ -130,9 +129,6 @@ type Result struct {
 	Largest   []Miss           `json:"largest"`
 	Signals   []SignalRate     `json:"signals"`
 	Agreement Agreement        `json:"agreement"`
-	// RanWithRecorded says the forecast also ran the window with its recorded lengths and
-	// outcomes, which every row's last value comes from.
-	RanWithRecorded bool `json:"ranWithRecordedLengths"`
 	// Distributions is each distribution the forecast drew a length or an outcome from.
 	Distributions []sim.Distribution `json:"distributions,omitempty"`
 }
@@ -179,9 +175,8 @@ func Forecast(opts Options) (Result, error) {
 		Window: opts.Window.Name, SHA256: opts.Window.SHA256, Project: w.Project,
 		From: w.From, To: w.To, Commit: opts.Commit, Manifest: opts.Models.Manifest,
 		Seeds: seeds, Rules: forecast.Picked, Settings: forecast.QueueSettings,
-		Conflicts:       conflictsByPhase(w, forecast),
-		RanWithRecorded: true,
-		Distributions:   forecast.Distributions,
+		Conflicts:     conflictsByPhase(w, forecast),
+		Distributions: forecast.Distributions,
 	}
 	out.Rows = rowsOf(card, forecast, recorded)
 	out.Largest = largestOf(out.Rows, opts)
@@ -237,7 +232,6 @@ func rowsOf(card sim.Scorecard, forecast, recorded sim.Report) []Row {
 		row := Row{
 			Measure: measured.Name, Recorded: measured.Value,
 			Mean: mean.Mean, Low: mean.Low, High: mean.High, StandardError: mean.StandardError,
-			Interval:     fmt.Sprintf("%s to %s", number(mean.Low), number(mean.High)),
 			WithRecorded: keeping[measured.Name].Mean,
 		}
 		row.Error = row.Mean - row.Recorded
@@ -258,7 +252,7 @@ func summaries(report sim.Report) map[string]sim.Summary {
 }
 
 // relative is the error over the recorded value's magnitude, with a floor of one unit of the
-// measure, so that measures in different units compare (reading 4 of the plan).
+// measure, so that measures in different units compare.
 func relative(err, recorded float64, name string) float64 {
 	return math.Abs(err) / max(math.Abs(recorded), unitOf(name))
 }
@@ -318,7 +312,7 @@ func causeOf(row Row, models Models, own func() Models) string {
 	case row.Relative > largeError && row.RecordedRelative <= smallError:
 		if worst, held := furthest(models.Manifest.Parameters, own().Manifest.Parameters); held {
 			return fmt.Sprintf("%s: its %s is %s on the windows the models were fitted on and %s on this window",
-				worst.model, worst.name, number(worst.fitted), number(worst.held))
+				worst.model, worst.name, sim.Number(worst.fitted), sim.Number(worst.held))
 		}
 		return "the models, which hold no parameter this window gives a value for"
 	case row.Relative > largeError && row.RecordedRelative > largeError:
@@ -424,20 +418,12 @@ func signalRates(w window.Window, card sim.Scorecard, forecast sim.Report, load 
 	add := func(name, unit string, recorded, got float64) {
 		rates = append(rates, SignalRate{Signal: name, Unit: unit, Recorded: recorded, Forecast: got, Error: got - recorded})
 	}
-	tokens, kills, asks := int64(0), 0, 0
-	for _, minute := range w.Signals.Provider {
-		if !w.From.After(minute.Minute) && minute.Minute.Before(w.To) {
-			tokens += minute.Uncached
-		}
-	}
-	for _, kill := range w.Signals.Kills {
-		if !w.From.After(kill.At) && kill.At.Before(w.To) {
-			kills++
-		}
-	}
+	tokens, kills := recordedLoad(w)
+	in := window.Span{From: w.From, To: w.To}
+	asks := 0
 	for _, key := range slices.Sorted(maps.Keys(w.Issues)) {
 		for _, ask := range w.Issues[key].Asks {
-			if !w.From.After(ask.Opened) && ask.Opened.Before(w.To) {
+			if in.Holds(ask.Opened) {
 				asks++
 			}
 		}

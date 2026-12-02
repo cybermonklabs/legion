@@ -343,7 +343,7 @@ func ClassifiedRemovals(w window.Window) int {
 	for _, repo := range w.Repositories {
 		for _, pull := range repo.PullRequests {
 			for _, stay := range pull.QueueStays {
-				if stay.ExitCauseSource == "classifier" {
+				if stay.ExitCauseSource == window.ExitCauseClassifier {
 					classified++
 				}
 			}

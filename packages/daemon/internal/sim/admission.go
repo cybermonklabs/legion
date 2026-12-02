@@ -311,11 +311,8 @@ func (r slotRule) bound(p Pass) int {
 
 // lets says whether a candidate below P0 that takes one of the cap's slots may take one, given
 // the holders the cap counts and the cap as a ceiling: the rule's own mode of admission by
-// signals decides it where it names one, and the cap alone otherwise.
+// signals decides it, and under Off that is the cap alone.
 func (r slotRule) lets(kind PassKind, snapshot signals.Snapshot, capped, ceiling int) bool {
-	if r.signals == signals.Off {
-		return capped < ceiling
-	}
 	return signals.Decide(r.signals, signalPassKind(kind), snapshot, capped, ceiling).Lets()
 }
 

@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -552,7 +553,7 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 			fmt.Fprint(w, f.sharedCommits())
 			return
 		}
-		fmt.Fprint(w, cmpOr(f.commitsJSON, f.commits()))
+		fmt.Fprint(w, cmp.Or(f.commitsJSON, f.commits()))
 	case path == repo+"/commits/"+f.base3+"/pulls":
 		fmt.Fprintf(w, `[%s]`, f.pull10())
 	case path == repo+"/commits/"+f.base2+"/pulls", path == repo+"/commits/"+f.base1+"/pulls":

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
 // errUnanswered is a request a server gave no whole answer to: a read a later attempt may clear.
@@ -37,13 +39,10 @@ const (
 
 // retry runs attempt until it succeeds, it fails with an error retryable does not call one a
 // later attempt may clear, or retryAttempts attempts have failed, waiting with wait before each
-// next attempt; a nil wait waits on a timer.
+// next attempt.
 func retry(ctx context.Context, wait func(context.Context, time.Duration) error, retryable func(error) bool,
 	attempt func() error,
 ) error {
-	if wait == nil {
-		wait = sleep
-	}
 	delay := retryFirstWait
 	for n := 1; ; n++ {
 		err := attempt()
@@ -57,16 +56,13 @@ func retry(ctx context.Context, wait func(context.Context, time.Duration) error,
 	}
 }
 
-// sleep waits d, or until the context ends.
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+// waitOf is how a reader of the collection waits: the wait the configuration gave, and a timer
+// where it gave none.
+func waitOf(cfg Config) func(context.Context, time.Duration) error {
+	if cfg.Wait != nil {
+		return cfg.Wait
 	}
+	return backoff.Sleep
 }
 
 // trimBody is the start of what a server said, for a refusal's message: a body no longer than

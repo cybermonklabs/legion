@@ -19,10 +19,7 @@ func (recordedMergeRule) Step(q Queue, at time.Time) MergeStep {
 		if entry.RecordedExited.IsZero() {
 			continue
 		}
-		leaves := entry.RecordedExited
-		if leaves.Before(entry.Entered) {
-			leaves = entry.Entered
-		}
+		leaves := maxTime(entry.RecordedExited, entry.Entered)
 		if !leaves.After(at) {
 			step.Leaves = append(step.Leaves, MergeOutcome{
 				PullRequest: entry.PullRequest,

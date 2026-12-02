@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,7 +99,7 @@ type githubShare struct {
 
 // newGitHubReader is the reader of the GitHub cfg names, counting its reads under mu.
 func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, error) {
-	api, err := url.Parse(strings.TrimRight(cmpOr(cfg.GitHubAPI, DefaultGitHubAPI), "/"))
+	api, err := url.Parse(strings.TrimRight(cmp.Or(cfg.GitHubAPI, DefaultGitHubAPI), "/"))
 	if err != nil || (api.Scheme != "https" && api.Scheme != "http") || api.Host == "" {
 		return nil, fmt.Errorf("collect: %q is no http or https URL of GitHub's API", cfg.GitHubAPI)
 	}
@@ -114,7 +115,7 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 		stderr = os.Stderr
 	}
 	return &githubReader{
-		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait,
+		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: waitOf(cfg),
 		stderr: stderr, now: cfg.Now, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
 	}, nil
 }
@@ -157,7 +158,7 @@ func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
 		}
 		fmt.Fprintf(r.stderr, "collect: GitHub's quota left %s of its %s requests, at or below the reserve of %d this collection "+
 			"leaves the daemon and the other roles that share it; waiting %s, until %s, before GET %s\n",
-			remaining, cmpOr(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), page.Redacted())
+			remaining, cmp.Or(limit, "?"), r.reserve, wait.Round(time.Second), stamp(until), page.Redacted())
 		if err := r.waitFor(ctx, wait); err != nil {
 			return err
 		}
@@ -180,11 +181,8 @@ func (r *githubReader) hold(ctx context.Context, page *url.URL) error {
 	return r.waitFor(ctx, slot.Sub(now))
 }
 
-// waitFor waits d as the configuration says, on a timer where it says nothing.
+// waitFor waits d as the configuration says, on a timer where it says nothing (waitOf).
 func (r *githubReader) waitFor(ctx context.Context, d time.Duration) error {
-	if r.wait == nil {
-		return sleep(ctx, d)
-	}
 	return r.wait(ctx, d)
 }
 
@@ -434,7 +432,7 @@ func (c *collection) repository(name string) *url.URL {
 func (c *collection) chooseRepositories(ctx context.Context) error {
 	naming := map[string]map[string]bool{}
 	name := func(repo, issue string) {
-		if !repoName.MatchString(repo) {
+		if !raw.IsRepositoryName(repo) {
 			return
 		}
 		if naming[repo] == nil {
@@ -559,7 +557,7 @@ func (c *collection) readGitHub(ctx context.Context) error {
 // request for them.
 func (c *collection) readRuns(ctx context.Context, r *repoReads) error {
 	for _, event := range []string{"merge_group", "pull_request"} {
-		name := rawPath(raw.RawRunsDir, repoDir(r.name), event+".jsonl")
+		name := rawPath(raw.RawRunsDir, raw.RepoDir(r.name), event+".jsonl")
 		pages, reused, err := c.reuseLines(name)
 		if err != nil {
 			return err
@@ -687,11 +685,11 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 			continue
 		}
 		if body != nil {
-			if err := c.put(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
+			if err := c.put(rawPath(raw.RawPullsDir, raw.RepoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
 				return err
 			}
 		}
-		timeline := rawPath(raw.RawTimelinesDir, repoDir(r.name), strconv.Itoa(number)+".jsonl")
+		timeline := rawPath(raw.RawTimelinesDir, raw.RepoDir(r.name), strconv.Itoa(number)+".jsonl")
 		pages, reused, err := c.reuseLines(timeline)
 		if err != nil {
 			return err
@@ -751,7 +749,7 @@ func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (js
 		r.pulls[number] = pull
 		return body, true, nil
 	}
-	if body, reused, err := c.reuse(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json")); err != nil {
+	if body, reused, err := c.reuse(rawPath(raw.RawPullsDir, raw.RepoDir(r.name), strconv.Itoa(number)+".json")); err != nil {
 		return nil, false, err
 	} else if reused {
 		if _, _, err := kept(body); err != nil {
@@ -814,7 +812,7 @@ func (c *collection) readMerges(ctx context.Context, r *repoReads) error {
 		}
 		lines = append(lines, line)
 	}
-	return c.putLines(rawPath(raw.RawMergesDir, repoDir(r.name)+".jsonl"), lines, true)
+	return c.putLines(rawPath(raw.RawMergesDir, raw.RepoDir(r.name)+".jsonl"), lines, true)
 }
 
 // readBranch is the first-parent commits of one base branch that landed before the inputs' end,
@@ -970,7 +968,7 @@ func (c *collection) readSettings(ctx context.Context, r *repoReads) error {
 		if err != nil {
 			return fmt.Errorf("collect: encode the settings of %s %s: %w", r.name, branch, err)
 		}
-		if err := c.put(rawPath(raw.RawRulesetsDir, repoDir(r.name), branch+".json"), content); err != nil {
+		if err := c.put(rawPath(raw.RawRulesetsDir, raw.RepoDir(r.name), branch+".json"), content); err != nil {
 			return err
 		}
 	}

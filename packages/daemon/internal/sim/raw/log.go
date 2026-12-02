@@ -559,10 +559,6 @@ func ParseLogLine(line []byte) (LogLine, error) {
 	return parsed, nil
 }
 
-// Keeps says whether the reader keeps the lines the daemon writes under msg: ParseLogLine reads a
-// line of msg as its kind's type, and the collector keeps exactly the lines of such a msg.
-func Keeps(msg string) bool { return logKindOf(msg) != nil }
-
 // logKind is one kind of daemon log line the reader keeps: the msg the daemon writes it under, or
 // the start every msg of the kind shares (prefix), and the reader of its attributes.
 type logKind struct {
@@ -594,7 +590,7 @@ var logKinds = []logKind{
 	{msg: "admission: slot released", read: func(h LineHead, a *lineAttrs) LogLine {
 		return SlotReleased{LineHead: h, Issue: a.str("issue"), Slots: a.count("slots"), Cap: a.count("cap")}
 	}},
-	{msg: "admission: a pass moved slots", read: readPassMovedSlots},
+	{msg: passMovedSlotsMsg, read: readPassMovedSlots},
 	{msg: "admission waits for what this issue waits on", read: func(h LineHead, a *lineAttrs) LogLine {
 		return WaitsOnIssues{LineHead: h, Issue: a.str("issue"), Blockers: a.strs("blockers")}
 	}},
@@ -611,10 +607,10 @@ var logKinds = []logKind{
 	{msg: "workflow: root waits on a person and keeps its admission slot", read: func(h LineHead, a *lineAttrs) LogLine {
 		return WaitsOnPerson{LineHead: h, Issue: a.str("issue"), Tree: a.str("tree"), Reason: a.str("reason"), SinceSeq: a.seq("since_seq")}
 	}},
-	{msg: "workflow: design gate opened", read: func(h LineHead, a *lineAttrs) LogLine {
+	{msg: gateOpenedMsg, read: func(h LineHead, a *lineAttrs) LogLine {
 		return GateOpened{LineHead: h, Issue: a.str("issue"), Artifact: a.str("artifact"), Event: a.str("event"), Version: a.count("version")}
 	}},
-	{msg: "workflow: design gate closed", read: func(h LineHead, a *lineAttrs) LogLine {
+	{msg: gateClosedMsg, read: func(h LineHead, a *lineAttrs) LogLine {
 		return GateClosed{LineHead: h, Issue: a.str("issue"), Artifact: a.str("artifact"), Event: a.str("event"), Version: a.count("version")}
 	}},
 	{msg: "workflow: design gate registered", read: readGateRegistered},

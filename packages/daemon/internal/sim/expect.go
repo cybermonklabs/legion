@@ -5,7 +5,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -114,12 +113,12 @@ func compareMeasures(at string, want map[string]float64, card []Measured) []stri
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, and the window gives %s",
-			at, measured.Name, number(measured.Value), number(want[measured.Name])))
+			at, measured.Name, Number(measured.Value), Number(want[measured.Name])))
 	}
 	for _, measure := range slices.Sorted(maps.Keys(want)) {
 		if !named[measure] {
 			lines = append(lines, fmt.Sprintf("%s: the run holds no measure %s, which the window gives as %s",
-				at, measure, number(want[measure])))
+				at, measure, Number(want[measure])))
 		}
 	}
 	return lines
@@ -138,7 +137,7 @@ func compareRuns(at string, first, again Scorecard) []string {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: two runs of the same seed give %s as %s and as %s",
-			at, measured.Name, number(measured.Value), number(values[measured.Name])))
+			at, measured.Name, Number(measured.Value), Number(values[measured.Name])))
 	}
 	return lines
 }
@@ -187,10 +186,4 @@ func missingNames(w window.Window, report Report) []string {
 // float64 stand this close (expectTolerance).
 func same(want, got float64) bool {
 	return math.Abs(want-got) <= expectTolerance*max(1, math.Abs(want), math.Abs(got))
-}
-
-// number is a measure's value as a line of the check writes it: its shortest form that reads
-// back as the same number.
-func number(value float64) string {
-	return strconv.FormatFloat(value, 'g', -1, 64)
 }

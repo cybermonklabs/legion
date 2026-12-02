@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -53,12 +54,6 @@ const (
 // the whole group: an entry whose own group failed merges all the same where a group that holds
 // its change passes. Under every other strategy each entry answers for its own group.
 const headGreen = "HEADGREEN"
-
-// The words a stay's end is named by, those the window file's own exit causes use.
-const (
-	causeMerged       = "merged"
-	causeFailedChecks = "failed-checks"
-)
 
 // GitHubRule is GitHub's merge queue: its entries stand in order, an enqueue goes to the tail
 // and a jump ahead of every entry that did not jump; it builds up to its build limit of group
@@ -111,7 +106,7 @@ func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	s := r.state(q.Repo)
 	s.keep(q.Entries)
 	in := &inputs{
-		rule: r, repo: q.Repo, order: r.order, limits: r.limits(q.Settings), queue: s,
+		rule: r, repo: q.Repo, limits: r.limits(q.Settings), queue: s,
 		record: q.Record, models: q.Run, draw: q.Draw,
 	}
 	var step sim.MergeStep
@@ -182,7 +177,6 @@ type limits struct {
 type inputs struct {
 	rule   *GitHubRule
 	repo   string
-	order  string
 	limits limits
 	// queue is the repository's own queue as the rule runs it, which holds what the record
 	// gives the runs of a group the record holds none of (state.runsOf).
@@ -364,7 +358,7 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 	place := len(s.entries)
 	// A run that takes its outcomes from the models reads no exit of the window it forecasts,
 	// so it reads no jump either: its entries stand in the order they entered.
-	if in.order == orderFIFO && in.models == nil && jumped(waiting, s.entries) {
+	if in.rule.order == orderFIFO && in.models == nil && jumped(waiting, s.entries) {
 		e.jumped = true
 		place = 0
 		for i, each := range s.entries {
@@ -555,7 +549,7 @@ func (s *state) resolve(in *inputs, at time.Time, gap time.Duration) {
 		if front.status != statusFailed || s.carried(in, front) {
 			break
 		}
-		s.leave(front, false, causeFailedChecks, at)
+		s.leave(front, false, string(raw.RemovalFailedChecks), at)
 	}
 	if len(s.entries) == 0 || s.entries[0].status != statusPassed {
 		s.ready, s.gap, s.met, s.mergeAt = time.Time{}, 0, time.Time{}, time.Time{}
@@ -622,7 +616,7 @@ func (s *state) mergeBatch(in *inputs, at time.Time) {
 	}
 	s.ready, s.gap, s.met = time.Time{}, 0, time.Time{}
 	for _, e := range batch {
-		s.leave(e, true, causeMerged, at)
+		s.leave(e, true, string(raw.RemovalMerged), at)
 	}
 	s.resolve(in, at, batchGap)
 	s.arm(at)

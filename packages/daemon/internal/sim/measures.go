@@ -4,6 +4,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -336,7 +337,7 @@ func lineOrders(tl Timeline) [boardOrders]map[placed]int {
 func comparePlaced(a, b placed) int {
 	for _, pair := range [][2]string{{a.key, b.key}, {a.root, b.root}, {a.rank, b.rank},
 		{a.rootRank, b.rootRank}, {a.priority, b.priority}} {
-		if order := compareWords(pair[0], pair[1]); order != 0 {
+		if order := strings.Compare(pair[0], pair[1]); order != 0 {
 			return order
 		}
 	}
@@ -350,17 +351,6 @@ func comparePlaced(a, b placed) int {
 		return order
 	}
 	return a.due.Compare(b.due)
-}
-
-// compareWords orders two words by their bytes.
-func compareWords(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }
 
 // waitsForSlot says whether a stand is an issue that waits for a slot.

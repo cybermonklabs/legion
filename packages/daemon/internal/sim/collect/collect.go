@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,9 +28,6 @@ import (
 
 // projectKey is a Dispatch project key: the letters an issue key begins with.
 var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*$`)
-
-// repoName is a repository as owner/name.
-var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // DefaultConcurrency is how many issues a collection reads from Dispatch at once where its caller
 // names no other bound: enough to read a project's few thousand event logs in minutes, few enough
@@ -259,7 +257,7 @@ func newCollection(cfg Config) (*collection, error) {
 		reach:    cfg.From.Add(-cfg.Before).UTC(),
 		end:      cfg.To.Add(cfg.After).UTC(),
 		out:      cfg.Out,
-		guard:    &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
+		guard:    &gitGuard{limit: cmp.Or(cfg.MemoryCap, DefaultMemoryCap)},
 		issues:   map[string]*issueFacts{},
 		renames:  map[string]string{},
 		verdicts: map[commitPair]mergeVerdict{},
@@ -324,16 +322,16 @@ func (cfg Config) check() error {
 	}
 	for _, owner := range slices.Sorted(maps.Keys(cfg.GitHubTokens)) {
 		if cfg.GitHubTokens[owner] == "" {
-			return fmt.Errorf("collect: the GitHub token of %s is empty", cmpOr(owner, "every owner no entry names"))
+			return fmt.Errorf("collect: the GitHub token of %s is empty", cmp.Or(owner, "every owner no entry names"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GitDirs)) {
-		if !repoName.MatchString(name) {
+		if !raw.IsRepositoryName(name) {
 			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
 		}
 	}
 	for _, name := range cfg.SkipRepositories {
-		if !repoName.MatchString(name) {
+		if !raw.IsRepositoryName(name) {
 			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
 		}
 	}
@@ -559,22 +557,6 @@ func (c *collection) collected() Collected {
 
 // stamp is a time as a window's own text.
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
-
-// cmpOr is value where it is not the zero of its type, else other.
-func cmpOr[T comparable](value, other T) T {
-	var zero T
-	if value == zero {
-		return other
-	}
-	return value
-}
-
-// repoDir is the repository's directory name under a raw directory's pulls, timelines, runs and
-// rulesets: owner__name, as the layout gives it.
-func repoDir(name string) string {
-	owner, repo, _ := strings.Cut(name, "/")
-	return owner + "__" + repo
-}
 
 // rawPath is the slash-separated path of one input file of the raw directory.
 func rawPath(parts ...string) string { return path.Join(parts...) }

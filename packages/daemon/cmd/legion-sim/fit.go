@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"runtime/debug"
 
@@ -49,11 +48,11 @@ func newFitCommand(stdout io.Writer) *cobra.Command {
 			}
 			for _, each := range models.Manifest.Windows {
 				fmt.Fprintf(stdout, "window: %s sha256 %s from %s to %s\n",
-					each.Name, each.SHA256, moment(each.From), moment(each.To))
+					each.Name, each.SHA256, sim.Moment(each.From), sim.Moment(each.To))
 			}
 			fmt.Fprintf(stdout, "commit: %s\n", models.Manifest.Commit)
 			for _, each := range models.Manifest.Parameters {
-				fmt.Fprintf(stdout, "%s, %s: %s\n", each.Model, each.Name, number(each.Value))
+				fmt.Fprintf(stdout, "%s, %s: %s\n", each.Model, each.Name, sim.Number(each.Value))
 			}
 			fmt.Fprintf(stdout, "sha256: %s\nsize: %d\n", sum, size)
 			return nil
@@ -141,30 +140,12 @@ func readWindows(paths []string) ([]fit.Window, error) {
 // writeDocument writes the forecast document to path, through a temporary file in path's
 // directory that is renamed into place.
 func writeDocument(path string, result fit.Result) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("forecast: mkdir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
-	if err != nil {
-		return fmt.Errorf("forecast: create temp for %s: %w", path, err)
-	}
-	name := tmp.Name()
-	err = result.Write(tmp)
-	if err == nil {
-		err = tmp.Chmod(0o644)
-	}
-	if closed := tmp.Close(); err == nil {
-		err = closed
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		os.Remove(name)
-		return fmt.Errorf("forecast: write %s: %w", path, err)
-	}
-	return nil
+	return window.WriteFile("forecast", path, func(file io.Writer) error {
+		if err := result.Write(file); err != nil {
+			return fmt.Errorf("forecast: write %s: %w", path, err)
+		}
+		return nil
+	})
 }
 
 // commitOf is the commit of the simulator a fit or a forecast records: the one the caller

@@ -2,6 +2,7 @@ package raw
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -116,7 +117,7 @@ func TestTheParsersReadEveryCapturedShape(t *testing.T) {
 			t.Parallel()
 			got, err := row.read(capturedFile(t, name))
 			if err != nil {
-				t.Fatalf("the parser of %s refuses %s: %v", cmpOr(row.route, "its line"), name, err)
+				t.Fatalf("the parser of %s refuses %s: %v", cmp.Or(row.route, "its line"), name, err)
 			}
 			if timeline, ok := row.want.(timelineReading); ok {
 				timeline.check(t, got.([]TimelineEvent))
@@ -127,14 +128,6 @@ func TestTheParsersReadEveryCapturedShape(t *testing.T) {
 			}
 		})
 	}
-}
-
-// cmpOr is a, else b.
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 // capturedRows is the reading of each captured file, by its slash-separated path under

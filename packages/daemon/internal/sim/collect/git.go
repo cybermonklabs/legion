@@ -6,16 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
-
-// commitSHA is a whole commit id as git writes it.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // pairBound is the most pairs of pull requests of one repository a collection merges; past it a
 // pair is a missing input with the reason raw.GitPairBoundReason, so a repository of many
@@ -181,7 +177,7 @@ func gitVerdict(run gitRun, base string) (raw.GitVerdict, bool) {
 		return raw.GitVerdict{}, false
 	}
 	parts := strings.Split(string(run.stdout), "\x00")
-	if !commitSHA.MatchString(strings.TrimSpace(parts[0])) {
+	if !raw.IsCommitSHA(strings.TrimSpace(parts[0])) {
 		return raw.GitVerdict{}, false
 	}
 	paths := slices.DeleteFunc(parts[1:], func(p string) bool { return strings.TrimSpace(p) == "" })
@@ -240,7 +236,7 @@ func gitVerdicts(stdout []byte, pairs []commitPair) []mergeVerdict {
 	var verdicts []mergeVerdict
 	for range pairs {
 		end := slices.Index(fields, "")
-		if end < 2 || (fields[0] != "0" && fields[0] != "1") || !commitSHA.MatchString(fields[1]) ||
+		if end < 2 || (fields[0] != "0" && fields[0] != "1") || !raw.IsCommitSHA(fields[1]) ||
 			(fields[0] == "1") != (end == 2) {
 			break
 		}
@@ -252,57 +248,11 @@ func gitVerdicts(stdout []byte, pairs []commitPair) []mergeVerdict {
 	return verdicts
 }
 
-// The lines of the collector's git file, one type of each kind. Every member a line of its kind
-// holds is written, empty or not, because the reader refuses a line that lacks one.
-type (
-	gitCommitLine struct {
-		Kind  string   `json:"kind"`
-		SHA   string   `json:"sha"`
-		Paths []string `json:"paths"`
-	}
-	gitPullLine struct {
-		Kind        string      `json:"kind"`
-		PR          int         `json:"pr"`
-		Merge       string      `json:"merge"`
-		Base        string      `json:"base"`
-		BaseChanges []time.Time `json:"baseChanges"`
-		Heads       int         `json:"heads"`
-	}
-	gitHeadLine struct {
-		Kind string    `json:"kind"`
-		PR   int       `json:"pr"`
-		SHA  string    `json:"sha"`
-		At   time.Time `json:"at"`
-		From string    `json:"from"`
-	}
-	gitReadingLine struct {
-		Kind      string           `json:"kind"`
-		PR        int              `json:"pr"`
-		SHA       string           `json:"sha"`
-		Tip       string           `json:"tip"`
-		MergeBase string           `json:"mergeBase"`
-		Paths     []string         `json:"paths"`
-		Verdicts  []raw.GitVerdict `json:"verdicts"`
-	}
-	gitMissingLine struct {
-		Kind   string `json:"kind"`
-		PR     int    `json:"pr"`
-		Head   string `json:"head"`
-		Base   string `json:"base"`
-		Reason string `json:"reason"`
-		Detail string `json:"detail"`
-	}
-	gitDoneLine struct {
-		Kind string `json:"kind"`
-		PR   int    `json:"pr"`
-	}
-)
-
 // missingLine is the missing input of the pull request pr, the head and the base commit, with the
 // reason git's run gives: the guard's kill where it killed the command, else reason, with git's
 // own words.
-func missingLine(pr int, head, base, reason string, run gitRun, what string) gitMissingLine {
-	line := gitMissingLine{Kind: raw.GitMissingLine, PR: pr, Head: head, Base: base, Reason: reason}
+func missingLine(pr int, head, base, reason string, run gitRun, what string) raw.GitMissingFields {
+	line := raw.GitMissingFields{Kind: raw.GitMissingLine, PR: pr, Head: head, Base: base, Reason: reason}
 	switch {
 	case run.killed != "":
 		line.Reason = run.killed

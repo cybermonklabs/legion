@@ -41,11 +41,7 @@ func ScenarioNamed(name string) (Scenario, error) {
 	if slices.Contains(Scenarios, Scenario(name)) {
 		return Scenario(name), nil
 	}
-	words := make([]string, len(Scenarios))
-	for at, scenario := range Scenarios {
-		words[at] = string(scenario)
-	}
-	return "", fmt.Errorf("the scenario %q names none of %s", name, list(words))
+	return "", fmt.Errorf("the scenario %q names none of %s", name, list(Scenarios))
 }
 
 // RuleUsed is one rule a run took: its kind, the rule's own name and the parameters the name
@@ -134,10 +130,7 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("sim: %w", err)
 	}
-	registry := opts.Rules
-	if registry == nil {
-		registry = Rules
-	}
+	registry := opts.registry()
 	report := Report{
 		Seeds:              seeds,
 		Scenario:           scenario,

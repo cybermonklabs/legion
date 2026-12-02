@@ -24,19 +24,16 @@ const (
 const (
 	// WaitHeld is a hold on the issue or on an ancestor of it, at the moments the record holds
 	// it.
-	WaitHeld = "held"
+	WaitHeld = window.WaitHeld
 	// WaitGate is a design gate of the issue's tree standing closed.
-	WaitGate = "gate"
+	WaitGate = window.WaitGate
 	// WaitLink is a blocked_by link of the issue whose blocker the run has not finished.
-	WaitLink = "link"
+	WaitLink = window.WaitLink
 	// WaitChildren is a child of the issue that is still open.
-	WaitChildren = "children"
+	WaitChildren = window.WaitChildren
 	// WaitPerson is an ask of the issue that stands unanswered.
-	WaitPerson = "person"
+	WaitPerson = window.WaitPerson
 )
-
-// ancestorLevels is how far up a chain of parents a run reads, as Dispatch's own walk does.
-const ancestorLevels = 32
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
 // length the record gave it, the moment it falls due at as an offset from the start of its

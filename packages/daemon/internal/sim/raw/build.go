@@ -437,7 +437,7 @@ func buildWindowIssue(iss *issueTrace, priorities resolvedPriorities) *window.Is
 
 	// Holds from waits of kind "held".
 	for _, w := range iss.waits {
-		if w.Kind == "held" {
+		if w.Kind == window.WaitHeld {
 			wi.Holds = append(wi.Holds, window.HoldSpan{
 				Start:   w.Start,
 				End:     w.End,
@@ -638,16 +638,8 @@ func buildWindowRepo(
 		for _, s := range qs {
 			var params *window.QueueParams
 			if s.Params != nil {
-				p := *s.Params
-				params = &window.QueueParams{
-					MergeMethod:                  p.MergeMethod,
-					MaxEntriesToBuild:            p.MaxEntriesToBuild,
-					MinEntriesToMerge:            p.MinEntriesToMerge,
-					MaxEntriesToMerge:            p.MaxEntriesToMerge,
-					MinEntriesToMergeWaitMinutes: p.MinEntriesToMergeWaitMinutes,
-					GroupingStrategy:             p.GroupingStrategy,
-					CheckResponseTimeoutMinutes:  p.CheckResponseTimeoutMinutes,
-				}
+				p := window.QueueParams(*s.Params)
+				params = &p
 			}
 			wr.QueueSettings = append(wr.QueueSettings, window.QueueSettings{
 				Branch:         branch,
@@ -1031,7 +1023,7 @@ func buildQueueStays(
 			if ghReason != "" {
 				ghCause := ClassifyRemoval(pr, ev, timeline, mgRuns, ghReason)
 				open.ExitCause = string(ghCause.Class)
-				open.ExitCauseSource = "github"
+				open.ExitCauseSource = window.ExitCauseGitHub
 				open.GitHubReason = ghReason
 				*valReasons = append(*valReasons, window.ValidationRemovalReason{
 					Repo:            repoName,
@@ -1044,7 +1036,7 @@ func buildQueueStays(
 				})
 			} else {
 				open.ExitCause = string(classifier.Class)
-				open.ExitCauseSource = "classifier"
+				open.ExitCauseSource = window.ExitCauseClassifier
 			}
 			if open.ExitCause == string(RemovalMerged) {
 				open.Merged = true
@@ -1168,15 +1160,9 @@ func buildSignals(
 		Asks:     asks,
 	}
 	for _, m := range provider {
-		s.Provider = append(s.Provider, window.ProviderMinute{
-			Minute:      m.Minute.UTC(),
-			Uncached:    m.Uncached,
-			Limit:       m.Limit,
-			LimitSource: m.LimitSource,
-			LimitScope:  m.LimitScope,
-			Own:         m.Own,
-			Provider:    m.Provider,
-		})
+		minute := window.ProviderMinute(m)
+		minute.Minute = minute.Minute.UTC()
+		s.Provider = append(s.Provider, minute)
 	}
 	for _, k := range killMatch.Both {
 		s.Kills = append(s.Kills, window.GuardKill{At: k.At, Pod: k.Pod, Role: k.Role, PID: k.PID, Source: "both"})

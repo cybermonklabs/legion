@@ -125,14 +125,16 @@ type GitLine struct {
 	Missing GitMissing
 }
 
-// The lines of the collector's git file, one type of each kind.
+// The lines of the collector's git file, one type of each kind: the shape the collector writes
+// and ParseGitLine reads. Every member a line of its kind holds is written, empty or not,
+// because the reader refuses a line that lacks one.
 type (
-	gitCommitFields struct {
+	GitCommitFields struct {
 		Kind  string   `json:"kind"`
 		SHA   string   `json:"sha"`
 		Paths []string `json:"paths"`
 	}
-	gitPullFields struct {
+	GitPullFields struct {
 		Kind        string      `json:"kind"`
 		PR          int         `json:"pr"`
 		Merge       string      `json:"merge"`
@@ -140,14 +142,14 @@ type (
 		BaseChanges []time.Time `json:"baseChanges"`
 		Heads       int         `json:"heads"`
 	}
-	gitHeadFields struct {
+	GitHeadFields struct {
 		Kind string    `json:"kind"`
 		PR   int       `json:"pr"`
 		SHA  string    `json:"sha"`
 		At   time.Time `json:"at"`
 		From string    `json:"from"`
 	}
-	gitReadingFields struct {
+	GitReadingFields struct {
 		Kind      string       `json:"kind"`
 		PR        int          `json:"pr"`
 		SHA       string       `json:"sha"`
@@ -156,7 +158,7 @@ type (
 		Paths     []string     `json:"paths"`
 		Verdicts  []GitVerdict `json:"verdicts"`
 	}
-	gitMissingFields struct {
+	GitMissingFields struct {
 		Kind   string `json:"kind"`
 		PR     int    `json:"pr"`
 		Head   string `json:"head"`
@@ -164,7 +166,7 @@ type (
 		Reason string `json:"reason"`
 		Detail string `json:"detail"`
 	}
-	gitDoneFields struct {
+	GitDoneFields struct {
 		Kind string `json:"kind"`
 		PR   int    `json:"pr"`
 	}
@@ -236,7 +238,7 @@ func ParseGitLine(line []byte) (GitLine, error) {
 	case GitMissingLine:
 		err = parsed.readMissing(line)
 	case GitDoneLine:
-		var l gitDoneFields
+		var l GitDoneFields
 		if err = decodeStrict(line, &l); err == nil && l.PR < 0 {
 			err = fmt.Errorf("a done line numbers its pull request %d", l.PR)
 		}
@@ -249,7 +251,7 @@ func ParseGitLine(line []byte) (GitLine, error) {
 }
 
 func (g *GitLine) readCommit(line []byte) error {
-	var l gitCommitFields
+	var l GitCommitFields
 	if err := decodeStrict(line, &l); err != nil {
 		return err
 	}
@@ -264,7 +266,7 @@ func (g *GitLine) readCommit(line []byte) error {
 }
 
 func (g *GitLine) readPull(line []byte) error {
-	var l gitPullFields
+	var l GitPullFields
 	if err := decodeStrict(line, &l); err != nil {
 		return err
 	}
@@ -290,7 +292,7 @@ func (g *GitLine) readPull(line []byte) error {
 }
 
 func (g *GitLine) readHead(line []byte) error {
-	var l gitHeadFields
+	var l GitHeadFields
 	if err := decodeStrict(line, &l); err != nil {
 		return err
 	}
@@ -311,7 +313,7 @@ func (g *GitLine) readHead(line []byte) error {
 }
 
 func (g *GitLine) readReading(line []byte) error {
-	var l gitReadingFields
+	var l GitReadingFields
 	if err := decodeStrict(line, &l); err != nil {
 		return err
 	}
@@ -335,7 +337,7 @@ func (g *GitLine) readReading(line []byte) error {
 }
 
 func (g *GitLine) readMissing(line []byte) error {
-	var l gitMissingFields
+	var l GitMissingFields
 	if err := decodeStrict(line, &l); err != nil {
 		return err
 	}

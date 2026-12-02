@@ -13,50 +13,27 @@ import (
 	"path/filepath"
 )
 
-// Write encodes w as deterministic gzip-compressed JSON (Format 1) to path, writing via a
-// temporary file in path's directory that is renamed into place. It returns the written file's
-// lower-case hex sha256 digest and size in bytes.
-//
-// The compressed bytes are written, hashed and counted as they are made, so that no copy of
-// the window's JSON or of the file is held.
-func Write(path string, w Window) (sha256Hex string, size int64, err error) {
-	w.Format = Format
+// WriteFile writes what write puts into the file to path, through a temporary file in path's
+// directory that is renamed into place, making path's directory where it is missing and
+// leaving the file readable by all. what names the writer in a refusal of the directory, of
+// the temporary file or of the rename ("window", "fit"); a refusal of write's own is answered
+// as write gave it. No temporary file is left behind, however the write ended.
+func WriteFile(what, path string, write func(file io.Writer) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("window: mkdir %s: %w", dir, err)
+		return fmt.Errorf("%s: mkdir %s: %w", what, dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
 	if err != nil {
-		return "", 0, fmt.Errorf("window: create temp for %s: %w", path, err)
+		return fmt.Errorf("%s: create temp for %s: %w", what, path, err)
 	}
 	tmpName := tmp.Name()
-	failed := func(err error) (string, int64, error) {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
-		return "", 0, err
+		return err
 	}
-	buffered := bufio.NewWriterSize(tmp, 1<<20)
-	digest := sha256.New()
-	written := &countingWriter{}
-	gz, err := gzip.NewWriterLevel(io.MultiWriter(buffered, digest, written), gzip.BestCompression)
-	if err != nil {
-		return failed(fmt.Errorf("window: gzip writer for %s: %w", path, err))
-	}
-	// Deterministic gzip header: zero ModTime and empty Name so identical windows hash identically.
-	gz.Header = gzip.Header{OS: 255}
-	// Encode writes what Marshal gives and a newline after it, HTML escaped as Marshal
-	// escapes it: the bytes of the file are the same.
-	if err := json.NewEncoder(gz).Encode(w); err != nil {
-		_ = gz.Close()
-		return failed(fmt.Errorf("window: encode %s: %w", path, err))
-	}
-	if err := gz.Close(); err != nil {
-		return failed(fmt.Errorf("window: finish gzip %s: %w", path, err))
-	}
-	err = buffered.Flush()
-	if err == nil {
-		err = tmp.Chmod(0o644)
-	}
+	err = tmp.Chmod(0o644)
 	if closed := tmp.Close(); err == nil {
 		err = closed
 	}
@@ -65,7 +42,45 @@ func Write(path string, w Window) (sha256Hex string, size int64, err error) {
 	}
 	if err != nil {
 		_ = os.Remove(tmpName)
-		return "", 0, fmt.Errorf("window: write %s: %w", path, err)
+		return fmt.Errorf("%s: write %s: %w", what, path, err)
+	}
+	return nil
+}
+
+// Write encodes w as deterministic gzip-compressed JSON (Format 1) to path, writing via a
+// temporary file in path's directory that is renamed into place. It returns the written file's
+// lower-case hex sha256 digest and size in bytes.
+//
+// The compressed bytes are written, hashed and counted as they are made, so that no copy of
+// the window's JSON or of the file is held.
+func Write(path string, w Window) (sha256Hex string, size int64, err error) {
+	w.Format = Format
+	digest := sha256.New()
+	written := &countingWriter{}
+	err = WriteFile("window", path, func(file io.Writer) error {
+		buffered := bufio.NewWriterSize(file, 1<<20)
+		gz, err := gzip.NewWriterLevel(io.MultiWriter(buffered, digest, written), gzip.BestCompression)
+		if err != nil {
+			return fmt.Errorf("window: gzip writer for %s: %w", path, err)
+		}
+		// Deterministic gzip header: zero ModTime and empty Name so identical windows hash identically.
+		gz.Header = gzip.Header{OS: 255}
+		// Encode writes what Marshal gives and a newline after it, HTML escaped as Marshal
+		// escapes it: the bytes of the file are the same.
+		if err := json.NewEncoder(gz).Encode(w); err != nil {
+			_ = gz.Close()
+			return fmt.Errorf("window: encode %s: %w", path, err)
+		}
+		if err := gz.Close(); err != nil {
+			return fmt.Errorf("window: finish gzip %s: %w", path, err)
+		}
+		if err := buffered.Flush(); err != nil {
+			return fmt.Errorf("window: write %s: %w", path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", 0, err
 	}
 	return hex.EncodeToString(digest.Sum(nil)), written.count, nil
 }

@@ -5,7 +5,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim"
 )
 
 // This file writes the forecast of R5 as a document a person reads: plain Markdown, one
@@ -23,7 +24,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("# The forecast of %s", r.Window)
 	out.line("")
 	out.line("This document shows how well the rule that %s ran forecasts that window when the window is held out (R5).", r.Window)
-	out.line("The window is the project %s, from %s to %s.", r.Project, moment(r.From), moment(r.To))
+	out.line("The window is the project %s, from %s to %s.", r.Project, sim.Moment(r.From), sim.Moment(r.To))
 	out.line("Its file has the sha256 `%s`.", r.SHA256)
 	out.line("The simulator that made this forecast is at the commit `%s`.", r.Commit)
 	out.line("The forecast ran %s.", seedWords(r.Seeds))
@@ -32,12 +33,10 @@ func (r Result) Write(w io.Writer) error {
 	}
 	for _, settings := range r.Settings {
 		out.line("The merge queue of %s ran with the settings from %s, which the window took from the %s.",
-			settings.Repo, moment(settings.From), settings.Source)
+			settings.Repo, sim.Moment(settings.From), settings.Source)
 	}
-	if r.RanWithRecorded {
-		out.line("The forecast also ran the window with its recorded lengths and outcomes, which the last value of each row gives.")
-		out.line("A row where that run is near the record and the forecast is not points at the models; a row where both are far from the record points at the rule.")
-	}
+	out.line("The forecast also ran the window with its recorded lengths and outcomes, which the last value of each row gives.")
+	out.line("A row where that run is near the record and the forecast is not points at the models; a row where both are far from the record points at the rule.")
 	out.line("")
 
 	out.line("## The fit")
@@ -47,7 +46,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| window | sha256 | project | from | to |")
 	out.line("| --- | --- | --- | --- | --- |")
 	for _, each := range r.Manifest.Windows {
-		out.line("| %s | `%s` | %s | %s | %s |", each.Name, each.SHA256, each.Project, moment(each.From), moment(each.To))
+		out.line("| %s | `%s` | %s | %s | %s |", each.Name, each.SHA256, each.Project, sim.Moment(each.From), sim.Moment(each.To))
 	}
 	out.line("")
 	out.line("None of them is %s, the window this forecast is of.", r.Window)
@@ -56,7 +55,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| model | parameter | value |")
 	out.line("| --- | --- | --- |")
 	for _, each := range r.Manifest.Parameters {
-		out.line("| %s | %s | %s |", each.Model, each.Name, number(each.Value))
+		out.line("| %s | %s | %s |", each.Model, each.Name, sim.Number(each.Value))
 	}
 	out.line("")
 	for _, each := range r.Distributions {
@@ -73,8 +72,8 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| measure | recorded | forecast mean | 95%% interval | error | relative error | recorded lengths |")
 	out.line("| --- | --- | --- | --- | --- | --- | --- |")
 	for _, row := range r.Rows {
-		out.line("| %s | %s | %s | %s | %s | %s | %s |", row.Measure, number(row.Recorded), number(row.Mean),
-			row.Interval, number(row.Error), number(row.Relative), number(row.WithRecorded))
+		out.line("| %s | %s | %s | %s to %s | %s | %s | %s |", row.Measure, sim.Number(row.Recorded), sim.Number(row.Mean),
+			sim.Number(row.Low), sim.Number(row.High), sim.Number(row.Error), sim.Number(row.Relative), sim.Number(row.WithRecorded))
 	}
 	out.line("")
 
@@ -83,7 +82,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| measure | relative error | cause | assumptions of R3 in doubt |")
 	out.line("| --- | --- | --- | --- |")
 	for _, miss := range r.Largest {
-		out.line("| %s | %s | %s | %s |", miss.Measure, number(miss.Relative), miss.Cause, numbers(miss.Assumptions))
+		out.line("| %s | %s | %s | %s |", miss.Measure, sim.Number(miss.Relative), miss.Cause, numbers(miss.Assumptions))
 	}
 	out.line("")
 
@@ -92,7 +91,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| signal | unit | recorded | forecast | error |")
 	out.line("| --- | --- | --- | --- | --- |")
 	for _, rate := range r.Signals {
-		out.line("| %s | %s | %s | %s | %s |", rate.Signal, rate.Unit, number(rate.Recorded), number(rate.Forecast), number(rate.Error))
+		out.line("| %s | %s | %s | %s | %s |", rate.Signal, rate.Unit, sim.Number(rate.Recorded), sim.Number(rate.Forecast), sim.Number(rate.Error))
 	}
 	out.line("")
 
@@ -103,7 +102,7 @@ func (r Result) Write(w io.Writer) error {
 	out.line("| phase | recorded | forecast |")
 	out.line("| --- | --- | --- |")
 	for _, each := range r.Conflicts {
-		out.line("| %s | %d | %s |", each.Phase, each.Recorded, number(each.Forecast))
+		out.line("| %s | %d | %s |", each.Phase, each.Recorded, sim.Number(each.Forecast))
 	}
 	out.line("")
 
@@ -131,20 +130,6 @@ func (l *lines) line(format string, a ...any) {
 		return
 	}
 	_, l.err = fmt.Fprintf(l.w, format+"\n", a...)
-}
-
-// moment is a moment of the document, written as the record writes one.
-func moment(at time.Time) string {
-	if at.IsZero() {
-		return "none"
-	}
-	return at.UTC().Format(time.RFC3339)
-}
-
-// number is a value as the document writes it: its shortest form that reads back as the same
-// number.
-func number(value float64) string {
-	return strconv.FormatFloat(value, 'g', -1, 64)
 }
 
 // numbers is a list of whole numbers separated by commas, and "none" for an empty list.

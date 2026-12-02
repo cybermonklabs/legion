@@ -27,11 +27,6 @@ const (
 	eventsPage   = 200
 )
 
-// ancestorLevels is how far up the Dispatch parent chain of an issue a collection reads: the
-// levels Dispatch's own walk of a chain reads, whose nearest issue with a priority gives the
-// priority Dispatch resolves for the issue.
-const ancestorLevels = 32
-
 // errNotFound is what Dispatch or GitHub answered 404 for: an issue Dispatch does not have, or a
 // pull request GitHub does not have.
 var errNotFound = errors.New("the server answered 404 Not Found")
@@ -53,7 +48,7 @@ func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
 		base:   strings.TrimRight(cfg.DispatchURL, "/"),
 		token:  cfg.DispatchToken,
 		client: &http.Client{Timeout: time.Minute},
-		wait:   cfg.Wait,
+		wait:   waitOf(cfg),
 		reads:  reads,
 		mu:     mu,
 	}
@@ -112,11 +107,10 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 	return body, nil
 }
 
-// issueFacts is what a collection keeps of one issue: the project it is of, the repository its
-// events name, the issues they name beside it, each parent they show, and the pull requests they
-// move from one issue to another.
+// issueFacts is what a collection keeps of one issue: the repository its events name, the
+// issues they name beside it, each parent they show, and the pull requests they move from one
+// issue to another.
 type issueFacts struct {
-	key, project string
 	repo         string
 	related      []string
 	parents      []string
@@ -283,7 +277,7 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 	if err != nil {
 		return fmt.Errorf("collect: the issue %s: %w", key, err)
 	}
-	facts := &issueFacts{key: key, project: issue.Project}
+	facts := &issueFacts{}
 	if issue.Parent != "" {
 		facts.parents = append(facts.parents, issue.Parent)
 	}
@@ -415,7 +409,7 @@ func (c *collection) readAncestors(ctx context.Context) error {
 	}
 	missing := map[string]bool{}
 	level := sortedKeys(c.issues)
-	for depth := 1; depth <= ancestorLevels && len(level) > 0; depth++ {
+	for depth := 1; depth <= raw.AncestorLevels && len(level) > 0; depth++ {
 		parents := map[string]bool{}
 		for _, key := range level {
 			for _, parent := range c.issues[key].parents {

@@ -16,6 +16,10 @@ import (
 // commitSHA is a whole commit id as git and GitHub write it: 40 lower-case hex digits.
 var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// IsCommitSHA says whether sha is a whole commit id as git and GitHub write one, which the
+// reader and the collector both refuse anything else as.
+func IsCommitSHA(sha string) bool { return commitSHA.MatchString(sha) }
+
 // MergeQueueApp is the login GitHub's REST API gives its merge queue's App, the actor of each
 // removal the queue makes itself.
 const MergeQueueApp = "github-merge-queue[bot]"
@@ -220,6 +224,10 @@ type repositoryFields struct {
 
 // repositoryName is the canonical name of a repository as GitHub writes it: owner/name.
 var repositoryName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+
+// IsRepositoryName says whether name is a repository as GitHub writes one, owner/name, which
+// the reader and the collector both refuse anything else as.
+func IsRepositoryName(name string) bool { return repositoryName.MatchString(name) }
 
 // ParseRepositoryName reads the canonical name of a repository as GitHub serves it (GET
 // /repos/<owner>/<name>): its full_name. A read of a name GitHub has renamed answers, once its

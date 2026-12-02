@@ -3,6 +3,7 @@ package fit
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -13,7 +14,7 @@ import (
 // This file fits every model of the spec's R5 on the windows a caller gives, reading the
 // events inside each window's own span alone: a collected window holds reads before its start
 // and after its end, and a segment, a stay or an ask the span does not hold whole belongs to
-// another release's work (reading 10 of the plan).
+// another release's work.
 
 // Fit fits the models on the windows given and answers them with their manifest: each window
 // with its sha256 and span, the commit of the simulator that fitted them, and each model's
@@ -232,21 +233,31 @@ func fitStays(w window.Window, pull window.PullRequest, queue *Queue) {
 	}
 }
 
+// recordedLoad is what one window's record holds of the signals that move with the work in
+// flight: the uncached input tokens of the minutes inside the window's own span, and the
+// memory guard's kills inside it.
+func recordedLoad(w window.Window) (tokens int64, kills int) {
+	in := window.Span{From: w.From, To: w.To}
+	for _, minute := range w.Signals.Provider {
+		if in.Holds(minute.Minute) {
+			tokens += minute.Uncached
+		}
+	}
+	for _, kill := range w.Signals.Kills {
+		if in.Holds(kill.At) {
+			kills++
+		}
+	}
+	return tokens, kills
+}
+
 // addLoad adds one window's record of the signals that move with the work in flight to the
 // totals the load models are fitted from: the uncached input tokens of the minutes inside the
 // span, the kills inside it, the issue-hours in flight the record shows, and the span's hours.
 func addLoad(load Load, w window.Window) Load {
-	for _, minute := range w.Signals.Provider {
-		if w.From.After(minute.Minute) || !minute.Minute.Before(w.To) {
-			continue
-		}
-		load.RecordedTokens += minute.Uncached
-	}
-	for _, kill := range w.Signals.Kills {
-		if !w.From.After(kill.At) && kill.At.Before(w.To) {
-			load.RecordedKills++
-		}
-	}
+	tokens, kills := recordedLoad(w)
+	load.RecordedTokens += tokens
+	load.RecordedKills += kills
 	load.IssueHours += sim.Score(w).InFlight.Hours
 	load.Hours += w.To.Sub(w.From).Hours()
 	return load
@@ -295,7 +306,7 @@ func orderedPhases(phases []phase.Phase) []phase.Phase {
 		if at != bt {
 			return at - bt
 		}
-		return slices.Compare([]string{string(a)}, []string{string(b)})
+		return strings.Compare(string(a), string(b))
 	})
 	return phases
 }
@@ -315,7 +326,7 @@ func orderedQueues(queues map[queueKey]*Queue) []Queue {
 	keys := slices.Collect(maps.Keys(queues))
 	slices.SortFunc(keys, func(a, b queueKey) int {
 		if a.repo != b.repo {
-			return slices.Compare([]string{a.repo}, []string{b.repo})
+			return strings.Compare(a.repo, b.repo)
 		}
 		switch {
 		case a.other == b.other:

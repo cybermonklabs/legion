@@ -2,6 +2,7 @@ package window
 
 import (
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -82,11 +83,6 @@ type Window struct {
 // End returns where the window's inputs end: To plus After.
 func (w Window) End() time.Time {
 	return w.To.Add(time.Duration(w.After))
-}
-
-// Start returns where the window's inputs begin: From minus Before.
-func (w Window) Start() time.Time {
-	return w.From.Add(-time.Duration(w.Before))
 }
 
 // ForRun returns a shallow copy of w with the sections no simulation run may read cleared: its
@@ -347,6 +343,29 @@ type Wait struct {
 	Told     bool      `json:"told,omitempty"`
 }
 
+// The kinds of wait a record holds of an issue (Wait.Kind), which the reader of a raw
+// directory writes and a run reads (sim's WaitHeld, WaitGate, WaitLink, WaitChildren and
+// WaitPerson).
+const (
+	WaitHeld     = "held"
+	WaitGate     = "gate"
+	WaitLink     = "link"
+	WaitChildren = "children"
+	WaitPerson   = "person"
+)
+
+// The words that end a wait which both the reader and a run write (Wait.EndedBy): the blocker
+// is done, the link that held it is gone, the open children closed, the tree's design gate
+// closed, and the window's end cut a wait that never ended. The reader writes words of its
+// own besides these, which a run reads as they stand.
+const (
+	EndedByBlockerDone    = "blocker_done"
+	EndedByLinkRemoved    = "link_removed"
+	EndedByChildrenClosed = "children_closed"
+	EndedByGateClosed     = "gate_closed"
+	EndedByWindowEnd      = "window_end"
+)
+
 // PodSpan is one lifetime of an issue's pod, from its first role start to its idle release
 // or leave.
 type PodSpan struct {
@@ -549,8 +568,8 @@ type CheckRun struct {
 }
 
 // QueueStay is one stay of a pull request in a repository's merge queue.
-// ExitCauseSource is "github" when ExitCause came from GitHub's GraphQL removal reason
-// (--removal-reasons), and "classifier" when it came from the REST classifier.
+// ExitCauseSource is ExitCauseGitHub when ExitCause came from GitHub's GraphQL removal reason
+// (--removal-reasons), and ExitCauseClassifier when it came from the REST classifier.
 type QueueStay struct {
 	Entered         time.Time `json:"entered"`
 	Exited          time.Time `json:"exited,omitzero"`
@@ -561,6 +580,12 @@ type QueueStay struct {
 	Merged          bool      `json:"merged,omitempty"`
 	MergeCommit     string    `json:"mergeCommit,omitempty"`
 }
+
+// The sources a stay's exit cause comes from (QueueStay.ExitCauseSource).
+const (
+	ExitCauseGitHub     = "github"
+	ExitCauseClassifier = "classifier"
+)
 
 // SignalSeries holds the recorded time series of the signals of R11.
 type SignalSeries struct {
@@ -717,7 +742,8 @@ func NewPathInterner() *PathInterner {
 // Intern returns the PathSet index for paths (deduplicated), as a set of path indices in
 // increasing order, whatever order the paths were first read in: PathSetSharesPath walks two
 // sets in step, and one key names one set.
-// A nil or empty slice returns -1 only if unread; an empty non-nil slice interns as an empty set.
+// A nil slice returns -1, the index of no set; an empty slice that is not nil interns as the
+// empty set.
 func (p *PathInterner) Intern(paths []string) int {
 	if paths == nil {
 		return -1
@@ -755,21 +781,7 @@ func encodeIntKey(indices []int) string {
 		if i > 0 {
 			buf = append(buf, ',')
 		}
-		buf = appendInt(buf, v)
+		buf = strconv.AppendInt(buf, int64(v), 10)
 	}
 	return string(buf)
-}
-
-func appendInt(buf []byte, v int) []byte {
-	if v == 0 {
-		return append(buf, '0')
-	}
-	var digits [20]byte
-	n := len(digits)
-	for v > 0 {
-		n--
-		digits[n] = byte('0' + v%10)
-		v /= 10
-	}
-	return append(buf, digits[n:]...)
 }

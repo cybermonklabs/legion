@@ -9,7 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // WriteModels writes the models as JSON to path, through a temporary file in path's directory
@@ -23,29 +24,14 @@ func WriteModels(path string, m Models) (sha256Hex string, size int64, err error
 	}
 	data = append(data, '\n')
 	sum := sha256.Sum256(data)
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("fit: mkdir %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*")
+	err = window.WriteFile("fit", path, func(file io.Writer) error {
+		if _, err := file.Write(data); err != nil {
+			return fmt.Errorf("fit: write %s: %w", path, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return "", 0, fmt.Errorf("fit: create temp for %s: %w", path, err)
-	}
-	name := tmp.Name()
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Chmod(0o644)
-	}
-	if closed := tmp.Close(); err == nil {
-		err = closed
-	}
-	if err == nil {
-		err = os.Rename(name, path)
-	}
-	if err != nil {
-		os.Remove(name)
-		return "", 0, fmt.Errorf("fit: write %s: %w", path, err)
+		return "", 0, err
 	}
 	return hex.EncodeToString(sum[:]), int64(len(data)), nil
 }

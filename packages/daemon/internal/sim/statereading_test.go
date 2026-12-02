@@ -18,16 +18,32 @@ type watcher struct {
 	lines [][]IssueState
 }
 
-// watched registers an admission rule of its own name that starts nothing and keeps the line of
-// every pass, and answers the rule's name and what it kept.
+// watchers is the watcher of each rule this file registers, by the rule's name. The rules are
+// registered before any test runs, since a test that registered its own would write the
+// registry its parallel siblings read.
+var watchers = map[string]*watcher{
+	"test-keeps-the-line-of-a-cycle":     {},
+	"test-keeps-the-line-of-two-parents": {},
+}
+
+func init() {
+	for name, kept := range watchers {
+		registerOrPanic(Admission, Rule[AdmissionRule]{
+			Name: name,
+			Doc:  "a rule of one test that starts nothing and keeps the line of each pass",
+			New:  func(Params) (AdmissionRule, error) { return watchingRule{kept: kept}, nil },
+		})
+	}
+}
+
+// watched is the rule of the name given, which starts nothing and keeps the line of every
+// pass, and what it kept: each test names a rule of its own, so no two tests share a watcher.
 func watched(t *testing.T, name string) (string, *watcher) {
 	t.Helper()
-	kept := &watcher{}
-	registerOrPanic(Admission, Rule[AdmissionRule]{
-		Name: name,
-		Doc:  "a rule of one test that starts nothing and keeps the line of each pass",
-		New:  func(Params) (AdmissionRule, error) { return watchingRule{kept: kept}, nil },
-	})
+	kept := watchers[name]
+	if kept == nil {
+		t.Fatalf("this file registers no rule %s", name)
+	}
 	return name, kept
 }
 

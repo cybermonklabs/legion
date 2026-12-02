@@ -22,13 +22,11 @@ import (
 // acceptance, and a close opening the retro after it rather than before the merge.
 
 // recordedRules is the rule of each part of w, by the name the part gives it, read from the
-// registry a run picks its own rules from. A name that registry has no admission rule of, or
-// one whose rule is a caller's own rather than the simulator's, is left out: the loop then
-// finds no recorded choice to compare its own with, and leaves the record's moves as they are.
+// registry a run picks its own rules from (Options.registry). A name that registry has no
+// admission rule of, or one whose rule is a caller's own rather than the simulator's, is left
+// out: the loop then finds no recorded choice to compare its own with, and leaves the
+// record's moves as they are.
 func recordedRules(w window.Window, registry *Registry) map[string]slotRule {
-	if registry == nil {
-		registry = Rules
-	}
 	rules := map[string]slotRule{}
 	for _, part := range w.Parts {
 		if part.Rule == "" {

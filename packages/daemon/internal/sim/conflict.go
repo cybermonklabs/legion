@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -66,12 +67,6 @@ const (
 	mergeableMergeable   = "MERGEABLE"
 	mergeableConflicting = "CONFLICTING"
 	mergeStateDirty      = "dirty"
-)
-
-// The words the window's recorded phase moves name a conflict by, as the reader writes them.
-const (
-	triggerConflict = "conflict"
-	causeConflict   = "conflict"
 )
 
 // ConflictDecision is one conflict question a run answered: when, what of, the answer, and how
@@ -652,7 +647,7 @@ func stretchPhase(p phase.Phase) bool {
 func endsStretch(move window.PhaseMove) bool {
 	from, to := phase.Phase(move.From), phase.Phase(move.To)
 	switch {
-	case to == phase.Done, move.Trigger == triggerConflict, isConflict(move.Cause):
+	case to == phase.Done, move.Trigger == string(raw.TriggerConflict), isConflict(move.Cause):
 		return true
 	case phase.MovesBack(from, to):
 		return true
@@ -676,7 +671,7 @@ func recordedStretch(w window.Window, iss *window.Issue, in phase.Phase, open ti
 	merges, shares, boot := conflictFeatures(w, iss.Repo, pull, head, open, move.At)
 	return ConflictStretch{
 		Phase: in, Merges: merges, Shares: shares, Boot: boot,
-		Conflict: move.Trigger == triggerConflict || isConflict(move.Cause) || mergedForward(iss, open, move.At),
+		Conflict: move.Trigger == string(raw.TriggerConflict) || isConflict(move.Cause) || mergedForward(iss, open, move.At),
 	}, true
 }
 

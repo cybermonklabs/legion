@@ -141,14 +141,7 @@ func (l *lengths) SendBack(in phase.Phase, draw *rand.Rand) string {
 	if !held || chance.sent == 0 || draw.Float64() >= chance.chance {
 		return ""
 	}
-	at := draw.IntN(chance.sent)
-	for _, cause := range chance.causes {
-		if at < cause.Count {
-			return cause.Cause
-		}
-		at -= cause.Count
-	}
-	return chance.causes[len(chance.causes)-1].Cause
+	return drawCause(chance.causes, chance.sent, draw)
 }
 
 // Stay is how long a pull request of the repository stays in its merge queue and whether the
@@ -186,7 +179,7 @@ func (l *lengths) Removal(repo string, draw *rand.Rand) string {
 	if pool.removes == 0 {
 		pool = l.anyQueue
 	}
-	return l.cause(pool, draw)
+	return drawCause(pool.causes, pool.removes, draw)
 }
 
 // ReEnter is how long a pull request the queue removed waits before it enters that queue
@@ -235,19 +228,20 @@ func (l *lengths) pool(repo string, other bool) *queuePool {
 	return l.anyQueue
 }
 
-// cause is the cause of one removal, drawn by the share each cause took.
-func (l *lengths) cause(pool *queuePool, draw *rand.Rand) string {
-	if pool.removes == 0 {
+// drawCause is one cause drawn by the share it took of total draws, and no cause at all where
+// total is none: the causes stand in order, each taking as many of the draws as its count.
+func drawCause(causes []CauseCount, total int, draw *rand.Rand) string {
+	if total == 0 {
 		return ""
 	}
-	at := draw.IntN(pool.removes)
-	for _, cause := range pool.causes {
+	at := draw.IntN(total)
+	for _, cause := range causes {
 		if at < cause.Count {
 			return cause.Cause
 		}
 		at -= cause.Count
 	}
-	return pool.causes[len(pool.causes)-1].Cause
+	return causes[len(causes)-1].Cause
 }
 
 // drawStay is one length of the stays pool, and one run of a group where that pool is empty:

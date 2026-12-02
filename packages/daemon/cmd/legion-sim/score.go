@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -54,14 +53,8 @@ func newScoreCommand(stdout io.Writer) *cobra.Command {
 // each measure on a line of its own, the window's first day under firstDay.
 func printScorecard(stdout io.Writer, card sim.Scorecard) {
 	fmt.Fprintf(stdout, "source: %s\n", card.Source)
-	fmt.Fprintf(stdout, "from: %s\nto: %s\n", moment(card.From), moment(card.To))
+	fmt.Fprintf(stdout, "from: %s\nto: %s\n", sim.Moment(card.From), sim.Moment(card.To))
 	for _, measured := range sim.MeasuresOf(card) {
-		fmt.Fprintf(stdout, "%s: %s\n", measured.Name, number(measured.Value))
+		fmt.Fprintf(stdout, "%s: %s\n", measured.Name, sim.Number(measured.Value))
 	}
-}
-
-// number is a measure's value as the text output writes it: its shortest form that reads back
-// as the same number.
-func number(value float64) string {
-	return strconv.FormatFloat(value, 'g', -1, 64)
 }

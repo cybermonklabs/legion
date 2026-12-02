@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -245,7 +246,7 @@ func recordCourse(w window.Window, in *window.Issue, end time.Time) *Course {
 		stand.InTurn = stand.InTurn && stand.InFlight
 		stand.Waiting = stand.InFlight && !stand.InTurn
 		stand.PastReview = stand.PastReview && stand.InFlight
-		if stand.Holds || (stand.Waiting && !stand.Holds) {
+		if stand.Holds || waitsForSlot(stand) {
 			stand.Place = recordPlace(w, in, at, stand)
 		}
 		course.add(at, stand)
@@ -320,7 +321,7 @@ func recordLoops(in *window.Issue, end time.Time) []Round {
 func recordWaits(in *window.Issue) []Waited {
 	var waits []Waited
 	for _, wait := range in.Timeline.Waits {
-		if wait.Kind != "link" && wait.Kind != "children" {
+		if wait.Kind != WaitLink && wait.Kind != WaitChildren {
 			continue
 		}
 		waited := Waited{Start: wait.Start, End: wait.End, EndedBy: endedBy(wait)}
@@ -595,9 +596,9 @@ func parentAt(w window.Window, key string, at time.Time) string {
 // rootAt is the tree root standing above key in w at at: the issue at the top of the parent
 // links standing then, and key itself where none stands above it. A chain that leaves the
 // window ends at the key of the parent the window holds no record of, and one longer than the
-// chain Dispatch walks (ancestorLevels) ends there.
+// chain Dispatch walks (raw.AncestorLevels) ends there.
 func rootAt(w window.Window, key string, at time.Time) string {
-	for range ancestorLevels {
+	for range raw.AncestorLevels {
 		parent := parentAt(w, key, at)
 		if parent == "" {
 			break

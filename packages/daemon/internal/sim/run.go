@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -52,6 +53,15 @@ type Options struct {
 	fitted *windowFit
 }
 
+// registry is where a run picks its rules from: the one the caller named, and the simulator's
+// own (Rules) where the caller named none.
+func (o Options) registry() *Registry {
+	if o.Rules == nil {
+		return Rules
+	}
+	return o.Rules
+}
+
 // windowFit is the window's own conflict model and loops, fitted once for every seed of a run:
 // the model holds its zero value where the caller gave one of its own, and the loops are empty
 // where the caller gave loops of its own.
@@ -68,10 +78,7 @@ type windowFit struct {
 // nothing it does reads the wall clock, so one window, one set of rules and one seed give one
 // result.
 func Run(w window.Window, opts Options) (Result, error) {
-	registry := opts.Rules
-	if registry == nil {
-		registry = Rules
-	}
+	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
 	if err != nil {
 		return Result{}, fmt.Errorf("sim: %w", err)
@@ -334,9 +341,6 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		scenario: opts.Scenario,
 		slowdown: slowdownOf(opts),
 	}
-	if r.scenario == "" {
-		r.scenario = ScenarioNone
-	}
 	r.flights = recordedFlights(w, r.end)
 	r.signals = newSignalsRun(w)
 	// A run of every seed fits the window's own model and reads its loops once for all of
@@ -348,7 +352,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	}
 	r.conflicts = newConflicts(opts.Conflicts, fitted.conflicts, r.draws.of(DrawConflict))
 	r.rule, r.shaped = admission.(slotRule)
-	r.recorded = recordedRules(w, opts.Rules)
+	r.recorded = recordedRules(w, opts.registry())
 	r.loops, r.ownLoops = opts.Loops, len(opts.Loops) == 0
 	if r.ownLoops {
 		r.loops = fitted.loops
@@ -724,7 +728,7 @@ func (r *run) stateOf(iss *issueRun, waiting string) IssueState {
 
 // stateIn is stateOf of an issue standing depth links down a chain of blocked_by links, seen
 // holding the issues already read on that chain: a chain that comes back on itself reads each
-// of its issues once, and one longer than the chain Dispatch walks (ancestorLevels) lends no
+// of its issues once, and one longer than the chain Dispatch walks (raw.AncestorLevels) lends no
 // further, as no window the record holds carries one. The set is made at the first link the
 // chain goes down, since most issues block none: the issue the chain stands at is on it
 // whether the set holds it or not.
@@ -765,7 +769,7 @@ func (r *run) stateIn(iss *issueRun, waiting string, depth int, seen map[string]
 		Slot:     iss.slot,
 		Since:    iss.slotSince,
 	}
-	if depth >= ancestorLevels {
+	if depth >= raw.AncestorLevels {
 		return state
 	}
 	for _, link := range r.blocking[iss.key] {
@@ -840,7 +844,7 @@ func (r *run) due(iss *issueRun) bool {
 // that both a rule's release (slotRule.givesBack) and R6's holder state (holderFacts) read by
 // the wait the walk met first.
 func (r *run) waitingOn(iss *issueRun) (string, time.Time) {
-	for at, levels := iss.key, 0; at != "" && levels < ancestorLevels; at, levels = r.parentOf(at), levels+1 {
+	for at, levels := iss.key, 0; at != "" && levels < raw.AncestorLevels; at, levels = r.parentOf(at), levels+1 {
 		in := r.w.Issues[at]
 		if in == nil {
 			break
@@ -1343,14 +1347,7 @@ func (r *run) predecessors(key string, ofIssue map[string][]int) []int {
 // headAt is the commit the record shows at the pull request's head at at, "" where it shows
 // none by then.
 func headAt(pull window.PullRequest, at time.Time) string {
-	head := ""
-	for _, each := range pull.Heads {
-		if each.At.After(at) {
-			break
-		}
-		head = each.SHA
-	}
-	return head
+	return inForce(pull.Heads, at, func(head window.PRHead) (time.Time, string) { return head.At, head.SHA })
 }
 
 // queueSettings is the settings in force over a repository's merge queue at the run's moment:
@@ -1424,12 +1421,7 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 
 // downAt says whether the daemon was down at at.
 func (r *run) downAt(at time.Time) bool {
-	for _, span := range r.w.DownSpans {
-		if standing(span.From, span.To, at) {
-			return true
-		}
-	}
-	return false
+	return inSpans(r.w.DownSpans, at, func(span window.Span) (time.Time, time.Time) { return span.From, span.To })
 }
 
 // capAt is the admission cap in force at at: the window's first cap where every change of it

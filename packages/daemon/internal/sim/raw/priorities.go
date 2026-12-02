@@ -9,8 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// ancestorLevels is the maximum Dispatch parent-chain walk depth (spec R10).
-const ancestorLevels = 32
+// AncestorLevels is how far up the Dispatch parent chain of an issue a reading of it goes: the
+// levels Dispatch's own walk reads (spec R10), which the collector reads the ancestors of an
+// issue to, the reader rebuilds a resolved priority over, and a run reads a chain of parents
+// to. All three must agree, so all three read this.
+const AncestorLevels = 32
 
 type resolvedPriorities struct {
 	courses map[string][]window.ResolvedAt
@@ -133,7 +136,7 @@ func (w *priorityWalker) link(key, from, to string) {
 func (w *priorityWalker) below(keys []string) []string {
 	seen := make(map[string]bool)
 	level := keys
-	for depth := 0; depth <= ancestorLevels && len(level) > 0; depth++ {
+	for depth := 0; depth <= AncestorLevels && len(level) > 0; depth++ {
 		var next []string
 		for _, key := range level {
 			if seen[key] {
@@ -180,7 +183,7 @@ func (w *priorityWalker) resolve(key string) (priority Priority, missing string,
 		if link.own != NoPriority {
 			return link.own, "", false
 		}
-		if link.parent == "" || depth == ancestorLevels {
+		if link.parent == "" || depth == AncestorLevels {
 			return NoPriority, "", false
 		}
 		above, held := w.links[link.parent]

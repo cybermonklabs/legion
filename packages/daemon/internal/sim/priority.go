@@ -98,12 +98,12 @@ func places(rule PriorityRule, line []IssueState) map[string]int {
 
 func init() {
 	mustRegister(Priority, Rule[PriorityRule]{
-		Name: "rank",
+		Name: lineByRank,
 		Doc:  "the recorded releases' line: the work that came back oldest first, then new work by its tree root's board rank and its own",
 		New:  func(Params) (PriorityRule, error) { return rankRule{}, nil },
 	})
 	mustRegister(Priority, Rule[PriorityRule]{
-		Name: "priority-first",
+		Name: lineByPriorityFirst,
 		Doc:  "that line banded by the priority admission reads, P0 first and the issues with no priority last",
 		New:  func(Params) (PriorityRule, error) { return priorityFirstRule{}, nil },
 	})

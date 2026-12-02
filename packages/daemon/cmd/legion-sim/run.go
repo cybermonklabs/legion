@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -172,7 +171,7 @@ func printRun(stdout io.Writer, report sim.Report) {
 		fmt.Fprintf(stdout, "seeds: %s\n", seedsText(report.Seeds))
 	}
 	fmt.Fprintf(stdout, "scenario: %s\n", report.Scenario)
-	fmt.Fprintf(stdout, "slowdown: %s\n", number(report.Slowdown))
+	fmt.Fprintf(stdout, "slowdown: %s\n", sim.Number(report.Slowdown))
 	fmt.Fprintf(stdout, "assumptions: %s\n", numbersText(report.Assumptions))
 	for _, drawn := range report.Distributions {
 		fmt.Fprintf(stdout, "drawn from: %s, %d draws of %s\n", drawn.From, drawn.Draws, drawn.Name)
@@ -183,7 +182,7 @@ func printRun(stdout io.Writer, report sim.Report) {
 			queue += " " + settings.Branch
 		}
 		fmt.Fprintf(stdout, "queue settings %s: %s from %s, group size %d, build limit %d\n",
-			queue, settings.Source, moment(settings.From),
+			queue, settings.Source, sim.Moment(settings.From),
 			settings.Params.MaxEntriesToMerge, settings.Params.MaxEntriesToBuild)
 	}
 	for _, choice := range report.RecordedChoices {
@@ -201,16 +200,16 @@ func printRun(stdout io.Writer, report sim.Report) {
 		issue := report.Issues[key]
 		slots := make([]string, len(issue.Slots))
 		for i, slot := range issue.Slots {
-			slots[i] = moment(slot.Taken) + "-" + moment(slot.Given)
+			slots[i] = sim.Moment(slot.Taken) + "-" + sim.Moment(slot.Given)
 		}
 		fmt.Fprintf(stdout, "  %s: started %s, slots [%s], done %s\n",
-			key, moment(issue.FirstStart), strings.Join(slots, " "), moment(issue.Done))
+			key, sim.Moment(issue.FirstStart), strings.Join(slots, " "), sim.Moment(issue.Done))
 	}
 	fmt.Fprintln(stdout, "measures:")
 	for _, measure := range report.Measures {
 		fmt.Fprintf(stdout, "  %s: mean %s, 95%% interval %s to %s, standard error %s\n",
-			measure.Measure, number(measure.Mean), number(measure.Low), number(measure.High),
-			number(measure.StandardError))
+			measure.Measure, sim.Number(measure.Mean), sim.Number(measure.Low), sim.Number(measure.High),
+			sim.Number(measure.StandardError))
 	}
 }
 
@@ -239,13 +238,4 @@ func numbersText(numbers []int) string {
 		words[at] = strconv.Itoa(number)
 	}
 	return strings.Join(words, ", ")
-}
-
-// moment is a moment of a run as the text output writes it, and "none" for one the run never
-// reached.
-func moment(at time.Time) string {
-	if at.IsZero() {
-		return "none"
-	}
-	return at.UTC().Format(time.RFC3339)
 }
