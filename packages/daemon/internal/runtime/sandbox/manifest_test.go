@@ -1545,11 +1545,6 @@ func TestTheInitContainerProvisionsAtTheSpecsDefaultBranch(t *testing.T) {
 	}
 }
 
-// Without agent_secrets a pod carries no projected token of Legion's (the one token a pod carries,
-// if any, is the operator's own); with it, exactly one — alone in its volume, for the configured
-// audience and lifetime, mounted read-only in the worker container alone — beside a memory-backed
-// key directory, the two AGENT_SECRETS_* variables, and the shim's three flags. The probe pod
-// carries none of it: it runs no shim and enrolls nothing.
 func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1631,6 +1626,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if !strings.Contains(joined, strings.Join(want, "\x00")) || strings.Index(joined, "--agent-secrets-key-dir") > strings.Index(joined, "\x00--\x00") {
 				t.Fatalf("shim command %v, want the three flags before --", worker.Command)
 			}
+			// The probe pod carries none of it: it runs no shim and enrolls nothing.
 			probe := r.probeManifest("legion-probe-test", ImageProbe{Contract: 7}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
 				if v.Name == agentSecretsTokenVolume || strings.HasPrefix(v.Name, agentSecretsKeyVolume) {
@@ -1641,10 +1637,6 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 	}
 }
 
-// A tree role's shim is told --warm-codegraph, before `--`, and the LEGION_WORKSPACE the flag
-// needs: once its Oh My Pi has started, the shim builds that workspace's CodeGraph index behind
-// the launch (cmd/legion/worker_shim.go). The controller's shim, whose pod has no workspace, is
-// not (TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree).
 func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -1667,11 +1659,9 @@ func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
 	}
 }
 
-// New refuses an agent-secrets configuration no pod could run: no broker URL, no token audience,
-// an expiry outside the API server's floor (10m) and the cluster's admission cap (1h), an exchange
-// audience that is the enrollment's own (the cluster projects one volume per audience), an
-// enrollment's or exchange audience that is the Workload Identity pool a microVM pod's metadata
-// endpoint holds a token for (the same rule), or the image's agent-secrets binary missing.
+// The cluster projects one volume per audience, so the exchange audience may not be the
+// enrollment's own, and neither may be the Workload Identity pool a microVM pod's metadata endpoint
+// holds a token for. 10m is the API server's floor and 1h the cluster's admission cap.
 func TestNewRefusesAnAgentSecretsOptionNoPodCouldRun(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1714,9 +1704,7 @@ func TestNewRefusesAnAgentSecretsOptionNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// New accepts a broker audience equal to the Workload Identity pool of a microvm block no issue pod
-// uses (a gVisor project with no canary), since no pod carries the pool's token: a block kept for a
-// revert changes nothing.
+// No pod carries the pool's token, so a block kept for a revert changes nothing.
 func TestNewAcceptsABrokerAudienceEqualToThePoolOfABlockNoPodUses(t *testing.T) {
 	t.Parallel()
 	unused := SandboxConfig{Type: SandboxGVisor, MicroVM: testMicroVM()}
@@ -1730,19 +1718,13 @@ func TestNewAcceptsABrokerAudienceEqualToThePoolOfABlockNoPodUses(t *testing.T) 
 	}
 }
 
-// New accepts a microvm block no issue pod uses that names no compute class, as the loader does
-// (it requires compute_class only while an issue pod runs in a microVM), so a revert that empties
-// canary_issues can leave such a block in place.
+// The loader requires compute_class only while an issue pod runs in a microVM, so a revert that
+// empties canary_issues can leave such a block in place.
 func TestNewAcceptsAMicroVMBlockNoPodUsesWithNoComputeClass(t *testing.T) {
 	t.Parallel()
 	sandboxRuntime(t, SandboxConfig{Type: SandboxGVisor, MicroVM: &MicroVM{StorageClass: testMicroVMStorageClass}})
 }
 
-// operatorPod is an operator's runtime.kubernetes.pod: a variable, a Secret volume at mode 0440
-// (default_mode), a ConfigMap volume mounted by sub_path into the profile's agent directory, a
-// projected ServiceAccount token alone in its volume, an existing share by its
-// PersistentVolumeClaim mounted read-only, an NFS export mounted writable, and the account the pods
-// run as.
 func operatorPod() Pod {
 	expiry := int64(3600)
 	return Pod{
@@ -1770,12 +1752,8 @@ func operatorPod() Pod {
 	}
 }
 
-// The operator's pod (runtime.kubernetes.pod) reaches every pod Legion runs — the root's, a
-// worker's, the daemon-launched controller's and the image probe's — exactly as configured: its
-// volumes beside Legion's, its variables and mounts in the agent's container alone, never in an
-// init container, and its account as the pod's. The controller's account being the issue pods'
-// is what makes it the Legion daemon service's own pod to the secrets broker, so it is granted the
-// secrets that service owns.
+// The controller's account being the issue pods' is what makes it the Legion daemon service's own
+// pod to the secrets broker, so it is granted the secrets that service owns.
 func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -1813,7 +1791,7 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 			agent := tc.agent
 			for _, want := range opts.Pod.VolumeMounts {
 				// An issue pod's roles container holds what belongs under the home under
-				// HomeMountsDir (homeMountsView); every other pod mounts it as configured.
+				// HomeMountsDir; every other pod mounts it as configured.
 				if tc.name == "root" || tc.name == "worker" {
 					want = homeMountsView([]corev1.VolumeMount{want})[0]
 				}
@@ -1838,12 +1816,6 @@ func TestTheOperatorsPodReachesEveryPodLegionRuns(t *testing.T) {
 	}
 }
 
-// The controller's pod runs as runtime.kubernetes.pod.controller_service_account where the
-// operator names one, fresh and resuming alike, and as pod.service_account where not, so a
-// deployment that names no controller account runs its controller exactly as before. Every other
-// pod Legion runs — an issue pod, whichever role's launch builds it, the image probe's and a
-// repository cache's — keeps pod.service_account whatever the controller's key says: the key moves
-// the controller alone.
 func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) {
 	t.Parallel()
 	resume := controllerSpec(t)
@@ -1882,16 +1854,12 @@ func TestTheControllersPodAloneRunsAsTheControllersServiceAccount(t *testing.T) 
 	}
 }
 
-// The providers Secret — the TypeScript runtime's legion-<project token>-providers — reaches every
-// pod Legion runs, a worker's and the image probe's alike, as exactly its configured keys, read-only
-// at ProvidersDir in the agent's container alone: each provider key as a file named for the variable
-// Oh My Pi reads, which the worker's shim exports into Oh My Pi's environment (--provider-env-dir),
-// each providers secret (the NATS nkey seed) as a file of its own name that the container's
-// `<NAME>_FILE` names, so the shim exports it to no one, and the session database's URL key last.
-// The pointer is the runtime's, not the spec's: a spec that carries no seed still gets it, and the
-// claim's Secret never holds a copy. With neither a provider key nor a providers secret the Secret
-// is still mounted under the postgres store, holding the session database's URL alone, so no pod of
-// that store runs without the volume and no shim without the directory.
+// Each provider key is a file named for the variable Oh My Pi reads, which the worker's shim
+// exports into Oh My Pi's environment; each providers secret is a file of its own name that the
+// container's `<NAME>_FILE` names, so the shim exports it to no one. With neither a provider key
+// nor a providers secret the Secret is still mounted under the postgres store, holding the session
+// database's URL alone, so no pod of that store runs without the volume and no shim without the
+// directory.
 func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 	t.Parallel()
 	const providersSecret = "legion-" + testProject + "-providers"
@@ -2001,9 +1969,8 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 	}
 }
 
-// A providers secret must be a launch secret: CheckPod refuses a provider key or operator variable
-// colliding with a launch secret's pointer, which is what keeps a providers secret's file and
-// pointer the runtime's alone.
+// CheckPod refuses a provider key or operator variable colliding with a launch secret's pointer,
+// which is what keeps a providers secret's file and pointer the runtime's alone.
 func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -2013,32 +1980,16 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	}
 }
 
-// legionVolumeNames, legionMountPaths, and runtimeOwned with the composed names and the image
-// probe's own (probeOwned) — what CheckPod knows of as Legion's in the operator's pod, the exchange
-// identity's names among them where the deployment names an exchange audience — are exactly what
-// Legion's own pods carry: every volume of every pod a launch or
-// the image probe runs, and every mount and variable of the containers the operator's pieces join
-// (the agent's and the probe's), with every optional piece the runtime adds configured and nothing
-// of a spec's or the operator's but the operator's own settings overlays, a composed name a role
-// is told only where something names one, under an enrollment that names an exchange audience and
-// under one that names none, whose pods carry none of the exchange identity, and under a session
-// store that names a writer audience and one that names none. Among the goldens' cases is a
-// Claude Code worker, which alone is
-// told three of the variables; none of them works a repository the project names, so the worker
-// below, which does, is built here for the one variable such a pod alone carries. The image
-// probe's own names join the names a spec may not set (specOwned) in the variables' list, but
-// specOwned holds none of them: the probe's container carries each and CheckPod refuses each, and
-// no worker carries one, so no spec is refused for it. A piece added
-// to a pod and not to its list is one an operator could collide with unrefused; one left in a
-// list that no pod carries is refused for nothing.
+// A piece added to a pod and not to its list is one an operator could collide with unrefused; one
+// left in a list that no pod carries is refused for nothing.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// With every optional piece configured: the pod's own test database is one (testPGVolume), and
-	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
-	// an issue pod and at ControllerWorkloadIdentityDir in the controller's).
+	// With every optional piece configured: the pod's own test database is one, a microVM project's
+	// metadata endpoint another, and the operator's own settings overlays, a composed name a role is
+	// told only where something names one.
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
@@ -2072,10 +2023,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					env[variable.Name] = true
 				}
 			}
-			// Each session store the pods are built under: the goldens' own, and one that names a
-			// writer audience, whose pods carry the session writer token (sessionWriterTokenVolume,
-			// under RolesDir) and whose controller lays its role out under RolesDir as an issue pod
-			// does, mounting nothing at the fixed paths its single-role form mounts at. Neither
+			// One store names a writer audience, whose pods carry the session writer token and whose
+			// controller mounts nothing at the fixed paths its single-role form mounts at. Neither
 			// store's pods carry every name of Legion's alone.
 			for _, store := range []ompsessions.Store{opts.SessionStore, cloudSQLWriterStore} {
 				opts := opts
@@ -2091,9 +2040,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					carry(pod, workerOf(t, r, spec))
 				}
 				// A pane whose repository the project names is told the issue key it stamps its
-				// commits with (LEGION_ISSUE_TRAILER), and no golden case works such a repository;
-				// the reviewer is told its own git, the head it reviews and its default branch, and no
-				// golden case is a reviewer.
+				// commits with, and no golden case works such a repository; the reviewer is told its
+				// own git, the head it reviews and its default branch, and no golden case is a reviewer.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue
@@ -2110,6 +2058,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""
 			owned := maps.Clone(r.specOwned())
+			// The image probe's own names join the names a spec may not set, but specOwned holds
+			// none of them: the probe's container carries each and CheckPod refuses each, and no
+			// worker carries one, so no spec is refused for it.
 			maps.Copy(owned, probeOwned)
 			for _, list := range []struct {
 				name    string
@@ -2132,11 +2083,8 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	}
 }
 
-// imageOwnedPaths covers every path in the image a pod runs or loads from, which an operator's
-// mount there would hide: Oh My Pi, the Envoy and Legion plugins the agent loads, the Go legion
-// every container runs, the profile's installed plugins, the databases Oh My Pi keeps in the
-// profile's agent directory, and a Claude role's bun, claude-envoy root and the Claude Code pin its
-// start script installs from. Claude Code itself is not one: the image carries none.
+// An operator's mount over a path in the image a pod runs or loads from would hide it. Claude Code
+// itself is not one: the image carries none.
 func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	t.Parallel()
 	for _, used := range []string{
@@ -2152,18 +2100,11 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 	}
 }
 
-// Every Legion pod, an issue's and the controller's alike, asks nothing of its placement beyond the
-// operator's scheduling and, for a microVM pod, its ComputeClass: of its template's fields, the
-// ones that bear on scheduling are the node selector and tolerations and the Legion priority
-// class, and no other — nothing ties it to, or keeps it off, another pod's node. Each issue pod
-// owns a ReadWriteOnce volume of its own and shares nothing with the other pods of its tree, so the
-// scheduler places it wherever a node has room (LEGION-632). Pinned as the exact key set of the
-// pod spec the manifest sends, so a field added to the template shows here by name; the
-// controller's pod alone sends no initContainers, since it runs none. The selector and the
-// tolerations are pinned whole too: the golden options name a priority class and neither of them,
-// so a gVisor pod sends neither, and a microVM pod — an issue's whose issue runs in one
-// (SandboxConfig.Of), or the controller's of a microvm project (SandboxConfig.Controller) — sends
-// its ComputeClass's label and taint alone.
+// Each issue pod owns a ReadWriteOnce volume of its own and shares nothing with the other pods of
+// its tree, so the scheduler places it wherever a node has room. Pinned as the exact key set of the
+// pod spec the manifest sends, so a field added to the template shows here by name. The golden
+// options name a priority class and neither a selector nor tolerations, so a gVisor pod sends
+// neither.
 func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -2198,7 +2139,6 @@ func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *
 			if tc.spec.Role == claim.RoleController {
 				expected = slices.DeleteFunc(expected, func(key string) bool { return key == "initContainers" })
 				if tc.controllerAccount != "" {
-					// The case's controller_service_account names the controller pod's account.
 					expected = append(expected, "serviceAccountName")
 				}
 			}
@@ -2216,31 +2156,20 @@ func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *
 	}
 }
 
-// No pod the runtime builds carries the Legion pool's placement: its node selector has no
-// legion.dev/pool key and none of its tolerations is of that key, so a Legion pod runs on the
-// cluster's general nodes. A gVisor pod's selector and tolerations are the operator's scheduling
-// exactly as configured, and a microVM pod's are those and its ComputeClass's label and the
-// toleration of the taint GKE puts on that class's nodes, and nothing else. Each pod runs under
-// its sandbox's RuntimeClass, gVisor's or the microVM one, and building it writes nothing into the
-// operator's scheduling.
-// The pods are an issue's, fresh and resumed, the controller's of a gVisor project, a repository
-// cache's, the image probe's, an issue's whose issue runs in a microVM and the controller's of a
-// microVM project, each built under no scheduling at all and under an operator's selector and
-// toleration of keys other than the pool's. A microVM project's runtime also builds its cache and
-// probe pods, which run in gVisor whatever the sandbox block says, so a microVM pod that wrote its
-// class into that runtime's selector would show in them. Each runtime is configured with a
-// scheduling of its own, and every expectation is written out, so no map or slice of a pod, the
-// configuration or an expectation is another's.
+// A microVM project's runtime also builds its cache and probe pods, which run in gVisor whatever
+// the sandbox block says, so a microVM pod that wrote its class into that runtime's selector would
+// show in them. Each runtime is configured with a scheduling of its own, and every expectation is
+// written out, so no map or slice of a pod, the configuration or an expectation is another's.
 func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 	t.Parallel()
-	// poolLabel is the Legion pool's node label and the key of its taint, written out so the test
-	// holds this key and not whatever the runtime's constant names.
+	// poolLabel is written out so the test holds this key and not whatever the runtime's constant
+	// names.
 	const poolLabel = "legion.dev/pool"
 	resume := manifestCases(t)["resume"].spec
 	block := testMicroVM()
 	dedicated := corev1.Toleration{Key: "example.com/dedicated", Operator: corev1.TolerationOpEqual, Value: "builds", Effect: corev1.TaintEffectNoSchedule}
 	for name, operator := range map[string]struct {
-		// scheduling is the operator's scheduling, made afresh at each call.
+		// scheduling is made afresh at each call.
 		scheduling func() Scheduling
 		// selector and tolerations are what a gVisor pod selects and tolerates under it.
 		selector    map[string]string
@@ -2312,14 +2241,10 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 	}
 }
 
-// An issue's Sandbox owns no volume at all: its pod's disk is a generic ephemeral volume declared
-// in the pod template, which Kubernetes creates with the pod and deletes with the pod, so an
-// issue's work never outlives the pod that did it (INFRA-80). The claim it is made from is the
-// operator's StorageClass, a microVM pod's the microVM block's, at the operator's size, and
-// carries no metadata: the pinned CRD declares ephemeral.volumeClaimTemplate.metadata a bare object
-// with no properties, so a label set there would be pruned by the API server without a word
-// (TestManifestMatchesTheSandboxCRD). The one exception is a microVM pod under keep_volume, whose
-// Sandbox owns its kept volume (TestOnlyAMicroVMPodKeepsItsVolume), so its case is left out here.
+// An issue pod's disk is a generic ephemeral volume, which Kubernetes creates with the pod and
+// deletes with the pod, so an issue's work never outlives the pod that did it. The pinned CRD
+// declares ephemeral.volumeClaimTemplate.metadata a bare object with no properties, so a label set
+// there would be pruned by the API server without a word.
 func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2365,12 +2290,9 @@ func TestAnIssuePodOwnsItsDiskAndItsSandboxOwnsNoVolume(t *testing.T) {
 	}
 }
 
-// The controller's Sandbox is the one this runtime still has own a volume claim template, so a
-// relaunch finds the working root its last pod left on it; its session is a row in the session
-// database, as every role's is. The template's labels are its pod's: the project and the
-// controller role, and no tree, which the controller has none of. The daemon's
-// restricted identity has no PVC verb, so the labels the claim is created with are the labels it
-// keeps for life (LEGION-632).
+// The controller's Sandbox is the one this runtime has own a volume claim template, so a relaunch
+// finds the working root its last pod left on it. The daemon's restricted identity has no PVC verb,
+// so the labels the claim is created with are the labels it keeps for life.
 func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -2399,11 +2321,8 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 	}
 }
 
-// The microVM block the tests configure, each name a placeholder: the ComputeClass whose nodes run
-// the microVM pods, their disks' own StorageClass, and the metadata endpoint's Workload Identity
-// pool and identity provider. testRuntimeClass and testDefaultMemory are what the loader settles a
-// block that names no runtime_class and no default_memory to: GKE Sandbox's own microVM
-// RuntimeClass and 256 MiB of guest memory, which the goldens record.
+// testRuntimeClass and testDefaultMemory are what the loader settles a block that names no
+// runtime_class and no default_memory to, which the goldens record.
 const (
 	testComputeClass        = "example-microvm"
 	testMicroVMStorageClass = "example-microvm-rwo"
@@ -2413,7 +2332,6 @@ const (
 	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
 
-// testMicroVM is the tests' microvm block, with the metadata endpoint.
 func testMicroVM() *MicroVM {
 	return &MicroVM{
 		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
@@ -2422,14 +2340,12 @@ func testMicroVM() *MicroVM {
 	}
 }
 
-// keptMicroVM is testMicroVM with keep_volume on.
 func keptMicroVM() *MicroVM {
 	block := testMicroVM()
 	block.KeepVolume = true
 	return block
 }
 
-// sandboxRuntime is the runtime of goldenOptions under the sandbox block, with edits applied.
 func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) *Runtime {
 	t.Helper()
 	opts := goldenOptions()
@@ -2444,8 +2360,6 @@ func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) 
 	return r
 }
 
-// sandboxOf is a settled runtime.kubernetes.sandbox as the daemon hands it to the runtime
-// (internal/daemon/kubernetes.go, sandboxConfig): member for member.
 func sandboxOf(c config.SandboxConfig) SandboxConfig {
 	block := SandboxConfig{Type: SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
@@ -2460,21 +2374,12 @@ func sandboxOf(c config.SandboxConfig) SandboxConfig {
 	return block
 }
 
-// computeClassToleration is the taint GKE puts on the nodes of the custom ComputeClass class,
-// tolerated.
 func computeClassToleration(class string) corev1.Toleration {
 	return corev1.Toleration{Key: computeClassKey, Operator: corev1.TolerationOpEqual, Value: class, Effect: corev1.TaintEffectNoSchedule}
 }
 
-// metadataFlags are the launcher's two flags of the metadata endpoint.
 var metadataFlags = []string{"--metadata-workload-pool", "--metadata-identity-provider"}
 
-// renderedSandbox is the sandbox template's pod runs in, read from each mark a microVM pod carries
-// and a gVisor pod does not: the RuntimeClass of testMicroVM's block, the selector and the
-// toleration of testComputeClass, the sandbox label, and --microvm on the launcher's command. A pod
-// with every mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be
-// gVisor's and whose labels must hold no sandbox label at all; a pod with some marks and not
-// others fails the test.
 func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	t.Helper()
 	pod := template.Spec
@@ -2508,10 +2413,6 @@ func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	return SandboxGVisor
 }
 
-// checkNoMetadataEndpoint fails the test when pod carries any part of the metadata endpoint: the
-// workload identity token's volume, a mount of it or at WorkloadIdentityDir or
-// ControllerWorkloadIdentityDir in any container, or either metadata flag on any container's
-// command.
 func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	t.Helper()
 	for _, volume := range pod.Volumes {
@@ -2533,11 +2434,8 @@ func checkNoMetadataEndpoint(t *testing.T, pod corev1.PodSpec) {
 	}
 }
 
-// A project that names no sandbox, or names gVisor beside a microvm block no issue pod uses (what
-// a revert of a canary leaves in place), renders today's pods: every gVisor case of the goldens
-// byte for byte, and each pod with none of a microVM pod's marks — no microvm RuntimeClass, no
-// legion.dev/sandbox label, no compute class selector or toleration, no --microvm — and no part of
-// the metadata endpoint, which the inert block names.
+// A gVisor project beside a microvm block no issue pod uses is what a revert of a canary leaves in
+// place.
 func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 	t.Parallel()
 	for name, block := range map[string]SandboxConfig{
@@ -2567,6 +2465,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 							t.Errorf("the pod tolerates %+v", toleration)
 						}
 					}
+					// The inert block names the metadata endpoint.
 					checkNoMetadataEndpoint(t, template.Spec)
 				})
 			}
@@ -2574,10 +2473,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 	}
 }
 
-// A microVM project runs each of its issue pods on GKE Sandbox's microVM RuntimeClass, on the nodes
-// of its ComputeClass: the selector is the operator's with the class beside it, the tolerations the
-// operator's with the class's taint after them, and the pod is labelled legion.dev/sandbox=microvm,
-// the label a NetworkPolicy selects it by.
+// The legion.dev/sandbox=microvm label is the one a NetworkPolicy selects the pod by.
 func TestAMicroVMProjectRendersItsIssuePodsOnTheMicroVMClass(t *testing.T) {
 	t.Parallel()
 	dedicated := corev1.Toleration{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "legion", Effect: corev1.TaintEffectNoSchedule}
@@ -2610,9 +2506,6 @@ func TestAMicroVMProjectRendersItsIssuePodsOnTheMicroVMClass(t *testing.T) {
 	}
 }
 
-// An issue's sandbox is the project's type, or the other one when the canary list names the
-// issue's exact key: a key the list's entry is only a prefix of takes the type, and the zero
-// value, which no loaded file holds, reads as gVisor.
 func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *testing.T) {
 	t.Parallel()
 	gVisorProject := SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGSMOKE-7"}}
@@ -2629,6 +2522,7 @@ func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *t
 		{"a canary of a microVM project", microVMProject, "LEGSMOKE-7", SandboxGVisor},
 		{"another issue of a microVM project", microVMProject, "LEGSMOKE-8", SandboxMicroVM},
 		{"an issue of a gVisor project with no canary", SandboxConfig{Type: SandboxGVisor}, "LEGSMOKE-7", SandboxGVisor},
+		// No loaded file holds the zero value.
 		{"an issue under the zero value", SandboxConfig{}, "LEGSMOKE-7", SandboxGVisor},
 	} {
 		if got := tc.config.Of(tc.issue); got != tc.want {
@@ -2637,9 +2531,6 @@ func TestAnIssuesSandboxIsTheTypeOrTheOtherOneForItsExactKeyOnTheCanaryList(t *t
 	}
 }
 
-// A gVisor project whose canary list names an issue runs that issue's pod in a microVM, and every
-// other issue's in gVisor, as a project with no sandbox block renders it: the root's Sandbox is its
-// golden byte for byte.
 func TestACanaryIssueOfAGVisorProjectRendersAMicroVMPod(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxGVisor, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()})
@@ -2652,9 +2543,6 @@ func TestACanaryIssueOfAGVisorProjectRendersAMicroVMPod(t *testing.T) {
 	checkGolden(t, "root", manifestOf(t, r, rootSpec(t)))
 }
 
-// An issue on the canary list of a microVM project runs in gVisor, the sandbox the project's type
-// does not name: its Sandbox is the one a project with no sandbox block renders for it, while every
-// other issue's pod runs in a microVM.
 func TestAnIssueOfAMicroVMProjectOnTheCanaryListRendersAGVisorPod(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()})
@@ -2670,9 +2558,6 @@ func TestAnIssueOfAMicroVMProjectOnTheCanaryListRendersAGVisorPod(t *testing.T) 
 	}
 }
 
-// microVMProjectFile is the smallest legion.yaml of a Kubernetes deployment, as config's own tests
-// write it (kubernetesFile), on its own storage class, whose sandbox block runs every issue pod in
-// a microVM and whose microvm block names a ComputeClass and no storage_class.
 const microVMProjectFile = `project: LEGION
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -2702,11 +2587,9 @@ runtime:
         compute_class: ` + testComputeClass + `
 `
 
-// A microVM pod's disk is on the microvm block's StorageClass, while a gVisor issue pod's and the
-// controller's stay on runtime.kubernetes.storage_class. A block that names no class takes the
-// daemon's: the loader settles a microvm block without storage_class on
-// runtime.kubernetes.storage_class (config's readMicroVM), and the daemon hands the runtime that
-// class as the block's (internal/daemon/kubernetes.go, sandboxConfig).
+// A block that names no class takes the daemon's: the loader settles a microvm block without
+// storage_class on runtime.kubernetes.storage_class, and the daemon hands the runtime that class as
+// the block's.
 func TestAMicroVMPodTakesTheMicroVMStorageClassOrTheDaemons(t *testing.T) {
 	t.Parallel()
 	t.Run("the block's own class", func(t *testing.T) {
@@ -2747,10 +2630,6 @@ func TestAMicroVMPodTakesTheMicroVMStorageClassOrTheDaemons(t *testing.T) {
 	})
 }
 
-// runtime.kubernetes.sandbox.microvm.keep_volume is a row of the key table whose default is
-// `false`. A microvm block without the key settles false, and `keep_volume: true` settles true. The
-// loader refuses a value that is not a boolean with a line that names the key (config's
-// readMicroVM).
 func TestTheMicroVMKeepVolumeKey(t *testing.T) {
 	t.Parallel()
 	const key = "runtime.kubernetes.sandbox.microvm.keep_volume"
@@ -2801,26 +2680,13 @@ func TestTheMicroVMKeepVolumeKey(t *testing.T) {
 	})
 }
 
-// keep_volume keeps the volume of an issue pod that runs in a microVM, by either route to one, and
-// of no other pod. The pod's Sandbox owns one claim template, named `issue`, labelled with the
-// project, the issue and legion.dev/volume=kept and with no tree. It is on the microvm block's
-// StorageClass at issue_volume's size, ReadWriteOnce, and the pod mounts at /legion the claim Agent
-// Sandbox makes from it (IssueClaimName). A gVisor issue pod keeps the ephemeral volume of its own,
-// and a gVisor project with no canary renders the root's Sandbox of a project with no sandbox
-// block, byte for byte. The controller's Sandbox is the one of today for its project's kind,
-// whatever keep_volume says: the controller golden in a gvisor project, and the controller-microvm
-// golden in a microvm project, whose controller's pod runs in a microVM (#4485, INFRA-4567). The
-// stored side reads the kept Sandbox as kept, decoded and as the API server holds it, and every
-// other Sandbox, the controller's `issue` template included, as not kept. With the setting off, a
-// microVM project's root is the root-microvm golden byte for byte.
 func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	specs := map[string]runtime.SpawnSpec{"LEGION-208": rootSpec(t), "LEGION-209": childSpec(t)}
 	for name, tc := range map[string]struct {
 		block SandboxConfig
-		// kept are the issues whose pods keep their volume.
-		kept []string
+		kept  []string
 	}{
 		"a gvisor project with no canary": {SandboxConfig{Type: SandboxGVisor, MicroVM: keptMicroVM()}, nil},
 		"a gvisor project whose canary is LEGION-209": {
@@ -2881,9 +2747,9 @@ func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
 			if tc.block.Controller() == SandboxMicroVM {
 				controllerGolden = "controller-microvm"
 			}
-			// Each controller golden's controller_service_account, as its manifest case sets it.
 			r.pod.ControllerServiceAccount = manifestCases(t)[controllerGolden].controllerAccount
 			checkGolden(t, controllerGolden, manifestOf(t, r, controllerSpec(t)))
+			// The controller's Sandbox owns an `issue` template, and is not kept.
 			if decoded, stored := keptReadings(t, r.sandboxManifest(launchOf(t, r, controllerSpec(t)))); decoded || stored {
 				t.Errorf("the controller's Sandbox reads as kept %v decoded and %v stored, want neither", decoded, stored)
 			}
@@ -2895,8 +2761,6 @@ func TestOnlyAMicroVMPodKeepsItsVolume(t *testing.T) {
 	})
 }
 
-// keptReadings are how the stored side reads s: decoded (ownsKeptVolume), and as the API server
-// holds it, without a decode (storedOwnsKeptVolume).
 func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 	t.Helper()
 	u, err := encodeSandbox(s)
@@ -2906,12 +2770,6 @@ func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 	return ownsKeptVolume(&s), storedOwnsKeptVolume(u)
 }
 
-// A microVM pod carries the two stop-eviction annotations a gVisor pod does, its kind's pod
-// shape in a microVM, the checker it was built under and the settings overlays its launches are
-// told (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in
-// changes nothing of what asks the autoscaler to leave its node alone. Beside them it carries one
-// of its own, the guest memory it asks Kata for, testMicroVM's 256 MiB
-// (TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation).
 func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
@@ -2919,6 +2777,7 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	if got := renderedSandbox(t, template); got != SandboxMicroVM {
 		t.Fatalf("the pod runs in %s, want a microVM", got)
 	}
+	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
 		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
@@ -2927,13 +2786,9 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	}
 }
 
-// A microVM pod, an issue's and the controller's, runs under the RuntimeClass the microvm block
-// names (runtime.kubernetes.sandbox.microvm.runtime_class): GKE Sandbox's own, microvm, which the
-// loader settles a block that names none to, or one a deployment names so that its microVMs get a
-// class whose fixed overhead leaves room for the guest's memory (legion-microvm-roomy). The pod's
-// recorded shape names the class it runs under, so a change of it replaces the pod
-// (drift_test.go). An issue pod the canary list puts in gVisor, a repository cache pod and the
-// image probe's pod run under gVisor's whatever the block names.
+// A deployment names a class of its own so that its microVMs get one whose fixed overhead leaves
+// room for the guest's memory. The pod's recorded shape names the class it runs under, so a change
+// of it replaces the pod.
 func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 	t.Parallel()
 	roomy := testMicroVM()
@@ -2946,14 +2801,12 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 		"a block that names legion-microvm-roomy": {roomy, "legion-microvm-roomy"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// A microVM project with one canary: its controller's pod and the root's issue pod run
-			// in a microVM, and the canary LEGION-209's in gVisor.
 			r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: tc.block})
 			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
 			for what, pod := range map[string]struct {
 				template podTemplate
 				class    string
-				// microVM is whether the pod runs in a microVM, and so records its sandbox in its shape.
+				// A pod in a microVM records its sandbox in its shape.
 				microVM bool
 			}{
 				"the root's microVM issue pod":  {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.want, true},
@@ -2985,22 +2838,12 @@ func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
 	}
 }
 
-// A microVM pod, an issue's and the controller's, asks its Kata hypervisor for the guest memory the
-// microvm block names (runtime.kubernetes.sandbox.microvm.default_memory), in MiB, by the
-// annotation io.katacontainers.config.hypervisor.default_memory: 256 in a block the loader settled
-// with no default_memory, or another amount a deployment names. No gVisor pod carries the
-// annotation: not an issue pod the canary list puts in gVisor, not the pods of a gVisor project
-// beside a block that names a memory, which run under gVisor's RuntimeClass, and not a repository
-// cache pod or the image probe's pod.
 func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 	t.Parallel()
 	sized := testMicroVM()
 	sized.DefaultMemory = 512
 	for name, tc := range map[string]struct {
-		sandbox SandboxConfig
-		// memory is the annotation the root's issue pod and the controller's pod carry, "" for
-		// none, and class the RuntimeClass they run under: both run in a microVM on a microVM
-		// project, and in gVisor on a gVisor project.
+		sandbox       SandboxConfig
 		memory, class string
 	}{
 		"a microVM project whose block names 256": {
@@ -3039,13 +2882,6 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 	}
 }
 
-// A microVM pod tolerates the taint GKE puts on its ComputeClass's nodes,
-// cloud.google.com/compute-class=<class>:NoSchedule, after the operator's tolerations. The class it
-// names replaces any the operator's scheduling names, the class the
-// project's gVisor pods run on: the operator's compute class selector takes the microVM class's
-// value and the operator's toleration of a compute class is dropped, every other entry of both kept
-// as the operator wrote it. A gVisor pod of the same project keeps the operator's class, and the
-// operator's scheduling itself is left as it was.
 func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
 	t.Parallel()
 	scaleOut := computeClassToleration("Scale-Out")
@@ -3076,13 +2912,9 @@ func TestAMicroVMPodToleratesItsComputeClass(t *testing.T) {
 	}
 }
 
-// The label legion.dev/sandbox=microvm marks a microVM pod and nothing else. A microVM launch
-// through the cluster puts it on the Sandbox's pod template, where the controller copies a pod's
-// labels from, and so on the pod, and on neither the Sandbox nor any of its Secrets — the
-// provisioning Secret and each role's — which carry exactly the labels of the issue pod's kind, as
-// a gVisor pod's do. A gVisor issue pod carries no such label, and nor does the controller's pod of
-// this gVisor project: its canary list names an issue, which never moves the controller's pod into
-// a microVM (SandboxConfig.Controller; TestTheControllerPodRunsInTheProjectsSandbox).
+// A microVM launch puts the label on the Sandbox's pod template, where the controller copies a
+// pod's labels from, and so on the pod. This gVisor project's canary list names an issue, which
+// never moves the controller's pod into a microVM.
 func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -3125,21 +2957,8 @@ func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
 	}
 }
 
-// The project controller's pod runs in the project's sandbox (SandboxConfig.Controller): in a
-// microVM where the project's type is microvm, and in gVisor otherwise, whatever the microvm block
-// or the canary list says. A repository cache pod and the image probe's pod run in gVisor under
-// every configuration. Under microvm the controller's pod is placed, labelled and told as a
-// microVM issue pod is: the microvm RuntimeClass and the Kata guest memory annotation, each the
-// default of testMicroVM's block, which names neither; the operator's selector with the microVM
-// class in place of the one it names (Scale-Out here), and its tolerations with the class's in place of
-// Scale-Out's; legion.dev/sandbox=microvm on its template and on neither its Sandbox nor its
-// Secrets; --microvm and the metadata endpoint's two flags; and the endpoint's token mounted
-// read-only at the single-role launcher's fixed path. Its recorded shape names the microVM's
-// runtime class, guest memory, compute class and metadata endpoint, and no storage class: its disk stays on
-// runtime.kubernetes.storage_class under every configuration, since its Sandbox's claim template
-// is immutable (diskSpec). Under each gVisor configuration the controller's Sandbox is the one a
-// project with no sandbox block renders, byte for byte. Each pod logs one line of its placement
-// and of its launcher's sandbox flags, and the controller's pod one of its disk.
+// The controller's disk stays on runtime.kubernetes.storage_class under every configuration, since
+// its Sandbox's claim template is immutable.
 func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 	t.Parallel()
 	scaleOut := computeClassToleration("Scale-Out")
@@ -3154,8 +2973,6 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 		t.Fatalf("the microvm block %+v names the storage class %s or no metadata endpoint, so this test proves nothing", block, storageClass)
 	}
 	issue := rootSpec(t)
-	// encoded is the controller's Sandbox as a launch leaves it running, its pod template among it,
-	// as the API server is sent it.
 	encoded := func(r *Runtime) []byte {
 		t.Helper()
 		sent, err := json.Marshal(manifestOf(t, r, controllerSpec(t)))
@@ -3166,9 +2983,8 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 	}
 	plainSandbox := encoded(sandboxRuntime(t, SandboxConfig{}, scheduling))
 	for _, tc := range []struct {
-		config  string
-		sandbox SandboxConfig
-		// controller is the sandbox the controller's pod must run in.
+		config     string
+		sandbox    SandboxConfig
 		controller SandboxType
 	}{
 		{"microvm", SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, SandboxMicroVM},
@@ -3310,8 +3126,6 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 	}
 }
 
-// runtimeClassText is a pod's runtimeClassName as a failure message names it: the class, or
-// `none` where the pod names none, rather than the pointer's address.
 func runtimeClassText(name *string) string {
 	if name == nil {
 		return "none"
@@ -3319,7 +3133,6 @@ func runtimeClassText(name *string) string {
 	return *name
 }
 
-// sortedPairs is m as `key=value` entries in key order, comma-joined.
 func sortedPairs(m map[string]string) string {
 	pairs := make([]string, 0, len(m))
 	for _, key := range sortedKeys(m) {
@@ -3328,8 +3141,6 @@ func sortedPairs(m map[string]string) string {
 	return strings.Join(pairs, ",")
 }
 
-// sandboxFlags are the flags of command that tell a launcher its sandbox, comma-joined: --microvm,
-// and each metadata flag with its value; "none" where it names none.
 func sandboxFlags(command []string) string {
 	var flags []string
 	if slices.Contains(command, "--microvm") {
@@ -3346,13 +3157,9 @@ func sandboxFlags(command []string) string {
 	return strings.Join(flags, ",")
 }
 
-// A microVM pod whose block names the metadata endpoint carries one projected ServiceAccount token
-// for it, workload-identity-token: for the Workload Identity pool's audience, an hour long, at
-// `token`, readable by the pod's group (0440: the pod runs with an fsGroup). Its roles container
-// alone mounts it, read-only, at RolesDir/workload-identity, which makes the token the file the
-// launcher reads by default under its --roles-dir; that is under RolesDir, which every role's
-// namespace covers, and in no role's own directory there, which role-init binds back, nor in the
-// role homes. The launcher is told --microvm and the endpoint's pool and identity provider.
+// The token is readable by the pod's group (0440: the pod runs with an fsGroup). Its mount is under
+// RolesDir, which every role's namespace covers, and in no role's own directory there, which
+// role-init binds back, nor in the role homes.
 func TestAMicroVMPodWithMetadataMountsAProjectedTokenNoRoleSees(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
@@ -3408,10 +3215,6 @@ func TestAMicroVMPodWithMetadataMountsAProjectedTokenNoRoleSees(t *testing.T) {
 	}
 }
 
-// A microVM pod whose block names no metadata endpoint runs its launcher with --microvm and nothing
-// of the endpoint: no token volume, no mount at WorkloadIdentityDir, no metadata flag. A gVisor pod
-// carries none of them and no --microvm either, beside a canary whose block names the endpoint as
-// in a project that names no sandbox.
 func TestAMicroVMPodWithoutMetadataMountsNoToken(t *testing.T) {
 	t.Parallel()
 	block := testMicroVM()
@@ -3437,9 +3240,7 @@ func TestAMicroVMPodWithoutMetadataMountsNoToken(t *testing.T) {
 	}
 }
 
-// kubeExpand is the kubelet's expansion of a container's command, args, and env values
-// (k8s.io/kubernetes third_party/forked/golang/expansion): `$$` is a literal `$`, and `$(NAME)` is
-// the value of a variable the container defines, left as written when it defines none.
+// kubeExpand is the kubelet's expansion of a container's command, args, and env values.
 func kubeExpand(input string, env map[string]string) string {
 	var out strings.Builder
 	for i := 0; i < len(input); i++ {
@@ -3466,11 +3267,10 @@ func kubeExpand(input string, env map[string]string) string {
 	return out.String()
 }
 
-// Whatever text a launch carries reaches the process as written: the worker's argv, plain
-// environment and system prompt file travel in the launcher's start command, which no kubelet
-// expands, so `$(NAME)` and `$$` in the system prompt, an operator's instructions, and a spec's
-// env values mean what they say in a pod as in a pane. The `roles` container's own command and
-// env, which the kubelet does expand, still survive it.
+// The worker's argv, plain environment and system prompt file travel in the launcher's start
+// command, which no kubelet expands, so `$(NAME)` and `$$` mean what they say in a pod as in a
+// pane. The `roles` container's own command and env, which the kubelet does expand, still survive
+// it.
 func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3516,22 +3316,14 @@ func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
 	}
 }
 
-// claudeSessionForm is the form a Claude Code session id takes (claudelaunch.NewSessionID), the
-// only word of a Claude launch's agent command that is not fixed.
+// A session id is the only word of a Claude launch's agent command that is not fixed.
 var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// A Claude Code role's pod runs Claude Code under `legion claude-bridge`, word for word: the
-// Claude Code this generation's start script installed under the role's state home on the issue's
-// volume (the image carries none, only the pin it is installed from), the image's claude-envoy
-// root, every permission granted, only the MCP document this generation's launcher writes into its
-// private directory, the claude-envoy plugin and the generated Legion plugin, a fresh session, and
-// `--append-system-prompt-file` naming the system prompt file the same launcher writes beside the
-// MCP document, whose text is the Oh My Pi launch's, since a pod cannot read the daemon's prompt
-// files whichever harness it runs. A launch with no recorded session starts a session of its own,
-// which is what the fresh uuid here says; one that resumes names the transcript's id instead
-// (TestAResumingClaudePodContinuesItsTranscriptByItsID). The binary's path is the generation's
-// own, so a later generation names its own install, never the one its start script has just
-// removed.
+// Claude Code is the one this generation's start script installed under the role's state home: the
+// image carries none, only the pin it is installed from. The system prompt file's text is the Oh My
+// Pi launch's, since a pod cannot read the daemon's prompt files whichever harness it runs. The
+// binary's path is the generation's own, so a later generation names its own install, never the
+// one its start script has just removed.
 func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -3579,7 +3371,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 		t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
 	}
 	// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
-	// runtime's, as the tmux lane's is the host's boot-resolved one.
+	// runtime's.
 	opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
 	overriding, err := configure(opts)
 	if err != nil {
@@ -3591,11 +3383,10 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	}
 }
 
-// A Claude Code role is told where Claude Code keeps its state and that the clock may not prompt
-// it, and an Oh My Pi role is told neither. The directory is the role's own under its state home,
-// so it is no sibling role's. Nothing in the pod turns Claude Code's background tasks off: a task
-// that finishes wakes a turn of Claude Code's own, which the bridge reports to the daemon as a
-// turn, so the name is not the runtime's and an operator's pod may carry it.
+// The config directory is the role's own under its state home, so it is no sibling role's. Nothing
+// in the pod turns Claude Code's background tasks off: a task that finishes wakes a turn of Claude
+// Code's own, which the bridge reports to the daemon as a turn, so the name is not the runtime's
+// and an operator's pod may carry it.
 func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3624,12 +3415,8 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 	}
 }
 
-// A Claude Code role's relaunch continues the transcript its replaced pod left: the agent command
-// ends `--resume <uuid>`, the id parsed from the recorded path, and names neither a --session-id
-// nor the path itself — Claude Code resumes by id alone. The recorded path still reaches the role
-// launcher, which looks it up in the session table and restores it from its row before the child
-// starts (internal/launcher). prepare is where the rule is applied, so a Claude claim still
-// recording an Oh My Pi session is refused there, naming the backend change that left it recorded.
+// Claude Code resumes by id alone. The recorded path still reaches the role launcher, which looks
+// it up in the session table and restores it from its row before the child starts.
 func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3661,11 +3448,6 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 }
 
-// A Claude claim's recorded session is held to its harness's rule, where the launch resolves it: a
-// transcript of the pod's own Claude Code directory and nothing else, which prepare reads through
-// claudelaunch.ResumeSession as the tmux lane's resume does: one of another role's directory, an
-// Oh My Pi session file, or a name that is no session id is refused, and a session of the other
-// harness is refused naming the backend change that left it recorded.
 func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3699,14 +3481,8 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	}
 }
 
-// Every Oh My Pi launch names the model the pod's overlay puts on the `default` role, resuming or
-// not: @default is Oh My Pi's own name for that role, and without the flag a resumed session runs
-// the session file's recorded model. From Oh My Pi 18.18.6 of the fork
-// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
-// `model_change` for its resolved model, which later launches without the flag read.
-// (TestTheResumedAgentRunsTheConfiguredModel measures that durable replacement on the real
-// binary.) Its place in the argv is fixed here, after the two extension roots and before
-// `--resume`. A Claude role's command is claudelaunch's and names no model at all.
+// @default is Oh My Pi's own name for the `default` role the pod's overlay puts the model on, and
+// without the flag a resumed session runs the session file's recorded model.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3738,12 +3514,10 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-// A launch that resumes a recorded Oh My Pi session, a worker's or the controller's, is told
-// OMP_SESSION_EXCLUSIVE=1 once in its start command, which holds its Oh My Pi to that session: a
-// resume of a session another live process still holds exits rather than moving the role onto a
-// session id the daemon never recorded. A fresh launch is told nothing of it, and neither is a
-// Claude Code role that resumes its transcript. The variable is the start command's alone: no
-// container of the pod carries it, so a resume changes nothing of the pod it relaunches in.
+// OMP_SESSION_EXCLUSIVE=1 holds Oh My Pi to the resumed session: a resume of a session another live
+// process still holds exits rather than moving the role onto a session id the daemon never
+// recorded. No container of the pod carries it, so a resume changes nothing of the pod it
+// relaunches in.
 func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
