@@ -71,7 +71,13 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import {
+  expectStillOnBody,
+  expectViewStillOnBody,
+  nextFrames,
+  scrollOffsets,
+  viewPlaces,
+} from "./frames";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -2393,14 +2399,19 @@ test("the first new history entry keeps focus when its focused reference turns o
 // control went, not who took it. Here the reader moves to the issue's parent's link in Details
 // while the page is read, and the parent is then cleared in Dispatch: the page reads the issue
 // again through its live feed, the link goes, and the focus falls to the body, where the page
-// landing leaves it, scrolling nothing. A history that took any focus on the body as the page
-// landed for the press's own would move it to the first entry the press drew. Every read of the
-// next page is held: the log's read the live update sends ends the one the press sent, and the
-// history sends it again. The reader's move scrolls nothing, as a move to a control in view does,
-// so Details' box stands where the press left it. The body is read again two frames later, so a
-// late move fails the row too. `@webkit` for Safari's press, which the `webkit` project lists, as
-// the row below: the history takes the focus that press walks to, its own box, for the press's
-// own, and this row shows, in WebKit too, that it takes none a live update left on the body.
+// landing leaves it, moving nothing the reader sees. A history that took any focus on the body as
+// the page landed for the press's own would move it to the first entry the press drew. Every read
+// of the next page is held: the log's read the live update sends ends the one the press sent, and
+// the history sends it again. The reader's move scrolls nothing, as a move to a control in view
+// does, so Details' box stands where the press left it. The live update's newer entry is drawn
+// above Details' view as the page lands, and the box keeps the reader's view still by moving its
+// own offset by that entry's height (the page's anchor in WebKit, the browser's scroll anchoring
+// in Chromium), so the row reads what the reader sees there - each entry in Details' view at the
+// same line of it - and that the window and every other box do not scroll (`viewPlaces`). The
+// body is read again two frames later, so a late move fails the row too. `@webkit` for Safari's
+// press, which the `webkit` project lists, as the row below: the history takes the focus that
+// press walks to, its own box, for the press's own, and this row shows, in WebKit too, that it
+// takes none a live update left on the body.
 // SLOW(>=2s): 205 status moves written, one load of the history read down to its last page, and
 // that page held open across a write made in Dispatch, which the page reads through its live feed.
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
@@ -2460,8 +2471,8 @@ test("Show more whose page lands after a live update took away the control the r
     // While the page is read the reader moves to the parent's link, and the parent is cleared.
     await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
     await detailsStandStill(page, "the live update");
-    const offsets = await scrollOffsets(page);
-    const before = await offsets();
+    const places = await viewPlaces(page, "[data-event-seq]", "data-event-seq");
+    const before = await places();
 
     // Show more's page draws entries older than any drawn before it, and the live update draws
     // only a newer one, so an entry older than the oldest drawn now says the page has landed.
@@ -2476,7 +2487,7 @@ test("Show more whose page lands after a live update took away the control the r
         message: `${CONTROL_LABELS.show_more} drew no older entry once its page landed`,
       })
       .toBeLessThan(oldestDrawn);
-    await expectStillOnBody(page, offsets, before, "Show more's page landed");
+    await expectViewStillOnBody(page, places, before, "Show more's page landed");
   } finally {
     pageGoes.resolve();
     await context.close();

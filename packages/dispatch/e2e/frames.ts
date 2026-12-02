@@ -92,3 +92,91 @@ export async function expectStillOnBody(
   expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
   expect(await offsets(), `the page or a box in it scrolled as ${landed}`).toEqual(before);
 }
+
+/** Where the window and every scroll box but one stand, and where each named element in that
+ *  one box's view stands in it: `[name, distance of its top from the box's top edge]`. */
+interface ViewPlaces {
+  boxes: number[][];
+  inView: [string, number][];
+  window: number[];
+}
+
+/**
+ * Reads, each time the function this answers is called, where the window and every box of the
+ * page that scrolls stand, as `scrollOffsets` does, but for the box that holds the elements
+ * `items` selects: for that box it reads where each of those elements in its view stands, its
+ * top's distance from the box's top edge, named by its `name` attribute. The box is the nearest
+ * one that scrolls above the first element `items` selects, held with the others as this is
+ * called. A box can keep the reader's view still by scrolling, as the page's anchor and the
+ * browser's own scroll anchoring do when something is drawn above the view: its own offset then
+ * moves by what was drawn, and what the reader sees in it does not.
+ */
+export async function viewPlaces(
+  page: Page,
+  items: string,
+  name: string
+): Promise<() => Promise<ViewPlaces>> {
+  const held = await page.evaluateHandle((selector) => {
+    const scrolls = (element: Element) => {
+      const tall = element.scrollHeight > element.clientHeight;
+      const wide = element.scrollWidth > element.clientWidth;
+      if (!tall && !wide) return false;
+      const style = getComputedStyle(element);
+      return (tall && style.overflowY !== "visible") || (wide && style.overflowX !== "visible");
+    };
+    let box = document.querySelector(selector)?.parentElement ?? null;
+    while (box !== null && !scrolls(box)) box = box.parentElement;
+    const others = Array.from(document.querySelectorAll("*")).filter(
+      (element) => element !== box && scrolls(element)
+    );
+    return { box, others };
+  }, items);
+  return () =>
+    page.evaluate(
+      ({ scrolling, selector, attribute }) => {
+        const inView: [string, number][] = [];
+        const edges = scrolling.box?.getBoundingClientRect();
+        for (const item of scrolling.box?.querySelectorAll(selector) ?? []) {
+          const at = item.getBoundingClientRect();
+          if (edges !== undefined && at.bottom > edges.top && at.top < edges.bottom) {
+            inView.push([item.getAttribute(attribute) ?? "", Math.round(at.top - edges.top)]);
+          }
+        }
+        return {
+          boxes: scrolling.others.map((other) => [other.scrollTop, other.scrollLeft]),
+          inView,
+          window: [window.scrollX, window.scrollY],
+        };
+      },
+      { attribute: name, scrolling: held, selector: items }
+    );
+}
+
+/** Reads, once the change a row waits for has landed, that the focus is on the page's body, and
+ *  still there two frames later, that the window and every box but the one `places` reads the
+ *  view of stand where they stood, and that each element that stood in that box's view as
+ *  `before` was read stands at the same line of it (`viewPlaces`). The box's own offset is not
+ *  compared: an element drawn above its view moves it by that element's height, and what the
+ *  reader sees stands still. `landed` names the change in each failure's message. */
+export async function expectViewStillOnBody(
+  page: Page,
+  places: () => Promise<ViewPlaces>,
+  before: ViewPlaces,
+  landed: string
+): Promise<void> {
+  await expect
+    .poll(() => onBody(page), `the focus did not stay on the page's body as ${landed}`)
+    .toBe(true);
+  await nextFrames(page);
+  expect(await onBody(page), `the focus left the page's body a frame after ${landed}`).toBe(true);
+  const after = await places();
+  expect(
+    { boxes: after.boxes, window: after.window },
+    `the page or a box in it scrolled as ${landed}`
+  ).toEqual({ boxes: before.boxes, window: before.window });
+  const now = new Map(after.inView);
+  expect(
+    before.inView.map(([item]) => [item, now.get(item)]),
+    `what the reader saw in the box moved as ${landed}`
+  ).toEqual(before.inView);
+}
