@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // retroBesideMergeVersion is the version of the migration this file tests, so the test can
@@ -20,6 +22,53 @@ const retroBesideMergeVersion = 20261201090000
 // retroBesideMergeRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const retroBesideMergeRelease = "the release that runs the retro beside the merge"
+
+// The column the migration adds, as the tests of this file read it: whether it stands, and each
+// run's mark by its issue.
+const (
+	retroBesideMergeColumn = `select count(*)::text from information_schema.columns where table_name = 'run_retros' and column_name = 'retro_beside_merge'`
+	retroBesideMergeMarks  = `select issue || ' ' || retro_beside_merge::text from run_retros order by issue`
+)
+
+// wayBackDroppedTheMark fails t unless the way back dropped the column and deleted the migration's
+// version row, so that the roll-forward's Migrate applies the file again.
+func wayBackDroppedTheMark(t *testing.T, store *Store) {
+	t.Helper()
+	if got := rowsAsText(t, store, retroBesideMergeColumn+` union all select count(*)::text from schema_version where version = $1`,
+		retroBesideMergeVersion); !reflect.DeepEqual(got, []string{"0", "0"}) {
+		t.Fatalf("the column and the version row after the way back = %v, want neither", got)
+	}
+}
+
+// putTaskAt writes the plan of key's generation 1, one task of an implementation and a review
+// step, and moves that task to place, running, as record.Postgres.MoveTask writes the move.
+func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, given time.Time, place record.TaskPlace) error {
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
+		GivenBy: "legion-legion-legion-208-architect", GivenAt: given}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+	}
+	if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+		return err
+	}
+	return records.MoveTask(ctx, tx, key, 1, "a", place, record.TaskRunning)
+}
+
+// retroBesideMergeHolds is where each issue with a task stands and where that task stands, by the
+// issue's key: what the release before reads to release a parent held for its children.
+func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
+	t.Helper()
+	rows := map[string]string{}
+	for _, row := range rowsAsText(t, store, `select i.key || ' ' || i.phase || ' ' || coalesce(i.held_from, '') || ' ' || coalesce(i.hold_reason, '')
+		|| ' ' || t.running_kind || ' ' || t.position::text || ' ' || t.state
+		from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation order by i.key`) {
+		key, rest, _ := strings.Cut(row, " ")
+		rows[key] = rest
+	}
+	return rows
+}
 
 // 20261201090000 adds run_retros.retro_beside_merge (record.RunRetro.RetroBesideMerge): false on
 // every row the table holds, each a run that started before the release and walks the line it
@@ -44,30 +93,25 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 		t.Helper()
 		exec(`insert into run_retros (issue, generation, tree, started_at) values ($1, 1, $1, now())`, issue)
 	}
-	const column = `select count(*)::text from information_schema.columns where table_name = 'run_retros' and column_name = 'retro_beside_merge'`
-	const marks = `select issue || ' ' || retro_beside_merge::text from run_retros order by issue`
 	insertRun("LEGION-208")
-	if got := rowsAsText(t, store, column); !reflect.DeepEqual(got, []string{"0"}) {
+	if got := rowsAsText(t, store, retroBesideMergeColumn); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the column before the migration = %v, want none", got)
 	}
 
 	migrateThrough(t, store, retroBesideMergeVersion)
 	insertRun("LEGION-209")
-	if got, want := rowsAsText(t, store, marks), []string{"LEGION-208 false", "LEGION-209 true"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 false", "LEGION-209 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the migration = %v, want %v: the run that started before it on its line, a run that starts after it beside the merge", got, want)
 	}
 
 	exec(wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease))
-	const version = `select count(*)::text from schema_version where version = 20261201090000`
-	if got := rowsAsText(t, store, column+` union all `+version); !reflect.DeepEqual(got, []string{"0", "0"}) {
-		t.Fatalf("the column and the version row after the way back = %v, want neither", got)
-	}
+	wayBackDroppedTheMark(t, store)
 	insertRun("LEGION-210")
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if got, want := rowsAsText(t, store, marks), []string{"LEGION-208 false", "LEGION-209 false", "LEGION-210 false"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 false", "LEGION-209 false", "LEGION-210 false"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll-forward = %v, want %v: every run the table held then on the line it started on", got, want)
 	}
 }
@@ -108,17 +152,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range seeds {
-			version := record.PlanVersion{Issue: seed.key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
-				GivenBy: "legion-legion-legion-208-architect", GivenAt: given}
-			task := record.PlanTask{Issue: seed.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
-			steps := []record.PlanStep{
-				{Issue: seed.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: seed.key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-			}
-			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-				return err
-			}
-			if err := records.MoveTask(ctx, tx, seed.key, 1, "a", seed.place, record.TaskRunning); err != nil {
+			if err := putTaskAt(ctx, tx, records, seed.key, given, seed.place); err != nil {
 				return err
 			}
 			if seed.hold.Reason == record.HoldTaskStopped {
@@ -139,24 +173,10 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}); err != nil {
 		t.Fatalf("seed the held issues: %v", err)
 	}
-	const marks = `select issue || ' ' || retro_beside_merge::text from run_retros order by issue`
-	if got, want := rowsAsText(t, store, marks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true", "LEGION-211 true"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true", "LEGION-211 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the lines of the runs = %v, want %v: LEGION-209's run started before the migration, every other run after it", got, want)
 	}
-	// holds is each issue's phase, held_from and hold_reason, then its task's running_kind,
-	// position and state, by the issue's key.
-	holds := func() map[string]string {
-		t.Helper()
-		rows := map[string]string{}
-		for _, row := range rowsAsText(t, store, `select i.key || ' ' || i.phase || ' ' || coalesce(i.held_from, '') || ' ' || coalesce(i.hold_reason, '')
-			|| ' ' || t.running_kind || ' ' || t.position::text || ' ' || t.state
-			from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation order by i.key`) {
-			key, rest, _ := strings.Cut(row, " ")
-			rows[key] = rest
-		}
-		return rows
-	}
-	before := holds()
+	before := retroBesideMergeHolds(t, store)
 	if want := map[string]string{
 		"LEGION-208": "held merging children merge 0 running",
 		"LEGION-209": "held retro children retro 0 running",
@@ -169,7 +189,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}
-	after := holds()
+	after := retroBesideMergeHolds(t, store)
 	if after["LEGION-208"] != after["LEGION-209"] || after["LEGION-209"] != before["LEGION-209"] {
 		t.Errorf("LEGION-208 after the way back = %q, want %q, LEGION-209's, as the release before holds a parent for its children (LEGION-209 after it: %q)",
 			after["LEGION-208"], before["LEGION-209"], after["LEGION-209"])
@@ -179,9 +199,185 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			t.Errorf("%s after the way back = %q, want its hold from merging kept, %q", kept, after[kept], before[kept])
 		}
 	}
-	const column = `select count(*)::text from information_schema.columns where table_name = 'run_retros' and column_name = 'retro_beside_merge'`
-	const version = `select count(*)::text from schema_version where version = 20261201090000`
-	if got := rowsAsText(t, store, column+` union all `+version); !reflect.DeepEqual(got, []string{"0", "0"}) {
-		t.Fatalf("the column and the version row after the way back = %v, want neither", got)
+	wayBackDroppedTheMark(t, store)
+}
+
+// This release opens a run's retro of no phase while its issue is in the workflow (the retro
+// beside the merge, workflow's giveRetroBesideMerge), which the release before opens only at the
+// done that closes the issue and refuses to open on a run that holds one (its
+// OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run, here as
+// the record's and the store's own writers seed them, each run at generation 1. LEGION-212's
+// retro ended in merging and keeps its retro's start, so the release before reads a run that had
+// its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
+// children, and LEGION-214's runs in merging, and LEGION-215's task waits while the issue is back
+// in implementing: each loses that start too, so the release before reads a run whose retro never
+// started, and gives it its retro at its retro phase, at the hold's end or at the close. What this
+// release queued for them goes: LEGION-214's retro_bound row and its claim's serving retro,
+// LEGION-215's supervise start and its released claim's pending delivery. LEGION-214's retro step
+// row stays open, as the release before leaves a run open beside another. LEGION-216's retro after
+// its close, open, with its queued rows and its claim's serving retro, and the retro of
+// LEGION-217's first run, which a todo ended, of an issue now in its second, are the release
+// before's own and keep what they hold.
+func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffItsRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	records := record.NewStore()
+	given := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	agent := func(key string) claim.Token { return claim.Token("legion-" + key + "-implementer") }
+	issue := func(key string, generation uint64, at phase.Phase, hold *record.Hold, status string) record.Issue {
+		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Hold: hold, Generation: generation, Status: status,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 	}
+	implementer := func(key string, serving uint64) supervise.Claim {
+		c := tmuxClaim(agent(key))
+		c.Tree, c.Issue, c.ServingRetroRun = key, key, supervise.RetroRun(serving)
+		return c
+	}
+	seeds := []struct {
+		issue record.Issue
+		ended record.RetroEndCause
+	}{
+		{issue("LEGION-212", 1, phase.Merging, nil, "in_progress"), record.RetroEndReport},
+		{issue("LEGION-213", 1, phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, "in_progress"), record.RetroEndReport},
+		{issue("LEGION-214", 1, phase.Merging, nil, "in_progress"), ""},
+		{issue("LEGION-215", 1, phase.Implementing, nil, "in_progress"), ""},
+		{issue("LEGION-216", 1, phase.Done, nil, "done"), ""},
+		{issue("LEGION-217", 2, phase.Implementing, nil, "in_progress"), record.RetroEndTodo},
+	}
+	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		enqueue := func(key string, payload record.OutboxPayload) error {
+			row, err := record.NewOutboxRow(key, payload, given)
+			if err != nil {
+				return err
+			}
+			return records.Enqueue(ctx, tx, row)
+		}
+		if err := putTaskAt(ctx, tx, records, "LEGION-213", given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
+			return err
+		}
+		for _, seed := range seeds {
+			key := seed.issue.Key
+			if err := records.PutIssue(ctx, tx, seed.issue); err != nil {
+				return err
+			}
+			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given); err != nil {
+				return err
+			}
+			if err := records.MarkRetroStarted(ctx, tx, key, 1, key, given.Add(time.Hour)); err != nil {
+				return err
+			}
+			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
+				return err
+			}
+			if seed.ended != "" {
+				outcome := record.RetroOutcomeStopped
+				if seed.ended == record.RetroEndReport {
+					outcome = record.RetroOutcomePassed
+				}
+				if _, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, given.Add(2*time.Hour), outcome, seed.ended); err != nil {
+					return err
+				}
+			}
+		}
+		if err := records.MarkRunStarted(ctx, tx, "LEGION-217", 2, "LEGION-217", given.Add(3*time.Hour)); err != nil {
+			return err
+		}
+		retroStarted := given.Add(time.Hour)
+		if _, err := records.RaiseStepStarts(ctx, tx, "LEGION-214", record.TaskPlace{Kind: record.PlaceRetro}.StepPlace("a"), func(starts int64) record.StepRecord {
+			return record.StepRecord{ID: "the-retro-of-legion-214", Task: "a", Kind: "retro", Role: "implementer", Agent: string(agent("LEGION-214")),
+				Generation: 1, StartedAt: &retroStarted}
+		}); err != nil {
+			return err
+		}
+		for _, queued := range []struct {
+			key     string
+			payload record.OutboxPayload
+		}{
+			{"LEGION-214", record.RetroBound{Generation: 1}},
+			{"LEGION-215", record.SuperviseRequest{Op: "start", Tree: "LEGION-215", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
+				Task: "The retro beside the merge of LEGION-215."}},
+			{"LEGION-216", record.RetroBound{Generation: 1}},
+			{"LEGION-216", record.SuperviseRequest{Op: "start", Tree: "LEGION-216", Role: claim.RoleImplementer, Generation: 1, RetroRun: 1,
+				Task: "The retro after the close of LEGION-216."}},
+		} {
+			if err := enqueue(queued.key, queued.payload); err != nil {
+				return err
+			}
+		}
+		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-214", 1)); err != nil {
+			return err
+		}
+		released := implementer("LEGION-215", 0)
+		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
+		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
+			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
+			return err
+		}
+		return store.PutClaimTx(ctx, tx, implementer("LEGION-216", 1))
+	}); err != nil {
+		t.Fatalf("seed the retros of no phase: %v", err)
+	}
+	runs := func() map[string]string {
+		t.Helper()
+		rows := map[string]string{}
+		for _, row := range rowsAsText(t, store, `select issue || '/' || generation::text || ' ' || coalesce(retro_started_at::text, 'null')
+			|| '|' || row(opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)::text from run_retros order by issue, generation`) {
+			run, rest, _ := strings.Cut(row, " ")
+			rows[run] = rest
+		}
+		return rows
+	}
+	const (
+		unopened = `(,,"",0,,"","")`
+		queued   = `select issue || ' ' || kind from outbox where kind = 'retro_bound' or kind = 'supervise' and payload ? 'retroRun' order by issue, kind`
+		served   = `select c.issue || ' ' || c.serving_retro_run::text || ' ' || coalesce(d.retro_run::text, 'none')
+			from claims c left join pending_task_deliveries d on d.claim_token = c.token order by c.issue`
+		steps = `select issue || ' ' || kind || ' ' || run from step_starts order by issue, kind`
+	)
+	before := runs()
+	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1"} {
+		if strings.HasPrefix(before[run], "null|") || strings.HasSuffix(before[run], "|"+unopened) {
+			t.Fatalf("%s before the way back = %q, want its retro started and its retro of no phase opened", run, before[run])
+		}
+	}
+	if got, want := rowsAsText(t, store, queued), []string{"LEGION-214 retro_bound", "LEGION-215 supervise", "LEGION-216 retro_bound", "LEGION-216 supervise"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the queued retro rows before the way back = %v, want %v", got, want)
+	}
+	if got, want := rowsAsText(t, store, served), []string{"LEGION-214 1 none", "LEGION-215 0 1", "LEGION-216 1 none"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the claims' retros before the way back = %v, want %v", got, want)
+	}
+
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
+		t.Fatalf("run the way back: %v", err)
+	}
+	after := runs()
+	retroStart, _, _ := strings.Cut(before["LEGION-212/1"], "|")
+	neverStarted := "null|" + unopened
+	for _, want := range []struct{ run, row, reading string }{
+		{"LEGION-212/1", retroStart + "|" + unopened, "its retro beside the merge ended in merging, so the release before reads a run that had its retro, whose close owes none (retroAtClose's RetroHad), and opens no retro of no phase in the workflow"},
+		{"LEGION-213/1", neverStarted, "a parent held for its children, whose retro the release before has not started, and starts at the hold's end"},
+		{"LEGION-214/1", neverStarted, "its retro beside the merge was running, so the release before reads a run whose retro never started, whose close runs the retro after the close"},
+		{"LEGION-215/1", neverStarted, "its retro's task waited while the issue went back to implementing, so the release before reads a run whose retro never started, and gives it its retro when the issue walks into its retro phase again"},
+		{"LEGION-216/1", before["LEGION-216/1"], "the retro after the close of a done issue, which the release before opens itself"},
+		{"LEGION-217/1", before["LEGION-217/1"], "the retro after the close of an earlier run, which the release before opens itself and the todo ended"},
+		{"LEGION-217/2", before["LEGION-217/2"], "the run the todo started, whose retro the release before has not opened"},
+	} {
+		if after[want.run] != want.row {
+			t.Errorf("%s after the way back = %q, want %q: %s", want.run, after[want.run], want.row, want.reading)
+		}
+	}
+	if got, want := retroBesideMergeHolds(t, store)["LEGION-213"], "held retro children retro 0 running"; got != want {
+		t.Errorf("LEGION-213 after the way back = %q, want %q, as the release before holds a parent for its children before its retro", got, want)
+	}
+	if got, want := rowsAsText(t, store, queued), []string{"LEGION-216 retro_bound", "LEGION-216 supervise"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the queued retro rows after the way back = %v, want %v: the release before queues a retro's bound and its start for a retro after a close alone, so LEGION-214's bound and LEGION-215's start go and LEGION-216's stay", got, want)
+	}
+	if got, want := rowsAsText(t, store, served), []string{"LEGION-214 0 none", "LEGION-215 0 none", "LEGION-216 1 none"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the claims' retros after the way back = %v, want %v: the release before takes a completion of a claim serving a retro as that retro's report (servedRetroRun) and refuses it for a retro not open, and drops a pending task of a retro not open, so LEGION-214's and LEGION-215's go and the agent of LEGION-216's retro after its close keeps its", got, want)
+	}
+	if got, want := rowsAsText(t, store, steps), []string{"LEGION-214 retro open"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the retro step rows after the way back = %v, want %v: the release before holds several runs of an issue open at once and ends LEGION-214's retro at its next settle of the issue", got, want)
+	}
+	wayBackDroppedTheMark(t, store)
 }
