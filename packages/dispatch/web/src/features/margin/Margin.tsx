@@ -284,6 +284,8 @@ function DetailsDrawer({
     open && isPhoneViewport
       ? [
           {
+            // Closing Details gives the focus back to what opened it.
+            effect: "moves the reader",
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",

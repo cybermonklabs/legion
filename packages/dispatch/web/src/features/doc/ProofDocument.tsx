@@ -586,11 +586,12 @@ export function ProofDocument({
     [artifact.id, pendingWaiter]
   );
   // Every focus in the live editor - a block link, the margin's mark and block focus, a reader's
-  // click to a block - runs `focus` now and `refocus` once more after the drawing around its
-  // target has settled (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own
-  // blocks, whose hosted cards and pictures draw after it opened and push a target below them
-  // down. The editor's drawn root is what grows, so it is what is watched. One re-run waits at a
-  // time: a newer focus drops an older one's, and so does the editor unbinding.
+  // click to a block - runs `focus` now, and `refocus` again in the frame after each move of the
+  // drawing around its target, until the reader moves on or the limit passes
+  // (`refocusWhenSettled`): the page's mermaid diagrams, and this editor's own blocks, whose
+  // hosted cards and pictures draw after it opened and push a target below them down. The
+  // editor's drawn root is what grows, so it is what is watched. One watch runs at a time: a
+  // newer focus drops an older one's, and so does the editor unbinding.
   const focusInEditor = useCallback((focus: () => void, refocus: () => void = focus) => {
     disposeRefocusRef.current?.();
     focus();
@@ -678,6 +679,7 @@ export function ProofDocument({
     page
       ? [
           {
+            effect: "moves the reader",
             id: "comment-on-selection",
             inEditable: true,
             keys: "$mod+Alt+m",
