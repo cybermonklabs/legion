@@ -1384,9 +1384,17 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // which no update changes, is refused: the take-over says why at ERROR, nothing is published, and
 // the record keeps the operation open on that candidate. One with another durable's filter, which
 // an update changes, is adopted and brought back to the durable's own filter before the next
-// holder binds it, which then delivers the messages published since. Control: at the build before
-// this check, the first is adopted and the second delivers on the other filter.
+// holder binds it, which then delivers the messages published since. Each case holds again for a
+// candidate stamped with the configuration generation after this build's, as a newer build's
+// create stamps it: the check holds a candidate to the create createFresh would send for its
+// operation, built from the predecessor, here this build's, never to the candidate's own config.
+// Control: at the build before this check, the first is adopted and the second delivers on the
+// other filter; at de2a9f184fc5, which held a stamped candidate to itself, both stamped cases are
+// adopted as made.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
+	newer := func(c *natsgo.ConsumerConfig) {
+		c.Metadata[generationKey] = strconv.Itoa(consumerConfigGeneration + 1)
+	}
 	for i, kind := range durableKinds {
 		other := durableKinds[(i+1)%len(durableKinds)].config(tuningFor(t)).FilterSubject
 		for name, row := range map[string]struct {
@@ -1395,6 +1403,8 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 		}{
 			"another ack policy": {func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }, false},
 			"another filter":     {func(c *natsgo.ConsumerConfig) { c.FilterSubject = other }, true},
+			"another ack policy, stamped by a newer build": {func(c *natsgo.ConsumerConfig) { newer(c); c.AckPolicy = natsgo.AckAllPolicy }, false},
+			"another filter, stamped by a newer build":     {func(c *natsgo.ConsumerConfig) { newer(c); c.FilterSubject = other }, true},
 		} {
 			t.Run(kind.logical+"/"+name, func(t *testing.T) {
 				records := captureIntakeLogs(t)
