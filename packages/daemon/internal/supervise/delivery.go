@@ -364,6 +364,9 @@ func (d Delivery) awaitsStart() bool { return d.taken() && !d.TurnStarted }
 
 func (d Delivery) startRecorded() bool { return d.taken() && d.TurnStarted }
 
+// takenWith remains true after a take-back: the worker already read this task.
+func (d Delivery) takenWith(c Claim) bool { return d.Number != 0 && c.TaskTaken == d.Number }
+
 // message is the prompt a delivery is sent as, and which of the claim's two untold records it
 // tells (sentences): its task, behind the sentences the claim's state gives it that say what
 // became of the agent's earlier work, and then the provider's. In order:
@@ -651,6 +654,14 @@ func pendingID(p *Delivery) string {
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	id := request.ID
 	queued := m.given(request)
+	if pending := m.claim.Pending; pending != nil && pending.Number != 0 {
+		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
+			return nil
+		}
+		if err := m.queueBehindTake(ctx, pending, request); err != nil {
+			return err
+		}
+	}
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
@@ -729,6 +740,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
 		RoundNamed: request.RoundNamed}
+	if takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract) {
+		return m.queueTake(ctx, request, d)
+	}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -755,11 +769,90 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	return nil
 }
 
+// queueBehindTake resolves the numbered row before queue puts another row in its place.
+func (m *Machine) queueBehindTake(ctx context.Context, pending *Delivery, request RequestDeliver) error {
+	refusal := &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
+	if !pending.taken() {
+		dropped, err := m.dropUnowed(ctx)
+		if err != nil || dropped {
+			return err
+		}
+		if !(request.NewsOnly && HoldsTask(pending)) {
+			switch {
+			case m.replaceableTake(pending):
+				if pending.Relaunch() {
+					m.log.Info("supervise: a newer task replaces the daemon's delivery of the relaunch's record, which no take holds; it carries the record's sentence in its place",
+						"task", pending.Number, "delivery", pending.ID, "newer", request.ID)
+				} else {
+					m.log.Info("supervise: a newer task replaces the one a provider error took back",
+						"owed", pending.Number, "attempt", pending.ProviderErrorRetries, "delivery", request.ID)
+				}
+				return m.dropPending(ctx)
+			case m.supersedes(*pending, request):
+				why := "supervise: the root architect's untaken task of an earlier run or entry is superseded by the newer entry's task, which takes its place"
+				if pending.NewsOnly {
+					why = "supervise: the untaken task of news alone gives way to the newer entry's task, which carries that news itself"
+				}
+				m.log.Info(why, "task", pending.Number, "superseded", pending.ID, "supersededGeneration", pending.Generation,
+					"supersededEntry", pending.Entry, "delivery", request.ID, "generation", request.Generation, "entry", request.Entry)
+				return m.retirePending(ctx)
+			}
+		}
+		if err := m.offer(ctx, true); err != nil {
+			return err
+		}
+		return refusal
+	}
+	if (request.NewsOnly && HoldsTask(pending)) || m.takeAwaitsTurn() {
+		return refusal
+	}
+	m.log.Info("supervise: the pending task's turn has run, so the newer task takes its place",
+		"taken", pending.Number, "delivery", request.ID, "phase", string(request.Phase), "generation", request.Generation)
+	return m.retirePending(ctx)
+}
+
+func (m *Machine) queueTake(ctx context.Context, request RequestDeliver, d Delivery) error {
+	d.Number, d.Origin = m.claim.TaskWritten+1, originOf(request)
+	stored := m.stored()
+	stored.TaskWritten = d.Number
+	if request.Row > 0 {
+		stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
+	}
+	if request.Entry > 0 {
+		stored.GivenEntry = request.Entry
+		stored.Handshake = m.claim.Handshake.queued(request.Entry, request.Generation, d.QueuedAt)
+	}
+	written := m.putClaimAndDelivery(ctx, stored, d)
+	m.recorded(ctx, written)
+	if err := m.writeFailed("PutClaimAndDelivery", written); err != nil {
+		return err
+	}
+	revision, put := m.putValue(ctx, d, TaskValueQueued)
+	m.claim, m.unsaved = stored, false
+	m.claim.Pending = &d
+	if put {
+		m.claim.TaskWrittenRevision = revision
+		return m.persist(ctx)
+	}
+	return nil
+}
+
+// offerOrSend dispatches by the row's durable marker, not by the current worker's contract.
+func (m *Machine) offerOrSend(ctx context.Context) error {
+	if p := m.claim.Pending; p != nil && p.Number != 0 {
+		return m.offer(ctx, false)
+	}
+	if m.claim.Pending == nil {
+		m.deleteAgain(ctx)
+	}
+	return m.sendPending(ctx)
+}
+
 // refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one: the
 // pending task is sent where a send can go now (sendPending), and the request is refused
 // ErrDeliveryPending, which keeps a start's row on its backoff until the claim can take its task.
 func (m *Machine) refuseBehindPending(ctx context.Context) error {
-	if err := m.sendPending(ctx); err != nil {
+	if err := m.offerOrSend(ctx); err != nil {
 		return err
 	}
 	return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
@@ -1417,6 +1510,9 @@ func renderedID(was string, news, held []byte) string {
 // follows carries, and a failed write leaves memory as the record holds it.
 func (m *Machine) rewritePending(ctx context.Context, id, task string, kept, news []byte) error {
 	next := *m.claim.Pending
+	if next.Number != 0 {
+		id = next.ID
+	}
 	next.ID, next.Task, next.Kept, next.News = id, task, kept, news
 	if err := m.saved(m.writeFailed("PutDelivery", m.putDelivery(ctx, next))); err != nil {
 		return err
@@ -1612,6 +1708,9 @@ func (m *Machine) answerAskFirstAfterDrop(ctx context.Context) error {
 // (supersedes). The answer comes after the retirement because it asks only of a claim holding
 // nothing, so the newer task queued next is never taken for the running turn's.
 func (m *Machine) dropPending(ctx context.Context) error {
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.dropTakePending(ctx, valueDeletedDropped)
+	}
 	if err := m.retirePending(ctx); err != nil {
 		return err
 	}
@@ -1673,6 +1772,20 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	}
 	if m.send != nil {
 		return false, ErrTaskSending
+	}
+	if d.Number != 0 {
+		m.log.Info("supervise: the workflow stopped the phase this task was queued for; it is retired rather than kept",
+			"task", d.Number, "delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry,
+			"taken", d.taken(), "turnStarted", d.TurnStarted)
+		return true, m.settleThenAfterTurn(ctx, func() error {
+			if owed, err := m.makeOwedFinish(ctx); owed {
+				return err
+			}
+			if err := m.dropTakePending(ctx, valueDeletedStopped); err != nil {
+				return err
+			}
+			return m.queueRelaunch(ctx)
+		})
 	}
 	m.log.Info("supervise: the workflow stopped the phase this task was queued for; it is retired rather than kept",
 		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero(),
@@ -1794,7 +1907,7 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // phaseHolds asks whether the issue is still in the phase and run this task was queued for. A delivery
@@ -1952,6 +2065,12 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // (ErrNoSuchDelivery, ErrOtherDelivery) whole. A stop that fails again stops the retirement here,
 // with nothing retired, for the next decision's repair and settle to make in that same order.
 func (m *Machine) retirePending(ctx context.Context) error {
+	if pendingNumber(m.claim.Pending) != 0 {
+		if owed, err := m.makeOwedFinish(ctx); owed {
+			return err
+		}
+		return m.dropTakePending(ctx, valueDeletedDropped)
+	}
 	if len(m.owedStops()) > 0 {
 		if err := m.putClaimAndPending(ctx); err != nil {
 			return m.claimWriteFailed("PauseStopped", err)
@@ -2421,12 +2540,48 @@ func (m *Machine) settle(ctx context.Context) error {
 			}
 		}
 	}
+	if p.Number != 0 {
+		return m.settleTake(ctx)
+	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
 	if !turnOver && !suspended {
 		return nil
 	}
 	return m.retirePending(ctx)
+}
+
+func (m *Machine) settleTake(ctx context.Context) error {
+	p := m.claim.Pending
+	if owed := m.ladderOwed; owed != nil {
+		m.ladderOwed = nil
+		if SaidReady(m.claim.State) && p.taken() {
+			m.claim.ProviderErrorRun++
+			m.log.Warn(ladderOwedLine, "task", p.Number, "httpStatus", owed.ProviderErrorStatus, "code", owed.ProviderErrorCode,
+				"providerErrorRun", m.claim.ProviderErrorRun)
+			if err := m.takeToLadder(ctx, owed.ProviderErrorStatus, owed.ProviderErrorCode); err != nil {
+				if m.claim.State == StateFailed || m.refusal != nil {
+					return err
+				}
+				m.log.Warn("supervise: the pending delivery is still not written", "delivery", p.ID, "error", err)
+			}
+			if p = m.claim.Pending; p == nil {
+				return nil
+			}
+		}
+	}
+	if !SaidReady(m.claim.State) && m.takesTurnRan() {
+		if owed, err := m.makeOwedFinish(ctx); owed {
+			return err
+		}
+		if err := m.interrupted(ctx, "the turn of the task's take is over and no report named its number", ordinaryEnd); err != nil {
+			return err
+		}
+	}
+	if m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask() {
+		return m.dropTakePending(ctx, valueDeletedSuspended)
+	}
+	return nil
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which
@@ -2642,6 +2797,9 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 // again.
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
 	p := m.claim.Pending
+	if p != nil && p.Number != 0 {
+		return m.interruptedTake(ctx, why, outOfMemory)
+	}
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}

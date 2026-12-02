@@ -161,6 +161,10 @@ const PodUpdateContract = 46
 // hold left waiting comes back through here at the turn's end, with no credit of its own and the
 // claim in whatever state that end left it (afterTurn).
 func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *RefreshCredit) error {
+	return m.refreshPluginAt(ctx, trigger, credit, false)
+}
+
+func (m *Machine) refreshPluginAt(ctx context.Context, trigger string, credit *RefreshCredit, atDeadline bool) error {
 	if credit != nil {
 		if m.refreshCredit != nil {
 			// This machine already holds a credit: the post's own goes back.
@@ -178,9 +182,26 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	if !HoldsCapability(m.claim.State) {
 		return nil
 	}
+	if m.askTurn {
+		m.askTrigger = trigger
+		m.log.Info("supervise: the agent of this claim the daemon's start restored has not said whether it is in a turn; its stale-plugin relaunch waits for that answer",
+			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract,
+			"trigger", trigger, "askedAt", m.askedAt)
+		return nil
+	}
+	if p := m.claim.Pending; p != nil && p.taken() && m.connSeen != viewWhole && !atDeadline {
+		m.log.Info("supervise: the take's turn may have run unseen; its stale-plugin relaunch waits for a whole view",
+			"task", p.Number, "state", m.claim.State, "trigger", trigger,
+			"pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		return nil
+	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if m.claim.State == StateWorking && !controller {
 		m.holdStaleRelaunch(trigger)
+		return nil
+	}
+	if m.reportHolds() {
+		m.relaunchWaitsForReport(trigger)
 		return nil
 	}
 	if !controller && m.refreshCredit == nil {
@@ -223,6 +244,16 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
+	}
+	m.staleForEnd = m.takesTurnRan()
+	m.staleRelaunch = &trigger
+}
+
+func (m *Machine) relaunchWaitsForReport(trigger string) {
+	if m.staleRelaunch == nil {
+		m.log.Info(m.takePhase().waitsLine(), "task", pendingNumber(m.claim.Pending), "held", "relaunch", "trigger", trigger,
+			"pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		m.staleForEnd = false
 	}
 	m.staleRelaunch = &trigger
 }

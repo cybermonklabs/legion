@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -118,6 +119,62 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 	return m.providerErrorClears(ctx, cause)
 }
 
+// takeProviderErrored judges the numbered task from its turn report, not from
+// a prompt result. A retry retains the number.
+func (m *Machine) takeProviderErrored(ctx context.Context, r RequestTurnOutcome) error {
+	p, pe := m.claim.Pending, r.ProviderError
+	if p == nil || pe == nil {
+		return nil
+	}
+	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
+		status: r.status(), code: r.Code, model: pe.Model,
+		line:  "supervise: the turn of this task ended in a provider error; the task is kept and given again",
+		attrs: []any{"task", p.Number, "retryable", pe.Retryable, "provider", pe.Provider, "code", r.Code},
+		next:  fmt.Sprintf("the daemon keeps the task and writes it again every %s at most", promptRetryMax),
+		fail:  m.takeBackAndFail,
+	})
+	m.turnOutcomeFailed = failed
+	if err != nil || failed {
+		return err
+	}
+	return m.ladderStep(ctx, cause)
+}
+
+func (m *Machine) takeBackAndFail(ctx context.Context, class providerErrorClass) error {
+	err := m.takeBack(ctx, takenBackProviderError)
+	return errors.Join(err, m.fail(ctx, class.fails, "a provider error that cannot clear ended this claim's turn: "+class.cause))
+}
+
+func (m *Machine) takeToLadder(ctx context.Context, status int, code string) error {
+	class := classifyProviderError(status, code)
+	if class.fails != "" {
+		return m.takeBackAndFail(ctx, class)
+	}
+	return m.ladderStep(ctx, class.cause)
+}
+
+func (m *Machine) ladderStep(ctx context.Context, cause string) error {
+	if owed, err := m.makeOwedFinish(ctx); owed {
+		return err
+	}
+	m.takeBackInMemory(takenBackProviderError)
+	return m.ladderClears(ctx, cause)
+}
+
+const ladderOwedLine = "supervise: a provider error's report was applied before this daemon started and its take-back never written; the task goes to the ladder now"
+
+func (m *Machine) ladderClears(ctx context.Context, cause string) error {
+	p := m.claim.Pending
+	p.ProviderErrorRetries++
+	p.ProviderErrorNote = providerErrorTask(cause)
+	err := m.putTakeAndClaim(ctx)
+	after := promptRetryDelay(p.ProviderErrorRetries)
+	m.arm(TimerPromptRetry, after, p.ID)
+	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
+		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
+	return err
+}
+
 // unpromptedTurnEnded judges a refused turn that ran no prompt of the daemon's — a phase reminder
 // the plugin sent, an Envoy message, a background job's result — from its turn-outcome report
 // (turnOutcome), as providerErrored judges a prompt's turn from that prompt's result, and in the
@@ -161,6 +218,7 @@ type providerErrorTurn struct {
 	turn   string
 	next   string
 	before func(context.Context) error
+	fail   func(context.Context, providerErrorClass) error
 }
 
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
@@ -190,6 +248,9 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	}
 	if class.fails == "" {
 		return class.cause, false, nil
+	}
+	if t.fail != nil {
+		return class.cause, true, t.fail(ctx, class)
 	}
 	return class.cause, true, m.fail(ctx, class.fails, "a provider error that cannot clear ended "+t.turn+": "+class.cause)
 }
@@ -387,7 +448,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
 	m.log.Info("supervise: the wait after a provider error is over; the task goes again",
 		"delivery", pendingID(m.claim.Pending))
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // providerErrorTask is the sentence a task taken back by a provider error is sent behind, as the

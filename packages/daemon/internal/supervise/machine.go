@@ -1098,6 +1098,11 @@ type UnseenTask struct {
 	WrittenAt time.Time
 }
 
+// InTurn also includes a numbered task the worker accepted but has not yet started.
+func (c Claim) InTurn() bool {
+	return c.State == StateWorking || (c.Pending != nil && c.Pending.awaitsStart())
+}
+
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
 // when its tree closes.
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -1973,6 +1978,7 @@ type Machine struct {
 	handoff          *handoffGuard
 	reportedAhead    aheadReport
 	ladderOwed       *TurnOutcome
+	staleForEnd      bool
 	// sessionFrom is the first launch of the claim's current session: the launch that spawned it
 	// (spawn), which every later resume continues. The fence takes an answer of any launch from it
 	// to the claim's generation as the session's own and drops an answer of an earlier launch, which
@@ -2547,6 +2553,11 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
+	m.staleForEnd = false
+	if m.deps.TaskTakeContract != 0 && c.Locator != nil {
+		// A future take in this process cannot count the turns an earlier daemon saw.
+		m.turns = turnCount{generation: c.Generation}
+	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
 		m.armBoot()
@@ -2565,11 +2576,51 @@ func (m *Machine) build(c Claim) {
 		// delivery in flight), its run marked served, and the turn's end would retire it: a task
 		// destroyed without ever reaching the worker. It stays pending and unconfirmed instead,
 		// and goes when the hold lifts, as it would have had this daemon never restarted.
-		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
+		m.askFirst = c.Pending != nil && c.Pending.Number == 0 && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.restoreTake()
 	m.publish()
+}
+
+// restoreTake restores only state derived from a numbered pending delivery.
+// The reconnect deadline is armed by the connection handlers.
+func (m *Machine) restoreTake() {
+	p := m.claim.Pending
+	if p == nil || p.Number == 0 {
+		return
+	}
+	c := &m.claim
+	m.awaitsAct = true
+	m.seenFromStore = c.TaskSeenRevision != (TaskRevision{})
+	m.turns = turnCount{generation: c.Generation}
+	if c.Locator != nil {
+		m.setView(viewNoHello)
+	}
+	if owed, ok := c.owedReport(); ok {
+		if p.awaitsStart() {
+			p.TurnStarted = true
+			m.resetPromptBudgets()
+			m.unsaved = true
+		}
+		if owed.ProviderError {
+			m.ladderOwed = &owed
+		} else {
+			m.finishOwed = true
+			if c.State == StateReady || c.State == StateIdle {
+				m.armEndFrameBound(p.ID)
+			}
+		}
+	}
+	if !p.taken() && p.Interrupted {
+		m.cutTurnOf = p.ID
+	}
+	if (c.State == StateReady || c.State == StateIdle) && c.Session != "" && p.taken() && m.staleRefusesClaim() {
+		m.askTurn, m.askTrigger = true, "boot"
+	}
+	m.restoredTake = p.taken()
+	m.anchorRestored()
 }
 
 // Handle is one event: fenced, then looked up in the transition table, then acted on. A request
@@ -2765,6 +2816,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
+	}
+	if pendingNumber(m.claim.Pending) != 0 {
+		if actOf(ev) {
+			m.awaitsAct = false
+		}
+		switch ev.(type) {
+		case StreamTurnStart, StreamTurnEnd:
+			m.seeView()
+		}
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
@@ -3165,7 +3225,7 @@ func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliv
 			"generation", task.Generation, "entry", task.Entry)
 		return nil
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // EntryGiven records that this claim was given the work of phase entry entry (Claim.GivenEntry)
@@ -3217,7 +3277,7 @@ func (m *Machine) EntryGiven(ctx context.Context, entry int64) error {
 // The older work an unread task's run could be mistaken for is a run this claim was left
 // serving, and nothing else (serving's rule 3).
 func (c Claim) ServingRun() uint64 {
-	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredRun, c.ServingGeneration, c.ServingGeneration != 0, c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingEntry is the phase entry of the task this claim's worker took, and 0 for a claim that
@@ -3231,7 +3291,7 @@ func (c Claim) ServingRun() uint64 {
 // task carried none — one of those starts, a pre-entry daemon's delivery — is on its first
 // entry still, and the fallback is what lets it complete.
 func (c Claim) ServingEntry() int64 {
-	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredEntry, c.ServedEntry, c.ServedEntry != 0, c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingAt is the run and the phase entry this claim serves while its issue stands at run
@@ -3266,6 +3326,15 @@ func (c Claim) ServingEntry() int64 {
 // run no turn has confirmed still serves the run and the entry it was left serving, and one whose
 // turn confirmed that task serves the task's run and entry (serving's first rule).
 func (c Claim) ServingAt(generation uint64, at phase.Phase) (run uint64, entry int64) {
+	if p := c.Pending; p != nil && p.Number != 0 {
+		if c.ServingGeneration == 0 && !p.takenWith(c) {
+			if !HoldsTaskOf(p, generation, at) {
+				return 0, 0
+			}
+			return p.Generation, p.Entry
+		}
+		return c.ServingRun(), c.ServingEntry()
+	}
 	if p := c.Pending; c.ServingGeneration == 0 && (p == nil || (p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero())) {
 		if !HoldsTaskOf(p, generation, at) {
 			return 0, 0
@@ -3301,7 +3370,7 @@ func HoldsTaskOf(pending *Delivery, generation uint64, at phase.Phase) bool {
 // whose own turn starts confirms the task (Machine.outstanding, turnStarted); a turn of the agent's
 // own confirms nothing. The look's two-hour bound is the backstop (workflow.CheckLookBound).
 func (c Claim) ServingCheck() CheckLook {
-	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredCheckLook, c.ServingCheckLook, c.servedAnything(), c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // ServingRetro is the run of the retro after an issue's close that the task this claim's worker
@@ -3325,7 +3394,7 @@ func (c Claim) ServingRetro() RetroRun {
 	if c.Pending != nil && (c.Pending.Phase != "" || c.Pending.takenAsLook()) {
 		retired = 0
 	}
-	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask())
+	return serving(c.Pending, deliveredRetroRun, retired, c.servedAnything(), c.openRoundHoldsTask(), c.TaskTaken)
 }
 
 // takenAsLook is whether a turn has confirmed this delivery as the task of a look: the one point
@@ -3393,13 +3462,19 @@ func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 // (Claim.servedAnything), since a claim in the middle of a phase run records neither, and a look or
 // a retro held to its own retired value alone would be handed to that worker while its run and its
 // entry answer the phase task.
-func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool) T {
+func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool, taken uint64) T {
 	var none T
 	if pending == nil {
 		return retired
 	}
 	value := carried(*pending)
 	if value == none {
+		return retired
+	}
+	if pending.Number != 0 {
+		if !pending.ConfirmedAt.IsZero() || (!servedOlder && pending.Number == taken) {
+			return value
+		}
 		return retired
 	}
 	if !pending.ConfirmedAt.IsZero() {
@@ -3558,7 +3633,19 @@ func (m *Machine) publish() {
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
+	if p := m.claim.Pending; m.unseenListed && p != nil && p.Number != 0 {
+		view.UnseenTask = &UnseenTask{Task: p.Number, WrittenAt: m.valueWrittenAt}
+	}
 	m.view.Store(view)
+}
+
+// UnseenTaskValue reads the published wait without taking the machine lock.
+func (m *Machine) UnseenTaskValue() *UnseenTaskValue {
+	v := m.view.Load()
+	if v.UnseenTask == nil {
+		return nil
+	}
+	return &UnseenTaskValue{Claim: v.Token, Issue: v.Issue, Role: v.Role, Task: v.UnseenTask.Task, WrittenAt: v.UnseenTask.WrittenAt}
 }
 
 // pacedWake is the wake this machine holds while it waits for the wake pacing, and nil for none.
@@ -3634,6 +3721,8 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.endRefreshLane()
+	m.armFinishAtAct()
+	m.armWaits()
 	m.endPodPark()
 	m.endPodLoad()
 	m.tellWakeQueue()
@@ -3925,7 +4014,7 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 	}
 	if own {
 		m.helloDuringSend = false
-		return false, m.sendPending(ctx)
+		return false, m.offerOrSend(ctx)
 	}
 	if generation != m.claim.Generation {
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
@@ -5853,6 +5942,15 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch = nil
+	m.askTurn, m.askedAt, m.askTrigger = false, time.Time{}, ""
+	m.staleForEnd, m.heldReplacement, m.heldStop, m.heldStopBy = false, nil, false, ""
+	m.turnsTask, m.reportedAhead, m.rewrite = 0, aheadReport{}, valueRewrite{}
+	m.restoredHandoff, m.admittedByAnswer, m.helloAsked = false, false, false
+	m.cancelProtectedAsk()
+	m.handoff = nil
+	if pendingNumber(m.claim.Pending) != 0 {
+		m.setView(viewWhole)
+	}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil

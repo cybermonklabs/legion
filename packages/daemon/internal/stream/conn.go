@@ -307,24 +307,50 @@ func promptDelivery(requestID string) string {
 // GetState asks OMP whether a turn is running. An answer that does not say is an error, never
 // "not streaming": a restart decides between confirming a delivery and re-sending it on this.
 func (c *Conn) GetState(ctx context.Context) (runtime.ConnState, error) {
+	return c.getState(ctx, "")
+}
+
+// GetStateForTurn also publishes the answer in wire order, so the supervisor can
+// decide after applying the frames that came before it. An empty ask is a plain read.
+func (c *Conn) GetStateForTurn(ctx context.Context, ask string) (runtime.ConnState, error) {
+	return c.getState(ctx, ask)
+}
+
+const turnStatePrefix = "take-state:"
+
+func (c *Conn) getState(ctx context.Context, ask string) (runtime.ConnState, error) {
 	if err := c.Negotiate(ctx); err != nil {
 		return runtime.ConnState{}, err
 	}
-	id := rand.Text()
+	var id string
+	if ask == "" {
+		id = rand.Text()
+	} else {
+		id = turnStatePrefix + ask
+		ask = id
+	}
 	response, err := c.call(ctx, shimwire.GetState{ID: id}, id, "")
 	if err != nil {
 		return runtime.ConnState{}, err
 	}
+	streaming, err := c.streamingOf(response)
+	if err != nil {
+		return runtime.ConnState{}, err
+	}
+	return runtime.ConnState{IsStreaming: streaming, Ask: ask}, nil
+}
+
+func (c *Conn) streamingOf(response shimwire.Response) (bool, error) {
 	var data shimwire.StateData
 	if len(response.Data) > 0 {
 		if err := json.Unmarshal(response.Data, &data); err != nil {
-			return runtime.ConnState{}, fmt.Errorf("worker-stream: %s get_state answer: %w", c.claim, err)
+			return false, fmt.Errorf("worker-stream: %s get_state answer: %w", c.claim, err)
 		}
 	}
 	if data.IsStreaming == nil {
-		return runtime.ConnState{}, fmt.Errorf("worker-stream: %s get_state answer carries no data.isStreaming", c.claim)
+		return false, fmt.Errorf("worker-stream: %s get_state answer carries no data.isStreaming", c.claim)
 	}
-	return runtime.ConnState{IsStreaming: *data.IsStreaming}, nil
+	return *data.IsStreaming, nil
 }
 
 // Compact shortens Oh My Pi's session context with a handoff (shimwire.Handoff), and never with
@@ -933,6 +959,10 @@ func (c *Conn) answer(response shimwire.Response) {
 	}
 	c.mu.Unlock()
 
+	if response.Command == shimwire.TypeGetState && response.Success && strings.HasPrefix(response.ID, turnStatePrefix) {
+		c.stateAnswered(response, waiting)
+	}
+
 	switch {
 	case waiting:
 		request.answer <- response
@@ -950,6 +980,23 @@ func (c *Conn) answer(response shimwire.Response) {
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on",
 			"claim", c.claim, "request", response.ID, "error", response.Error)
 	}
+}
+
+const noAskLine = "worker-stream: a get_state answer to no ask this connection waits on; it decides nothing"
+
+// stateAnswered is called by the stream reader before releasing the request.
+// The reader has already taken the pending id, so neither a repeat nor a replay
+// on another connection can publish another answer.
+func (c *Conn) stateAnswered(response shimwire.Response, waiting bool) {
+	streaming, err := c.streamingOf(response)
+	if err != nil {
+		return
+	}
+	if !waiting {
+		c.log.Info(noAskLine, "claim", c.claim, "streaming", streaming)
+		return
+	}
+	c.events.push(TurnAnswered{Claim: c.claim, Streaming: streaming, Ask: response.ID})
 }
 
 // finish marks the connection ended once its reader has returned: every request still waiting

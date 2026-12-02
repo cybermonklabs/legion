@@ -297,7 +297,7 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.sendPending(ctx)
+	return m.offerOrSend(ctx)
 }
 
 // persistStop is persist for the claim write a project pause's suspension ends in (suspended,

@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"time"
 
@@ -608,12 +609,23 @@ func (m *Machine) retryReconnect() {
 func (m *Machine) streamingTake(ctx context.Context, conn runtime.Conn) (runtime.ConnState, bool) {
 	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
 	defer cancel()
-	state, err := conn.GetState(asking)
+	state, err := getTakeState(asking, conn)
 	if err != nil {
 		m.log.Warn("supervise: the agent could not say whether it is in a turn", "error", err)
 		return runtime.ConnState{}, false
 	}
 	return state, true
+}
+
+// The stream can publish a state answer in wire order. Other connections
+// (including the fake) may report the state directly.
+func getTakeState(ctx context.Context, conn runtime.Conn) (runtime.ConnState, error) {
+	if ordered, ok := conn.(interface {
+		GetStateForTurn(context.Context, string) (runtime.ConnState, error)
+	}); ok {
+		return ordered.GetStateForTurn(ctx, rand.Text())
+	}
+	return conn.GetState(ctx)
 }
 
 func (m *Machine) markRestoredTurnUnseen() {
@@ -707,7 +719,7 @@ func (m *Machine) askProtected(conn runtime.Conn) {
 	log := m.log
 	go func() {
 		defer cancel()
-		if _, err := conn.GetState(asking); err != nil && asking.Err() == nil {
+		if _, err := getTakeState(asking, conn); err != nil && asking.Err() == nil {
 			log.Warn("supervise: the agent could not say whether it is in a turn after its shim reconnected over a take a handoff protects", "error", err)
 		}
 	}()
@@ -731,11 +743,15 @@ func (m *Machine) replacementAtDeadline(ctx context.Context) error {
 }
 
 func turnAnswered(m *Machine, ctx context.Context, ev Event) error {
+	answer := ev.(StreamTurnAnswered)
+	// A report may have finished the task while its count check was still
+	// on the wire. That answer can correct the count, but not the claim view.
+	if m.turns.placed.ask != "" {
+		m.checkPlacedCount(answer)
+	}
 	if !m.reconnectEligible() {
 		return nil
 	}
-	answer := ev.(StreamTurnAnswered)
-	m.checkPlacedCount(answer)
 	if err := m.bindAnchorAtAnswer(ctx); err != nil {
 		return err
 	}

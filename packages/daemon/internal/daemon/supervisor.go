@@ -130,7 +130,7 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
-		if view.State == supervise.StateWorking || view.SendInFlight {
+		if view.State == supervise.StateWorking || view.SendInFlight || view.InTurn() {
 			return view.Token, true
 		}
 	}
@@ -650,7 +650,7 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation}
+		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, BacklogWhole: ev.BacklogWhole}
 		if ev.AgentSecrets != nil {
 			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
 		}
@@ -659,6 +659,8 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
 	case stream.TurnEnd:
 		return supervise.StreamTurnEnd{Claim: ev.Claim}, nil
+	case stream.TurnAnswered:
+		return supervise.StreamTurnAnswered{Claim: ev.Claim, Streaming: ev.Streaming, Ask: ev.Ask}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
@@ -685,6 +687,8 @@ func claimOf(ev supervise.Event) claim.Token {
 	case supervise.StreamTurnStart:
 		return ev.Claim
 	case supervise.StreamTurnEnd:
+		return ev.Claim
+	case supervise.StreamTurnAnswered:
 		return ev.Claim
 	case supervise.StreamToolStep:
 		return ev.Claim

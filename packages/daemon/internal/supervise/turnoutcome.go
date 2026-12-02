@@ -3,6 +3,7 @@ package supervise
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -22,10 +23,24 @@ import (
 // The tags are the shape the store keeps the window in (the claims table's turn_outcomes), which
 // is the one place a report is written.
 type TurnOutcome struct {
-	Generation uint64 `json:"generation"`
-	Sequence   uint64 `json:"sequence"`
-	Refused    bool   `json:"refused"`
-	Message    string `json:"message,omitempty"`
+	Generation           uint64 `json:"generation"`
+	Sequence             uint64 `json:"sequence"`
+	Refused              bool   `json:"refused"`
+	Message              string `json:"message,omitempty"`
+	Unapplied            bool   `json:"unapplied,omitempty"`
+	Task                 uint64 `json:"task,omitempty"`
+	ProviderError        bool   `json:"providerError,omitempty"`
+	ProviderErrorStatus  int    `json:"providerErrorStatus,omitempty"`
+	ProviderErrorCode    string `json:"providerErrorCode,omitempty"`
+	ProviderErrorRetries int    `json:"providerErrorRetries,omitempty"`
+}
+
+func (o TurnOutcome) key() TurnOutcomeKey {
+	return TurnOutcomeKey{Generation: o.Generation, Sequence: o.Sequence}
+}
+
+func compareKeys(a, b TurnOutcomeKey) int {
+	return cmp.Or(cmp.Compare(a.Generation, b.Generation), cmp.Compare(a.Sequence, b.Sequence))
 }
 
 // compareTurnOutcomes orders reports as their turns ran: by generation, and within a generation by
@@ -85,6 +100,129 @@ func (m *Machine) recordTurnOutcome(o TurnOutcome) bool {
 	return kept
 }
 
+// Keep gaps in numbered-task reports long enough for a worker to retry. The
+// watermark deduplicates reports no longer in the window, but must not cover a
+// missing or unapplied report that could still finish the pending task.
+func (m *Machine) recordTakeOutcome(o TurnOutcome) (repeat bool) {
+	window, mark := m.claim.TurnOutcomes, m.claim.TurnOutcomeMark
+	at, found := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
+	if !found && mark != (TurnOutcomeKey{}) && compareKeys(o.key(), mark) <= 0 {
+		return true
+	}
+	if found {
+		repeat = !window[at].Unapplied
+		window[at] = o
+	} else {
+		window = slices.Insert(window, at, o)
+	}
+	for {
+		runFrom := len(window)
+		for runFrom > 0 && window[runFrom-1].Refused {
+			runFrom--
+		}
+		bound, oldest := m.turnOutcomeWindow(), -1
+		for i, held := range window {
+			switch {
+			case m.keptPastBound(held, i >= runFrom):
+				bound++
+			case oldest < 0:
+				oldest = i
+			}
+		}
+		if len(window) <= bound {
+			break
+		}
+		if dropped := window[oldest].key(); compareKeys(dropped, mark) > 0 {
+			if !gapless(mark, window[:oldest+1]) && len(window) <= turnOutcomeGapBound {
+				break
+			}
+			mark = dropped
+		}
+		window = slices.Delete(window, oldest, oldest+1)
+	}
+	m.claim.TurnOutcomes, m.claim.TurnOutcomeMark = window, mark
+	return repeat
+}
+
+func (m *Machine) keptPastBound(o TurnOutcome, inRefusedRun bool) bool {
+	if o.Unapplied {
+		return o.Generation >= m.claim.Generation || inRefusedRun
+	}
+	return m.finishOwed && !o.ProviderError && m.claim.reportOfTake(o.Generation, o.Task)
+}
+
+const turnOutcomeGapBound = 64
+
+func gapless(mark TurnOutcomeKey, held []TurnOutcome) bool {
+	last := mark
+	for _, o := range held {
+		key := o.key()
+		if compareKeys(key, last) <= 0 {
+			continue
+		}
+		if !follows(last, key) {
+			return false
+		}
+		last = key
+	}
+	return true
+}
+
+func follows(last, key TurnOutcomeKey) bool {
+	if key.Generation == last.Generation {
+		return key.Sequence == last.Sequence+1
+	}
+	return key.Generation > last.Generation && key.Sequence == 1
+}
+
+func (m *Machine) appliedTurnOutcome(o TurnOutcome) (TurnOutcome, bool) {
+	window := m.claim.TurnOutcomes
+	at, found := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
+	if !found || window[at].Unapplied {
+		return TurnOutcome{}, false
+	}
+	return window[at], true
+}
+
+func (m *Machine) unappliedTurnOutcome(o TurnOutcome) {
+	window := m.claim.TurnOutcomes
+	at, found := slices.BinarySearchFunc(window, o, compareTurnOutcomes)
+	if found {
+		window[at].Unapplied = true
+		return
+	}
+	o.Unapplied = true
+	m.claim.TurnOutcomes = slices.Insert(window, at, o)
+}
+
+// owedReport restores an applied report whose finish or ladder step did not
+// reach the store. A clean report wins over a later provider error because the
+// latter retries the owed finish in that case.
+func (c Claim) owedReport() (TurnOutcome, bool) {
+	p := c.Pending
+	if p == nil || !p.taken() {
+		return TurnOutcome{}, false
+	}
+	var errored TurnOutcome
+	found := false
+	for i := len(c.TurnOutcomes) - 1; i >= 0; i-- {
+		o := c.TurnOutcomes[i]
+		if o.Unapplied || !c.reportOfTake(o.Generation, o.Task) {
+			continue
+		}
+		if !o.ProviderError {
+			return o, true
+		}
+		if o.ProviderErrorRetries <= p.ProviderErrorRetries {
+			break
+		}
+		if !found {
+			errored, found = o, true
+		}
+	}
+	return errored, found
+}
+
 // RefusedRun is the run of refused turns the claim's reports end with, in the order the turns ran,
 // counted up to the window's bound (turnOutcomeWindow). It is derived on every read and stored
 // nowhere, so no count is ever mutated and a report that arrives late lands in its place and is
@@ -119,7 +257,9 @@ func (c Claim) LastRefusal() string {
 // belongs to the session whose turns were refused, and a claim leaves a session only by forgetting
 // it (forgetSession): every relaunch resumes the session the claim recorded, and a registration
 // naming another is refused, so the forgetting is the one moment a fresh run begins.
-func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
+func (m *Machine) freshRun() {
+	m.claim.TurnOutcomes, m.claim.TurnOutcomeMark = nil, TurnOutcomeKey{}
+}
 
 // turnOutcome records the turn its producer reported and derives the claim's trailing run of
 // refused turns from the window that leaves. The run fails no claim, however long
@@ -169,6 +309,9 @@ func (m *Machine) freshRun() { m.claim.TurnOutcomes = nil }
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.turnOutcomeTake(ctx, r)
+	}
 	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message}
 	kept := m.recordTurnOutcome(o)
 	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
@@ -185,6 +328,150 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 		return m.unpromptedTurnEnded(ctx, r)
 	}
 	return m.persist(ctx)
+}
+
+func (m *Machine) turnOutcomeTake(ctx context.Context, r RequestTurnOutcome) error {
+	if r.Unprompted && r.Task != 0 {
+		m.log.Info("supervise: a turn's report is marked unprompted and names a task; it is read as naming none",
+			"task", r.Task, "generation", r.Generation, "sequence", r.Sequence)
+		r.Task = 0
+	}
+	o := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Task: r.Task,
+		Message: redact.Runes(storetext.FarSideText(r.Message), maxRefusalMessage)}
+	if r.ProviderError != nil {
+		o.ProviderError, o.ProviderErrorStatus, o.ProviderErrorCode = true, r.status(), r.Code
+		if m.claim.reportOfTake(r.Generation, r.Task) {
+			o.ProviderErrorRetries = m.claim.Pending.ProviderErrorRetries + 1
+		}
+		if first, applied := m.appliedTurnOutcome(o); applied {
+			o.ProviderErrorRetries = first.ProviderErrorRetries
+		}
+	}
+	repeat := m.recordTakeOutcome(o)
+	m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
+		"refused", o.Refused, "providerError", r.ProviderError != nil, "httpStatus", r.status(), "code", r.Code,
+		"unprompted", r.Unprompted, "task", r.Task, "refusedRun", m.claim.RefusedRun())
+	if !repeat && r.Generation == m.claim.Generation && !r.refusedByProvider() && m.newestTurnOutcome(o) {
+		m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
+			"generation", r.Generation, "sequence", r.Sequence, "task", r.Task, "unprompted", r.Unprompted)
+	}
+	if err := m.persist(ctx); err != nil {
+		if !repeat {
+			m.unappliedTurnOutcome(o)
+		}
+		return err
+	}
+	if repeat {
+		m.log.Info("supervise: a turn's report repeats one already applied; it changes nothing more",
+			"generation", r.Generation, "sequence", r.Sequence, "task", r.Task)
+		return nil
+	}
+	return m.reportedTask(ctx, r)
+}
+
+func (r RequestTurnOutcome) status() int {
+	if r.ProviderError != nil && r.ProviderError.Status != 0 {
+		return r.ProviderError.Status
+	}
+	return r.HTTPStatus
+}
+
+func (r RequestTurnOutcome) refusedByProvider() bool { return r.Refused || r.ProviderError != nil }
+
+// reportedTask finishes only the current generation's accepted take. A report
+// of a foreign turn can give that take back its turn, but cannot finish it.
+func (m *Machine) reportedTask(ctx context.Context, r RequestTurnOutcome) error {
+	p := m.claim.Pending
+	if !m.claim.reportOfTake(r.Generation, r.Task) {
+		if r.Task != 0 {
+			m.log.Info("supervise: a turn's report names a task that no take of this claim holds; it finishes nothing",
+				"task", r.Task, "generation", r.Generation, "pending", pendingNumber(p))
+		}
+		err := m.notTheTakesTurn(ctx, r)
+		if r.Generation != m.claim.Generation || !r.refusedByProvider() {
+			return err
+		}
+		return errors.Join(err, m.unpromptedTakeTurnEnded(ctx, r))
+	}
+	return m.settleThenAfterTurn(ctx, func() error {
+		var started error
+		if m.takeAwaitsTurn() {
+			started = m.startedUnseen(ctx, r)
+		} else {
+			m.learnTurns(ctx, r)
+		}
+		var settled error
+		if r.ProviderError != nil {
+			settled = m.takeProviderErrored(ctx, r)
+		} else {
+			settled = m.finishTask(ctx, finishedByReport)
+		}
+		if settled != nil {
+			return errors.Join(started, settled)
+		}
+		return nil
+	})
+}
+
+func (m *Machine) unpromptedTakeTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
+	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
+		status: r.status(), code: r.Code,
+		line:  "supervise: a turn that ran none of the daemon's tasks ended in a provider error",
+		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
+		turn:  "a turn that ran none of the daemon's tasks",
+		next:  "the last turn ran none of the daemon's tasks, so the daemon writes no task again",
+	})
+	m.turnOutcomeFailed = failed
+	if err != nil || failed {
+		return err
+	}
+	return m.persist(ctx)
+}
+
+func (c Claim) reportOfTake(generation, task uint64) bool {
+	p := c.Pending
+	return task != 0 && generation == c.Generation && p != nil && p.Number == task && p.taken()
+}
+
+const takesTurnMovedLine = "supervise: a turn's report names no task of the take whose turn it was given; the turn after it, started before the report came, is the take's"
+
+func (m *Machine) notTheTakesTurn(ctx context.Context, r RequestTurnOutcome) error {
+	p := m.claim.Pending
+	if p == nil || !p.taken() || p.TakenText == "" || r.Generation != m.claim.Generation {
+		return nil
+	}
+	count := m.counted()
+	if !count.known {
+		return m.heldUnrun(ctx, r)
+	}
+	if !p.startRecorded() || count.take == 0 || r.Sequence != count.take {
+		return nil
+	}
+	if m.startedSince(count.take) {
+		count.take++
+		m.log.Info(takesTurnMovedLine, "task", p.Number, "sequence", count.take)
+		return nil
+	}
+	return m.putBack(ctx, "count")
+}
+
+// startedUnseen records a start from the task's report when HTTP beat the
+// start frame. If that frame can still arrive, it must not start the next task.
+func (m *Machine) startedUnseen(ctx context.Context, r RequestTurnOutcome) error {
+	p := m.claim.Pending
+	m.log.Info("supervise: a turn's report names the accepted take's task before its turn start was seen; the turn is the take's",
+		"task", p.Number)
+	m.resetPromptBudgets()
+	count := m.counted()
+	toCome := r.Sequence > count.ended
+	if !count.known {
+		toCome = !count.cut
+	}
+	if (!m.busy() || m.workingForNoTurn()) && toCome {
+		m.reportedAhead = aheadReport{task: p.Number, sequence: r.Sequence}
+	}
+	count.take = r.Sequence
+	return m.startTakesTurn(ctx)
 }
 
 // newestTurnOutcome is whether o is the newest report the claim's window holds, in the order the

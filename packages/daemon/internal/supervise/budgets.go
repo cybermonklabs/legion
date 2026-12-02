@@ -108,6 +108,8 @@ const (
 	// never said it was ready, until the launch budget ran out (registrationDeadline). The one
 	// word covers both, which is what the deadline itself does.
 	CauseNeverRegistered FailureCause = "never_registered"
+	// CauseNeverReconnected: the agent was ready, but its shim did not reconnect before the launch budget ran out.
+	CauseNeverReconnected FailureCause = "never_reconnected"
 	// CauseStalePlugin: a relaunch onto the daemon's own plugin contract that ran out
 	// (staleRegistration).
 	CauseStalePlugin FailureCause = "stale_plugin"
@@ -151,6 +153,7 @@ var FailureCauses = []FailureCause{
 	CauseLaunchRefused,
 	CauseDied,
 	CauseNeverRegistered,
+	CauseNeverReconnected,
 	CauseStalePlugin,
 	CausePromptRetiresExhausted,
 	CauseProviderError,

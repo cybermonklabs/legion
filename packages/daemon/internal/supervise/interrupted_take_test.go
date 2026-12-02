@@ -1,0 +1,132 @@
+package supervise
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+// A worker whose process dies mid-turn is relaunched as the same session, and Oh My Pi does not
+// continue an interrupted turn on resume. So the task is taken back: its take goes, its number and
+// its id stay, and the relaunched worker's take of it is answered behind the one sentence that says
+// its turn was interrupted — once, however often that happens, and never written into the task
+// text, which stays the workflow's. The task is not retired and its run is not marked served until
+// a turn of it is finished.
+func TestTakeBackByADeathKeepsItsNumberAndItsNextTakeNamesTheDeath(t *testing.T) {
+	h := newTakeHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
+	first := h.wantPrompts(1)[0]
+
+	for death := 1; death <= 2; death++ {
+		h.observe(runtime.Gone)
+		if p := h.pending(); p.taken() || p.Number != first.Number {
+			t.Fatalf("death %d: pending %+v, want the task taken back under its number %d", death, p, first.Number)
+		}
+		h.relaunched()
+
+		prompts := h.wantPrompts(1 + death)
+		again := prompts[death]
+		if again.DeliveryID != first.DeliveryID || again.Number != first.Number {
+			t.Fatalf("death %d: the task was taken again as %+v, want the same task %s, number %d", death, again, first.DeliveryID, first.Number)
+		}
+		if want := interruptedTask(h.claim().EndedWork.Cause) + "implement the plan"; again.Message != want {
+			t.Fatalf("death %d: the take was answered %q, want %q", death, again.Message, want)
+		}
+		if p := h.pending(); !p.awaitsStart() {
+			t.Fatalf("death %d: pending %+v, want the task taken again and its turn still to come", death, p)
+		}
+		stored := h.store.load(testToken)
+		if stored.ServingGeneration != 0 || stored.Pending == nil {
+			t.Fatalf("death %d: stored claim serving run %d with pending %+v, want no run served and the task kept",
+				death, stored.ServingGeneration, stored.Pending)
+		}
+		if p := stored.Pending; p.Task != "implement the plan" || !p.Interrupted {
+			t.Fatalf("death %d: stored task %q interrupted=%v, want the workflow's text marked interrupted", death, p.Task, p.Interrupted)
+		}
+		if written := h.claim().TaskWritten; written != first.Number {
+			t.Fatalf("death %d: the claim has written %d tasks, want the one: a take-back writes no new number", death, written)
+		}
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantState(StateWorking)
+	}
+
+	h.must(StreamTurnEnd{Claim: testToken})
+
+	if stored := h.store.load(testToken); stored.ServingGeneration != 5 || stored.Pending != nil || stored.TaskFinished != first.Number {
+		t.Fatalf("stored claim serving run %d with pending %+v, finished %d; want run 5 served and task %d finished once its turn ended",
+			stored.ServingGeneration, stored.Pending, stored.TaskFinished, first.Number)
+	}
+}
+
+// The note names the end that cut the task's last turn off, so it goes when a later end of the
+// same task was something else: interrupted writes OutOfMemory on every take-back, true or false,
+// rather than only when true. A task left marked would tell an agent its pod ran out of memory
+// after a turn that ended for an unrelated reason, and send it to the worker guide for nothing.
+func TestTakeAfterADeathCarriesTheNoteOfTheEndThatCutItsLastTurn(t *testing.T) {
+	h := newTakeHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
+
+	h.must(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: true,
+	}})
+	h.relaunched()
+	if want := interruptedTask(endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))) + outOfMemoryTask + "implement the plan"; h.wantPrompts(2)[1].Message != want {
+		t.Fatalf("after the out-of-memory end the take was answered %q, want %q", h.wantPrompts(2)[1].Message, want)
+	}
+	if p := h.store.load(testToken).Pending; p == nil || !p.OutOfMemory {
+		t.Fatalf("stored task %+v, want the out-of-memory mark kept for the relaunch", p)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.wantState(StateWorking)
+	h.observe(runtime.Gone)
+	h.relaunched()
+	if want := interruptedTask(endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))) + "implement the plan"; h.wantPrompts(3)[2].Message != want {
+		t.Fatalf("after the ordinary end the take was answered %q, want %q: the note describes no end of this turn",
+			h.wantPrompts(3)[2].Message, want)
+	}
+	if p := h.store.load(testToken).Pending; p == nil || p.OutOfMemory {
+		t.Fatalf("stored task %+v, want the out-of-memory mark taken back", p)
+	}
+}
+
+// The interrupted turn ran, so the worker read its task, and the claim keeps the take it made
+// while the task waits for the relaunch (Claim.TaskTaken): for a claim that has served no run, it
+// is what attributes a completion reported before the relaunched worker takes the task again to
+// the task's run (ServingRun), where a task that lost it would have that completion refused.
+func TestAnInterruptedTaskKeepsTheTakeItsWorkerMadeWhileItWaitsForTheRelaunch(t *testing.T) {
+	h := newTakeHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
+
+	h.observe(runtime.Gone)
+
+	h.wantState(StateLaunching)
+	if p := h.pending(); !p.takenWith(h.claim()) || p.taken() {
+		t.Fatalf("pending after the death = %+v, want it taken back with the worker's take of it kept", p)
+	}
+	if run := h.claim().ServingRun(); run != 5 {
+		t.Fatalf("ServingRun() = %d after the death, want 5", run)
+	}
+}
+
+// A task taken and not yet begun when the process died was never run, so the relaunched agent's
+// take of it is answered as it was: nothing was interrupted.
+func TestATaskNotYetBegunWhenTheProcessDiedIsTakenAgainAsItWas(t *testing.T) {
+	h := newTakeHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.wantPrompts(1)
+
+	h.observe(runtime.Gone)
+	h.relaunched()
+
+	if retaken := h.wantPrompts(2)[1]; retaken.Message != "implement the plan" {
+		t.Fatalf("the take after the relaunch was answered %q, want the task as it was", retaken.Message)
+	}
+}

@@ -333,6 +333,7 @@ var rebuildFields = map[string]string{
 	"handoff":                built + ": cancel the old handoff's ask and release its deadline",
 	"reportedAhead":          built + ": forget memory-only attribution of a report before its frame",
 	"ladderOwed":             built + ": the restored row supplies any provider retry owed",
+	"staleForEnd":            built + ": discard the old wait for a turn end",
 	"steppedAt":              "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":              "kept: what this daemon observed of the agent",
 	"podPark":                "kept: settled by unlock against the rebuilt claim",

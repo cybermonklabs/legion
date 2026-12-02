@@ -25,6 +25,10 @@ func (m *Machine) inTurn() bool {
 // (cutsTurn).
 func (m *Machine) busy() bool { return m.claim.State == StateWorking }
 
+func (m *Machine) workingForNoTurn() bool {
+	return m.busy() && (m.restoredHandoff || m.compacting != nil && !m.compacting.inTurn)
+}
+
 // turnsStarted is how many turns of the claim's process the machine has seen start in the launch
 // generation it counts (turnCount): every turn whose end it counted, and the one running, if one
 // runs (inTurn). A compaction alone is no turn: the producer numbers the turns that end, and a

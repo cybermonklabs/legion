@@ -102,6 +102,8 @@ func failureCause(o runtime.Outcome) FailureCause {
 		return CauseLaunchRefused
 	case runtime.OutcomeNeverRegistered:
 		return CauseNeverRegistered
+	case runtime.OutcomeNeverReconnected:
+		return CauseNeverReconnected
 	case runtime.OutcomeStalePlugin:
 		return CauseStalePlugin
 	case runtime.OutcomeProviderError:

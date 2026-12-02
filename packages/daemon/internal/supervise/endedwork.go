@@ -83,6 +83,8 @@ type EndedWork struct {
 // recorded something and no turn has confirmed a prompt that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
+func (e EndedWork) ranWork() bool { return e.Turn || e.TaskTurn || e.Background }
+
 // joined is newer recorded over e, an earlier record nobody has been told yet: the newer moment,
 // cause and launch, and the union of what each ended — a turn either cut off, the task's turn
 // either cut off, every background kind either named, and no report where either process left
@@ -228,7 +230,14 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // launch's, the suspension's, the failure's, the retirement's, or the death's charge — carries
 // it, and the untelling with it. So it costs the relaunch one read and waits for nothing else.
 func (m *Machine) recordEnd(ctx context.Context, cause string) {
-	m.untellInFlight()
+	p := m.claim.Pending
+	take := p != nil && p.Number != 0
+	if take {
+		m.setTurnUnseen(m.turnMayHaveRunUnseen())
+		m.untellUnstarted()
+	} else {
+		m.untellInFlight()
+	}
 	if cause == noEnd || m.claim.Locator == nil {
 		return
 	}
@@ -244,9 +253,13 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
 	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
 	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
-	if p := m.claim.Pending; p != nil {
+	if p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
-		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
+		if take {
+			ended.TaskTurn = taken || (ended.Turn && m.takesTurnRan()) || m.turnUnseen
+		} else {
+			ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
+		}
 	}
 	// A claim idle or working has run a turn in this process: idle is reached only by a turn's
 	// end, and a relaunched process comes up through ready. A claim working for a compaction in
@@ -262,7 +275,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 	// lists who dates it). A daemon restarted under a working claim reads the one the daemon before
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	if !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
+	if !ended.ranWork() && (ended.Reported || !ranTurn) {
 		return
 	}
 	ended.At = m.deps.Clock.Now()
@@ -273,7 +286,10 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 	if held := m.claim.EndedWork; held.Tells() {
 		ended = held.joined(ended)
 	}
-	m.claim.EndedWork, m.carried.ended = ended, false
+	m.claim.EndedWork = ended
+	if !take {
+		m.carried.ended = false
+	}
 }
 
 // recordGoneEnd is recordEnd for the two decisions that find the claim's process already gone and
@@ -286,7 +302,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string) {
 // store refuses leaves the mark on the task it left confirmed, which no later let-go of this
 // process reads: the record of this launch already stands (EndedWork.Generation).
 func (m *Machine) recordGoneEnd(ctx context.Context, cause string) {
-	if p := m.claim.Pending; p != nil && !p.ConfirmedAt.IsZero() {
+	if p := m.claim.Pending; p != nil && p.Number == 0 && !p.ConfirmedAt.IsZero() {
 		m.cutTurnOf = p.ID
 	}
 	m.recordEnd(ctx, cause)
@@ -318,6 +334,8 @@ func (m *Machine) endState() ClaimState {
 	}
 	return StateWorking
 }
+
+func (m *Machine) cutsTurn() bool { return m.endState() == StateWorking }
 
 // launchActivity is the activity report the store holds for the launch the claim records now
 // (Deps.ClaimActivity), and whether it holds one. Only a report of this launch counts: the store
