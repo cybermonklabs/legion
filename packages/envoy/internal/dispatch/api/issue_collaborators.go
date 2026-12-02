@@ -103,10 +103,10 @@ type collaboratorAgent struct {
 	Legion *collaboratorLegion `json:"legion"`
 }
 
-// collaboratorLegion is one pair of the issue's role holders, a role and a session that held it,
-// now or before: the role, its token (legionRoleTokenOf), and StartedAt, the first time Dispatch
-// recorded the pair. ReplacedBy and ReplacedAt name the session that held the role next and its
-// StartedAt, null for the role's newest session.
+// collaboratorLegion is one pair of the issue's role holders, a role and a session that holds or
+// held it: the role, its token (legionRoleTokenOf), and StartedAt, the first time Dispatch
+// recorded the pair. ReplacedBy and ReplacedAt name the session that took the role after it and
+// that session's newest recorded time for the role, null for the role's last session.
 type collaboratorLegion struct {
 	Role       string  `json:"role"`
 	RoleToken  string  `json:"role_token"`
@@ -115,10 +115,13 @@ type collaboratorLegion struct {
 	ReplacedAt *string `json:"replaced_at"`
 }
 
-// collaboratorLegionAgent is one Legion entry of the view: a session and the role of the issue it
+// collaboratorLegionAgent is one Legion entry of the view: a session, the newest time Dispatch
+// recorded the pair, whether the stored set names the pair, and the role of the issue the session
 // holds or held (roleHolderAgentsOf).
 type collaboratorLegionAgent struct {
 	sessionID string
+	newest    time.Time
+	current   bool
 	legion    collaboratorLegion
 }
 
@@ -205,7 +208,7 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err != nil {
 		return issueCollaborators{}, fmt.Errorf("read issue role holders: %w", err)
 	}
-	held.add(stored.Holders...)
+	held.addCurrent(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
@@ -275,18 +278,49 @@ func tallyCollaboratorEvents(
 	return nil
 }
 
-// collaboratorRoleHolders is every pair (role, session) the role holders of an issue name, in its
-// stored set or in either set of one of its issue.role_holders_changed events, with the first time
-// Dispatch recorded the pair.
-type collaboratorRoleHolders map[issueRoleHolder]time.Time
+// collaboratorRoleHolderRecord is the times of one (role, session) pair of an issue's role
+// holders: the first and the newest time Dispatch recorded the pair, and whether the issue's
+// stored set names it.
+type collaboratorRoleHolderRecord struct {
+	first   time.Time
+	newest  time.Time
+	current bool
+}
 
-// add records each of pairs, keeping the earlier of its time and the one already recorded.
+// collaboratorRoleHolders is every pair (role, session) the role holders of an issue name, in its
+// stored set or in either set of one of its issue.role_holders_changed events, with the first and
+// newest time Dispatch recorded the pair and whether the stored set names it.
+type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
+
+// add records each of pairs, keeping the earliest and newest of its times and those already
+// recorded.
 func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
 	for _, pair := range pairs {
 		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
-		if first, seen := held[named]; !seen || pair.RecordedAt.Before(first) {
-			held[named] = pair.RecordedAt
+		record, seen := held[named]
+		if !seen {
+			held[named] = collaboratorRoleHolderRecord{first: pair.RecordedAt, newest: pair.RecordedAt}
+			continue
 		}
+		if pair.RecordedAt.Before(record.first) {
+			record.first = pair.RecordedAt
+		}
+		if pair.RecordedAt.After(record.newest) {
+			record.newest = pair.RecordedAt
+		}
+		held[named] = record
+	}
+}
+
+// addCurrent records each of pairs from the issue's stored set, updating its times and marking it
+// current.
+func (held collaboratorRoleHolders) addCurrent(pairs ...issueRoleHolderRecord) {
+	held.add(pairs...)
+	for _, pair := range pairs {
+		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
+		record := held[named]
+		record.current = true
+		held[named] = record
 	}
 }
 
@@ -294,28 +328,53 @@ func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
 // StartedAt is the pair's first recorded time. The entries are ordered by role, Legion's six in the
 // order of legionclaim.Roles and then every other role by name (legionclaim.CompareRoles), then by
 // role token, which is one for each role of one issue (legionRoleTokenOf), then newest first.
-// Within a role token the sessions succeed each other by StartedAt, ties by session id: each entry
-// is replaced by the next session, at that session's StartedAt, and the newest by none.
+// Within a role the sessions stand in the order each last took the role: by the pair's newest
+// recorded time, with the stored holder winning a tie on time and then ties by session id. Each
+// entry's ReplacedBy and ReplacedAt name the session that took the role after it and that
+// session's newest time for the role, and both are null for the role's last (current) session.
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
-	byRole := map[string][]issueRoleHolderRecord{}
-	for pair, startedAt := range held {
-		byRole[pair.Role] = append(byRole[pair.Role], issueRoleHolderRecord{Role: pair.Role, Session: pair.Session, RecordedAt: startedAt})
+	type roleHolder struct {
+		session string
+		first   time.Time
+		newest  time.Time
+		current bool
+	}
+	byRole := map[string][]roleHolder{}
+	for pair, record := range held {
+		byRole[pair.Role] = append(byRole[pair.Role], roleHolder{
+			session: pair.Session,
+			first:   record.first,
+			newest:  record.newest,
+			current: record.current,
+		})
 	}
 	roles := slices.SortedFunc(maps.Keys(byRole), legionclaim.CompareRoles)
 	agents := make([]collaboratorLegionAgent, 0, len(held))
 	for _, role := range roles {
 		holders := byRole[role]
-		slices.SortFunc(holders, func(left, right issueRoleHolderRecord) int {
-			return cmp.Or(left.RecordedAt.Compare(right.RecordedAt), strings.Compare(left.Session, right.Session))
+		slices.SortFunc(holders, func(left, right roleHolder) int {
+			return cmp.Or(
+				left.newest.Compare(right.newest),
+				compareBool(left.current, right.current),
+				strings.Compare(left.session, right.session),
+			)
 		})
 		token := legionRoleTokenOf(key, role)
 		for index := len(holders) - 1; index >= 0; index-- {
-			agent := collaboratorLegionAgent{sessionID: holders[index].Session, legion: collaboratorLegion{
-				Role: role, RoleToken: token, StartedAt: timestampValue(holders[index].RecordedAt),
-			}}
+			holder := &holders[index]
+			agent := collaboratorLegionAgent{
+				sessionID: holder.session,
+				newest:    holder.newest,
+				current:   holder.current,
+				legion: collaboratorLegion{
+					Role:      role,
+					RoleToken: token,
+					StartedAt: timestampValue(holder.first),
+				},
+			}
 			if index+1 < len(holders) {
 				next := &holders[index+1]
-				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.Session, timestampPtr(&next.RecordedAt)
+				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.session, timestampPtr(&next.newest)
 			}
 			agents = append(agents, agent)
 		}
@@ -323,28 +382,52 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 	return agents
 }
 
+func compareBool(left, right bool) int {
+	switch {
+	case !left && right:
+		return -1
+	case left && !right:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // collaboratorAgents merges the event-derived sessions with the issue's Legion entries by session
-// id: the Legion entries' sessions first, in their order (roleHolderAgentsOf), then the other
-// sessions newest first. Each agent's title is the newest title the session stamped on anything it
-// wrote (delivery.ResolveSessionTitles), which a later write carrying none does not take away;
-// null for a session that never stamped one.
+// id: the Legion entries' sessions first, in the order of their chosen entries
+// (roleHolderAgentsOf), then the other sessions newest first. A session that appears in more than
+// one role carries the entry of the role the stored set names for it, or, where the stored set
+// names it for none, the pair it took last (newest recorded time, ties to the entry that comes
+// first in roleHolderAgentsOf), standing where that chosen entry stands. Each agent's title is the
+// newest title the session stamped on anything it wrote (delivery.ResolveSessionTitles), which a
+// later write carrying none does not take away; null for a session that never stamped one.
 func (s *server) collaboratorAgents(
 	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]collaboratorAgent, error) {
-	agents := make([]collaboratorAgent, 0, len(sessions)+len(roleHolderAgents))
-	listed := make(map[string]struct{}, len(sessions)+len(roleHolderAgents))
+	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
-		if _, seen := listed[entry.sessionID]; seen {
+		prev, seen := chosen[entry.sessionID]
+		if !seen {
+			chosen[entry.sessionID] = index
 			continue
 		}
-		listed[entry.sessionID] = struct{}{}
+		incumbent := roleHolderAgents[prev]
+		if !incumbent.current && (entry.current || entry.newest.After(incumbent.newest)) {
+			chosen[entry.sessionID] = index
+		}
+	}
+	agents := make([]collaboratorAgent, 0, len(sessions)+len(chosen))
+	for index, entry := range roleHolderAgents {
+		if chosen[entry.sessionID] != index {
+			continue
+		}
 		agent := newCollaboratorAgent(entry.sessionID, sessions[entry.sessionID])
 		agent.Legion = &roleHolderAgents[index].legion
 		agents = append(agents, agent)
 	}
 	others := make([]string, 0, len(sessions))
 	for id := range sessions {
-		if _, seen := listed[id]; !seen {
+		if _, seen := chosen[id]; !seen {
 			others = append(others, id)
 		}
 	}
@@ -354,7 +437,6 @@ func (s *server) collaboratorAgents(
 	for _, id := range others {
 		agents = append(agents, newCollaboratorAgent(id, sessions[id]))
 	}
-
 	ids := make([]string, len(agents))
 	for index, agent := range agents {
 		ids[index] = agent.SessionID

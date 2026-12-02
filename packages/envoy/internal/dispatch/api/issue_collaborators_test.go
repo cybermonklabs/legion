@@ -387,7 +387,9 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 
 // One login is one person whatever case and spacing its rows were stored in, its reasons and its
 // newest time gathered from all of them; a session acting for a person's token is an agent, not
-// that person; the daemon's lifecycle writer is left out under any project.
+// that person; the daemon's lifecycle writer is left out under any project. A session that takes a
+// role back is that role's current holder while keeping its first start time, and a session that
+// moves from one role to another is one row carrying its current role.
 func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -419,6 +421,77 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	if answer.LegionRegistry != "ok" {
 		t.Fatalf("legion_registry = %q with no listener configured, want ok", answer.LegionRegistry)
 	}
+
+	t.Run("a session that takes a role back is current", func(t *testing.T) {
+		t.Parallel()
+		handler, database := newTestHandlerWithStore(t)
+		key := createInteractionIssue(t, handler, "TEST", "Role take-back", "spec").Key
+		firstA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
+		awaitDatabasePast(t, database, firstA)
+		atB := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-b"}}), "architect")
+		awaitDatabasePast(t, database, atB)
+		takeBackA := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-a"}}), "architect")
+
+		answer := readCollaborators(t, handler, key)
+		if got, want := answer.sessionIDs(), []string{"ses-a", "ses-b"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %v, want %v (the session that took architect back is current)", got, want)
+		}
+		token := legionRoleTokenOf(key, "architect")
+		if a := answer.Agents[0].Legion; a == nil || a.Role != "architect" || a.RoleToken != token ||
+			a.StartedAt != timestampValue(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
+			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, timestampValue(firstA))
+		}
+		if b := answer.Agents[1].Legion; b == nil || b.Role != "architect" || b.RoleToken != token ||
+			b.StartedAt != timestampValue(atB) ||
+			b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
+			b.ReplacedAt == nil || *b.ReplacedAt != timestampValue(takeBackA) {
+			t.Fatalf("ses-b legion = %+v, want architect %s started at %s, replaced by ses-a at %s",
+				b, token, timestampValue(atB), timestampValue(takeBackA))
+		}
+	})
+
+	t.Run("a session that moves to another role carries its current role", func(t *testing.T) {
+		t.Parallel()
+		handler, database := newTestHandlerWithStore(t)
+		key := createInteractionIssue(t, handler, "TEST", "Re-role", "spec").Key
+		firstImpAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-first-imp"}}), "implementer")
+		awaitDatabasePast(t, database, firstImpAt)
+		impAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "implementer", Session: "ses-worker"}}), "implementer")
+		awaitDatabasePast(t, database, impAt)
+		testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-worker"}}), "tester")
+
+		answer := readCollaborators(t, handler, key)
+		if got, want := answer.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
+			t.Fatalf("agents = %v, want %v (ses-worker stands at tester after implementer)", got, want)
+		}
+		impToken := legionRoleTokenOf(key, "implementer")
+		testerToken := legionRoleTokenOf(key, "tester")
+		if first := answer.Agents[0].Legion; first == nil || first.Role != "implementer" || first.RoleToken != impToken ||
+			first.StartedAt != timestampValue(firstImpAt) ||
+			first.ReplacedBy == nil || *first.ReplacedBy != "ses-worker" ||
+			first.ReplacedAt == nil || *first.ReplacedAt != timestampValue(impAt) {
+			t.Fatalf("ses-first-imp legion = %+v, want implementer %s started at %s, replaced by ses-worker at %s",
+				first, impToken, timestampValue(firstImpAt), timestampValue(impAt))
+		}
+		if worker := answer.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
+			worker.StartedAt != timestampValue(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			t.Fatalf("ses-worker legion = %+v, want tester %s started at %s, replaced by none",
+				worker, testerToken, timestampValue(testerAt))
+		}
+
+		// Once the session holds no role in the stored set, its one row carries the role it took last.
+		awaitDatabasePast(t, database, testerAt)
+		publishRoleHolders(t, handler, key, []issueRoleHolder{})
+		after := readCollaborators(t, handler, key)
+		if got, want := after.sessionIDs(), []string{"ses-first-imp", "ses-worker"}; !slices.Equal(got, want) {
+			t.Fatalf("agents after release = %v, want %v", got, want)
+		}
+		if worker := after.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
+			worker.StartedAt != timestampValue(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			t.Fatalf("ses-worker legion after release = %+v, want tester %s started at %s, replaced by none",
+				worker, testerToken, timestampValue(testerAt))
+		}
+	})
 }
 
 // The view asks no listener: whether the configured listener errors, never answers, or none is

@@ -7,8 +7,8 @@ import (
 // TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView proves that the collaborators view
 // that builds an issue's Legion agents from its role holders (issue_role_holders and its
 // issue.role_holders_changed events) answers, for the same data, exactly the bodies the view that
-// read them from the listener's Legion agent registry answered (dispatch://INFRA-7342, R2): for
-// each case of collaboratorsParityCases, GET /api/v1/issues/{key}/collaborators and GET
+// read them from the listener's Legion agent registry answered: for each case of
+// collaboratorsParityCases, GET /api/v1/issues/{key}/collaborators and GET
 // /api/v2/issues/{key}/collaborators, read whole, answer the bytes of collaboratorsParityGoldenPath.
 //
 // The golden names the base commit whose server answered it, and was recorded at
@@ -23,13 +23,10 @@ import (
 // the titles they stamped (delivery.ResolveSessionTitles), as the view from role holders does.
 //
 // Here each case runs beside the listener its row names, never the registry's stand-in. The rows
-// of the base's TestIssueCollaboratorsAnswersWithoutTheRegistry (TestIssueCollaboratorsAskNoListener
-// now: "listener errors", "listener times out", "no listener configured") hold the golden the base
-// answered beside a working listener: their equal
-// bodies prove the view no longer depends on the listener, which it does not ask. Every other row
-// runs beside a listener that fails the test on any request but a session lookup. At the base the
-// test fails: the base's view asks the listener's registry, and without it answers no Legion
-// entry and legion_registry "unavailable".
+// of TestIssueCollaboratorsAskNoListener ("listener errors", "listener times out", "no listener
+// configured") hold the golden the base answered beside a working listener: their equal bodies
+// prove the view no longer depends on the listener, which it does not ask. Every other row runs
+// beside a listener that fails the test on any request but a session lookup.
 //
 // On a difference the test names the case and the route and prints both bodies, indented, with
 // the first line where they part.

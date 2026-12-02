@@ -91,10 +91,9 @@ func collaboratorsParitySession(id, title string) model.Actor {
 	return actor
 }
 
-// collaboratorsParityTesterCase is a case of the base's
-// TestIssueCollaboratorsAnswersWithoutTheRegistry (TestIssueCollaboratorsAskNoListener now): the
-// tester role held by ses-tester, a person's comment and the tester's comment under its stamped
-// title. Its three cases differ by the listener alone, so they hold the same data.
+// collaboratorsParityTesterCase is a case of TestIssueCollaboratorsAskNoListener: the tester role
+// held by ses-tester, a person's comment and the tester's comment under its stamped title. Its
+// three cases differ by the listener alone, so they hold the same data.
 func collaboratorsParityTesterCase(name string, listener *collaboratorsListener) collaboratorsParityCase {
 	return collaboratorsParityCase{
 		name:     name,
@@ -110,9 +109,8 @@ func collaboratorsParityTesterCase(name string, listener *collaboratorsListener)
 }
 
 // collaboratorsParityCases are the parity table's rows: one for the case of
-// TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession, one for each case of the base's
-// TestIssueCollaboratorsAnswersWithoutTheRegistry (TestIssueCollaboratorsAskNoListener now), and
-// the role orders and successions those two leave out.
+// TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession, one for each case of
+// TestIssueCollaboratorsAskNoListener, and the role orders and successions those two leave out.
 var collaboratorsParityCases = []collaboratorsParityCase{
 	{
 		// The assignee (alice, as createInteractionIssue leaves the issue), a claim, a person's
