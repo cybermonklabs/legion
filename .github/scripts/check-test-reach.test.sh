@@ -1877,7 +1877,7 @@ check "proof-not-a-test: fails" "$(is "$status" 1)"
 check "proof-not-a-test: names the script" \
   "$(contains "$out" '^check-test-reach: script: scripts/store-rows.sh:2: store-rows.sh: its header calls it a test, a proof or a smoke test, and it carries `legion: not a test - `')"
 
-# The list of tests INFRA-3411's two lists give a home the tree does not give yet
+# The list of tests given a home the tree does not give yet
 # (.github/test-reach-unhomed.yaml): a finding it names passes, the same kind of finding it does
 # not name fails, and an entry no finding answers fails as stale.
 # unhomed <root> <finding…>: the list, one entry per finding, each with a row.
@@ -2108,8 +2108,7 @@ check "runs-none: the same step with a -run that selects a test fails" "$(is "$s
 check "runs-none: and names the workflow and the step" \
   "$(contains "$out" '^check-test-reach: outside: .github/workflows/caches.yaml:[0-9]*: Start every test binary, running no test: ')"
 
-# Gates and test steps that dispatch://INFRA-3411/artifact/devbox-tests-md's search, parts 2 to 5,
-# and dispatch://INFRA-3411/spec#b-r3 name and the search at cab8a563 passes: an early return or a
+# Gates and test steps the search names and passes: an early return or a
 # TestMain exit on a variable ("each assertion that runs only when such a variable is set"), a read
 # in a package-level declaration or in a helper of the package's non-test source ("directly or in a
 # helper"), a Bun test chosen between test and test.skip ("each test.skip"), a *.test.sh harness
@@ -2346,8 +2345,7 @@ check "release-script: fails" "$(is "$status" 1)"
 check "release-script: names the workflow and the step" \
   "$(contains "$out" '^check-test-reach: release: .github/workflows/release.yaml:[0-9]*: Check the packed tarball: ')"
 
-# The three cases of dispatch://INFRA-5794/comment/6fde181c-d78a-4dcd-8a32-234d9b1d6569, which
-# INFRA-3411's architect read into R3 and devbox-tests-md version 37 (parts 1 to 3): a Bun test file
+# The three cases: a Bun test file
 # or a Playwright spec that no required step runs, a Bun test that returns early where a variable is
 # unset, and a test that skips where CI is set, which every runner sets.
 echo "case: 6 - a Bun test file no required step runs"
@@ -2417,8 +2415,7 @@ check "go-skips-where-set: names the file, the gate's line and the variable" \
 
 # A required step that runs `python3 -m unittest [options] <module>…` runs each module's file in its
 # directory, a dotted name as its path, as test / "Test the search-measure helpers" runs
-# scripts/search-measure's pg_test and stream_test
-# (dispatch://INFRA-5794/comment/88ceccb8-5b1b-42bb-8300-a8848651ab02); a sibling *_test.py the
+# scripts/search-measure's pg_test and stream_test; a sibling *_test.py the
 # command does not name is a script no required step runs.
 echo "case: 4 - the modules a required step's python3 -m unittest names, and a sibling it does not"
 root=$(fixture unittest-modules)

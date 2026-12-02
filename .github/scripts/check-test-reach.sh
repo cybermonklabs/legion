@@ -118,7 +118,7 @@
 # `if:` admits only `schedule` or `workflow_dispatch`, a step whose own `if:` does, and a step
 # that carries `continue-on-error`, run no required test.
 #
-# A finding .github/test-reach-unhomed.yaml names passes: a test dispatch://INFRA-3411's lists give
+# A finding .github/test-reach-unhomed.yaml names passes: a test the interim list gives
 # a home the tree does not give it yet. An entry of that list that names no finding is a finding of
 # its own, `listed`: a required job runs the test now, or it is gone.
 #
@@ -289,8 +289,8 @@ WORKFLOWS = ".github/workflows"
 CI = steps.WORKFLOW
 REGISTRY = ".github/test-variables.yaml"
 RELEASE_CHECKS = ".github/release-checks.yaml"
-# The tests dispatch://INFRA-3411's lists give a home the tree does not give them yet, until that
-# issue's last pull request: each passes while the search finds it, and fails once it does not.
+# The tests the interim list gives a home the tree does not give them yet: each passes while the
+# search finds it, and fails once it does not.
 UNHOMED = ".github/test-reach-unhomed.yaml"
 VERDICT = "ci-ok"
 # The jobs main's ruleset requires that ci-ok does not need: the verdict itself, and pr-title.
@@ -4780,7 +4780,7 @@ def finding_key(finding: Finding) -> str:
 
 
 def unhomed() -> list[Unhomed]:
-    """The entries of UNHOMED, each a finding of a test that dispatch://INFRA-3411's two lists
+    """The entries of UNHOMED, each a finding of a test that the two lists
     (devbox-tests-md and test-value-md) give a home that the tree does not give it yet."""
     if not (ROOT / UNHOMED).is_file():
         return []

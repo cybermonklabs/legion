@@ -71,7 +71,7 @@ the run is measured against, forty 3s by default: a merge group's base, or the c
 step finds - the first parent of a pull request's merge commit, the merge base with main on a
 dispatch that names no migration-base. --pull-base is the pull request event's own base.sha,
 --base by default, which is older than the first parent when main has moved since the branch's
-base (98 of 149 pull-request runs on 2026-11-26). --step-outputs gives the outputs of
+base. --step-outputs gives the outputs of
 the changes job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>`
 lines, in place of running or modelling it (the generate step's, for one: ci-filters-generate.sh
 writes every_filter=true there when it falls open). --filter-step prints whether the filter step

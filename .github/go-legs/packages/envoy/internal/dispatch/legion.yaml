@@ -5,10 +5,10 @@
 # a leg's group as -run=^(<name>|...)$. A test no group names runs in the group that file's rule
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
-# Times: the three every-job runs 46040397906, 46040403701 and 46040410283 on ubuntu-24.04-arm at 09bf0bc6aa0 (2026-11-27), envoy-go leg 3 jobs 140647302877, 140647425996 and 140646999931: this package's events of each leg's gotestsum jsonfile (go-test-envoy-go-legs-3), each test's longest of the three.
+# Times: the three every-job runs on ubuntu-24.04-arm, envoy-go leg 3: this package's events of each leg's gotestsum jsonfile (go-test-envoy-go-legs-3), each test's longest of the three.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 508 s, group 2 414 s.
 1:
-  - TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap  # not timed: main's #6503 added it after these runs
+  - TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap  # not timed
   - TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute  # 507.7 s
 2:
   - TestABodyCutShortPastTheCapStopsAtTheCap  # 0.1 s

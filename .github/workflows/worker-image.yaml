@@ -317,10 +317,9 @@ jobs:
           # against 1.6 GB with mode=max). ignore-error=true: the cache only saves time, so a failed
           # export never fails the build that pushed the image a release pins.
           # The tar stage alone (worker-image-tar) is written mode=max, by the step above and not
-          # here. On 2026-12-03 the stage (GNU tar built against musl, and its test suite) took 162 s
-          # to build with nothing cached and 3 s from that scope, and its whole export held 126 MB.
-          # The repository's Actions cache limit is 25 GB (actions/cache/storage-limit, read with
-          # GITHUB_ADMIN_READ on 2026-12-03).
+          # here. The stage (GNU tar built against musl, and its test suite) took 162 s to build with
+          # nothing cached and 3 s from that scope, and its whole export held 126 MB, against the
+          # repository's Actions cache limit of 25 GB (actions/cache/storage-limit).
           cache-from: |
             type=gha,scope=worker-image
             type=gha,scope=worker-image-tar

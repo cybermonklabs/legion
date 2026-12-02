@@ -198,8 +198,7 @@ as long as they take.
 
 A leg's own run can feed it: the step runs its `go test` under `.github/scripts/go-test.sh`,
 whose gotestsum jsonfile is a `go test -json` stream with each test's time, and the leg uploads it
-as the artifact `go-test-daemon-go-race-legs-<leg>`. A rebalance reads one run's jsonfile of every
-leg, from the runner the legs run on, and the run it came from goes in the file's header, as the
-current one names scratch run 45609991742, a run made for it before the legs kept their jsonfiles.
+as the artifact `go-test-events-<check run id>`. A rebalance reads one run's jsonfile of every
+leg, from the runner the legs run on, and the run it came from goes in the file's header.
 Rebalance when a leg's log shows the groups have drifted apart, and when the warnings above name
 tests the placement rule put somewhere arbitrary.

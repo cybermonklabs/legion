@@ -4,8 +4,8 @@
 # go test's -exec program on a runner: it runs one test binary in a cgroup of its own, keyed to the
 # bpftrace .github/scripts/go-test.sh starts once for the run (go-test-trace.bt), and keeps a record
 # of every tracked file of the repository the binary, or any process under it (bash, bun, `go run`,
-# git), read, but for the reads that are not the test's (below). Unlike the strace trace it replaces,
-# bpftrace stops no process, so a traced test keeps the timing, the signals and the setuid sudo it
+# git), read, but for the reads that are not the test's (below). bpftrace stops no process, so a
+# traced test keeps the timing, the signals and the setuid sudo it
 # has untraced.
 # .github/actions/go-test-events-upload holds the records to the files the changes job's filters
 # attribute to each package's tests (`ci_filter_coverage.py reads-check`), so a read that no

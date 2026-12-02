@@ -322,8 +322,7 @@ so a runner without them runs no test untraced;
 after gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run passes on a partial trace.
 
 The cost is near zero per binary, since bpftrace stops no process:
-a traced test keeps the timing, the signals and the setuid sudo it has untraced,
-which is why this trace replaced the strace one, whose ptrace stop changed what fifteen tests saw.
+a traced test keeps the timing, the signals and the setuid sudo it has untraced.
 One bpftrace runs for the whole run rather than one per binary, so its start cost is paid once.
 For opens, stats, truncates and execs the kernel's hooks give absolute paths (path() on a struct path), so the reader resolves no name against a working directory.
 access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct path the kernel's path() allowlist covers,
@@ -2085,7 +2084,7 @@ nothing else.
 
 ## The router's job notes
 
-What a job or an output of ci.yaml holds that its own lines do not say. These notes stood in ci.yaml as comments; they are here so that the router stays within check-workflow-files.sh's 64,000-byte bound.
+What a job or an output of ci.yaml holds that its own lines do not say. These notes are here so that the router stays within check-workflow-files.sh's 64,000-byte bound.
 
 The `changes` job's `timeout-minutes: 40`: Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9 (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the upload and the paths filter, and 1 each for the ref, the scope and the statement of what decided each slow suite.
 
@@ -2097,7 +2096,7 @@ The output `airlock_lean`: The Lean model's own job, which is minutes rather tha
 
 The job `lint`: Reads the whole tree, so it runs on every non-draft run, also when `changes` failed.
 
-The job `test-reach`: The test-reach search of dispatch://INFRA-3411/spec#b-r3: each test runs in a job ci-ok needs, or .github/test-reach-unhomed.yaml names it. It reads the tree and the workflows and runs no go, bun or build command, so it has no filter: it runs on every non-draft run, also when `changes` failed, in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
+The job `test-reach`: The test-reach search: each test runs in a job ci-ok needs, or .github/test-reach-unhomed.yaml names it. It reads the tree and the workflows and runs no go, bun or build command, so it has no filter: it runs on every non-draft run, also when `changes` failed, in a job of its own so that lint, which an unlabelled pull request waits for, stays short.
 
 The job `test-fixtures`: The shared test fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
 
@@ -3043,12 +3042,12 @@ commit; deleting the variable turns them on again.
 ## The go-notices job beside lint
 
 The go-notices cache restore, the release-path check and the notices step run in a job of their
-own, go-notices, beside the job lint of ci-job-lint.yaml, and no longer at the end of lint's steps.
-dispatch://INFRA-5794's R5 holds an unlabelled pull request's longest chain of jobs (each job from
-its start to its end, plus the longest chain of the jobs it needs) to 9 minutes at the median; at
+own, go-notices, beside the job lint of ci-job-lint.yaml.
+An unlabelled pull request's longest chain of jobs (each job from its start to its end, plus the
+longest chain of the jobs it needs) is held to 9 minutes at the median; at
 4a192712 three probe runs read 10.27, 7.80 and 9.07 minutes, and `lint / lint`, at 6.9 to 9.4
 minutes, set the chain. In those runs the restore took 64 to 75 s, the release-path check 2 s and
-the notices step 112 to 117 s, about 3 minutes that lint and the chain no longer wait for. The
+the notices step 112 to 117 s. The
 cost is one more runner on every non-draft run, with its own checkout and Go setup; where the
 go_notices filter matched nothing, its three steps skip. The two jobs run side by side under
 ci.yaml's job lint, which still calls the one file and keeps the `if:` and the gates of these
@@ -3854,22 +3853,20 @@ serial tests at 0.03-0.11 of a core. Serial tests of one package cannot run besi
 the store's are split in two groups, each a leg of its own, and delivery moves beside the NATS
 auth service, whose leg was idle as well.
 
-The Legion state intake outgrew its leg. In the every-job runs 46040397906, 46040403701 and
-46040410283 (2026-11-27, at 09bf0bc6aa0), leg 3 took 16.3-16.5 minutes as a job, Dispatch's
+The Legion state intake outgrew its leg. In the every-job runs, leg 3 took 16.3-16.5 minutes
+as a job, Dispatch's
 commands and lighter packages beside `internal/dispatch/legion`, which ran 909-919 s of it with
 every test serial: its seeded model of the read rule
-(`TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute`, #4432)
+(`TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute`)
 508 s and its other 119 tests 414 s, where cmd/dispatch took 326 s. So its tests run in two groups,
 the model alone and the rest, in legs 4 and 5, modelled at 508 and 414 s from each test's longest
 time in those runs. A leg that runs a group runs that package alone, so Dispatch's other packages,
 1,529 s of package time in those runs, run in leg 6 with the rest of the module: 1,876 s there,
 469 s over four cores, cmd/dispatch the longest, where the rest of the broker's 1,541 s took
-377-394 s of step in the same runs. #5888 has since run the model's seeds beside each other, each
-on a rig of its own, and the whole package took 617 s in main's run 46059758378 where it had taken
-909-919 s, so the model's leg now ends well inside its modelled 508 s.
+377-394 s of step in the same runs.
 
-The broker's command outgrew its leg next. In the every-job runs 46089673909, 46089678099 and
-46089682298 (2026-11-28, at da8c086f7b2c), leg 1 took 13.7-13.9 minutes as a job: cmd/cipherd ran
+The broker's command outgrew its leg next. In the every-job runs, leg 1 took 13.7-13.9 minutes
+as a job: cmd/cipherd ran
 733-737 s of it, every one of its 206 tests serial, beside the NATS auth service (192-196 s) and
 the writer hold's client (68-73 s). So its tests run in two groups, in legs 1 and 2, dealt by
 `.github/scripts/go_legs_groups.py` from those runs and modelled at 373 s each from each test's
@@ -4223,7 +4220,7 @@ carries a Postgres service. The model's control, a sender broken on purpose whos
 search must find (TestTheClaimModelCatchesEachBrokenSender), is a test of its own and runs in
 envoy-go's race-impossible job, one line after another there, so it has that runner's cores
 while it runs and the claim model's job waits on the search of the sender as built alone: that
-search took 11 min 17 s of the 12 min 48 s the one test took in job 140032939278, and the
+search took 11 min 17 s of the 12 min 48 s the one test took, and the
 control the other 1 min 31 s.
 
 ## Why the document service runs alone under the race detector
@@ -4250,7 +4247,7 @@ detector alone (994.286 s, job 137289139624, against 1770.949 s for this run, jo
 is gone.
 The package's TestMain count of the services its tests left alive, which that job ran with -v
 to print, prints here too, since gotestsum's standard-verbose format prints the test binary's own
-output (`docs: 1286 services built, 0 still alive` in job 137289139255), and fails the run as it
+output (`docs: 1286 services built, 0 still alive`), and fails the run as it
 did there. What the race
 build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory
 bounds and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
@@ -4262,8 +4259,7 @@ on each of these three lines (ci_job_reads.py's CLEANUP_DETECTOR). GODEBUG on th
 itself makes the go tool run the detector too, and it prints `checkfinalizers: queue: 0
 finalizers + 0 cleanups` lines of its own to its standard error: gotestsum lists them under
 `=== Errors` in its summary, and go-test.sh reads a line there as a reason to refuse a merge
-group's retry. Run 45878794448 showed them in the race-docs legs (job 140112941182),
-envoy-go-race-impossible (job 140112941400) and envoy-go-alone (job 140112941494).
+group's retry.
 
 ## The real-process memory tests, and why they are a job of their own
 
@@ -4550,10 +4546,9 @@ moved-approval advice, the suite whose rows it is built like. The fixture CI job
 step after the CI-result suite in run 46101801634, and is queued after the broker credential
 tests.
 
-The suites run in two legs, because one job of all fourteen ran past the 5 minutes R5 of
-dispatch://INFRA-5794/spec#b-r5 sets for envoy-session-stall: 4.65 to 5.28 minutes over six runs
-at fb7cde5c (pull-request runs 46434636490, 46486114153, 46486125202 and 46486137338; every-job
-runs 46436090694 and 46482591324), 5.28 at the 90th percentile. Of each job's 4.7 to 5.2
+The suites run in two legs, because one job of all fourteen ran past the 5 minutes R5
+sets for envoy-session-stall: 4.65 to 5.28 minutes over six runs, 5.28 at the 90th percentile.
+Of each job's 4.7 to 5.2
 minutes, the rig before the first suite took 117 to 143 s, 77 to 83 s of it the build of the six
 Go commands, and the pool 156 to 164 s, its four longest suites side by side and the other ten
 waiting 78 to 154 s for a core. The suites' walls in the pool, the median of those six jobs: the
@@ -4579,16 +4574,15 @@ bucket again, and refuses its two list routes, with no active-sessions sample, w
 stand behind that copy. The job runs every scenario of the script: reread, interrupt (stop
 and restart), recreate-live (both shapes) and refuse, each in a leg of its own.
 
-The four ran one after another in one job of 9.7 minutes, job 140854851306 of run 46104675479
-(2026-11-28, at 0142be30d78e), by the step and log times: the rig (checkout, Go and the
+The four ran one after another in one job of 9.7 minutes, by the step and log times: the rig
+(checkout, Go and the
 go-envoy cache) 18 s, the script's builds of refillrig, the listener and natsd 4 s on that warm
 cache, then reread 1 min 36 s, interrupt 2 min 47 s, recreate-live 2 min 27 s and refuse 2 min
 27 s, most of it the 130 s it keeps NATS down, past the listener's 2-minute bound. In three
-unlabelled pull-request runs at that head that changed a comment of the listener (46106674202,
-46106678064 and 46106683286, dispatch://INFRA-5794/comment/749818e1-a5a6-4b84-a907-4f67b3f2b0d2),
+unlabelled pull-request runs at that head that changed a comment of the listener,
 every other job had ended by 7.3 to 7.8 minutes and envoy-refill ran 9.0 to 9.4, so the runs
 ended at 10.4 to 11.0 minutes, above the 9 minutes at the median an unlabelled pull request must
-end within (dispatch://INFRA-5794/spec#b-r5). Each scenario starts a listener and a NATS server
+end within. Each scenario starts a listener and a NATS server
 of its own and needs nothing another left, so they run in legs of one matrix, envoy-refill-legs
 of ci-job-envoy-e2e-local.yaml, each on a runner of its own with the same rig and its own builds.
 The matrix is the committed list of the scenarios the script's `all` runs, in its order, so each
@@ -4604,8 +4598,7 @@ reaches ci-ok through the caller
 ## Why a Go test step runs its go test under gotestsum, and a merge group runs a failed test once more
 
 A merge group runs every job its diff selects, and a Go test that fails once in a hundred runs then
-fails a group whose change could not have broken it (dispatch://INFRA-3411/artifact/decisions-md,
-"The Go retry follows R22"). So a Go test step writes its go test command after
+fails a group whose change could not have broken it. So a Go test step writes its go test command after
 .github/scripts/go-test.sh, as it stands, and the script runs it under gotestsum 1.13.0, which
 .github/actions/install-gotestsum installs from the rows .github/ci-tools.yaml pins: in a merge
 group, with `--rerun-fails=1 --rerun-fails-run-root-test --rerun-fails-abort-on-data-race`, a test

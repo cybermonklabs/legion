@@ -367,10 +367,7 @@ jobs:
       # a 2.2 GB entry per key change; keyed on the Go version, a go.sum change only downloads the
       # changed modules and rebuilds the changed packages, since Go's build cache is
       # content-addressed. Restored only when the notices step and the release-path check run, and
-      # here, before every step of this job that can run go. While these steps were the lint job's,
-      # a restore after that job's NATS floor test, which runs `go build`, met its modules,
-      # read-only files tar cannot replace, and logged 1,139 `Cannot open: File exists` lines and
-      # `Cache not found` (job 138186405808).
+      # here, before every step of this job that can run go.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
@@ -379,7 +376,7 @@ jobs:
       # key (a pull request into a branch cut before it, a dispatch on such a branch, or a re-run of
       # a run made before it) restores on ubuntu-24.04 by the prefix go-notices-Linux-, and an entry
       # keyed go-notices-Linux-ARM64-go<version> starts with that prefix: such a run restored main's
-      # arm64 go-licenses on x86_64 and failed on it with "Exec format error" (run 44437023306). No
+      # arm64 go-licenses on x86_64 and failed on it with "Exec format error". No
       # key of this shape starts with go-notices-Linux-, so no older prefix matches an entry of this
       # shape, and a run of this shape names its own runner's architecture first, so it matches only
       # an entry of that architecture. An entry saved under the old shape still matches the older
@@ -413,7 +410,7 @@ jobs:
       # any of them runs it. With no `if:` it ran on every change, and on one that changes no Go file
       # the restore is skipped, so its go list fetched 156 modules (1.2 GB unpacked) from the
       # proxy. Restoring the cache for it whatever the filter said would cost every run 82 s (the
-      # restore, step 26 of job 138280389296), where the fetch took 7 s in the build cluster. The
+      # restore), where the fetch took 7 s in the build cluster. The
       # cost of the shared filter: a change to release.yaml or one of the scripts alone also runs
       # the notices step.
       - name: Check the legion release's version paths cover every package the binary links

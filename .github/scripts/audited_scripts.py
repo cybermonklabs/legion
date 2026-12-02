@@ -239,7 +239,7 @@ AUDITED_SCRIPTS = {
     # argument. Of its ten cases one runs a go test of this repository's packages: forced-order.sh
     # over the fixture package ./internal/testnats/hooktest/skiponly/, whose one forced-order test
     # skips itself, the refusal that case holds; the other four refusals are refused before
-    # anything is built (dispatch://INFRA-3411's test-value-md, row 9.8), the summary case and the
+    # anything is built, the summary case and the
     # same in a merge group run forced-order.sh over a module the test writes under its temporary
     # directory, and the three stream cases run a stand-in go that compiles nothing. Every run has
     # GO_TEST_RETRY=off, which changes no test a run selects. So the step runs that package's tests,

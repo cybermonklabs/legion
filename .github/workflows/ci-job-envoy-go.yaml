@@ -608,7 +608,7 @@ jobs:
       # standard-verbose format names each row in the log, as the legs' runs do;
       # .github/go-legs.yaml puts the package `elsewhere`, with this job, so no leg runs it and
       # this is its one run (ADOPTER_PACKAGES in .github/scripts/ci_job_reads.py). The package took
-      # 4.5 s in job 139022226359; the -timeout fires before the step's limit.
+      # 4.5 s; the -timeout fires before the step's limit.
       - uses: ./.github/actions/install-jj
       - name: Test the route adopter under git and jj
         timeout-minutes: 5

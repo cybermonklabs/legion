@@ -1085,10 +1085,8 @@ beside it.
 
 CI's `envoy-go` unit step runs it with `-timeout 20m` (`.github/workflows/ci-job-envoy-go.yaml`),
 in two legs, a group of its tests each (`.github/go-legs/packages/envoy/internal/dispatch/legion.yaml`):
-the seeded test has a leg to itself and the package's other tests the next. That split was
-measured before the seeds ran beside each other, when that test alone took 508 s of the package's
-919 s on CI's runner; with its seeds beside each other the whole package took 617 s in one leg
-(run 46059758378). A command that runs the whole package passes the same `-timeout`:
+the seeded test has a leg to itself and the package's other tests the next. A command that runs the
+whole package passes the same `-timeout`:
 
 ```sh
 cd packages/envoy

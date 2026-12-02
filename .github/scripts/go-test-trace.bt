@@ -2,8 +2,8 @@
 /*
  * .github/scripts/go-test-trace.bt
  *
- * The tracer .github/scripts/go-test-trace.sh keys on each Go test binary's own cgroup. Unlike
- * strace, it stops no process: the kernel's hooks see each read and the program draws the event
+ * The tracer .github/scripts/go-test-trace.sh keys on each Go test binary's own cgroup. It stops
+ * no process: the kernel's hooks see each read and the program draws the event
  * off the ring buffer, so a traced test behaves as it does untraced.
  *
  * .github/scripts/go-test.sh starts one for its whole run, before gotestsum, as
@@ -21,7 +21,7 @@
  *
  * `-B line` keeps the output line-buffered, so the wrapper reads each event whole as it is written.
  *
- * THE EVENTS, and how each covers a read strace's -exec trace covered. The open, stat, truncate and
+ * THE EVENTS, and the reads each covers. The open, stat, truncate and
  * exec hooks bear a struct path, so the kernel resolves it with path() and the line holds the
  * absolute path; the reader (ci_filter_coverage.py's Trace) reads it whole.
  *   security_file_open      an open: the file's bytes are read, or written by its flags (O_WRONLY,

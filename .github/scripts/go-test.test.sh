@@ -270,7 +270,7 @@ echo "case: the cleanup detector on the test binary alone (-exec) leaves go's st
 # `-exec 'env GODEBUG=checkfinalizers=1'`. With GODEBUG=checkfinalizers=1 on the go command itself
 # the go tool runs the detector too and prints a `checkfinalizers: queue: …` line to its own
 # standard error at each collection, so the summary lists them under === Errors and a failed
-# test is not run again; run 45878794448 of the CI workflow showed that in three jobs.
+# test is not run again.
 run_case exec merge_group "$go_test" go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' ./once/
 check "passes its step, the test that fails once having run again" "$(is "$status" 0)"
 check "hands gotestsum the -exec flag with its value as one word" \
