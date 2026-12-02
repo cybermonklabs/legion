@@ -2234,7 +2234,11 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			cancelKeyword = cancel
 			go func() {
 				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
-				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
+				outcome := searchKeywordFallbackOutcome(ctx, keywordCtx, err)
+				if s.afterHedgedKeywordRead != nil {
+					s.afterHedgedKeywordRead()
+				}
+				read <- hedgedKeywordRead{response: response, err: err, outcome: outcome}
 			}()
 		})
 	}

@@ -669,6 +669,12 @@ type server struct {
 	// in pg_stat_activity
 	// (TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead).
 	keepLosingKeywordRead bool
+	// afterHedgedKeywordRead runs on the keyword read's goroutine after runKeywordSearch returns
+	// and before it sends its answer (runHedgedMeaningSearch); nil, which every server the
+	// deployment builds leaves it, runs nothing. Only a test sets it to end the held meaning
+	// statement once the keyword read has returned
+	// (TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback).
+	afterHedgedKeywordRead func()
 	// duplicateBound overrides the bound the near-copy gate's read runs under; zero, which every
 	// server the deployment builds leaves it, means duplicateGateTimeout. Only a test sets it: a
 	// case that reads the gate's verdict gives it a bound of its own (testServerOptions'
