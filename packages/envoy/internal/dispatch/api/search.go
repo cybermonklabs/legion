@@ -159,10 +159,10 @@ const (
 // ranked, read and measured apart from the four arms beside it.
 //
 // Every arm narrows its rows to the one project $2 names, or keeps every project's where $2 is
-// empty, and by a date window of its start alone; the statements of a search naming several
-// projects, or an end to the window, take searchKeywordLegsIn's other forms.
+// empty, and by a date window of its start alone. buildSearchKeywordLegs also supports
+// multiple projects, an end to the date window, and an explicit kind set.
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return searchKeywordLegsIn(rank, searchOneProject, searchSince)
+	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
@@ -196,10 +196,9 @@ const (
 	searchUntil
 )
 
-// searchKeywordLegsIn is searchKeywordLegs with every arm narrowed by projects (searchProjectScope)
-// and by window.
-func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchProjectScope, window searchWindow) string {
-	return `
+// buildSearchKeywordLegs emits only the arms admitted by kinds for the given project and date scope.
+func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
@@ -215,10 +214,9 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
          true, ` + rank("i.search") + `
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.of("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-  union all
-` + searchDocumentKeywordLegIn(rank, projects, window) + `
-  union all
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
+	document := searchDocumentKeywordLegIn(rank, projects, window)
+	comment := `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -229,8 +227,8 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
    where c.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-  union all
+		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
+	ask := `
   select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
          null::text, null::text[],
@@ -241,8 +239,8 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where k.search @@ q.tsq and ` + projects.of("coalesce(i.project_key, p.key)") +
-		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window) + `
-  union all
+		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window)
+	message := `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
@@ -250,6 +248,25 @@ func searchKeywordLegsIn(rank func(searchColumn string) string, projects searchP
     from messages m join issues i on i.key = m.issue_key, q
    where m.search @@ q.tsq and ` + projects.of("i.project_key") +
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window)
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
+}
+
+// Only the first issue select names every column. Supply the same names for a subset that
+// starts with a different kind, so ranking, text reads, and visibility use the same shape.
+func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+	selected := make([]string, 0, len(arms))
+	for index, arm := range arms {
+		if kinds&(1<<index) == 0 {
+			selected = append(selected, arm)
+		}
+	}
+	sql := strings.Join(selected, "\n  union all")
+	if kinds&1 == 0 {
+		return sql
+	}
+	return `select * from (` + sql + `
+) keyword_arms(kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers,
+                issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r)`
 }
 
 // searchRowFilters is the status, author and date filter every leg of every search narrows by,
@@ -325,9 +342,9 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // projects, and the Until forms each of them with the date window's end (searchWindow).
 var (
 	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
-	searchKeywordLegsSeveralSQL      = searchKeywordLegsIn(searchKeywordRank, searchSeveralProjects, searchSince)
-	searchKeywordLegsUntilSQL        = searchKeywordLegsIn(searchKeywordRank, searchOneProject, searchUntil)
-	searchKeywordLegsSeveralUntilSQL = searchKeywordLegsIn(searchKeywordRank, searchSeveralProjects, searchUntil)
+	searchKeywordLegsSeveralSQL      = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, 0)
+	searchKeywordLegsUntilSQL        = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, 0)
+	searchKeywordLegsSeveralUntilSQL = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, 0)
 )
 
 // searchKeywordRank is search's rank of a keyword arm's row by its search vector, searchColumn.
@@ -645,11 +662,25 @@ func searchKindsCTE(arms, exclude string, seen int) string {
 `
 }
 
+const (
+	searchIssueKind = iota
+	searchDocumentKind
+	searchCommentKind
+	searchAskKind
+	searchMessageKind
+)
+
 // searchIndexedKinds are the five kinds the search index holds, spelled as every keyword arm and
 // every meaning_* CTE spells its own kind column: the whole vocabulary of the route's kind
 // parameter. A party, a component or any other node of the reference graph is read from its own
 // route and is in no index here, so naming one is a refusal and not an empty page.
-var searchIndexedKinds = [...]string{"issue", "document", "comment", "ask", "message"}
+var searchIndexedKinds = [...]string{
+	searchIssueKind:    "issue",
+	searchDocumentKind: "document",
+	searchCommentKind:  "comment",
+	searchAskKind:      "ask",
+	searchMessageKind:  "message",
+}
 
 // searchKinds is which kinds one search leaves out: a bit per kind of searchIndexedKinds, set
 // when that kind is not ranked, counted or paged. It names the kinds left out rather than the
@@ -692,11 +723,14 @@ func parseSearchKinds(values []string) (searchKinds, bool) {
 // related-item check, whose derived statements number their own parameters on from search's
 // (related_statements.go), and four tests pin those numbers.
 //
-// The predicate runs where the two bodies meet, over the union's rows, and not inside each arm:
-// a row of a kind left out is dropped before anything ranks, pages or counts it, while the
-// meaning arms' candidate CTEs, statements of their own above that union, still gather their
-// nearest vectors.
+// Live statements omit unused candidate arms. This predicate also protects totals and ranking
+// when a caller supplies a shared SQL source.
 func (k searchKinds) exclusion() string {
+	return k.exclusionOn("kind")
+}
+
+// exclusionOn qualifies the predicate with a SQL column literal supplied by the caller.
+func (k searchKinds) exclusionOn(column string) string {
 	if k == 0 {
 		return ""
 	}
@@ -706,7 +740,15 @@ func (k searchKinds) exclusion() string {
 			left = append(left, "'"+kind+"'")
 		}
 	}
-	return "kind in (" + strings.Join(left, ", ") + ")"
+	return column + " in (" + strings.Join(left, ", ") + ")"
+}
+
+// candidateKinds keeps typed source arms when the predicate excludes every kind.
+func (k searchKinds) candidateKinds() searchKinds {
+	if k == searchNoKind {
+		return 0
+	}
+	return k
 }
 
 // searchStatements is one set's statements: searchQuery's text and each of the three
@@ -756,6 +798,10 @@ func (k searchKinds) statements() *searchStatements {
 type searchKeywordStatements struct {
 	once                                                       sync.Once
 	keyword, keywordSeveral, keywordUntil, keywordSeveralUntil string
+	// one, several, oneUntil and severalUntil are the keyword legs the four texts are built over,
+	// each arm a kind of the set (buildSearchKeywordLegs), which a meaning text of the same kinds
+	// fuses with (searchStatements.build).
+	one, several, oneUntil, severalUntil string
 }
 
 // searchKeywordsByKinds is each set of kinds' keyword texts.
@@ -769,12 +815,17 @@ func (k searchKinds) keywords() *searchKeywordStatements {
 	own := &searchKeywordsByKinds[k]
 	own.once.Do(func() {
 		exclude := k.exclusion()
-		own.keyword = searchQOpener(9) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, exclude, searchSeenParam)
-		own.keywordSeveral = searchQOpener(9) + searchQueryBody(searchKeywordLegsSeveralSQL, searchFusedSQL, exclude, searchSeenParam)
+		kinds := k.candidateKinds()
+		own.one = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchSince, kinds)
+		own.several = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchSince, kinds)
+		own.oneUntil = buildSearchKeywordLegs(searchKeywordRank, searchOneProject, searchUntil, kinds)
+		own.severalUntil = buildSearchKeywordLegs(searchKeywordRank, searchSeveralProjects, searchUntil, kinds)
+		own.keyword = searchQOpener(9) + searchQueryBody(own.one, searchFusedSQL, exclude, searchSeenParam)
+		own.keywordSeveral = searchQOpener(9) + searchQueryBody(own.several, searchFusedSQL, exclude, searchSeenParam)
 		own.keywordUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+			searchQueryBody(own.oneUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 		own.keywordSeveralUntil = searchQOpenerIn(9, searchUntil) +
-			searchQueryBody(searchKeywordLegsSeveralUntilSQL, searchFusedSQL, exclude, searchSeenParamUntil)
+			searchQueryBody(own.severalUntil, searchFusedSQL, exclude, searchSeenParamUntil)
 	})
 	return own
 }
@@ -795,25 +846,25 @@ func (k searchKinds) statementsOf(set vectorsets.Set) *searchStatements {
 
 // build writes k's texts over set into pair, which its once holds the caller to.
 func (pair *searchStatements) build(k searchKinds, set vectorsets.Set) {
-	exclude := k.exclusion()
+	exclude, kinds := k.exclusion(), k.candidateKinds()
 	keywords := k.keywords()
 	pair.keyword, pair.keywordSeveral = keywords.keyword, keywords.keywordSeveral
 	pair.keywordUntil, pair.keywordSeveralUntil = keywords.keywordUntil, keywords.keywordSeveralUntil
 	meaning := func(legs string, scope meaningProjectScope) string {
 		return searchQOpener(12) +
-			searchQueryMeaningBody(set, legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope)
+			buildSearchMeaningBody(set, legs, searchFusedSQL, exclude, searchMeaningSeenParam, scope, searchSince, kinds)
 	}
 	meaningUntil := func(legs string, scope meaningProjectScope) string {
 		return searchQOpenerIn(12, searchUntil) +
-			searchQueryMeaningBodyIn(set, legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil)
+			buildSearchMeaningBody(set, legs, searchFusedSQL, exclude, searchMeaningSeenParamUntil, scope, searchUntil, kinds)
 	}
-	pair.meaningEvery = meaning(searchKeywordLegsSQL, meaningEveryProject)
-	pair.meaningScoped = meaning(searchKeywordLegsSQL, meaningOneProject)
-	pair.meaningJoined = meaning(searchKeywordLegsSQL, meaningOneProjectJoined)
-	pair.meaningSeveral = meaning(searchKeywordLegsSeveralSQL, meaningSeveralProjects)
-	pair.meaningSeveralJoined = meaning(searchKeywordLegsSeveralSQL, meaningSeveralProjectsJoined)
-	pair.meaningJoinedUntil = meaningUntil(searchKeywordLegsUntilSQL, meaningOneProjectJoined)
-	pair.meaningSeveralJoinedUntil = meaningUntil(searchKeywordLegsSeveralUntilSQL, meaningSeveralProjectsJoined)
+	pair.meaningEvery = meaning(keywords.one, meaningEveryProject)
+	pair.meaningScoped = meaning(keywords.one, meaningOneProject)
+	pair.meaningJoined = meaning(keywords.one, meaningOneProjectJoined)
+	pair.meaningSeveral = meaning(keywords.several, meaningSeveralProjects)
+	pair.meaningSeveralJoined = meaning(keywords.several, meaningSeveralProjectsJoined)
+	pair.meaningJoinedUntil = meaningUntil(keywords.oneUntil, meaningOneProjectJoined)
+	pair.meaningSeveralJoinedUntil = meaningUntil(keywords.severalUntil, meaningSeveralProjectsJoined)
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -1131,9 +1182,9 @@ var (
 	searchQueryMeaningSeveralJoined = searchQOpener(12) + searchQueryMeaningBody(searchEmbeddingsStore, searchKeywordLegsSeveralSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningSeveralProjectsJoined)
 
 	searchQueryMeaningJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchEmbeddingsStore, searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil)
+		buildSearchMeaningBody(searchEmbeddingsStore, searchKeywordLegsUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningOneProjectJoined, searchUntil, 0)
 	searchQueryMeaningSeveralJoinedUntil = searchQOpenerIn(12, searchUntil) +
-		searchQueryMeaningBodyIn(searchEmbeddingsStore, searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil)
+		buildSearchMeaningBody(searchEmbeddingsStore, searchKeywordLegsSeveralUntilSQL, searchFusedSQL, "", searchMeaningSeenParamUntil, meaningSeveralProjectsJoined, searchUntil, 0)
 )
 
 // meaningProjectScope is which of the three shapes of the meaning statement is being composed,
@@ -1224,14 +1275,16 @@ func (scope meaningProjectScope) joined() bool {
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
 func searchQueryMeaningBody(set vectorsets.Set, keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchQueryMeaningBodyIn(set, keywordLegs, fused, exclude, seen, scope, searchSince)
+	return buildSearchMeaningBody(set, keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
 
-// searchQueryMeaningBodyIn is searchQueryMeaningBody with each meaning arm keeping window
-// (searchWindow), as keywordLegs must keep it too.
-func searchQueryMeaningBodyIn(set vectorsets.Set, keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow) string {
+// buildSearchMeaningBody emits the selected meaning arms over the vector set set, which each arm
+// reads (meaningSetFrom), holds its rows to (meaningSetMatch) and orders by (meaningSetDistance).
+// keywordLegs must use the same project scope, date window and kinds so the fused result observes
+// the same filters.
+func buildSearchMeaningBody(set vectorsets.Set, keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	distance, from, match := meaningSetDistance(set, "e", "$9::vector"), meaningSetFrom(set, "e"), meaningSetMatch(set, "e", "$11")
-	return `meaning_issue_candidates as (
+	issue := `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          ` + distance + ` as distance
     ` + from + `
@@ -1242,7 +1295,8 @@ func searchQueryMeaningBodyIn(set vectorsets.Set, keywordLegs, fused, exclude st
    order by distance
    limit $7
 ),
-` + searchMeaningIssueProjection + `meaning_document_candidates as (
+` + searchMeaningIssueProjection
+	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, ds.created_at) as updated_at,
          ` + distance + ` as distance
@@ -1257,8 +1311,9 @@ func searchQueryMeaningBodyIn(set vectorsets.Set, keywordLegs, fused, exclude st
    order by distance
    ` + searchWindowLimit + `
 ),
-` + searchMeaningDocumentProjection + searchMeaningCommentArm(set, scope, window, seen) + `,
-meaning_ask_candidates as (
+` + searchMeaningDocumentProjection
+	comment := searchMeaningCommentArm(set, scope, window, seen) + ",\n"
+	ask := `meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
@@ -1274,7 +1329,8 @@ meaning_ask_candidates as (
    order by distance
    ` + searchWindowLimit + `
 ),
-` + searchMeaningAskProjection + `meaning_message_candidates as (
+` + searchMeaningAskProjection
+	message := `meaning_message_candidates as (
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          ` + distance + ` as distance
     ` + from + `
@@ -1286,7 +1342,19 @@ meaning_ask_candidates as (
    order by distance
    ` + searchWindowLimit + `
 ),
-` + searchMeaningMessageProjection + searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+` + searchMeaningMessageProjection
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
+		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, kinds)
+}
+
+func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
+	var sql strings.Builder
+	for index, arm := range arms {
+		if kinds&(1<<index) == 0 {
+			sql.WriteString(arm)
+		}
+	}
+	return sql.String()
 }
 
 // searchMeaningSimilarity converts the distance carried through the candidate limit
@@ -1338,18 +1406,18 @@ var (
 `
 )
 
-// searchMeaningRankedPage is a meaning statement after its meaning arms: kinds, the keyword legs
-// unioned with the five meaning arms; each list's ranking and depth; fused, as the caller scores;
-// one row per item; the totals; and the page, its snippets cut from texts and the columns a hit
-// shows read by shown (searchPageAndTailReading). seen is the parameter the acting credential is
-// bound at.
-func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int) string {
-	return searchKindsCTE(keywordLegs+`
-  union all select * from meaning_issue
-  union all select * from meaning_document
-  union all select * from meaning_comment
-  union all select * from meaning_ask
-  union all select * from meaning_message`, exclude, seen) + `ranked as (
+// searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
+// their results. seen is the parameter for the acting credential.
+func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
+	var arms strings.Builder
+	arms.WriteString(keywordLegs)
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) == 0 {
+			arms.WriteString("\n  union all select * from meaning_")
+			arms.WriteString(kind)
+		}
+	}
+	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -1530,6 +1598,7 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // runs in place of meaningStatementFor's three. A broadened second run names its shape followed
 // by searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
 // which runs no statement, names searchShapeNone.
+// A request refused before taking a meaning slot names searchShapeBusy.
 const (
 	searchShapeKeyword         = "keyword"
 	searchShapeKeywordDegraded = "keyword-degraded"
@@ -1538,6 +1607,7 @@ const (
 	searchShapeMeaningJoined   = "meaning-joined"
 	searchShapeMeaningAsOf     = "meaning-as-of"
 	searchShapeNone            = "none"
+	searchShapeBusy            = "busy"
 	searchShapeBroadened       = "+broadened"
 )
 
@@ -1547,13 +1617,9 @@ const searchRequestKeyHex = 16
 
 // searchRequestKey is the keyed hash a search's request line names as search_key: the first
 // searchRequestKeyHex hex characters of HMAC-SHA256 under the server's searchLogKey over the
-// normalized request, one JSON array of q as the handler holds it after trimming, project,
-// number_project, status, author, updated_since in RFC 3339 UTC with nanoseconds or "", kinds
-// (the normalized kind set), limit, offset, keywords_only, trees, and as_of, the cut of a search
-// at a past time (searchParameters.versions) in RFC 3339 UTC with nanoseconds or "" for a search
-// of the present. Two requests that differ in any of them carry two keys, and one request sent
-// again carries one, so the log counts repeats of a search without holding its text. The caller
-// is not in it: the line names the caller already, and a key that callers share counts the
+// normalized request: query text, project scope, filters and page options. Times are RFC 3339
+// UTC with nanoseconds, or empty when absent. The log counts repeats without holding query text.
+// The key omits the caller: the line already names the caller, and a shared key counts
 // repeats across them. The key is the server's own and is written nowhere, so neither the hash
 // of a guessed query nor any other hash a reader can make matches it.
 func (s *server) searchRequestKey(parameters searchParameters) string {
@@ -1561,14 +1627,17 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	if parameters.since != nil {
 		since = parameters.since.UTC().Format(time.RFC3339Nano)
 	}
+	until := ""
+	if parameters.until != nil {
+		until = parameters.until.UTC().Format(time.RFC3339Nano)
+	}
 	asOf := ""
 	if parameters.versions != nil {
 		asOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	// Strings, integers and booleans, which json.Marshal always encodes.
-	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.numberProject,
-		parameters.status, parameters.author, since, parameters.kinds, parameters.limit,
-		parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
+	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.projects,
+		parameters.numberProject, parameters.status, parameters.author, since, until, parameters.kinds,
+		parameters.limit, parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
 	mac := hmac.New(sha256.New, s.searchLogKey)
 	mac.Write(normalized)
 	return hex.EncodeToString(mac.Sum(nil)[:searchRequestKeyHex/2])
@@ -1694,13 +1763,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// searchTextProblem is the refusal of a search's q, already trimmed, that both versions of the
-// search route answer: a q of fewer than two characters, and one past the cap `dispatch search`
-// caps it at, counted after trimming so a query the command sends is never refused here. Nil for
-// a q they take. It rides in the URL, as the projects do; the URL budget in SEARCH_QUERY_MAX's doc
-// comment (packages/contracts/src/dispatch-tools-constants.ts) says what keeps it short.
+// searchTextProblem validates trimmed q for both versions of search. A single ASCII digit
+// can be an issue number. Other queries need at least two characters. The maximum is counted
+// in UTF-16 units, as in the client. See SEARCH_QUERY_MAX in dispatch-tools-constants.ts
+// for the URL budget.
 func searchTextProblem(searchText string) *apiError {
-	if utf8.RuneCountInString(searchText) < 2 {
+	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
 	if length := itemblocks.Units16(searchText); length > contracts.SearchQueryMax {
@@ -1828,6 +1896,18 @@ func (s *server) runSearch(ctx context.Context, parameters searchParameters) (mo
 	if parameters.keywordsOnly {
 		run = s.runKeywordsOnly
 	} else if read, ok := s.searchSnapshot(); ok {
+		// Reserve a slot before calling the embedder, so an overloaded request neither
+		// waits for an embedding nor sends another expensive statement to the database.
+		slots := s.meaningSearchSlots()
+		if parameters.waitForMeaning {
+			if err := slots.waitForAnswerer(ctx); err != nil {
+				return model.SearchResponse{}, err
+			}
+		} else if refusal := slots.admitInteractive(); refusal != nil {
+			parameters.noteShape(ctx, searchShapeBusy)
+			return model.SearchResponse{}, refusal
+		}
+		defer slots.release()
 		vector, err := s.embedQuery(ctx, read.Embedder, parameters.text)
 		if err != nil {
 			slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
@@ -2009,7 +2089,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	statement := statements.keyword
 	switch {
 	case parameters.versions != nil:
-		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds.exclusion())
+		statement = searchAsOfQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 	case several && until:
 		statement = statements.keywordSeveralUntil
 	case several:
@@ -2063,7 +2143,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
 	if parameters.versions != nil {
-		statement = searchAsOfMeaningQuery(read.Set, *parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds.exclusion())
+		statement = searchAsOfMeaningQuery(read.Set, *parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
 		shape = searchShapeMeaningAsOf
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the

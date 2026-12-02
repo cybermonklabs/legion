@@ -3183,11 +3183,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						filter.narrow(&parameters)
 					}
 					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 					if statement.meaning {
 						arguments = searchMeaningQueryArguments(parameters, vectors[0], searchMeaningFloor, w.embedder.Identity())
 						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-						live = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, statement.ranksFirst, parameters.kinds.exclusion())
+						live = searchAsOfMeaningQuery(searchEmbeddingsStore, versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

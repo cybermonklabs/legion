@@ -85,9 +85,9 @@ func meaningStatementsOf(set vectorsets.Set) map[string]mainMeaningStatement {
 			statements[fmt.Sprintf("kinds-%02d-%s.sql", kinds, form.field)] = mainMeaningStatement{named, form.field, form.text, asText}
 		}
 		statements[fmt.Sprintf("asof-kinds-%02d-ranksFirst.sql", kinds)] =
-			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(set, versions, true, kinds.exclusion()), asText}
+			mainMeaningStatement{named, "asOf ranksFirst", searchAsOfMeaningQuery(set, versions, true, kinds), asText}
 		statements[fmt.Sprintf("asof-kinds-%02d-readsWhole.sql", kinds)] =
-			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(set, versions, false, kinds.exclusion()), asText}
+			mainMeaningStatement{named, "asOf readsWhole", searchAsOfMeaningQuery(set, versions, false, kinds), asText}
 	}
 	related := relatedMeaningStatementsOf(set)
 	for name, text := range map[string]string{
@@ -227,9 +227,12 @@ func meaningGoldenDifference(got, want []byte) string {
 // names no vector set and calls none of this branch's builders: on main, this file does not
 // build. Write it into the checkout, and run the capture there, which writes the full-text
 // goldens and SHA256SUMS again under main's own -update (updateFixtures) and removes every other
-// file of the directory:
+// file of the directory. Since main's #6358, searchAsOfMeaningQuery takes a set of kinds where
+// that file passes their exclusion, so the second command makes its two as-of calls pass the set
+// of kinds itself, which renders main's as-of statement of those kinds as before:
 //
 //	git show 2a313aace:packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go >packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
+//	sed -i 's/searchAsOfMeaningQuery(versions, \(true\|false\), set\.exclusion())/searchAsOfMeaningQuery(versions, \1, set)/' packages/envoy/internal/dispatch/api/meaning_statements_golden_test.go
 //	cd packages/envoy && go test -count=1 -run '^TestMainMeaningStatementsGolden$' ./internal/dispatch/api/ -update
 //
 // In this tree the goldens are written by -update-main-meaning-statements alone

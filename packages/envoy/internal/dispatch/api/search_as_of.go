@@ -66,14 +66,18 @@ import (
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
 //   - text_issues, the issues of text_posts at the cut (searchAsOfIssues).
-func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int) string {
+func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
 		columns, posts = "v.kind, v.id, v.project_key, ", searchAsOfBoundedPosts(seen)
 	}
+	onlyKinds := ""
+	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
+		onlyKinds = " and not (" + exclude + ")"
+	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
-		" as r from text_versions v, q where v.search @@ q.tsq),\n" + posts + searchAsOfIssues
+		" as r from text_versions v, q where v.search @@ q.tsq" + onlyKinds + "),\n" + posts + searchAsOfIssues
 }
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that
@@ -244,13 +248,13 @@ func searchAsOfLiteral(versions store.TextVersions) string {
 // searchAsOfPostArms for one that reads each post kind's matches whole. The columns a hit only
 // shows that a write changes - a comment's document as its anchor names it, an ask's documents and
 // its typed block - are null here and read for the page's rows alone (searchAsOfShown).
-func searchAsOfKeywordLegs(cut string, ranksFirst bool) string {
+func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) string {
 	posts := searchAsOfPostArms
 	if ranksFirst {
 		posts = searchAsOfBoundedPostArms
 	}
 	rank := searchKeywordRank("v.search")
-	return `
+	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
@@ -266,11 +270,12 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool) string {
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ($2 = '' or i.project_key = $2)` +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
-  union all
-` + searchAsOfDocumentLegs(cut) + `
-  union all
-` + posts
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
+	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
+		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
+	}
+	return legs
 }
 
 // searchAsOfCommentArm, searchAsOfAskArm and searchAsOfMessageArm are each post kind's arm at the
@@ -305,34 +310,28 @@ const (
 // post kind's matches whole (searchAsOfPosts): each matched post of text_posts, with its issue at
 // the cut from text_issues, narrowed by the project and the three filters as the present arms
 // narrow (searchKeywordLegs).
-var searchAsOfPostArms = searchAsOfCommentArm + `, q
+var searchAsOfPostArms = [...]string{
+	"\n" + searchAsOfCommentArm + `, q
    where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2)` +
-	searchRowFilters("i.status", "c.author", "coalesce("+searchAsOfEditedAt("comments", "c")+", c.created_at)", searchSince) + `
-  union all
-` + searchAsOfAskArm + `, q
+		searchRowFilters("i.status", "c.author", "coalesce("+searchAsOfEditedAt("comments", "c")+", c.created_at)", searchSince),
+	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2)` +
-	searchRowFilters("i.status", "k.author", "coalesce("+searchAsOfEditedAt("asks", "k")+", k.created_at)", searchSince) + `
-  union all
-` + searchAsOfMessageArm + `, q
+		searchRowFilters("i.status", "k.author", "coalesce("+searchAsOfEditedAt("asks", "k")+", k.created_at)", searchSince),
+	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ($2 = '' or i.project_key = $2)` +
-	searchRowFilters("i.status", "m.author", "coalesce("+searchAsOfEditedAt("messages", "m")+", m.created_at)", searchSince)
+		searchRowFilters("i.status", "m.author", "coalesce("+searchAsOfEditedAt("messages", "m")+", m.created_at)", searchSince),
+}
 
-// searchAsOfBoundedPostArms is the comment, ask and message arms at the cut for a search that
-// ranks first (searchAsOfBoundedPosts): the columns of searchAsOfPostArms for each post at or above
-// its kind's boundary, read from text_posts and text_issues, and each row of text_standing below
-// its kind's boundary with its id and its rank alone, which no leg reaches and kinds counts. The
-// search narrows by nothing but a project, and text_standing has applied that, so these arms test
-// none.
-const searchAsOfBoundedPostArms = searchAsOfCommentArm + `
-   where c.kind = 'comment'
-  union all
-` + searchAsOfAskArm + `
-   where k.kind = 'ask'
-  union all
-` + searchAsOfMessageArm + `
-   where m.kind = 'message'
-  union all
-  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
+// searchAsOfBoundedPostArms reads posts at or above their kind's boundary.
+var searchAsOfBoundedPostArms = [...]string{
+	"\n" + searchAsOfCommentArm + ` where c.kind = 'comment'`,
+	"\n" + searchAsOfAskArm + ` where k.kind = 'ask'`,
+	"\n" + searchAsOfMessageArm + ` where m.kind = 'message'`,
+}
+
+// The tail keeps the rank and identity of posts below the boundary so total remains exact.
+const asOfPostKinds searchKinds = (1 << searchCommentKind) | (1 << searchAskKind) | (1 << searchMessageKind)
+const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uuid, null::uuid, w.id, null::text,
          null::text, null::text[],
          null::text, null::text, null::text, null::text, null::text, null::timestamptz,
          false, w.r
@@ -480,11 +479,10 @@ page as (
 // search answers no node the reader may not see today. ranksFirst is whether the search ranks each
 // post kind first (searchParameters.ranksFirstAtACut), which chooses how the post arms read their
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
-// filters to its posts, so it serves only a search that narrows by none of them. exclude is the
-// kinds the search leaves out (searchKinds.exclusion), as searchQuery's own set writes it.
-func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, exclude string) string {
-	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, searchSeenParam)
+// filters to its posts, so it serves only a search that narrows by none of them.
+func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
 // searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions, over the vector set set: the
@@ -492,13 +490,13 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, exclude strin
 // its owner and narrows by the project and the three filters inside its candidate limit, as the
 // joined shape does (meaningOneProjectJoined), which answers for every row whether or not the fill
 // of embeddings.project_key labelled it. ranksFirst chooses its keyword legs' reading of the posts,
-// as it does searchAsOfQuery's, and exclude is the kinds the search leaves out, as it is there. A
+// as it does searchAsOfQuery's, and kinds is the kinds the search asks for, as it is there. A
 // search at a cut reads the set search reads now (runMeaningSearch): set is the embeddings store's
 // set, which main's text reads, or a set of the new store, which its windows walk reads in its
 // place (searchAsOfWindows).
-func searchAsOfMeaningQuery(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, exclude string) string {
-	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam) +
-		searchAsOfMeaningBody(set, searchAsOfLiteral(versions), ranksFirst, exclude, searchMeaningSeenParam)
+func searchAsOfMeaningQuery(set vectorsets.Set, versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+		searchAsOfMeaningBody(set, searchAsOfLiteral(versions), ranksFirst, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
 // searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over set:
@@ -528,9 +526,9 @@ func searchAsOfMeaningQuery(set vectorsets.Set, versions store.TextVersions, ran
 // candidate CTEs do before their limits, so a node the acting person may not see takes no place
 // in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
 // the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, exclude string, seen int) string {
+func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	return `meaning_issue_candidates as (
+	issue := `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows(set, "issue", cut, `e.id`, `
                 from issues i
@@ -544,7 +542,8 @@ func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, excl
 		project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), "limit $7") + `
     join issues i on i.key = w.item
 ),
-` + searchMeaningIssueProjection + `meaning_document_candidates as (
+` + searchMeaningIssueProjection
+	document := `meaning_document_candidates as (
   select a.issue_key, a.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, v.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows(set, "document_block", cut, windowOwnerUUID, `
@@ -561,7 +560,8 @@ func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, excl
     join projects p on p.key = a.project_key
     join lateral (select v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
 ),
-` + searchMeaningDocumentProjection + `meaning_comment_candidates as (
+` + searchMeaningDocumentProjection
+	comment := `meaning_comment_candidates as (
   select c.issue_key, c.artifact_id, c.anchor, c.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at, w.distance
     from ` + searchAsOfWindows(set, "comment_block", cut, windowItemUUID, `
@@ -580,8 +580,8 @@ func searchAsOfMeaningBody(set vectorsets.Set, cut string, ranksFirst bool, excl
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
 ),
-` + searchMeaningCommentJoinedProjection + `,
-meaning_ask_candidates as (
+` + searchMeaningCommentJoinedProjection + ",\n"
+	ask := `meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, w.window_id, w.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.distance
@@ -601,7 +601,8 @@ meaning_ask_candidates as (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
 ),
-` + searchMeaningAskProjection + `meaning_message_candidates as (
+` + searchMeaningAskProjection
+	message := `meaning_message_candidates as (
   select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.distance
     from ` + searchAsOfWindows(set, "message_block", cut, windowItemUUID, `
                 from messages m
@@ -615,7 +616,9 @@ meaning_ask_candidates as (
     join messages m on m.id = w.item
     join issues i on i.key = m.issue_key
 ),
-` + searchMeaningMessageProjection + searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen)
+` + searchMeaningMessageProjection
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of set
