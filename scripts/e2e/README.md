@@ -5794,7 +5794,8 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/refusal-fallback-omp.sh     # → "refusal fallback e2e: PASS in <n>s", exit 0
 ```
 
-One rule holds for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the session stays off the model that failed until the plugin's cooldown ends, whatever failed the turn, and comes back then. This proof measures it on a content-filter refusal and on a rate limit, both switches in a long turn.
+One rule holds for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the session stays off the model that failed until the plugin's cooldown ends, whatever failed the turn, and comes back then.
+This proof measures it on a content-filter refusal and on a rate limit, both switches in a long turn.
 A rate limit's return no longer waits only for the host's suppression: it waits out the same cooldown.
 Its four panes run together for twenty-five minutes, outside the plugin's unit-test suite.
 The retried-429 pane needs the transport's ten-minute first-event budget, the ten-minute cooldown after it and the request after the return within that span.
