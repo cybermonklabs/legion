@@ -551,7 +551,7 @@ packages/envoy:
     1:
       - internal/dispatch/api: 1                # 935 tests, 357 s modelled
     2:
-      - internal/dispatch/api: 2                # 937 tests, 357 s modelled
+      - internal/dispatch/api: 2                # 938 tests, 364 s modelled (one at its issue pod time, the groups file says)
     3:
       - internal/dispatch/api: 3                # 1,028 tests, 357 s modelled
   # envoy-go-race-docs (job envoy-go-race-docs-legs): one package, internal/dispatch/docs, in

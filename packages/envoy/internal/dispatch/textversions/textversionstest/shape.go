@@ -413,7 +413,7 @@ func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	switch {
 	case issue.N == halvedIssue && number == 2:
 		w.shape.Halved = version
-		return issue.InsertVersion(t, tx, number, halvedSpec())
+		return issue.InsertVersion(t, tx, number, HalvedSpec())
 	case issue.N == noMarkdownIssue && number == 2:
 		w.shape.NoMarkdown = version
 		const content = "%PDF-1.7 a spec version uploaded as a file, with no markdown"
@@ -517,8 +517,13 @@ func (w *shapeWriter) writeDiffering() {
 	})
 }
 
-// halvedSpec is the halved spec's markdown (halvedRepeats, halvedWords).
-func halvedSpec() string {
+// HalvedSpec is the halved spec's markdown (halvedRepeats, halvedWords): its document vector holds
+// every word, and with any issue's key and a title that holds a word of its own,
+// issue_search_vector halves it, so the issue row that names it holds its first half alone, the
+// repeated word. WriteProductionShape writes it as its Halved version, and the search test of the
+// API at a past time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) as one of its
+// issues' spec versions.
+func HalvedSpec() string {
 	var b strings.Builder
 	b.Grow(halvedRepeats*9 + halvedWords*8)
 	b.WriteString(strings.Repeat("rotation ", halvedRepeats))
