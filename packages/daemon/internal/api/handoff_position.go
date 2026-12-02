@@ -17,14 +17,14 @@ import (
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
-// last — the place the task stands at and its steps, the issue's phases rows, its pull request
-// record, nil while none is recorded — the completion route judges the head a completion names
-// against it, and the owed route reads it in merging, where a merged pull request is what finishes
-// the phase (record.MergedInMerging), and for the merge forward that holds the asking role
-// (record.MergeForwardHolds) — its production check, nil while none was ever opened, and the record
-// of its newest run that holds a retro Legion opened after the issue's close
-// (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route reads a
-// role's row where the task stands from these (roleRow).
+// last — the place a role's row is read at (record.RowPlace) and the task's steps, the issue's
+// phases rows, its pull request record, nil while none is recorded — the completion route judges
+// the head a completion names against it, and the owed route reads it in merging, where a merged
+// pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
+// holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
+// opened, and the record of its newest run that holds a retro Legion opened after the issue's
+// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
+// reads a role's row where the task stands from these (roleRow).
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -89,7 +89,10 @@ func (s *server) handoffPosition(ctx context.Context, key string) (completionPos
 			if err != nil {
 				return err
 			}
-			task, counts, at, steps = running.Task, running.Counts, running.Place, stored.Steps[running.Task]
+			task, counts, steps = running.Task, running.Counts, stored.Steps[running.Task]
+			// The row is read at the place the engine reads it (record.RowPlace, workflow's
+			// Walk.rowRead), so the route and the workflow judge a completion on one row.
+			at = record.RowPlace(running.Place, record.Line(steps), record.StandsAt(*issue))
 		}
 		pr, err := s.records.PullRequestRow(ctx, tx, key)
 		if err != nil {

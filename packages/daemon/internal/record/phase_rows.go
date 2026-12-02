@@ -1,6 +1,8 @@
 package record
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -22,8 +24,9 @@ import (
 // role, task and that place, which a caller that writes it back writes as that row. For an issue
 // with no plan rows (task ""), each role has one row, PhaseRowOf's.
 //
-// It is the one reading of a role's row where a walk is known: the engine's (workflow's phaseRow,
-// enter and reportsBefore) and the completion route's (api's roleRow). A reader with no walk reads
+// It is the one reading of a role's row where the task stands on a known walk: the engine's
+// (workflow's phaseRowOn) and the completion route's (api's roleRow). A reader that knows the
+// place of the step it reads reads that step's row (StepRowOf). A reader with no walk reads
 // PhaseRowOf, the row with the highest entry, which is this row at where the task stands while the
 // role works there or worked there last, since a step's entry rises above every row of its role.
 func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, steps []PlanStep) PhaseRow {
@@ -31,8 +34,12 @@ func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, ste
 		return PhaseRowOf(rows, role)
 	}
 	place, ok := rolePlace(role, at, steps)
-	if i := PhaseRowIndex(rows, role); !ok && i >= 0 {
-		return rows[i]
+	if !ok {
+		if i := PhaseRowIndex(rows, role); i >= 0 {
+			return rows[i]
+		}
+		// The role has no row, so no row of its step or of no step stands either (StepRowOf).
+		return PhaseRow{Role: role, StepTask: task}
 	}
 	row, _ := StepRowOf(rows, role, task, place)
 	return row
@@ -44,8 +51,8 @@ type RowFound int
 const (
 	// RowOfTheStep is the row the step's runs wrote.
 	RowOfTheStep RowFound = iota
-	// RowOfNoStep is the role's row of no step (StepTask ""), a row a new generation cleared or the
-	// release before wrote, which was the role's one row and so is the step's.
+	// RowOfNoStep is the role's row of no step (StepTask "", StepPlace 0), a row a new generation
+	// cleared or the release before wrote, which was the role's one row and so is the step's.
 	RowOfNoStep
 	// NoRowOfTheStep is neither: the zero row stamped with the role, the task and the place.
 	NoRowOfTheStep
@@ -54,9 +61,11 @@ const (
 // StepRowOf is role's row among rows of the step at place of task (place 0 for the retro, the
 // merge and a role the task gives no place), and how it was found (RowFound): the row the step's
 // runs wrote; else the role's row of no step; else the zero row stamped with role, task and place.
-// It is the one lookup of a step's row: where a role's row is read (PhaseRowAt) and where a step's
+// It is the one lookup of a step's row: where a role's row is read (PhaseRowAt); where a step's
 // entry raises it (workflow's stepRunRow), which moves a row of no step to the step and starts a
-// step's first row from the role's row now.
+// step's first row from the role's row now; and where a reader knows the place of the step whose
+// report it reads, the report of each step before a running one (workflow's reportsBefore) and of
+// a held parent's last step (workflow's StartHeldRetro).
 func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseRow, RowFound) {
 	noStep := -1
 	for i, row := range rows {
@@ -64,7 +73,7 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 		case row.Role != role:
 		case row.StepTask == task && row.StepPlace == place:
 			return row, RowOfTheStep
-		case row.StepTask == "" && noStep < 0:
+		case row.StepTask == "" && row.StepPlace == 0 && noStep < 0:
 			noStep = i
 		}
 	}
@@ -75,22 +84,50 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 }
 
 // rolePlace is the place (PhaseRow.StepPlace) of the row of role PhaseRowAt reads at at, on a
-// task whose steps are steps: role's place nearest at (NearestPlace) among its steps, the retro,
-// the implementer's (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the
-// retro and the merge. ok is false, and the place 0, where the task gives the role no place.
+// task whose steps are steps: role's place nearest at (nearest), in line order, among its steps,
+// the retro, the implementer's (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0
+// for the retro and the merge. ok is false, and the place 0, where the task gives the role no
+// place.
 func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) (int, bool) {
-	var places []TaskPlace
+	near := nearest{rank: at.Rank()}
 	for _, step := range steps {
 		if claim.Role(step.Role) == role {
-			places = append(places, TaskPlace{Kind: PlaceStep, Position: step.Position})
+			near.see(TaskPlace{Kind: PlaceStep, Position: step.Position})
 		}
 	}
 	if role == phase.RoleFor(phase.Retro) {
-		places = append(places, TaskPlace{Kind: PlaceRetro})
+		near.see(TaskPlace{Kind: PlaceRetro})
 	}
 	if role == phase.RoleFor(phase.Merging) {
-		places = append(places, TaskPlace{Kind: PlaceMerge})
+		near.see(TaskPlace{Kind: PlaceMerge})
 	}
-	place, ok := NearestPlace(places, at)
-	return place.Position, ok
+	return near.place.Position, near.ok
+}
+
+// RowPlace is the place a role's row is read at (PhaseRowAt) for a task standing at at on line
+// (Line), its issue standing in standsIn (StandsAt): at, or, for a task at no act, the place of
+// standsIn on line (PlaceOnLine), the zero place where line holds no such phase. It is the one rule
+// of that place, the engine's (workflow's Walk.rowRead) and the completion route's (api's
+// handoffPosition).
+func RowPlace(at TaskPlace, line []phase.Phase, standsIn phase.Phase) TaskPlace {
+	if at.Kind == "" {
+		at, _ = PlaceOnLine(line, standsIn)
+	}
+	return at
+}
+
+// PlaceOnLine is where a task on line (Line) stands while its issue stands in p: the step of the
+// line that runs as p, at its place from 1, or the retro or the merge at place 0. A phase the line
+// does not hold has no place.
+func PlaceOnLine(line []phase.Phase, p phase.Phase) (TaskPlace, bool) {
+	switch p {
+	case phase.Retro:
+		return TaskPlace{Kind: PlaceRetro}, true
+	case phase.Merging:
+		return TaskPlace{Kind: PlaceMerge}, true
+	}
+	if at := slices.Index(LineSteps(line), p); at >= 0 {
+		return TaskPlace{Kind: PlaceStep, Position: at + 1}, true
+	}
+	return TaskPlace{}, false
 }

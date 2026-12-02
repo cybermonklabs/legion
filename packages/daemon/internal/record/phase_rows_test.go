@@ -67,6 +67,31 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	}
 }
 
+// The engine and the completion route read a role's row at one place (RowPlace): the place the
+// task stands at; for a task at no act, the place on its line of the phase its issue stands in, so
+// a task left at no act while its issue stands in the retro reads the retro's row, not the row of
+// the implementer's first step, which PhaseRowAt reads at no act.
+func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
+	t.Parallel()
+	line := Line([]PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}})
+	for _, tc := range []struct {
+		name     string
+		at       TaskPlace
+		standsIn phase.Phase
+		want     TaskPlace
+	}{
+		{"a task at a step keeps it", TaskPlace{Kind: PlaceStep, Position: 1}, phase.Reviewing, TaskPlace{Kind: PlaceStep, Position: 1}},
+		{"a task at no act in a step's phase", TaskPlace{}, phase.Reviewing, TaskPlace{Kind: PlaceStep, Position: 2}},
+		{"a task at no act in the retro", TaskPlace{}, phase.Retro, TaskPlace{Kind: PlaceRetro}},
+		{"a task at no act in the merge", TaskPlace{}, phase.Merging, TaskPlace{Kind: PlaceMerge}},
+		{"a task at no act in a phase its line does not hold", TaskPlace{}, phase.Testing, TaskPlace{}},
+	} {
+		if got := RowPlace(tc.at, line, tc.standsIn); got != tc.want {
+			t.Errorf("%s: RowPlace(%+v, %s) = %+v, want %+v", tc.name, tc.at, tc.standsIn, got, tc.want)
+		}
+	}
+}
+
 // The step's entry moves a role's row of no step, the row a new generation cleared, to the step
 // (MovePhaseToStep), so the role keeps one row; where the step's own row already stands, the move
 // writes nothing, and the two rows stand as they were.

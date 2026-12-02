@@ -763,7 +763,11 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
 					pr := &record.PullRequest{State: record.PullRequestMerged}
-					returned, err := engine.returnTask(ctx, tx, held, issue, todaysWalk(), Standing{}, pr, false)
+					w, err := engine.walk(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					returned, err := engine.returnTask(ctx, tx, held, issue, w, Standing{}, pr, false)
 					if err != nil {
 						return err
 					}

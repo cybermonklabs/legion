@@ -1060,36 +1060,34 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // event moved back to implementing before the stop - is taken as it is there, and the report of the
 // role that works the phase it stands at is none of a phase that role has left, so it is answered
 // as the run the stop ended (pastReportOf). A task with plan rows takes it the same way, whatever
-// step it stands at now; the test of the run itself is ranUnreported.
-func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token) (bool, error) {
+// step it stands at now; the test of the run itself is ranUnreported, on row, role's row where the
+// task stands as handoff read it in this transaction.
+func (e *Engine) leftItsPhase(issue record.Issue, row record.PhaseRow, role claim.Role, token claim.Token) bool {
 	at := issue.Phase
 	if record.HeldForChildren(issue) || record.HeldFor(issue, record.HoldTaskStopped) {
 		at = record.StandsAt(issue)
 	}
 	if works := RoleFor(at); at == phase.Admitted || works == "" || works == role || phase.LeftBy(role, at) == "" {
-		return false, nil
+		return false
 	}
-	return e.ranUnreported(ctx, tx, issue, role, token)
+	return e.ranUnreported(issue, row, token)
 }
 
-// ranUnreported says whether role started its step in this run and has not reported it.
+// ranUnreported says whether the role of row, its row where issue's task stands, started its step
+// in this run and has not reported it.
 // EntryTask is the durable start: enter writes it with the entry, generation clears remove it,
 // and a carried run keeps it. Entry alone survives a clear, and a claim can exist only for a
 // production check's look. Neither proves a started step. A completion without a token reports
 // no run. The first late report is recorded by leftItsPhase, or refused and spent by lateReport
 // when the task's stop ended that started step.
-func (e *Engine) ranUnreported(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token) (bool, error) {
-	if token == "" {
-		return false, nil
-	}
-	row, err := e.phaseRow(ctx, tx, issue, role)
-	if err != nil || row.Completed() {
-		return false, err
+func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, token claim.Token) bool {
+	if token == "" || row.Completed() {
+		return false
 	}
 	if issue.ChildrenWaitedAt != nil && row.EntryRaisedAt.Before(*issue.ChildrenWaitedAt) {
-		return false, nil
+		return false
 	}
-	return row.EntryTask != "", nil
+	return row.EntryTask != ""
 }
 
 // pastCompletion answers role's completion of reported, a phase issue no longer stands in, in one
@@ -1097,41 +1095,34 @@ func (e *Engine) ranUnreported(ctx context.Context, tx pgx.Tx, issue record.Issu
 // records or refuses as late (NotCurrentPhase); late, the refusal handoff answers after the
 // lingering tree's, for a task with plan rows whose stop ended the step's run (lateReport); or
 // neither, where handoff records the completion of a run the daemon moved the issue on from
-// without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows.
-func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal, err error) {
-	past, err := e.pastReportOf(ctx, tx, issue, fact, reported)
-	if err != nil {
-		return nil, nil, err
-	}
-	if late, err = e.lateReport(ctx, tx, issue, fact, reported, past); err != nil {
-		return nil, nil, err
-	}
+// without it (leftPhaseReported), on its own row, moving nothing, with or without plan rows. w is
+// the walk of issue's run and row the role's row where its task stands, as handoff read them in
+// this transaction, which nothing has written since.
+func (e *Engine) pastCompletion(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (now, late *intake.Refusal) {
+	past := e.pastReportOf(issue, w, row, fact, reported)
+	late = e.lateReport(issue, w, row, fact, reported, past)
 	if past != leftPhaseReported && late == nil {
-		return intake.NotCurrentPhase(fact.Role, issue.Phase, issue.Key), nil, nil
+		return intake.NotCurrentPhase(fact.Role, issue.Phase, issue.Key), nil
 	}
-	return nil, late, nil
+	return nil, late
 }
 
 // returnToOf is the phase of the earlier step a failed step's report names as the one its task
-// returns to (fact.ReturnTo), "" where it names none, or the refusal of the step it names
-// (returnStep). It is judged before anything is written, so a refusal moves nothing and leaves
-// the handoff record the report names unused (record.PhaseRow.LastHandoff), and the agent reports
-// again naming it. The workflow keeps the refusal under the report's key (intake.ApplyFact): the
-// same report again is answered HANDOFF_ALREADY_RECORDED, and a report naming another step or
-// none is a new key.
-func (e *Engine) returnToOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (phase.Phase, *intake.Refusal, error) {
+// returns to (fact.ReturnTo) on w, the walk of issue's run as handoff read it, "" where it names
+// none, or the refusal of the step it names (returnStep). It is judged before anything is written,
+// so a refusal moves nothing and leaves the handoff record the report names unused
+// (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps the
+// refusal under the report's key (intake.ApplyFact): the same report again is answered
+// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
+func (e *Engine) returnToOf(issue record.Issue, w Walk, fact intake.HandoffComplete, reported phase.Phase) (phase.Phase, *intake.Refusal) {
 	if fact.ReturnTo <= 0 {
-		return "", nil, nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return "", nil, err
+		return "", nil
 	}
 	target, why := returnStep(issue, w, reported, fact.ReturnTo)
 	if why == "" {
-		return target, nil, nil
+		return target, nil
 	}
-	return "", refused("RETURN_REFUSED", why).Refusal, nil
+	return "", refused("RETURN_REFUSED", why).Refusal
 }
 
 func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
@@ -1166,8 +1157,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// rule's (record.EntriesDiffer), and goes on as before.
 	//
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
-	// later call under that key is judged by the fence again.
-	row, err := e.phaseRow(ctx, tx, *issue, fact.Role)
+	// later call under that key is judged by the fence again. The walk and the row read here are
+	// the ones the reads of the completion's run below read (pastCompletion, returnToOf), since
+	// nothing is written before them.
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, *issue, w, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1192,8 +1189,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal
-		if now, late, err = e.pastCompletion(ctx, tx, *issue, fact, reported); err != nil || now != nil {
-			return intake.Result{Refusal: now}, err
+		if now, late = e.pastCompletion(*issue, w, row, fact, reported); now != nil {
+			return intake.Result{Refusal: now}, nil
 		}
 	}
 	// A worker still in its turn when its tree's root closed can yet complete; linger holds the
@@ -1211,9 +1208,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{Refusal: late}, nil
 	}
-	returnTo, refusal, err := e.returnToOf(ctx, tx, *issue, fact, reported)
-	if err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
+	returnTo, refusal := e.returnToOf(*issue, w, fact, reported)
+	if refusal != nil {
+		return intake.Result{Refusal: refusal}, nil
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
@@ -2581,7 +2578,13 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, issue, w, childrenHold{Start: from,
 			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open})
 	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+	// The walk the issue's write checks is the one the reviewer's row and the restart read: the
+	// retry moves no task, and nothing it writes before the restart writes a plan row.
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	if err := e.writeIssueOn(ctx, tx, issue, w); err != nil {
 		return "", err
 	}
 	// The retry puts the issue back in the phase its worker failed in, which is a phase write
@@ -2590,7 +2593,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return "", err
 	}
 	if from == phase.Reviewing {
-		reviewer, err := e.phaseRow(ctx, tx, issue, claim.RoleReviewer)
+		reviewer, err := e.phaseRowOn(ctx, tx, issue, w, claim.RoleReviewer)
 		if err != nil {
 			return "", err
 		}
@@ -2607,7 +2610,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			reason += ": " + r.reason
 		}
 	}
-	if err := e.restart(ctx, tx, issue, phase.RoleFor(from), func(at Standing) string {
+	if err := e.restart(ctx, tx, issue, w, phase.RoleFor(from), func(at Standing) string {
 		return task(issue, at, record.PhaseRow{}, pr, reason)
 	}, freshSession); err != nil {
 		return "", err
@@ -3571,10 +3574,16 @@ func (e *Engine) phaseRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return record.PhaseRow{}, err
 	}
+	return phaseRowIn(rows, issue, w, role), nil
+}
+
+// phaseRowIn is phaseRowOn on rows, issue's phases rows as the caller read them in tx, so a caller
+// that reads two rows, or the rows for something else too, reads them once.
+func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) record.PhaseRow {
 	task, at := w.rowRead(record.StandsAt(issue))
 	row := record.PhaseRowAt(rows, role, task, at, w.Steps)
 	row.Issue, row.Role = issue.Key, role
-	return row, nil
+	return row
 }
 
 // issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on

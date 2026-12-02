@@ -34,21 +34,15 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseStepKeyVersion-1)
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := store.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
 	// The release before's one write of a phases row, with the columns this test reads (record's
 	// PutPhase names every column, and the same conflict target).
 	const releaseBeforesUpsert = `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place) values `
 	const releaseBeforesTarget = ` on conflict (issue, role) do update set claim = excluded.claim, entry = excluded.entry`
-	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'a plan', 'reviewing', 1, 'in_progress', 'A', 1),
 		('LEGION-209', 'LEGION-209', 'LEGION', 'no plan', 'testing', 1, 'in_progress', 'B', 1)`)
-	exec(releaseBeforesUpsert + `('LEGION-208', 'implementer', 'a', 'head', 0, '', 1, 't', 1), ('LEGION-208', 'reviewer', 'r', '', 0, '', 2, 't', 2),
-		('LEGION-209', 'tester', 'te', '', 0, '', 1, '', 0)` + releaseBeforesTarget)
+	execAll(t, store, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', 'head', 0, '', 1, 't', 1), ('LEGION-208', 'reviewer', 'r', '', 0, '', 2, 't', 2),
+		('LEGION-209', 'tester', 'te', '', 0, '', 1, '', 0)`+releaseBeforesTarget)
 	if _, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0)`); err == nil {
 		t.Fatal("a second row of the implementer was taken before the migration, want the key (issue, role) to refuse it: the fixture is not the old shape")
 	}
@@ -71,7 +65,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	// The row of the implementer's retro, at place 0 of the task, is a row of its own beside the row
 	// of its step, and so is a reviewer's row on the same entry at a later step, which the way back
 	// keeps over the earlier one.
-	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place)
+	execAll(t, store, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place)
 		values ('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0), ('LEGION-208', 'reviewer', 'r', '', 0, '', 2, 't', 4)`)
 	_, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-209', 'tester', 'te', '', 0, '', 2, '', 0)`+releaseBeforesTarget)
 	if err == nil || !strings.Contains(err.Error(), "no unique or exclusion constraint matching the ON CONFLICT specification") {
@@ -79,7 +73,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	}
 	t.Logf("the release before's upsert over the new key is refused: %v", err)
 
-	exec(wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease))
+	execAll(t, store, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease))
 	if got, want := rowsAsText(t, store, key), []string{"issue,role"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the key of phases after the way back = %v, want %v", got, want)
 	}
@@ -87,7 +81,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, folded) {
 		t.Fatalf("the rows after the way back = %v, want each role's row of the highest entry, then the later step, alone: %v", got, folded)
 	}
-	exec(releaseBeforesUpsert + `('LEGION-209', 'tester', 'te', '', 0, '', 2, '', 0)` + releaseBeforesTarget)
+	execAll(t, store, releaseBeforesUpsert+`('LEGION-209', 'tester', 'te', '', 0, '', 2, '', 0)`+releaseBeforesTarget)
 	if got := rowsAsText(t, store, `select entry::text from phases where issue = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"2"}) {
 		t.Fatalf("the tester's entry after the release before's upsert = %v, want 2", got)
 	}
@@ -128,8 +122,7 @@ func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *test
 		t.Fatalf("the refused way back kept %v witnesses, want none", got)
 	}
 
-	s.exec(wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease))
-	s.exec(stepRecords)
+	s.wayBack()
 	if got := rowsAsText(t, s.store, `select concat_ws(' ', witness->>'pass', witness->'entries'->>'implementer') from step_starts_rollback
 		where issue = 'LEGION-208'`); !reflect.DeepEqual(got, []string{"1 3"}) {
 		t.Fatalf("the witness after the step key's way back = %v, want the pass and the entry of the row it kept, %q", got, "1 3")

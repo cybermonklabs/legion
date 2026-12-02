@@ -382,9 +382,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text).
+	// store would keep it (storetext.Text). The implementer's row is completing, read above.
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != position.roleRow(claim.RoleImplementer).LastHandoff {
+		storetext.Text(reported) != completing.LastHandoff {
 		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
 			return
 		}

@@ -118,14 +118,14 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 			return intake.Result{}, err
 		}
 		for _, owner := range owners.suspended {
-			stopped, err := e.cutoverStoppedMerger(ctx, tx, owner)
+			w, row, stopped, err := e.cutoverStoppedMerger(ctx, tx, owner)
 			if err != nil {
 				return intake.Result{}, err
 			}
 			if !stopped {
 				continue
 			}
-			if err := e.oweCutoverMerger(ctx, tx, owner); err != nil {
+			if err := e.oweCutoverMerger(ctx, tx, owner, w, row); err != nil {
 				return intake.Result{}, err
 			}
 			owed = append(owed, owner.issue.Key)
@@ -141,48 +141,48 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 
 // cutoverStoppedMerger is whether owner, a suspended owner of an unfinished phase in a running
 // tree (suspendedPhaseOwners), is a merger the cutover left stopped, by the terms of its own that
-// cutoverMergerRepair states.
-func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
+// cutoverMergerRepair states, with the walk of the issue's run and the merger's phases row where
+// the task stands as it read them, which oweCutoverMerger builds on: nothing between the two
+// writes.
+func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (w Walk, row record.PhaseRow, stopped bool, err error) {
 	issue := owner.issue
 	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
-		return false, nil
+		return Walk{}, record.PhaseRow{}, false, nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
-		return false, err
+		return Walk{}, record.PhaseRow{}, false, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue, claim.RoleMerger)
+	if w, err = e.walk(ctx, tx, issue); err != nil {
+		return Walk{}, record.PhaseRow{}, false, err
+	}
+	row, err = e.phaseRowOn(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil || row.HandoffCommit == "" {
-		return false, err
+		return Walk{}, record.PhaseRow{}, false, err
 	}
 	armed, err := e.cfg.Pods.OpenPodBackstop(ctx, tx, issue.Key, claim.RoleMerger)
 	if err != nil || armed {
-		return false, err
+		return Walk{}, record.PhaseRow{}, false, err
 	}
-	return StartFor(owner.run, owner.root, issue.Generation, phase.Merging), nil
+	return w, row, StartFor(owner.run, owner.root, issue.Generation, phase.Merging), nil
 }
 
 // oweCutoverMerger owes the stopped merger owner its merging task (cutoverMergerRepair): it
-// clears the merger's handoff, reads the merger's phases row, owes the start the boot gives a
-// claim the daemon itself suspended (startSuspendedOwner) from the entry that row names, posts the
-// cutover's message on the issue, and logs on commit the slot mark the queued start carries, read
-// back from the merger's queued rows, since the mark is StartOrOwe's to set.
-func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
+// clears the merger's handoff on row, its phases row on w, the walk of the issue's run, as
+// cutoverStoppedMerger read them, owes the start the boot gives a claim the daemon itself
+// suspended (startSuspendedOwner) from the entry that row names, posts the cutover's message on
+// the issue, and logs on commit the slot mark the queued start carries, read back from the
+// merger's queued rows, since the mark is StartOrOwe's to set.
+func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner, w Walk, row record.PhaseRow) error {
 	issue := owner.issue
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
 	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
 		return err
 	}
-	// The row is read after the clear, so the row the start is built from is the row the
-	// transaction leaves. The clear moves no entry, and the merger's run is the one the selection
+	// The start is built from the row the transaction leaves: row as the clear writes it, with its
+	// handoff emptied, since the clear reads the same row, which nothing has written since the
+	// selection read it. The clear moves no entry, and the merger's run is the one the selection
 	// read: nothing between the two writes a queued row or the claim.
-	row, err := e.phaseRowOn(ctx, tx, issue, w, claim.RoleMerger)
-	if err != nil {
-		return err
-	}
+	row = phaseHandoff{}.onto(row)
 	if _, err := e.startSuspendedOwner(ctx, tx, owner, row); err != nil {
 		return err
 	}

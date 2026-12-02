@@ -667,22 +667,23 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // sends it decorated: with the base-merge sentence where the issue is a parent in testing
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
-func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, told func(Standing) string, freshSession bool) error {
+//
+// w is the walk of issue's run as its one caller holds it (retryPhase). The phases rows are read
+// once, for the standing's text (standingText, which a step's text reads them for) and the role's
+// row, since nothing between the two writes.
+func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
-	w, err := e.walk(ctx, tx, issue)
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w)
+	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
 	if err != nil {
 		return err
 	}
-	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
-	if err != nil {
-		return err
-	}
+	row := phaseRowIn(rows, issue, w, role)
 	work := told(at)
 	row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
@@ -1210,13 +1211,8 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	row := now
 	worker := role != claim.RoleArchitect
 	if worker {
-		if place, _, _, ok := placeOnWalk(*w, record.StandsAt(issue)); w.Stored && ok {
-			var moves bool
-			if row, moves = stepRunRow(rows, now, role, w.Task, place.Place); moves {
-				if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Place); err != nil {
-					return 0, "", err
-				}
-			}
+		if row, err = e.stepRunRow(ctx, tx, issue, *w, rows, now, role); err != nil {
+			return 0, "", err
 		}
 	}
 	row.Issue, row.Role = issue.Key, role
@@ -1259,30 +1255,37 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	return row.Entry, row.EntryTask, nil
 }
 
-// stepRunRow is the row an entry of role's step at place of task raises, among rows, now being the
-// role's row now (record.PhaseRowOf), and whether the entry moves that row to the step. It reads
-// the step's row as every read of one does (record.StepRowOf): the row the step's earlier runs
-// wrote (record.RowOfTheStep), which takes the record the role named last from now, since a return
-// to an earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW); else the role's row of no step
-// (record.RowOfNoStep), which was the role's one row and so is the step's, as the one row of a role
-// was raised at each step it ran, and which the entry moves to the step
-// (record.Store.MovePhaseToStep); else, for a step's first run (record.NoRowOfTheStep), now with no
-// handoff (phaseHandoff), stamped with the step, so the new row carries the record the role named
-// last and the counts of its rounds, and the row of the role's other step keeps its report.
-func stepRunRow(rows []record.PhaseRow, now record.PhaseRow, role claim.Role, task string, place int) (record.PhaseRow, bool) {
-	row, found := record.StepRowOf(rows, role, task, place)
+// stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
+// run and now the role's row now (record.PhaseRowOf). Where the issue stands at a place of a stored
+// walk (placeOnWalk), it is the row of the step at that place, read as every read of one is
+// (record.StepRowOf): the row the step's earlier runs wrote (record.RowOfTheStep), which takes the
+// record the role named last from now, since a return to an earlier step of the role comes after
+// the role named a record at a later one, and the next completion must name one written anew
+// (HANDOFF_NOT_NEW); else the role's row of no step (record.RowOfNoStep), which was the role's one
+// row and so is the step's, as the one row of a role was raised at each step it ran, and which the
+// entry moves to the step (record.Store.MovePhaseToStep); else, for a step's first run
+// (record.NoRowOfTheStep), now with no handoff (phaseHandoff), stamped with the step, so the new
+// row carries the record the role named last and the counts of its rounds, and the row of the
+// role's other step keeps its report. Elsewhere it is now.
+func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
+	role claim.Role,
+) (record.PhaseRow, error) {
+	place, _, _, ok := placeOnWalk(w, record.StandsAt(issue))
+	if !w.Stored || !ok {
+		return now, nil
+	}
+	row, found := record.StepRowOf(rows, role, w.Task, place.Place)
 	switch found {
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
-		row.StepTask, row.StepPlace = task, place
-		return row, false
+		row.StepTask, row.StepPlace = w.Task, place.Place
 	case record.RowOfNoStep:
-		row.StepTask, row.StepPlace = task, place
-		return row, true
+		row.StepTask, row.StepPlace = w.Task, place.Place
+		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Place)
+	default:
+		row.LastHandoff = now.LastHandoff
 	}
-	row.LastHandoff = now.LastHandoff
-	return row, false
+	return row, nil
 }
 
 // EnterArchitect raises the phase entry a root's architect is handed on root, writes task as the

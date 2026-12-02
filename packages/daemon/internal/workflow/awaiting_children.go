@@ -274,7 +274,11 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, i
 	if err != nil || len(open) == 0 {
 		return nil, pr, err
 	}
-	if _, exempt, err := e.samePhaseExempt(ctx, tx, issue); err != nil || exempt {
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return nil, pr, err
+	}
+	if _, exempt, err := e.samePhaseExempt(ctx, tx, issue, w); err != nil || exempt {
 		return nil, pr, err
 	}
 	return open, pr, nil
@@ -282,9 +286,10 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, i
 
 // samePhaseExempt says whether R9 leaves alone a start of the phase issue stands in that open
 // children would hold because the role of that phase stands on an entry a move out of retro or
-// merging raised (acceptedEntry), and answers that role's phases row.
-func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRow(ctx, tx, issue, RoleFor(issue.Phase))
+// merging raised (acceptedEntry), and answers that role's phases row, read on w, the walk of
+// issue's run as the caller read it.
+func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
+	entry, err := e.phaseRowOn(ctx, tx, issue, w, RoleFor(issue.Phase))
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
@@ -451,15 +456,15 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || (pr != nil && pr.State == record.PullRequestMerged) {
 		return false, err
 	}
-	entry, exempt, err := e.samePhaseExempt(ctx, tx, issue)
-	if err != nil || exempt {
-		return false, err
-	}
-	role := RoleFor(issue.Phase)
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
+	entry, exempt, err := e.samePhaseExempt(ctx, tx, issue, w)
+	if err != nil || exempt {
+		return false, err
+	}
+	role := RoleFor(issue.Phase)
 	at, err := e.standingPart(ctx, tx, issue, w)
 	if err != nil {
 		return false, err

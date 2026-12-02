@@ -123,35 +123,21 @@ func oneStepOfStep(line []phase.Phase, steps []record.PlanStep) error {
 	return nil
 }
 
-// PlaceOf is where the task stands while its issue stands in p: the step of the line that runs
-// as p, at its place from 1, or the retro or the merge at place 0. A phase the line does not hold
-// has no place.
+// PlaceOf is where the task stands while its issue stands in p, on w's line
+// (record.PlaceOnLine): the step of the line that runs as p, at its place from 1, or the retro or
+// the merge at place 0. A phase the line does not hold has no place.
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
-	switch p {
-	case phase.Retro:
-		return record.TaskPlace{Kind: record.PlaceRetro}, true
-	case phase.Merging:
-		return record.TaskPlace{Kind: record.PlaceMerge}, true
-	}
-	if at := slices.Index(w.steps(), p); at >= 0 {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
-	}
-	return record.TaskPlace{}, false
+	return record.PlaceOnLine(w.Line, p)
 }
 
 // rowRead is the task and the place of w a role's row is read at (record.PhaseRowAt): w's task and
-// place, or, for a stored task at no act whose issue stands in standsIn, the place of standsIn on
-// its line (PlaceOf). A walk with no plan rows reads no task, so each role reads its one row
-// (record.PhaseRowOf).
+// the place record.RowPlace gives for w's place on its line, its issue standing in standsIn. A
+// walk with no plan rows reads no task, so each role reads its one row (record.PhaseRowOf).
 func (w Walk) rowRead(standsIn phase.Phase) (string, record.TaskPlace) {
 	if !w.Stored {
 		return "", record.TaskPlace{}
 	}
-	if w.Place.Kind == "" {
-		at, _ := w.PlaceOf(standsIn)
-		return w.Task, at
-	}
-	return w.Task, w.Place
+	return w.Task, record.RowPlace(w.Place, w.Line, standsIn)
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge

@@ -466,22 +466,19 @@ const (
 // report is the run the stop ended and is no left phase's, so a run of a left phase is never also
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
-// merely a claim that may have been created to look at a production check.
-func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, issue, fact.Role, fact.Claim)
+// merely a claim that may have been created to look at a production check. w is the walk of
+// issue's run and row the role's row where its task stands, as handoff read them (pastCompletion).
+func (e *Engine) pastReportOf(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) pastReport {
 	switch {
-	case err != nil:
-		return noRunReported, err
-	case left:
-		return leftPhaseReported, nil
+	case e.leftItsPhase(issue, row, fact.Role, fact.Claim):
+		return leftPhaseReported
 	case record.HeldFor(issue, record.HoldTaskStopped) && issue.Hold.From == reported:
-		w, err := e.walk(ctx, tx, issue)
-		if err != nil || !planHold(issue, w.Stored) {
-			return noRunReported, err
+		if !planHold(issue, w.Stored) {
+			return noRunReported
 		}
-		return stoppedStepReported, nil
+		return stoppedStepReported
 	}
-	return noRunReported, nil
+	return noRunReported
 }
 
 // lateReport is the refusal of fact, role's report of reported, a phase issue no longer stands in,
@@ -494,24 +491,16 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff).
-func (e *Engine) lateReport(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase, past pastReport) (*intake.Refusal, error) {
-	if past != stoppedStepReported {
-		return nil, nil
-	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil || !w.Stored {
-		return nil, err
+// handoff record (spendLateHandoff). w and row are pastReportOf's.
+func (e *Engine) lateReport(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
+	if past != stoppedStepReported || !w.Stored {
+		return nil
 	}
 	at, _ := w.PlaceOf(reported)
-	if at.Kind != record.PlaceStep {
-		return nil, nil
+	if at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
+		return nil
 	}
-	ran, err := e.ranUnreported(ctx, tx, issue, fact.Role, fact.Claim)
-	if err != nil || !ran {
-		return nil, err
-	}
-	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != ""), nil
+	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
 }
 
 // spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its

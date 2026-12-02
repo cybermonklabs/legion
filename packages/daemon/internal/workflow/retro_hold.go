@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -262,13 +263,14 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// The report of the task's last step is on its role's row at that step's own place: the task
 	// stands at its retro, the implementer's place 0, so the engine's row of the implementer where
 	// the task stands is the retro's own, which no start has raised yet, and a last step of the
-	// implementer's would give the retro no report.
+	// implementer's would give the retro no report. The role is the one the stored step names
+	// (acceptedRoleOn reads a step's role so too): the phase of a step of a role the deployment
+	// defines is step, which phase.RoleFor names no role for, and its report is named by its role.
 	rows, err := e.store.Phases(ctx, tx, parent.Key)
 	if err != nil {
 		return false, err
 	}
-	last := record.PhaseRowAt(rows, phase.RoleFor(steps[len(steps)-1]), w.Task,
-		record.TaskPlace{Kind: record.PlaceStep, Position: len(steps)}, w.Steps)
+	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
 	pr, err := e.store.PullRequestRow(ctx, tx, parent.Key)
 	if err != nil {
 		return false, err

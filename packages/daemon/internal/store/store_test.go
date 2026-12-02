@@ -1150,7 +1150,7 @@ var thisRelease = map[int]bool{
 	migrations.TaskCopies: true,
 	// The phase step key (20261202142038) keys phases by 20261117034837's step_task and step_place:
 	// applied as main's, before those columns exist, it fails on the missing column.
-	20261202142038: true,
+	phaseStepKeyVersion: true,
 }
 
 const idleRelease = 20261101222956
