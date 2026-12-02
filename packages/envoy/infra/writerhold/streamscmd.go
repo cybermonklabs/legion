@@ -863,13 +863,16 @@ func streamsRefusal(r streams.Report, err error) error {
 }
 
 // streamChanges is what a streams run did to each protected stream, for the postcheck: a stream it
-// made is recreated, with no write of its own; one it raised or put back is kept. ENVOY_MEASURE,
-// which update makes and the hold does not protect (streamset.MeasureStream), is not the
-// postcheck's: step 1 reads only the protected streams.
+// made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
+// ProtectedStreams that update makes is not the postcheck's, since step 1 reads only those:
+// ENVOY_MEASURE, which the hold does not protect (streamset.MeasureStream), and the Legion task
+// bucket (legiontasks.Stream), whose one writer, the Legion daemon, the hold refuses with every
+// other client, so a bucket update makes holds no write the hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
+	protected := ProtectedStreams()
 	changes := map[string]Change{}
 	for _, f := range r.Changes {
-		if f.Consumer == "" && f.What == "made" && isProtectedStream(f.Stream) {
+		if f.Consumer == "" && f.What == "made" && slices.Contains(protected, f.Stream) {
 			changes[f.Stream] = Change{Kind: ChangeRecreated}
 		}
 	}

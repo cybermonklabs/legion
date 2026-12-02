@@ -71,7 +71,7 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 		require.Empty(t, drift, "%s was made unlike the build's configuration", stream.Name)
 		made++
 	}
-	require.Equal(t, 9, made, "the declared set's protected streams")
+	require.Equal(t, 10, made, "the declared set's protected streams")
 	require.NoError(t, makeStreams(url, admin), "a restart on the same store made them again")
 }
 

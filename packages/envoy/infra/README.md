@@ -4155,8 +4155,10 @@ sweep tries again ([the deploy README](../deploy/README.md)). A missing copied b
 `envoy-infra buckets create`'s to make, and a listener waits for it.
 
 The declared set is built from the code's own names, never written as a list:
-`ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, `ENVOY_MEASURE` and the
-writer hold's barrier stream, each with the configuration the program that owns it makes it with.
+`ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
+task bucket `legion_tasks` (`legiontasks.Config`: one entry of history, on file, at the
+deployment's copies, with no age limit), `ENVOY_MEASURE` and the writer hold's barrier stream, each
+with the configuration the program that owns it makes it with.
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
 one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
 grant outside a hold, the measurement user's and the operator's `released` one included, holds a
@@ -4189,8 +4191,10 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
   stops, naming the stream and the setting, at any other difference. A copied bucket (the
   interest, role-claim, session, known-session and CI state buckets, each of which a listener
   keeps a watcher-fed copy of) it raises but never makes: a missing one is reported, naming
-  `envoy-infra buckets create`, which alone makes one, inside its own held workflows. Every other
-  stream `check` reports missing or below its copies has its repair here.
+  `envoy-infra buckets create`, which alone makes one, inside its own held workflows. The Legion
+  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
+  reads only the hold's own protected streams, does not count it. Every other stream `check`
+  reports missing or below its copies has its repair here.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its

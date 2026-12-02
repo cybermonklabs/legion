@@ -1166,9 +1166,11 @@ func operatorPrepare() []string {
 // operatorHeld is prepare's list, then the writes the hold makes while every other client is
 // refused: the barrier stream's create and delete; the stream and consumer lists the writer census
 // reads; the retired consumer names' delete; the create of ENVOY_MEASURE (envoy-infra streams
-// update); the session consumers' records, their bucket's create, snapshot and restore; each copied
-// bucket's create, update, delete, snapshot and restore with its chunks, and its per-bucket barrier
-// key; envoy-infra streams update's creates and updates of every protected stream; the census's
+// update); the info, create and update of the Legion task bucket (legiontasks.Stream), a declared
+// stream that envoy-infra streams update makes and raises and the hold does not protect; the
+// session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
+// create, update, delete, snapshot and restore with its chunks, and its per-bucket barrier key;
+// envoy-infra streams update's creates and updates of every protected stream; the census's
 // removals of every undeclared stream and consumer; and the snapshot and restore of every other
 // protected stream. Every snapshot is here, since its requester chooses where its chunks go.
 func operatorHeld() []string {
@@ -1180,6 +1182,8 @@ func operatorHeld() []string {
 		jsAPI+"CONSUMER.LIST.*",
 		jsAPI+"CONSUMER.DELETE."+bus.Stream+".*",
 		jsAPI+"STREAM.CREATE."+MeasureStream,
+		jsAPI+"STREAM.INFO."+legiontasks.Stream,
+		jsAPI+"STREAM.CREATE."+legiontasks.Stream,
 		kvSubjects+bus.SessionConsumersBucket+".>",
 		jsAPI+"STREAM.CREATE."+kvStream+bus.SessionConsumersBucket,
 		jsAPI+"STREAM.SNAPSHOT."+kvStream+bus.SessionConsumersBucket,
@@ -1206,9 +1210,10 @@ func operatorHeld() []string {
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
-	// ENVOY_MEASURE's update, which envoy-infra streams update sends to raise its copies: no grant
-	// outside a hold holds a stream update, whose republish could write any subject.
-	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream)
+	// ENVOY_MEASURE's and the Legion task bucket's updates, which envoy-infra streams update sends
+	// to raise their copies: no grant outside a hold holds a stream update, whose republish could
+	// write any subject.
+	publish = append(publish, jsAPI+"STREAM.UPDATE."+MeasureStream, jsAPI+"STREAM.UPDATE."+legiontasks.Stream)
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,

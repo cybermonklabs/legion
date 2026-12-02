@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -311,12 +312,19 @@ func TestStreamsCheckListsNoSubjects(t *testing.T) {
 // that no grant outside a hold holds its create or update: a missing one is made with the build's
 // configuration, and one found at one copy on a hub whose deployment keeps three is raised to
 // three, each with that one write of ENVOY_MEASURE, after which check reports nothing of it. A
-// second update finds nothing to make or raise and sends nothing.
+// missing Legion task bucket, a declared bucket no listener copies, it makes in the same run with
+// the bucket's one configuration (legiontasks.Config): one entry of history, on file, at the
+// deployment's three copies, with no age limit. A second update finds nothing to make or raise and
+// sends nothing.
 func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	h := startHub(t, 3, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	settings := streamset.Settings{Replicas: 3}
 	h.makeDeclared(t, settings)
 	measure, _ := streamset.Find(streamset.Declared(settings), streamset.MeasureStream)
+	// Whether or not the fixture made it, the task bucket is missing before the first update.
+	if err := h.js.DeleteKeyValue(legiontasks.Bucket); err != nil {
+		require.ErrorIs(t, err, natsgo.ErrStreamNotFound)
+	}
 	h.writes.Take(t)
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -325,9 +333,16 @@ func TestStreamsUpdateMakesAndRaisesTheMeasureStream(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	require.Equal(t, []string{"$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
+	require.Equal(t, []string{"$JS.API.STREAM.CREATE." + legiontasks.Stream, "$JS.API.STREAM.CREATE." + streamset.MeasureStream}, h.writes.Take(t))
 	info := testnats.AwaitStreamCopies(t, h.js, streamset.MeasureStream, 3)
 	require.Empty(t, streamset.Drift(measure, streamset.Info{StreamInfo: *info}), "update made ENVOY_MEASURE unlike the build's configuration")
+	tasks := testnats.AwaitStreamCopies(t, h.js, legiontasks.Stream, 3)
+	require.Equal(t, int64(1), tasks.Config.MaxMsgsPerSubject, "the task bucket's history")
+	require.Equal(t, natsgo.FileStorage, tasks.Config.Storage, "the task bucket's storage")
+	require.Zero(t, tasks.Config.MaxAge, "the task bucket's age limit")
+	declaredTasks, ok := streamset.Find(streamset.Declared(settings), legiontasks.Stream)
+	require.True(t, ok, "the task bucket is not declared")
+	require.Empty(t, streamset.Drift(declaredTasks, streamset.Info{StreamInfo: *tasks}), "update made the task bucket unlike its configuration")
 
 	require.NoError(t, h.js.DeleteStream(streamset.MeasureStream))
 	oneCopy := measure.Config

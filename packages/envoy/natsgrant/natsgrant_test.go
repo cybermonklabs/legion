@@ -945,7 +945,8 @@ func operatorPrepare() []string {
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
-// snapshot and the create of ENVOY_MEASURE, which released held before.
+// snapshot and the create of ENVOY_MEASURE, which released held before, and the Legion task
+// bucket's info, create and update, which envoy-infra streams update makes and raises.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -955,6 +956,8 @@ func operatorHeld() []string {
 		"$JS.API.CONSUMER.LIST.*",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
 		"$KV.envoy_session_consumers.>",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_consumers",
 		"$JS.API.STREAM.SNAPSHOT.KV_envoy_session_consumers",
@@ -984,6 +987,7 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		measureUpdate,
+		taskBucketUpdate,
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 	)
@@ -1002,14 +1006,21 @@ func operatorHeld() []string {
 // its copies. Held alone holds it: no grant outside a hold holds a stream update.
 const measureUpdate = "$JS.API.STREAM.UPDATE.ENVOY_MEASURE"
 
+// taskBucketUpdate is the update of the Legion task bucket, which envoy-infra streams update sends
+// to raise its copies. Held alone holds it, as it holds ENVOY_MEASURE's.
+const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
+
 // Operator's three phases and HoldProbe are each exactly the lists the plan writes, entry for
 // entry and in order, so a subject added to any phase, or a phase that grants another's entry, fails
-// here naming it: held's list holds ENVOY_MEASURE's update, which released and prepare do not.
+// here naming it: held's list holds ENVOY_MEASURE's and the Legion task bucket's updates, which
+// released and prepare do not.
 // Every operator connection subscribes its own inbox prefix alone.
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, measureUpdate, "released holds ENVOY_MEASURE's update")
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, measureUpdate, "prepare holds ENVOY_MEASURE's update")
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, taskBucketUpdate, "released holds the Legion task bucket's update")
+	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, taskBucketUpdate, "prepare holds the Legion task bucket's update")
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
 		natsgrant.OperatorPhaseReleased: operatorReleased(),
 		natsgrant.OperatorPhasePrepare:  operatorPrepare(),

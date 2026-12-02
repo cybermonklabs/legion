@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -75,14 +76,15 @@ type Stream struct {
 }
 
 // Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order, the webhook redelivery bucket, MeasureStream and the hold's
-// barrier. No private-projects stream is declared: the privacy answer is Dispatch's, read through
-// the broker, so a KV_envoy_private_projects is undeclared like any other stream.
+// bus.ListenerBuckets in its order, the webhook redelivery bucket, the Legion task bucket
+// (legiontasks.Bucket), MeasureStream and the hold's barrier. No private-projects stream is
+// declared: the privacy answer is Dispatch's, read through the broker, so a
+// KV_envoy_private_projects is undeclared like any other stream.
 func Declared(s Settings) []Stream {
 	notifications := bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)
 	streams := []Stream{{Name: bus.Stream, Protected: true, Config: notifications}}
 	copied := bus.CopiedBuckets()
-	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket}) {
+	for _, name := range slices.Concat(bus.ListenerBuckets(), []string{bus.WebhookRedeliveryBucket, legiontasks.Bucket}) {
 		bucket := BucketConfig(name, s)
 		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
 	}
@@ -109,16 +111,20 @@ func Find(streams []Stream, name string) (Stream, bool) {
 // the operator makes it with: a copied bucket's is the one it is created with
 // (bus.CopiedBucketConfig: the interest and role-claim buckets, the session registry, here at the
 // deployment's age, the known-session store and the CI state), and then the Legion agent registry
-// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go)
-// and Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
-// bus.WebhookRedeliveryRetention). Every one is on file at the deployment's copies. A bucket it
-// does not know is nil.
+// with one entry of history (internal/legionagents), the spent proofs (cmd/listener/brokerauth.go),
+// Dispatch's webhook redelivery state (internal/dispatch/redeliver, at
+// bus.WebhookRedeliveryRetention) and the Legion daemons' task bucket (legiontasks.Config). Every
+// one is on file at the deployment's copies. A bucket it does not know is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
 	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
 		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
 			copied.TTL = s.SessionMaxAge
 		}
 		return &copied
+	}
+	if bucket == legiontasks.Bucket {
+		tasks := legiontasks.Config(s.replicas())
+		return &tasks
 	}
 	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
 	switch bucket {
