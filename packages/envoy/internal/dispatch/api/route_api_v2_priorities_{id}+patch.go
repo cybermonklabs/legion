@@ -35,6 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.patchPriorityV2,
 		Resource: "priorities", Kind: kindItem, Key: "{id}",
 		Body:     requestBody{Kind: bodyJSON, Type: patchPriorityInput{}},
+		RankWrite: "priority",
 		Shape:    routeShape{Status: http.StatusOK, Response: model.Priority{}},
 		Scope:    scopeDeployment,
 		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},

@@ -97,7 +97,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
 		Handler:  s.patchIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		Body:      requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		RankWrite: "board",
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},

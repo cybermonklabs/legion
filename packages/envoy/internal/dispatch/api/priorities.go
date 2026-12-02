@@ -312,6 +312,10 @@ type patchPriorityInput struct {
 	Actor    *model.Actor           `json:"actor"`
 }
 
+func (input patchPriorityInput) rankWrite() (collection string, named bool) {
+	return "priority", input.Rank != nil
+}
+
 // patchPriorityExpected is a patch's precondition: for each attribute, the value the writer's
 // edit of it began from, as the writer read it, or a list of the values the write may go over -
 // the one the edit began from and the writer's own earlier writes of it that may have landed
@@ -380,6 +384,7 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteRankWrite(r, &input)
 	s.patchPriorityFrom(w, r, input)
 }
 

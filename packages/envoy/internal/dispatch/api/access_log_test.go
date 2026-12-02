@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -50,6 +54,272 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
 	return accesslogtest.Lines(logged.String())
 }
+
+// Every mounted body declaring rank must have a collection and a row here, and only those
+// bodies may declare a collection. The v2 issue body declares rank through its embedded PATCH.
+func TestEveryRouteWhoseBodyNamesARankNotesItsRankWrite(t *testing.T) {
+	// Not parallel: captureLog swaps the default logger.
+	rows := map[string]string{
+		"PATCH /api/v1/issues/{key}":    "board",
+		"PATCH /api/v1/priorities/{id}": "priority",
+		"PATCH /api/v2/issues/{key}":    "board",
+		"PATCH /api/v2/priorities/{id}": "priority",
+	}
+	var found []string
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		name := route.Method + " " + route.Pattern
+		requests := append(openAPIUnionArms(route), route.shape().Request)
+		namesRank := slices.ContainsFunc(requests, func(request any) bool {
+			return request != nil && declaresMember(membersDeclaredBy(reflect.TypeOf(request)), "rank")
+		})
+		if !namesRank {
+			if route.RankWrite != "" {
+				t.Errorf("%s declares RankWrite=%q but its body has no rank field", name, route.RankWrite)
+			}
+			continue
+		}
+		found = append(found, name)
+		collection, covered := rows[name]
+		if !covered {
+			t.Errorf("%s takes rank but has no test row", name)
+			continue
+		}
+		delete(rows, name)
+		if route.RankWrite != collection {
+			t.Errorf("%s declares RankWrite=%q, want %q", name, route.RankWrite, collection)
+		}
+		t.Run(name, func(t *testing.T) { checkRankWriteAccessLogs(t, route, collection) })
+	}
+	for name := range rows {
+		t.Errorf("%s has a test row but has no mounted body declaring rank", name)
+	}
+	if len(found) == 0 {
+		t.Fatal("the mounted routes have no request body declaring rank")
+	}
+	t.Logf("rank routes: %s", strings.Join(found, ", "))
+}
+
+func checkRankWriteAccessLogs(t *testing.T, route apiRoute, collection string) {
+	t.Helper()
+	fake := clocktest.New(time.Now())
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		clock: fake, testHooks: true, tracer: rankLogFaultTracer{},
+	})
+	var path, moved, neighbor, missing string
+	switch collection {
+	case "board":
+		seedTestProject(t, database)
+		neighbor = createOutcomeIssue(t, handler, "ACCESS", "Rank neighbor")
+		moved = createOutcomeIssue(t, handler, "ACCESS", "Issue to move")
+		missing = "ACCESS-999"
+		path = strings.Replace(route.Pattern, "{key}", moved, 1)
+	case "priority":
+		neighbor, moved, missing = "rank-neighbor", "rank-moved", "rank-missing"
+		for _, id := range []string{neighbor, moved} {
+			createTestPriority(t, handler, map[string]any{"id": id, "title": id}, "alice")
+		}
+		path = strings.Replace(route.Pattern, "{id}", moved, 1)
+	}
+	logged := captureLog(t)
+
+	request := func(t *testing.T, body, key string) (*http.Request, *strings.Reader) {
+		reader := strings.NewReader(body)
+		r := httptest.NewRequestWithContext(t.Context(), route.Method, path, reader)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Dispatch-User", "alice")
+		if key != "" {
+			r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return r, reader
+	}
+	serve := func(r *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, r)
+		return response
+	}
+	check := func(t *testing.T, before int, response *httptest.ResponseRecorder, status int, rankWrite string) string {
+		t.Helper()
+		if response.Code != status {
+			t.Fatalf("response = %d %s, want %d", response.Code, response.Body.String(), status)
+		}
+		lines := accessLines(t, logged)[before:]
+		if len(lines) != 1 {
+			t.Fatalf("request wrote %d access-log lines, want one: %v", len(lines), lines)
+		}
+		line := lines[0]
+		if !strings.Contains(line, " route="+route.Pattern+" ") ||
+			!strings.Contains(line, fmt.Sprintf(" status=%d ", status)) {
+			t.Fatalf("access log does not name the route and status: %s", line)
+		}
+		got, present := horizontest.Field(line, "rank_write")
+		if got != rankWrite || present != (rankWrite != "") || strings.Count(line, " rank_write=") > 1 {
+			t.Fatalf("rank_write = %q (present=%t), want %q once if named: %s", got, present, rankWrite, line)
+		}
+		return line
+	}
+	move := func(side, neighbor string) string { return fmt.Sprintf(`{"rank":{"%s":%q}}`, side, neighbor) }
+
+	t.Run("success", func(t *testing.T) {
+		before := len(accessLines(t, logged))
+		r, _ := request(t, move("before", neighbor), "")
+		t.Log(check(t, before, serve(r), http.StatusOK, collection))
+	})
+	t.Run("refused_after_decode", func(t *testing.T) {
+		before := len(accessLines(t, logged))
+		r, _ := request(t, move("before", missing), "")
+		refused := serve(r)
+		check(t, before, refused, http.StatusBadRequest, collection)
+		if code, _ := refusalOf(t, refused); code != "RANK_INPUT" {
+			t.Fatalf("refusal code = %q, want RANK_INPUT", code)
+		}
+	})
+	for _, step := range []string{"before_transaction", "first_statement"} {
+		t.Run("fails_"+step, func(t *testing.T) {
+			before := len(accessLines(t, logged))
+			fault := &rankLogFault{step: step}
+			if step == "before_transaction" {
+				switch {
+				case route.Version == apiV1:
+					fault.step = "begin"
+				case collection == "board":
+					fault.step = "require_issue"
+				default:
+					fault.step = "require_priority"
+				}
+			}
+			r, _ := request(t, move("before", neighbor), "")
+			r = r.WithContext(context.WithValue(r.Context(), rankLogFaultKey{}, fault))
+			check(t, before, serve(r), http.StatusInternalServerError, collection)
+			if fault.failedSQL == "" {
+				t.Fatalf("the fault at %s never ran", fault.step)
+			}
+		})
+	}
+	t.Run("no_rank", func(t *testing.T) {
+		for _, body := range []string{`{"title":"Renamed"}`, `{"title":"Renamed","rank":null}`} {
+			before := len(accessLines(t, logged))
+			r, _ := request(t, body, "")
+			check(t, before, serve(r), http.StatusOK, "")
+		}
+	})
+
+	checkOneMove := func(t *testing.T, after int64) {
+		t.Helper()
+		var updates, rankUpdates int
+		err := database.Pool.QueryRow(t.Context(), `
+			select count(*), count(*) filter (where type = 'priority.updated' or payload->'changed' ? 'rank')
+			from events
+			where id > $1 and (
+				(type = 'issue.updated' and issue_key = $2)
+				or (type = 'priority.updated' and payload->>'id' = $2 and payload->>'change' = 'updated')
+			)`, after, moved).Scan(&updates, &rankUpdates)
+		if err != nil {
+			t.Fatalf("count rank events for %s: %v", moved, err)
+		}
+		if updates != 1 || rankUpdates != 1 {
+			t.Fatalf("%s appended %d updates, %d for rank; want one rank update and no other update", moved, updates, rankUpdates)
+		}
+	}
+	t.Run("replay_after_answer", func(t *testing.T) {
+		mark := lastEventID(t, database)
+		body := move("after", neighbor)
+		before := len(accessLines(t, logged))
+		r, _ := request(t, body, "answered")
+		first := serve(r)
+		check(t, before, first, http.StatusOK, collection)
+		r, _ = request(t, body, "answered")
+		repeat := serve(r)
+		check(t, before+1, repeat, http.StatusOK, collection)
+		if replayed(first) || !replayed(repeat) || repeat.Body.String() != first.Body.String() {
+			t.Fatalf("the repeat did not replay the first answer: first replayed=%t, repeat replayed=%t, repeat body=%s",
+				replayed(first), replayed(repeat), repeat.Body)
+		}
+		checkOneMove(t, mark)
+	})
+	for _, row := range []struct {
+		name, side string
+		expect     bool
+	}{
+		{"repeat_in_flight", "before", false},
+		{"repeat_in_flight_expecting_continue", "after", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mark := lastEventID(t, database)
+			body := move(row.side, neighbor)
+			before := len(accessLines(t, logged))
+			const delay = 700 * time.Millisecond
+			hook := route.Method + " " + path
+			due := fake.Now().Add(delay)
+			served.slowWrites.Store(hook, delay)
+			release := sync.OnceFunc(func() { fake.Set(due) })
+			defer release()
+			r, _ := request(t, body, row.name)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- serve(r) }()
+			fake.AwaitArmedAt(t, "the first keyed rank write's slow-write hook", due)
+			served.slowWrites.Delete(hook)
+
+			repeating, reader := request(t, body, row.name)
+			named, bytesUnread := collection, 0
+			if row.expect {
+				repeating.Header.Set("Expect", "100-continue")
+				if route.Version == apiV1 {
+					named, bytesUnread = "", len(body)
+				}
+			}
+			repeat := serve(repeating)
+			check(t, before, repeat, http.StatusConflict, named)
+			if code, _ := refusalOf(t, repeat); code != contracts.IdempotencyKeyInFlight {
+				t.Fatalf("repeat code = %q, want %s", code, contracts.IdempotencyKeyInFlight)
+			}
+			if reader.Len() != bytesUnread {
+				t.Fatalf("repeat left %d request bytes unread, want %d", reader.Len(), bytesUnread)
+			}
+			release()
+			first := testwait.Receive(t, "the first keyed rank write to finish", answered)
+			check(t, before+1, first, http.StatusOK, collection)
+			checkOneMove(t, mark)
+		})
+	}
+}
+
+type rankLogFaultKey struct{}
+
+type rankLogFault struct {
+	step      string
+	failedSQL string
+}
+
+// rankLogFaultTracer uses the test pool's query hook to fail one statement without cancelling
+// the request. The connection's transaction status identifies the first statement after begin.
+type rankLogFaultTracer struct{}
+
+func (rankLogFaultTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	fault, _ := ctx.Value(rankLogFaultKey{}).(*rankLogFault)
+	if fault == nil || fault.failedSQL != "" {
+		return ctx
+	}
+	var fail bool
+	switch fault.step {
+	case "begin":
+		fail = query.SQL == "begin"
+	case "require_issue":
+		fail = query.SQL == "select exists (select 1 from issues where key = $1)"
+	case "require_priority":
+		fail = strings.Contains(query.SQL, "where kind = 'priority' and id = $1")
+	case "first_statement":
+		fail = conn.PgConn().TxStatus() == 'T'
+	}
+	if !fail {
+		return ctx
+	}
+	fault.failedSQL = query.SQL
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	return failed
+}
+
+func (rankLogFaultTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
 // client wrote it and the answer, and no request after it writes a second line for the same

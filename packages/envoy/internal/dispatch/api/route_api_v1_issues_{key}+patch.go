@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).patchIssue,
 	Successor:   successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:  scopeProject,
+	RankWrite:   "board",
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Issue{}, Request: updateIssueInput{}, Advice: writeAdvice{},
 		Refusals: []routeAnswer{

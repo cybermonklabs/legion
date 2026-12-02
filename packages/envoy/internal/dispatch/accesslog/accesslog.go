@@ -18,6 +18,10 @@
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
 // proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes.
+//
+// A request that names a rank in its body carries rank_write: board or priority. The handler
+// notes it as soon as the body is decoded, before the write transaction opens (NoteRankWrite).
+// The request-key layer notes it from the body of a keyed request it may answer without a handler.
 package accesslog
 
 import (
@@ -98,7 +102,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine.
+	// mu guards the fields callers can note from another goroutine.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -110,6 +114,7 @@ type recorder struct {
 	searchKey      string
 	searchShape    string
 	searchFallback string
+	rankWrite      string
 	status         int
 	written        int64
 	// request is the request's own context as net/http gave it, which net/http cancels when the
@@ -337,6 +342,18 @@ func NoteSearch(ctx context.Context, key, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteRankWrite records the collection named by the request's rank, before the write can fail
+// or be refused. A request noted by both the keyed layer and the handler still names it once.
+func NoteRankWrite(ctx context.Context, collection string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.rankWrite = collection
+	rec.mu.Unlock()
+}
+
 // SearchShape returns the primary statement's shape for a diagnostic log.
 func SearchShape(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -421,6 +438,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	rankWrite := rec.rankWrite
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -468,6 +486,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if rankWrite != "" {
+		attrs = append(attrs, "rank_write", rankWrite)
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", clip(build))

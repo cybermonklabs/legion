@@ -242,6 +242,9 @@ type routeDecl struct {
 	// mount.
 	WriteClass writeScope
 
+	// RankWrite names the collection whose rank this route's request can write (keyedWrites).
+	RankWrite string
+
 	// ID is what the {id} and {block_id} of a route whose pattern carries one name: the kind
 	// whose prefix is resolved into it and the 404 that route answers for an id of that kind it
 	// does not hold, or the reason it resolves none (idRoute). It is stated per route and not

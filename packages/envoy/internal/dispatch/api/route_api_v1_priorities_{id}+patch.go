@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).patchPriority,
 	Successor:   successorIs(http.MethodPatch, "/priorities/{id}"),
 	WriteClass:  scopeDeployment,
+	RankWrite:   "priority",
 	ID:          &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Priority{}, Request: patchPriorityInput{},

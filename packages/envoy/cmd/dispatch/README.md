@@ -5444,6 +5444,13 @@ Each item below names a field of the line, then what it holds.
   `keyword` (`keywords_only`), `keyword-degraded` (keywords because no embedder answered), `meaning-every` (meaning search of every project), `meaning-scoped` (of one project, once the embeddings' project fill is done) or `meaning-joined` (a search narrowed by `status`, `author` or `updated_since`, or of one project before that fill is done), each followed by `+broadened` when a query that matched nothing ran a second time over its rarest words; `none` for a query of stop words alone, which runs no statement; `busy` for a meaning search answered `503 SEARCH_BUSY` because the process's four meaning slots were all held, which calls no embedder and runs no statement.
   A search at a past time (`as_of`) names `keyword` or `keyword-degraded` for the keyword statement at its cut, and `meaning-as-of` for the one meaning statement it runs at its cut, and is never broadened.
 
+- `rank_write`
+
+  `board` or `priority` when a PATCH body names a non-null `rank`, including when the write is refused, fails or is answered from its request key.
+  Dispatch notes it as soon as it reads the rank, before opening the write transaction.
+  A keyed `/api/v1` repeat sent with `Expect: 100-continue` while the first request runs leaves its body unread, so its line carries no `rank_write`.
+  `/api/v2` reads the body before judging the key, so its line carries the field.
+
 - `search_fallback`
 
   `keyword` when a canceled meaning statement caused a bounded keyword read.

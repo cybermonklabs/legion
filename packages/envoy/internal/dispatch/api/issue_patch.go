@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -68,6 +69,18 @@ type updateIssueInput struct {
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
+func (input updateIssueInput) rankWrite() (collection string, named bool) {
+	return "board", input.Rank != nil
+}
+
+func noteRankWrite(r *http.Request, body any) {
+	if ranked, ok := body.(interface{ rankWrite() (string, bool) }); ok {
+		if collection, named := ranked.rankWrite(); named {
+			accesslog.NoteRankWrite(r.Context(), collection)
+		}
+	}
+}
+
 // patchIssue is PATCH /api/v1/issues/{key}: it decodes the body, resolves who writes it, and
 // answers what the write core (writeIssue) wrote.
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +89,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteRankWrite(r, &input)
 	s.patchIssueAs(w, r, input, nil)
 }
 
