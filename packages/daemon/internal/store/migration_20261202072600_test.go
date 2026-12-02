@@ -220,8 +220,11 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			t.Fatalf("%s after the way back = %v, want none", check.what, got)
 		}
 	}
+	// The release before is every migration below the task copies': a migration recorded above
+	// them, such as 20261202142038_phase_step_key, is a later release's, which the store under test,
+	// migrated through the task copies alone, never ran.
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies)
+	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
