@@ -813,3 +813,26 @@ func TestBesidePushRecordingDoesNotOverwriteAnotherRoleOrGetLost(t *testing.T) {
 		}
 	})
 }
+
+// Until D1 PhaseHolds keeps #6589's three-argument form so callers above S2 compile and judge a
+// delivery by phase and generation alone, as main does.
+func TestPhaseHoldsWithNoFix(t *testing.T) {
+	issue := &Issue{Key: fixIssue, Phase: phase.Testing, Generation: 3, RunningFix: 1}
+	for _, tc := range []struct {
+		name       string
+		issue      *Issue
+		queuedFor  phase.Phase
+		generation uint64
+		want       bool
+	}{
+		{name: "nil issue holds", issue: nil, queuedFor: phase.Testing, generation: 3, want: true},
+		{name: "matching phase and generation", issue: issue, queuedFor: phase.Testing, generation: 3, want: true},
+		{name: "generation zero matches any run", issue: issue, queuedFor: phase.Testing, generation: 0, want: true},
+		{name: "wrong phase does not hold", issue: issue, queuedFor: phase.Reviewing, generation: 3, want: false},
+		{name: "wrong generation does not hold", issue: issue, queuedFor: phase.Testing, generation: 2, want: false},
+	} {
+		if got := PhaseHolds(tc.issue, tc.queuedFor, tc.generation); got != tc.want {
+			t.Errorf("PhaseHolds(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
