@@ -16,10 +16,9 @@ import (
 )
 
 // Settings is GET /v1/settings's exact response shape: the store and namespace every agent secret
-// lives under, the store's and identity providers' fields (Fields), and whether a write can
-// set the secret's type tag (SecretTypeTag). A detector reads the field its provider declares
-// to find the machine identity when none is configured (machineSource). Older brokers may
-// omit the store name, the detector's field, or the type-tag flag.
+// lives under, the store's and identity providers' fields (Fields), the secret type flag,
+// and the kinds the profiles file declares (Kinds). A detector reads the field its provider
+// declares to find the machine identity when none is configured (machineSource).
 type Settings struct {
 	Store         string `json:"store,omitempty"`
 	SecretsPrefix string `json:"secrets_prefix"`
@@ -33,6 +32,9 @@ type Settings struct {
 	// here, among the fixed fields, so the settings this command reads and writes back are the
 	// broker's answer member for member, and so no store may take its name.
 	ApproverFields bool `json:"approver_fields,omitempty"`
+	// Kinds lists the kinds and their variables in profile order. A broker that does not
+	// publish kinds leaves it nil. A broker that declares none sends an empty list.
+	Kinds []SettingsKind `json:"kinds,omitzero"`
 	// Fields holds the other string members. Each store and identity detector reads the
 	// fields it declares.
 	Fields map[string]string `json:"-"`
@@ -46,7 +48,7 @@ type Settings struct {
 type settingsJSON Settings
 
 // settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
 
 // UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
 // into Fields; a member of any other kind is no store field, and is left out.
@@ -112,6 +114,13 @@ type JudgeKey struct {
 	// Source is the stored secret the name is a profile of, whose judge and guidance tags these
 	// are, "" for a name served as itself; `secret show` of that source names its judged profiles.
 	Source string `json:"source,omitempty"`
+}
+
+// SettingsKind is one kind in Settings.Kinds: its name, and the variables it declares, in its
+// order, which the placeholder of a name behind it goes in; empty for a kind that declares none.
+type SettingsKind struct {
+	Name      string   `json:"name"`
+	Variables []string `json:"variables"`
 }
 
 func (c *client) Settings(ctx context.Context) (Settings, error) {

@@ -128,21 +128,26 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		// every later line of the job's log.
 		fmt.Fprintf(stdout, "::add-mask::%s\n", grant.Placeholder)
 	}
-	// Give the child only the result grant, not the ability to mint the workflow's own
-	// identity token. Unlike exec, it does not need the runner's request variables for
-	// a signer. buildChildEnv removes the broker settings separately.
+	// Give the child the result placeholder and its proxy, not the workflow's own identity
+	// token. Unlike exec, it does not need the runner's request variables for a signer.
+	// Use the exec form's environment and proxy rules so git uses the proxy for bound hosts.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.ContainsFunc(entry.Variables, func(v identity.Variable) bool {
 			return v.Platform && v.Name == name
 		})
 	})
-	files, err := prepareProxyTrustForCommand(environ, nil, release, grant.GrantID, &grant.ExpiresAt, stderr)
+	released, err := releasedVariables(environ, nil, nil, release)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets result-grant: %s; nothing was run\n", redact.OneLine(err.Error()))
+		return 1
+	}
+	files, err := prepareProxyTrustForCommand(environ, released, release, grant.GrantID, &grant.ExpiresAt, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1
 	}
-	environment, err := buildChildEnv(environ, nil, release, files)
+	environment, err := buildChildEnv(environ, released, release, files)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1

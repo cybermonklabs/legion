@@ -27,13 +27,16 @@ var newMemoryGuard = memoryguard.New
 var newGuest = memoryguard.NewGuest
 
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
-// leaves /proc a SIGKILL the role's processes show can still be its role-init's. Once the shim has
-// exited, role-init writes the shim's status, sends SIGTERM over the role's namespace and drains
-// for roleNamespaceDrain, asking whether the namespace is empty every namespaceReapPoll, so it sees
-// the drain's end up to one poll and one reapNamespace pass late, and then sends kill(-1, SIGKILL)
-// (runRoleShim, roleinit_linux.go). That lands milliseconds past the drain; the rest of the second
-// is a margin for role-init running late under the memory pressure that raises the counter. A
-// wider bound costs kills of that role left unnamed in a burst that starts within it after the
+// leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
+// runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
+// than the init of a PID namespace of the role's own. Once the shim has exited, role-init writes
+// the shim's status, sends SIGTERM to every process of its subtree and drains for
+// roleNamespaceDrain, asking whether any is left every namespaceReapPoll, so it sees the drain's
+// end up to one poll and one pass over the container's /proc late, and then sends SIGKILL to each
+// process left in its subtree, again until none is left (runRoleShim, roleinit_linux.go;
+// killDescendants, process_linux.go). That lands milliseconds past the drain; the rest of the
+// second is a margin for role-init running late under the memory pressure that raises the counter.
+// A wider bound costs kills of that role left unnamed in a burst that starts within it after the
 // departure, and a wrong name only within the one limit of the guest watch's rule ("What the sign
 // does not show" in docs/kubernetes.md).
 const guestSessionDrain = roleNamespaceDrain + time.Second
@@ -213,10 +216,15 @@ const (
 // session, and the next start runs it again or finds the index its last build left.
 //
 // A process is the role's whose role-init is its ancestor by the parent chain, else the role's
-// whose role-init shares its PID namespace, else no role's. The ancestor comes first because a
-// process can make a PID namespace of its own inside a role (a sandboxed Chromium does), which the
-// namespace alone would read as no role's; the namespace catches a role's process reparented out
-// of the role-init's subtree.
+// whose role-init shares its PID namespace where that namespace is not the launcher's own, else no
+// role's. The ancestor comes first because a process can make a PID namespace of its own inside a
+// role (a sandboxed Chromium does), which the namespace alone would read as no role's; in a gVisor
+// pod, where each role-init is the init of a PID namespace of the role's own, the namespace
+// catches a role's process reparented out of the role-init's subtree. A microVM pod's role-init
+// runs in the launcher's PID namespace (roleNamespaceAttr), which the launcher's own processes, a
+// `kubectl exec` shell and the orphans PID 1 adopts share with every role, so there the ancestor
+// alone decides: role-init is the child subreaper of the role's processes, so none leaves its
+// subtree while it lives, and a process outside every role-init's subtree is no role's.
 //
 // It marks as a session process (memoryguard.Class.Session), whose end ends its role's session,
 // each role-init, its shim, and every direct child of the shim: the agent (a Claude Code role's
@@ -257,7 +265,8 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *pod
 	return &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
 }
 
-// runningRole is one role's running generation: the role-init that is the init of its namespaces.
+// runningRole is one role's running generation: the role-init that is the first process of its
+// namespaces.
 type runningRole struct {
 	pid  int
 	role string
@@ -288,6 +297,12 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	protectTrees(t, whole, protected)
 
+	// A role-init in the launcher's own PID namespace, a microVM pod's, gives no role by its
+	// namespace: every process of the pod is in it.
+	launcherNamespace := ""
+	if launcher, ok := t.Get(c.launcher); ok {
+		launcherNamespace = launcher.PIDNamespace
+	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
 	for _, ri := range inits {
@@ -296,7 +311,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			continue
 		}
 		byInit[init.PID] = ri.role
-		if init.PIDNamespace != "" {
+		if init.PIDNamespace != "" && init.PIDNamespace != launcherNamespace {
 			byNamespace[init.PIDNamespace] = ri.role
 		}
 		protected[init.PID] = true
@@ -543,10 +558,11 @@ func (c *podClassifier) isTestPG(t *memoryguard.Table, pid int) bool {
 // roleShim is the shim of the role whose role-init is init: the oldest direct child of init that
 // is exe run as `worker-shim` (isShim), where exe is the launcher's own executable, since a role's
 // shim is the launcher's binary. Any younger one is an orphan of the role's that the role-init
-// adopted, as the init of the role's PID namespace, and whatever it calls itself it is the role's
-// work. It is the one rule for the shim: the pod's classifier (podClassifier.classify) and a
-// generation's session peer check (sessionPeer) both call it. With no exe, which a launcher that
-// cannot read its own executable has, no process is the shim.
+// adopted, as the init of a gVisor role's PID namespace or the child subreaper of a microVM role's
+// processes, and whatever it calls itself it is the role's work. It is the one rule for the shim:
+// the pod's classifier (podClassifier.classify) and a generation's session peer check
+// (sessionPeer) both call it. With no exe, which a launcher that cannot read its own executable
+// has, no process is the shim.
 func roleShim(t *memoryguard.Table, init *memoryguard.Process, exe string) *memoryguard.Process {
 	for _, p := range t.Children(init.PID) {
 		if isShim(exe, p) {
