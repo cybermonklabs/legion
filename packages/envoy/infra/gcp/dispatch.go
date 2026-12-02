@@ -441,11 +441,13 @@ type DispatchArgs struct {
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
 	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
-	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass leaves that App's check suites out of the
-	// CI record, as the listener does under ENVOY_VERDICT_APP_ID (aws:WebhookListener's
-	// verdictAppId), so give both the same id. It is optional, rendered only when given, and only
-	// with the App above, whose key alone runs that pass; refused blank, and refused when it is
-	// not a GitHub App id (contracts.IsGithubAppID).
+	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
+	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
+	// suites out of the CI record, as the listener does. Give it the listener's
+	// verdict App id: aws:WebhookListener's verdictAppId, or its reviewerAppId where verdictAppId
+	// is not given, which the listener reads in its place. It is optional, rendered only when
+	// given, and only with the App above, whose key alone runs that pass; refused blank, and
+	// refused when it is not a GitHub App id (contracts.IsGithubAppID).
 	VerdictAppId *string `pulumi:"verdictAppId,optional"`
 
 	DatabaseVersion    *string `pulumi:"databaseVersion,optional"`
