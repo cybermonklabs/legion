@@ -1,6 +1,4 @@
-// The split's own cases, each on a guide written here, in the test job's step "Test the Kubernetes
-// guide's split". That the shipped guide is split is a check of its layout, which
-// scripts/semantic-line-breaks.guides.test.ts makes beside the rest of the guides' layout.
+// Exercises the rollback guide's split and carry in the tooling-checks job's guide layout step.
 import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -607,6 +605,35 @@ async function scratchRepo(prefix: string) {
   return { directory, commit, split, carry, read };
 }
 
+test(
+  "the carry moves a ledger line into an existing canonical migration entry",
+  async () => {
+    const repo = await scratchRepo("mixed");
+    git(repo.directory, "checkout", "-q", "-b", "split");
+    repo.split("split");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    const migration = "20990101000007_seventh";
+    const page = `docs/rollbacks/${migration}.md`;
+    const entry = `${migration} adds a column.\n`;
+    const ledger = `A rollback past the release with \`${migration}.up.sql\` runs its way back first.`;
+    const order = "A rollback past this release follows the newer rollback procedures in order.";
+    await Bun.write(join(repo.directory, page), entry);
+    await repo.commit(
+      OLD.replace("The test runs no way back but the two blocks.\n", `$&${ledger}\n${order}\n`),
+      "pr"
+    );
+    expect(
+      git(repo.directory, "merge", "--no-commit", "--no-ff", "split").exitCode
+    ).toBeLessThanOrEqual(1);
+    const carried = repo.carry();
+    expect(carried.exitCode, carried.stderr).toBe(0);
+    expect(await repo.read(page)).toBe(`${entry}\n${ledger}\n`);
+    expect(await repo.read(GUIDE)).not.toContain(ledger);
+    expect(await repo.read(GUIDE)).toContain(order);
+  },
+  GIT_DEADLINE
+);
+
 // A branch made before the split that adds a paragraph after a blank line at the end of a section
 // the split moved: git merges the split with no conflict and commits, and the paragraph stays in the
 // guide. The carry then runs at the merge commit, over its two parents and their merge base.
@@ -913,6 +940,13 @@ test(
     expect(text).toContain("<<<<<<< HEAD");
     expect(text).toContain("Re-pin, on main, the earlier image");
     expect(text).toContain("Re-pin, on the branch, the earlier image");
+    const stages = git(repo.directory, "ls-files", "-u", "--", page).stdout;
+    expect(stages).toMatch(/\s1\t/);
+    expect(stages).toMatch(/\s2\t/);
+    expect(stages).toMatch(/\s3\t/);
+    expect(git(repo.directory, "add", "--", GUIDE).exitCode).toBe(0);
+    const commit = git(repo.directory, "commit", "-q", "--no-edit");
+    expect(commit.stderr).toContain("unmerged files");
   },
   GIT_DEADLINE
 );

@@ -49,6 +49,8 @@ const LEGACY_LEDGER_POINTER =
   "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
 const LEDGER_ENTRY =
   /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds )/;
+/** This opening also appears in ordinary prose, so it identifies an entry only inside the ledger. */
+const LEDGER_PAST = /^A rollback past /;
 /** The other way a ways-back line has been written, which the ledger moves as a line after another
  * and refuses on its own. */
 const OTHER_WAYS_BACK = /^On a store that #\d+'s release( or a later one)? migrated/;
@@ -101,6 +103,12 @@ const SECTION_MIGRATION: Record<string, string> = {
   "rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict":
     "20261127204213_design_gate_verdict",
   "rolling-back-the-project-pause": "20261115194357_project_pause",
+  "rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal":
+    "20261114031356_merge_queue_removal",
+  "rolling-back-the-release-whose-update-round-ends-at-its-bound":
+    "20261113110610_drop_claim_update_answer_marks",
+  "rolling-back-the-release-that-reads-every-head-of-a-held-pod":
+    "20261129151407_pod_replacement_pause_hold",
 };
 
 /** The ledger lines that name no migration first, or name another first, and the migration each
@@ -500,7 +508,14 @@ function splitGuideLeavingStrays(
       item = target;
       continue;
     }
-    if (inLedger && waysBack) {
+    const rollbackPast = inLedger && LEDGER_PAST.test(line);
+    if (rollbackPast && !MIGRATION_NAME.test(line)) {
+      // This is an order between procedures, not an entry about one migration.
+      item = null;
+      out.push(line);
+      continue;
+    }
+    if (inLedger && (waysBack || rollbackPast)) {
       const named =
         LEDGER_MIGRATION.find(([opening]) => line.startsWith(opening))?.[1] ??
         MIGRATION_NAME.exec(line)?.[0];
@@ -689,9 +704,30 @@ function layoutAt(root: string, rev: string, atCommit: boolean, edited: boolean)
     }
     files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
   }
-  const clashes = [...layout.files]
-    .filter(([path, text]) => files.has(path) && files.get(path) !== text)
-    .map(([path]) => path);
+  const clashes: string[] = [];
+  for (const [path, text] of layout.files) {
+    const installed = files.get(path);
+    if (installed === undefined || installed === text) continue;
+    if (
+      posix.dirname(path) !== MIGRATIONS_DIR ||
+      MIGRATION_ENTRY.exec(installed)?.[0] !== posix.basename(path, ".md") ||
+      !(LEDGER_ENTRY.test(text) || LEDGER_PAST.test(text))
+    ) {
+      clashes.push(path);
+      continue;
+    }
+    // A branch can retain the inline ledger after moving the migration entry to its own page.
+    const lines = installed.split("\n");
+    const inFence = fenced(lines);
+    const heading = lines.findIndex((line, i) => !inFence[i] && line.startsWith("# "));
+    const entry = (heading === -1 ? installed : lines.slice(0, heading).join("\n")).trimEnd();
+    const addition = text.trimEnd();
+    const withLedger = `\n${entry}\n`.includes(`\n${addition}\n`)
+      ? entry
+      : `${entry}\n\n${addition}`;
+    const procedure = heading === -1 ? "" : `\n\n${lines.slice(heading).join("\n").trimEnd()}`;
+    layout.files.set(path, `${withLedger}${procedure}\n`);
+  }
   if (clashes.length > 0) {
     const advice = atCommit
       ? "move the guide's text into each file by hand in the working tree and commit, without " +
@@ -823,12 +859,10 @@ async function carry(root: string): Promise<boolean> {
         : path === GUIDE
           ? layout.guide
           : layout.files.get(path);
-    const { text, conflict } = merged(
-      sides,
-      path === GUIDE ? guideBase : of(base),
-      of(ours),
-      of(theirs)
-    );
+    const baseText = path === GUIDE ? guideBase : of(base);
+    const oursText = of(ours);
+    const theirsText = of(theirs);
+    const { text, conflict } = merged(sides, baseText, oursText, theirsText);
     if (text === undefined) {
       await rm(join(root, path), { force: true });
       continue;
@@ -836,6 +870,7 @@ async function carry(root: string): Promise<boolean> {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), text);
     if (conflict) {
+      stageConflict(root, path, [baseText, oursText, theirsText]);
       clean = false;
       const after =
         path === GUIDE
@@ -858,6 +893,32 @@ async function carry(root: string): Promise<boolean> {
     }
   }
   return clean;
+}
+
+/** A normal commit must not take the old index entry while the carry leaves markers. */
+function stageConflict(
+  root: string,
+  path: string,
+  versions: readonly (string | undefined)[]
+): void {
+  let remove = "";
+  const entries: string[] = [];
+  for (const [index, text] of versions.entries()) {
+    if (text === undefined) continue;
+    const blob = spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+      input: text,
+      encoding: "utf8",
+    });
+    if (blob.status !== 0) throw new Error(`git hash-object ${path}: ${blob.stderr}`);
+    const oid = blob.stdout.trim();
+    if (remove === "") remove = `0 ${"0".repeat(oid.length)}\t${path}\0`;
+    entries.push(`100644 ${oid} ${index + 1}\t${path}\0`);
+  }
+  const update = spawnSync("git", ["-C", root, "update-index", "-z", "--index-info"], {
+    input: remove + entries.join(""),
+    encoding: "utf8",
+  });
+  if (update.status !== 0) throw new Error(`git update-index ${path}: ${update.stderr}`);
 }
 
 /** Read Git's merge result tree, including the blobs it writes when there are conflicts. */

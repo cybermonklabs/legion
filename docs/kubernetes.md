@@ -2571,7 +2571,7 @@ This section is a file of its own: [`docs/rollbacks/20261116234034_phase_reviewe
 
 #### Rolling back the release that tells the merger of a merge-queue removal
 
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal.md`](rollbacks/sections/rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal.md#rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal).
+This section is a file of its own: [`docs/rollbacks/20261114031356_merge_queue_removal.md`](rollbacks/20261114031356_merge_queue_removal.md#rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal).
 
 #### Rolling back the release that asks the merger to merge the base forward
 
@@ -2687,7 +2687,7 @@ This section is a file of its own: [`docs/rollbacks/20261119203047_design_news.m
 
 #### Rolling back the release whose update round ends at its bound
 
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-whose-update-round-ends-at-its-bound.md`](rollbacks/sections/rolling-back-the-release-whose-update-round-ends-at-its-bound.md#rolling-back-the-release-whose-update-round-ends-at-its-bound).
+This section is a file of its own: [`docs/rollbacks/20261113110610_drop_claim_update_answer_marks.md`](rollbacks/20261113110610_drop_claim_update_answer_marks.md#rolling-back-the-release-whose-update-round-ends-at-its-bound).
 
 #### Rolling back the release that names what nothing starts
 
@@ -8405,7 +8405,7 @@ This release drops that task and never sends it, whichever round the task names 
 The text of that task can tell the role that the end of its turn is its answer, and this release reads no end of a turn as an answer.
 So this release never sends the earlier release's task, and a role that read it before the deploy gets the Envoy ask of this release as well.
 Only a `ready_for_update` call answers the round.
-The migration drops two columns that every release from `legion-v19.16.0` on reads and writes, and it resets the open pod rounds of every project in the database, so deploy this release to every daemon that shares the database in the same change ([Rolling back the release whose update round ends at its bound](rollbacks/sections/rolling-back-the-release-whose-update-round-ends-at-its-bound.md#rolling-back-the-release-whose-update-round-ends-at-its-bound)).
+The migration drops two columns that every release from `legion-v19.16.0` on reads and writes, and it resets the open pod rounds of every project in the database, so deploy this release to every daemon that shares the database in the same change ([Rolling back the release whose update round ends at its bound](rollbacks/20261113110610_drop_claim_update_answer_marks.md#rolling-back-the-release-whose-update-round-ends-at-its-bound)).
 
 How many update rounds run at once is the project's to cap, with two optional top-level `legion.yaml` keys, each a positive integer (`beginPodUpdateSweep`, `podUpdateSweep`):
 `pod_update_max_open_rounds` is how many issues may hold an open round at once, counted over the whole project at the top of every sweep, and `pod_update_rounds_per_minute` how many rounds one sweep may open, where a sweep within 50 seconds of this daemon's last opening opens none (`podUpdateOpeningGap`); the controller's `replace_pod` is held to both limits and to that gap as a sweep's opening is (`requestPodUpdate`).
@@ -9494,7 +9494,7 @@ This section is a file of its own: [`docs/rollbacks/20261115194357_project_pause
 
 #### Rolling back the release that reads every head of a held pod
 
-This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-reads-every-head-of-a-held-pod.md`](rollbacks/sections/rolling-back-the-release-that-reads-every-head-of-a-held-pod.md#rolling-back-the-release-that-reads-every-head-of-a-held-pod).
+This section is a file of its own: [`docs/rollbacks/20261129151407_pod_replacement_pause_hold.md`](rollbacks/20261129151407_pod_replacement_pause_hold.md#rolling-back-the-release-that-reads-every-head-of-a-held-pod).
 
 ### Liveness rules
 

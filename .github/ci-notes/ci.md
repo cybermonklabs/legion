@@ -436,12 +436,9 @@ emitted from is not named here: a change to it is judged by envoy-go-build's
 
 ## guide_layout_files: Guides and rollback pages
 
-The six guides, migration pages, section-only rollback pages and rollback README
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The guide layout step reads the six guides, migration pages, section-only rollback pages, and the rollback README.
+Its `guide_layout` filter also names both test files, the guide checker, and the split and carry script.
+The `tooling_checks` filter selects their parent job so this step can run for those changes.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
