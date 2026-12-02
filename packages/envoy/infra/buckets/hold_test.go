@@ -26,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -844,6 +846,76 @@ func TestHoldAStoppedCreateThatChangedNothingReleases(t *testing.T) {
 	if row := h.row(); row.Phase != natsgrant.OperatorPhaseReleased {
 		t.Fatalf("the row is %s after the release", row.Phase)
 	}
+}
+
+// Under a hold a break-glass create makes no bucket. Without a platform token it connects by a
+// seed, and the held hub lists no static user for that seed: the hold's render check refuses every
+// static user but the auth service's own, and the stack's members list only that one and the
+// fixture's readiness user (testnats.StartClusterWithCallout), whose seed no run holds, so the
+// member hands the seed's connect to the auth service, which refuses it while the row is held; the
+// run exits 1 naming the refused connect. With the operator's own token, which the auth service
+// answers with the held grant and its copied buckets' create, the run refuses before it connects,
+// naming NATS_SERVICE_TOKEN_FILE, and no member takes its connection. KV_envoy_sessions, which
+// the hold's operator deleted, is missing after both.
+func TestBreakGlassUnderAHoldMakesNoBucket(t *testing.T) {
+	h := newHeldBuckets(t)
+	ctx := context.Background()
+	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
+	h.s.HoldWithoutTheSteps(t, id)
+	stream := "KV_" + bus.SessionBucket
+	nc, err := h.s.ConnectOperator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _ := jetstream.New(nc)
+	if err := js.DeleteStream(ctx, stream); err != nil {
+		t.Fatal(err)
+	}
+	missing := func(after string) {
+		t.Helper()
+		if _, err := js.Stream(ctx, stream); !errors.Is(err, jetstream.ErrStreamNotFound) {
+			t.Fatalf("%s: %s is not missing: %v", after, stream, err)
+		}
+	}
+	connections := func() int {
+		taken := 0
+		for _, server := range h.s.Cluster.Servers {
+			for _, c := range server.Connections(t) {
+				if c.Name == breakGlassName {
+					taken++
+				}
+			}
+		}
+		return taken
+	}
+	breakGlass := []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", h.s.Cluster.Servers[0].URL()}
+
+	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
+	seed, _ := testnats.User(t)
+	t.Setenv(bus.NkeySeedEnvVar, seed)
+	code, stdout, stderr := runCommand(t, noHold(t), breakGlass...)
+	if code != 1 || !strings.Contains(stderr, "connect to ") || !strings.Contains(strings.ToLower(stderr), "authorization violation") {
+		t.Fatalf("create --break-glass by a seed under the hold = %d, want 1 naming the refused connect\n%s%s", code, stdout, stderr)
+	}
+	t.Logf("the seed's run under the hold: %s", strings.TrimSpace(stderr))
+	missing("the seed's run")
+
+	fixtureenv.Unset(t, bus.NkeySeedEnvVar)
+	tokenFile := filepath.Join(t.TempDir(), "operator-token")
+	if err := os.WriteFile(tokenFile, []byte(holdrecordtest.OperatorToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(bus.ServiceTokenFileEnvVar, tokenFile)
+	before := connections()
+	code, stdout, stderr = runCommand(t, noHold(t), breakGlass...)
+	if code != 1 || !strings.Contains(stderr, "refused: the environment sets "+bus.ServiceTokenFileEnvVar+", through which the run would present a platform token") {
+		t.Fatalf("create --break-glass with the operator's token under the hold = %d, want 1 naming %s\n%s%s", code, bus.ServiceTokenFileEnvVar, stdout, stderr)
+	}
+	if after := connections(); after != before {
+		t.Fatalf("create --break-glass with the operator's token connected to the hub (%d connections named %s, %d before)", after, breakGlassName, before)
+	}
+	missing("the token's run")
+	nc.Close()
 }
 
 // A restore whose manifest or archive meta file names another stream is refused by ReadManifest,

@@ -7,7 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -16,11 +20,15 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // `create --break-glass` runs as a listener's NATS user: here one holding exactly the grant the hub
@@ -213,6 +221,75 @@ func TestBreakGlassIsRefusedWhereItIsMisused(t *testing.T) {
 		if code != 2 || !strings.Contains(stderr, c.says) {
 			t.Errorf("%q = %d, want the usage error %q\n%s%s", c.args, code, c.says, stdout, stderr)
 		}
+	}
+}
+
+// breakGlassName is the name a break-glass run's connection gives the hub (bus.WithName).
+const breakGlassName = "envoy-infra-buckets-break-glass"
+
+// breakGlassConnected reports whether server took a connection of a break-glass run since it
+// started, open or closed.
+func breakGlassConnected(t *testing.T, server *testnats.Server) bool {
+	t.Helper()
+	return slices.ContainsFunc(server.Connections(t), func(c *natsserver.ConnInfo) bool { return c.Name == breakGlassName })
+}
+
+// `create --break-glass` refuses a platform token before it connects: with NATS_SERVICE_TOKEN_FILE
+// or NATS_SERVICE_GOOGLE_AUDIENCE set (the variables through which bus.WithEnvironment takes one) it
+// exits 1 naming the variable, the hub takes no connection of the run, and no bucket is made. The
+// hub admits the token as user service with every subject, as a hub beside the auth service admits
+// the operator's token under the held grant, which holds the copied buckets' create; the Google
+// identity token comes from the test's own metadata server, which mints the same token. The
+// control is the same run with neither variable set, which connects as the hub's credential-less
+// user and creates the bucket.
+func TestBreakGlassRefusesAPlatformToken(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	fixtureenv.Unset(t, "NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
+	const token = "breakglassplatformtoken"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/identity" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, token)
+	}))
+	t.Cleanup(metadata.Close)
+	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+	_, watcher := testnats.User(t)
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: %q, password: %q },\n    { nkey: %q }\n  ]\n}\nno_auth_user: %q\n",
+		natscred.ServiceUser, token, watcher, watcher)
+	server, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
+	_, js := jetStream(t, uri)
+	stream := "KV_" + bus.SessionBucket
+	breakGlass := []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", uri}
+
+	for _, c := range []struct{ variable, value string }{
+		{bus.ServiceTokenFileEnvVar, tokenFile},
+		{bus.ServiceGoogleAudienceEnvVar, "envoy-nats"},
+	} {
+		t.Run(c.variable, func(t *testing.T) {
+			t.Setenv(c.variable, c.value)
+			code, stdout, stderr := runCommand(t, noHold(t), breakGlass...)
+			if code != 1 || !strings.Contains(stderr, "refused: the environment sets "+c.variable+", through which the run would present a platform token") {
+				t.Fatalf("create --break-glass with %s set = %d, want 1 naming it\n%s%s", c.variable, code, stdout, stderr)
+			}
+			if breakGlassConnected(t, server) {
+				t.Fatalf("create --break-glass with %s set connected to the hub\n%s%s", c.variable, stdout, stderr)
+			}
+			if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Fatalf("create --break-glass with %s set made %s: %v", c.variable, stream, err)
+			}
+		})
+	}
+
+	code, stdout, stderr := runCommand(t, noHold(t), breakGlass...)
+	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || !breakGlassConnected(t, server) {
+		t.Fatalf("control: create --break-glass with neither variable set = %d\n%s%s", code, stdout, stderr)
 	}
 }
 

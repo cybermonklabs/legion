@@ -4130,7 +4130,13 @@ on a clustered hub), and does nothing else:
 - it logs one line to standard error for each bucket it creates, naming the operator
   (`--operator`, required), the hub, the bucket and `break-glass`;
 - it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
-  or a `--bucket`, and without exactly one `--nats`.
+  or a `--bucket`, and without exactly one `--nats`;
+- it is refused, before it connects, when its environment names a platform token
+  (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`): under a hold the auth service
+  answers the operator's token with the held grant, which holds the copied buckets' create, so a
+  run with it would make a bucket outside the hold's journal and postcheck. A run with a seed
+  finds no user on a held hub: `hold set` refuses a hub with any static user but the auth
+  service's, and the hold's next proof or report stops it on a reload that adds one.
 
 ## `envoy-infra streams`
 
