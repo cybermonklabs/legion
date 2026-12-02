@@ -53,14 +53,11 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     # gate, plugin-pack.py beside this file) leave this gate. The plain Run names the packages
     # the legs run rather than the superset ./...: the race Run claims the five packages the
     # plain legs leave out, which are this gate's own, while the text checks are the text-check
-    # job's, and a Run saying ./... would keep what only their tests read - docs/kubernetes.md and
-    # the files of docs/kubernetes/ - on this job's filter. Only they read the guide: the way back
-    # checks in internal/daemon, which a race leg runs, read upgrade_way_back_extract.txt and
+    # job's, and a Run saying ./... would keep what only their tests read - docs/kubernetes.md -
+    # on this job's filter. Only they read it: the way back checks in internal/daemon, which a
+    # race leg runs, read upgrade_way_back_extract.txt and
     # upgrade_architect_entry_way_back_extract.txt beside them instead, and internal/textcheck's
-    # way_back_doc_test.go holds those copies to the guide. One page is this job's too:
-    # internal/store's check_look_way_back_test.go runs the SQL block of the rollback page of the
-    # release whose check report names its check, and its own //ci:reads row puts that one page,
-    # and none other, on this job's filter.
+    # way_back_doc_test.go holds those copies to the guide.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
          f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "

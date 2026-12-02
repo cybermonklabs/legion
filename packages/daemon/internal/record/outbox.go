@@ -4116,8 +4116,8 @@ func designReview(decision DecisionKind) bool {
 // tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
 // does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (the guide's page
-// docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md).
+// rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
+// whose owner does a step").
 //
 // `base-merged` tells the architect of an issue whose open pull request is based on another
 // issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
@@ -4130,8 +4130,8 @@ func designReview(decision DecisionKind) bool {
 // that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
 // waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
-// hold. No earlier release decodes it, so a rollback deletes its unsent rows first (the guide's
-// page docs/kubernetes/rollback/rolling-back-the-release-that-tells-an-architect-its-base-merged.md).
+// hold. No earlier release decodes it, so a rollback deletes its unsent rows first
+// (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",

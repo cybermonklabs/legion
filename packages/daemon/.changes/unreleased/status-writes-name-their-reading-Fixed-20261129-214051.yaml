@@ -18,8 +18,8 @@ body: |-
     (status-writes-name-their-reading) pairs the daemon, the plugin and the worker image: an
     operator-launched controller needs this release's pi-legion, since the daemon refuses its
     grant on an older contract.
-    docs/kubernetes/rollback/rolling-out-and-rolling-back-the-release-whose-status-writes-name-their-reading.md
-    gives the rollout and the way back.
+    docs/kubernetes.md, "Rolling out and rolling back the release whose status writes name their
+    reading", gives the rollout and the way back.
 time: 2026-11-29T21:40:51Z
 custom:
     Issue: status-writes-name-their-reading

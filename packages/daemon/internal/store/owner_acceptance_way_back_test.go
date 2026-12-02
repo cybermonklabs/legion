@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerDoesAStepExtract is this package's copy of the statements the guide's page
-// docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md gives. No migration header carries those
+// ownerDoesAStepExtract is this package's copy of the statements docs/kubernetes.md gives under
+// "Rolling back below the release whose owner does a step". No migration header carries those
 // statements on the queued rows the release before cannot read, so the guide is where an operator
 // reads them. This file reads the copy alone, so the guide stays out of this package's CI filter.
 const ownerDoesAStepExtract = "owner_does_a_step_way_back_extract.txt"

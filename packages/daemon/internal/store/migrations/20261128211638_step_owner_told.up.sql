@@ -37,7 +37,7 @@
 -- notice ended, which delays that pass by at most the bound.
 --
 -- This release also queues notices of the kind owner-step, which the release before does not
--- decode: the guide's page docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md gives the
+-- decode: docs/kubernetes.md, "Rolling back below the release whose owner does a step", gives the
 -- statement that deletes them for the project that rolls back, which runs before this block.
 --
 -- There is no down file. This directory keeps none, so the way back is the one transaction that

@@ -363,9 +363,8 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	t.Helper()
 	ctx := context.Background()
 	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// the reviewed commit's migration (its file among the migrations recorded above the phase entry,
-	// docs/kubernetes/migrations/20261116234034_phase_reviewed_head.md): it deletes the key this
-	// release writes on a reviewer's start row (`roundNamed`),
+	// the reviewed commit's migration (docs/kubernetes.md, the migrations recorded above this
+	// one): it deletes the key this release writes on a reviewer's start row (`roundNamed`),
 	// which the release before decodes strictly and would refuse.
 	newer := strings.Split(strings.TrimSuffix(wayBackBlockOfTheHeader(t, reviewedHeadMigrationFile), "\n"), "\n")
 	if _, err := pool.Exec(ctx, strings.Join(newer[1:len(newer)-1], "\n"), pgx.QueryExecModeSimpleProtocol); err != nil {

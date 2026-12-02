@@ -25,8 +25,6 @@ GATE = gate("test", "test", runs=[
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
-    ("scripts/kubernetes-guide-entries.test.ts", at("test", "Test the Kubernetes guide's split")),
-    ("scripts/kubernetes-guide-entries.ts", "`scripts/kubernetes-guide-entries.test.ts#splitGuide` imports it, and `scripts/kubernetes-guide-entries.test.ts#Bun.spawnSync` spawns it as `scripts/kubernetes-guide-entries.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)} (`scripts/e2e/lib/script-functions.test.ts#readers` scans scripts/e2e/*.sh and lib/*); "
                        f"{at('test', 'Test the e2e proof selector')}: the selector reads scripts/e2e/*.sh"),
     (CONTRACTS_SRC, "`scripts/e2e/lib/envoy-bridge.ts#EnvelopeSchema` and `scripts/e2e/lib/envoy-bridge.ts#githubSubject`, "

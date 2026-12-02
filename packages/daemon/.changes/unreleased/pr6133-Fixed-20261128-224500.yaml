@@ -25,7 +25,7 @@ body: |-
     notice to a stopped agent's daemon, whose 200 would read as a notice its owner heard.
     Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch`,
     `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`; a rollback runs the
-    steps of docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md.
+    steps of "Rolling back below the release whose owner does a step" in docs/kubernetes.md.
 time: 2026-11-28T22:45:00Z
 custom:
     Issue: pr6133

@@ -1,24 +1,29 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below and the checker it spawns.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of docs/rollbacks and the checker it spawns.
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import { STUBBED, splitGuide } from "./kubernetes-guide-entries.ts";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The root guide, the contributing guide, the e2e README, and the Kubernetes doc with each of its
- * pages, the files of docs/kubernetes/ (scripts/kubernetes-guide-entries.ts). */
-const GUIDES = [
-  "AGENTS.md",
-  "CONTRIBUTING.md",
-  "scripts/e2e/README.md",
-  "docs/kubernetes.md",
-  ...[...new Bun.Glob("docs/kubernetes/*/*.md").scanSync({ cwd: REPO_ROOT })].sort(),
-];
+/** The root guide, the contributing guide, the e2e README and the Kubernetes doc. */
+const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/kubernetes.md"];
+/**
+ * The directory of the rollback files, which carry on the Kubernetes doc's list of migrations, each
+ * with its release's rollback section, beside their README.
+ */
+const ROLLBACKS = "docs/rollbacks";
+
+/** Every Markdown file of ROLLBACKS, the README among them, read from the directory as it stands. */
+function rollbackFiles() {
+  return readdirSync(resolve(REPO_ROOT, ROLLBACKS), { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => `${ROLLBACKS}/${entry.name}`)
+    .sort();
+}
 
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
 function run(args: string[]) {
@@ -47,61 +52,15 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
   expect(exitCode).toBe(0);
 });
 
-// What each release adds for a rollback is a file of its own (scripts/kubernetes-guide-entries.ts),
-// so a rollback section written into the Kubernetes doc, which two pull requests would add at the
-// same place, fails here, naming the command that moves it, and the mode that carries a merge of
-// main that kept the doc's old sections.
-test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
-  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
-  const layout = splitGuide(guide, STUBBED);
-  expect(
-    [...layout.files.keys()],
-    "run `bun scripts/kubernetes-guide-entries.ts`, which moves each; where a merge of main left the " +
-      "doc's old sections in it, as a merge that did not stop can, and the command refuses a file it " +
-      "would write over, run `bun scripts/kubernetes-guide-entries.ts --carry` at the merge commit, or " +
-      "while the merge is open"
-  ).toEqual([]);
-  expect(layout.guide).toBe(guide);
-});
-
-// The check above splits the doc as the command does, refusing a line of a ways-back line's or a
-// list entry's form outside the ledger and the list, so main can hold none: the carry takes such a
-// line where it stands on the merge base, which no author can edit, and a guide that held one again
-// would stand there for every branch after it. Here two are planted in the shipped doc, and the one
-// refusal names both and the ways out.
-test("the Kubernetes doc's check refuses each line of the ledger's or the list's form outside them", () => {
-  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
-  const waysBack =
-    "A rollback of a store that #9999's release migrated runs the way back in the header of `20990101000009_ninth.up.sql` first.";
-  const entry = "20990101000009_ninth is named here in passing.";
-  const pointer =
-    "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/kubernetes/migrations/`](kubernetes/migrations/).";
-  const planted = guide
-    .replace(pointer, `${pointer}\n\n${waysBack}`)
-    .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
-  expect(planted.length).toBe(guide.length + waysBack.length + entry.length + 3);
-  let message = "";
-  try {
-    splitGuide(planted, STUBBED);
-  } catch (error) {
-    message = error instanceof Error ? error.message : String(error);
-  }
-  expect(message).toContain(waysBack);
-  expect(message).toContain(entry);
-  expect(message).toContain("or, if it is not a ways-back line, reword its opening");
-});
-
-// Each section the split moved keeps its heading in the Kubernetes doc over the one line that names
-// its file, so every link to the doc's anchor and every citation of the doc and the section still
-// reaches it, and that file is there.
-test("every heading the split keeps stands in the Kubernetes doc over the file it names", () => {
-  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
-  for (const heading of STUBBED) {
-    const layout = splitGuide(`#### ${heading}\n\nBody.\n`, STUBBED);
-    const [file] = layout.files.keys();
-    expect(guide).toContain(layout.guide);
-    expect(existsSync(resolve(REPO_ROOT, file)), file).toBe(true);
-  }
+test("the rollback files keep the layout", () => {
+  // The files are read from the directory, so a new one is checked with no edit here; a directory
+  // with no Markdown file, which would check nothing, fails rather than passing empty.
+  const files = rollbackFiles();
+  expect(files).not.toEqual([]);
+  const { exitCode, stdout, stderr } = run(files);
+  expect(stdout).toBe("");
+  expect(stderr).toBe("");
+  expect(exitCode).toBe(0);
 });
 
 interface MarkdownNode {
@@ -134,7 +93,7 @@ test("the root guide, the contributing guide, the e2e README and the Kubernetes 
   // and grows with them; the deadline is for a parse that hangs, not a measure of its speed.
 }, 60_000);
 
-test("--write changes none of the guides, the Kubernetes doc's files among them, which the checker accepts", () => {
+test("--write changes none of the six guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
   // leaves the repository as it was.
   const files = ["packages/envoy/AGENTS.md", "packages/envoy/cmd/dispatch/README.md", ...GUIDES];

@@ -1,6 +1,5 @@
-# A copy of the statement that the guide's page
-# docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md gives: the
-# content of the fenced block that holds `delete from outbox where kind =
+# A copy of the statement docs/kubernetes.md gives under "Rolling back below the release whose
+# owner does a step": the content of the fenced block that holds `delete from outbox where kind =
 # 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';`, in
 # the guide's own bytes and none of the prose around it. No migration header carries that block,
 # since no migration of the earlier release clears those rows, so the guide is where an operator

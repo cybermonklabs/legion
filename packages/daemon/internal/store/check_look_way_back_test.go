@@ -1,9 +1,5 @@
 package store
 
-// TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone runs the SQL block of the guide's page
-// of the release whose check report names its check, so a change to that page alone runs it.
-//ci:reads docs/kubernetes/rollback/rolling-back-the-release-whose-check-report-names-its-check.md TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone reads it under ../../../.. and runs its SQL block
-
 import (
 	"context"
 	"os"
@@ -44,11 +40,16 @@ func TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	section, err := os.ReadFile("../../../../docs/kubernetes/rollback/rolling-back-the-release-whose-check-report-names-its-check.md")
+	guide, err := os.ReadFile("../../../../docs/kubernetes.md")
 	if err != nil {
-		t.Fatalf("the release has no documented way back: %v", err)
+		t.Fatal(err)
 	}
-	_, sql, ok := strings.Cut(string(section), "```sql\n")
+	_, section, ok := strings.Cut(string(guide), "#### Rolling back the release whose check report names its check\n")
+	if !ok {
+		t.Fatal("the release has no documented way back")
+	}
+	section, _, _ = strings.Cut(section, "\n#### ")
+	_, sql, ok := strings.Cut(section, "```sql\n")
 	if !ok {
 		t.Fatal("the way back has no SQL block")
 	}

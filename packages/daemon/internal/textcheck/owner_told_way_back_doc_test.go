@@ -3,8 +3,9 @@ package textcheck
 // This test reads the told migration through migrations.All, as owner_steps_way_back_doc_test.go
 // reads the plan rows' migration, and the copy of the guide's delete in internal/store, whose
 // owner_acceptance_way_back_test.go runs that copy and reads no text outside its package, so the
-// guide's page of the section is this one's one row.
-//ci:reads docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerToldWayBackIsOneTextInTheHeaderAndTheGuide and TestTheOwnerStepDeleteExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+// guide and the rollback files are this one's rows.
+//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerToldWayBackIsOneTextInTheHeaderAndTheGuide and TestTheOwnerStepDeleteExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheOwnerToldWayBackIsOneTextInTheHeaderAndTheGuide and TestTheOwnerStepDeleteExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
 //ci:reads packages/daemon/internal/store/owner_does_a_step_way_back_extract.txt quotedBody reads it as ../store/owner_does_a_step_way_back_extract.txt (readExtract) for TestTheOwnerStepDeleteExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
 
 import "testing"
@@ -13,7 +14,7 @@ import "testing"
 // store migration 20261128211638_step_owner_told, which ships the drop of the told columns with
 // the migration; the copy internal/store's TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads
 // runs of the delete of the queued owner-step rows (owner_does_a_step_way_back_extract.txt); and
-// the guide's page docs/kubernetes/rollback/rolling-back-below-the-release-whose-owner-does-a-step.md, which is
+// docs/kubernetes.md, under "Rolling back below the release whose owner does a step", which is
 // where an operator reads both at a rollback. These tests hold the guide's two blocks to the
 // header and to the copy, so the blocks an operator runs are the blocks the tests of the store run.
 const (

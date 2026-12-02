@@ -52,10 +52,9 @@
 -- before the rollback keeps its mark across it, so the first pass after the roll forward tells
 -- that architect nothing again, the mark still saying its wait was told. It costs one operator
 -- step as well, which is not this file's: a waiting-for-slot row still in the outbox is a notice
--- kind the earlier release cannot decode, and
--- docs/kubernetes/rollback/rolling-back-the-release-whose-cap-counts-issues.md, under "The outbox
--- rows the earlier release refuses must go", carries the statement that deletes it and says when
--- to run it. Migrations here are forward-only and this one has no down file.
+-- kind the earlier release cannot decode, and docs/kubernetes.md, under "The outbox rows the
+-- earlier release refuses must go", carries the statement that deletes it and says when to run
+-- it. Migrations here are forward-only and this one has no down file.
 alter table issues add column awaiting_slot_notice_at timestamptz;
 alter table issues drop constraint issues_awaiting_shape;
 alter table issues add constraint issues_awaiting_shape check (
