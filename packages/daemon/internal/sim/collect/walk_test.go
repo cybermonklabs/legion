@@ -166,8 +166,12 @@ func TestAResumedWalkReadsNoCommitTheCollectionBeforeItRead(t *testing.T) {
 // it places a commit by and not the answers themselves: a walk that held every answer's body
 // would grow by the whole of what GitHub served it, and the memory of the machine a collection
 // runs on is what ends it.
+//
+// The test reads the process's heap, so it runs on its own: it is not parallel, and the runner
+// holds every parallel test of the package until the tests that are not parallel have run. Beside
+// the package's parallel tests, the heap grew by 2.1 to 4.5 MB in three runs of eight, which is
+// their allocation and not the walk's.
 func TestTheWalkHoldsNoBodyOfTheAnswersItReads(t *testing.T) {
-	t.Parallel()
 	const commits, padding = 24, 256 << 10
 	listed := make([]string, 0, commits)
 	for i := commits; i >= 1; i-- {
