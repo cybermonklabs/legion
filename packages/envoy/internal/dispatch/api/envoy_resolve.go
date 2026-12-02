@@ -147,14 +147,14 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
-			return route.ID, "", noLiveSessionPrefix + " " + route.ID
+			return route.ID, "", deliverymask.NoLiveSessionPrefix + " " + route.ID
 		}
 	}
 	if err != nil {
 		return "", "", deliveryErrorText(err)
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return target.SessionID, target.Title, noLiveSessionPrefix + " " + target.SessionID
+		return target.SessionID, target.Title, deliverymask.NoLiveSessionPrefix + " " + target.SessionID
 	}
 	if !advertisesDelivery(target, delivery) {
 		return target.SessionID, target.Title,
@@ -196,14 +196,6 @@ const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
 // answered (dispatchenvoy.ErrUnreachable): a connection refused, reset or timed out, or an outage
 // status (a 408, a 429, a 502, 503 or 504, any other 5xx but the listener's own 500).
 const listenerUnreachablePrefix = "envoy listener: "
-
-// noLiveSessionPrefix begins the failure a delivery records when the listener holds no live
-// session under the id it names, which follows it after a space: resolveDeliveryTarget writes it
-// for no entry and no record and for a record the registry calls gone, and the listener's send
-// words its own 404 the same way (cmd/listener/api.go). sendResolvedDelivery records it bare for
-// a target that names no session. retryableDeliveryFailure, a mention's session pin
-// (resolveMentionTarget) and Dispatch's own queueing (mayQueueForUnknownSession) read it.
-const noLiveSessionPrefix = deliverymask.NoLiveSessionPrefix
 
 // listenerAnsweredPrefix begins the failure deliveryErrorText records for every other
 // dispatchenvoy.ErrUnavailable: a status the listener chose, such as the 401 it gives a token it
@@ -268,7 +260,7 @@ const (
 // refused, a status it chose such as a 401 for a token it refuses or a 500 for a record it cannot
 // decode (listenerAnsweredPrefix) - which no successor answers differently, and the attempt
 // settles with it at once; so does a send withheld from a session that does not see the
-// delivery's project (projectWithheldPrefix).
+// delivery's project (deliverymask.ProjectWithheldPrefix).
 //
 // It reads the recorded text rather than the error behind it because a resumed mention's first
 // try sends with the resolve error its row already holds (mentionResolutionFor), which survives
@@ -282,7 +274,7 @@ func retryableDeliveryFailure(failure string) bool {
 		strings.HasPrefix(failure, listenerUnreachablePrefix),
 		strings.HasPrefix(failure, listenerAccountTokenPrefix),
 		strings.HasPrefix(failure, sightUnreadPrefix),
-		strings.HasPrefix(failure, noLiveSessionPrefix):
+		strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix):
 		return true
 	}
 	return false

@@ -161,6 +161,10 @@ type rlsServerConfig struct {
 	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE); false is the
 	// deployment that has not turned it on.
 	legionStatusScope bool
+	// searchHedgeAfter is Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how long a search of
+	// the present lets its meaning statement run alone before its keyword read starts beside it
+	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
+	searchHedgeAfter time.Duration
 }
 
 // rlsServer is one test server and what it was built of.
@@ -253,6 +257,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
+	input.SearchHedgeAfter = config.searchHedgeAfter
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	input.TestHooksEnabled = config.testHooks
 	input.LegionStatusScope = config.legionStatusScope

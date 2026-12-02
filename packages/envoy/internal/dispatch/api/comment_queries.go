@@ -497,11 +497,7 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	if err != nil {
 		return nil, err
 	}
-	pointers := make([]*model.Comment, len(hydrated))
-	for index := range hydrated {
-		pointers[index] = &hydrated[index]
-	}
-	if err := maskCommentDeliveryReads(ctx, q, pointers...); err != nil {
+	if err := maskCommentDeliveryReads(ctx, q, pointersOf(hydrated)...); err != nil {
 		return nil, err
 	}
 	return hydrated, nil

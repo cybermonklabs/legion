@@ -258,11 +258,9 @@ func listAnswerViewer(r *http.Request) string {
 	if !ok || viewer.SeesEveryProject() {
 		return ""
 	}
-	encoded, err := json.Marshal(viewer)
-	if err != nil {
-		// A viewer that does not encode keeps no answer of anyone else's: its own key is unique.
-		return fmt.Sprintf("unencoded %p", r)
-	}
+	// Strings, booleans, lists of strings and a credential of strings: json.Marshal has nothing
+	// here to fail on.
+	encoded, _ := json.Marshal(viewer)
 	return string(encoded)
 }
 

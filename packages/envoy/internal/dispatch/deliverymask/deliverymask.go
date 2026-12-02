@@ -1,10 +1,9 @@
 // Package deliverymask is what a delivery to a session reads as for a reader that may not learn
-// the session exists (spec R7 of INFRA-6668): the form of a delivery to a session id that does not
-// exist. The api package masks what a request's viewer is answered (api/delivery_sight.go), and the
-// outbox what a subject of the event bus carries (outbox/delivery_subjects.go); both decide which
-// sessions are hidden and hand the set here. Nothing here reads who may see what, and nothing
-// rewrites a stored row or event: the send, the stored attempt and every reader of it that delivers
-// keep the true state.
+// the session exists: the form of a delivery to a session id that does not exist. The api package
+// masks what a request's viewer is answered (api/delivery_sight.go), and the outbox what a subject
+// of the event bus carries (outbox/delivery_subjects.go); both decide which sessions are hidden and
+// hand the set here. Nothing here reads who may see what, and nothing rewrites a stored row or
+// event: the send, the stored attempt and every reader of it that delivers keep the true state.
 //
 // What a session id that does not exist reads is what Dispatch stores for one, field by field:
 //   - a mention of session:<id> resolves to no session (the api's resolveDeliveryTarget answers
@@ -27,10 +26,13 @@
 package deliverymask
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -40,8 +42,12 @@ import (
 )
 
 // NoLiveSessionPrefix begins the failure a delivery records when the listener holds no live
-// session under the id it names, which follows it after a space (the api's resolveDeliveryTarget,
-// and the listener's own 404 for a send).
+// session under the id it names, which follows it after a space: the api's resolveDeliveryTarget
+// writes it for no entry and no record and for a record the registry calls gone, and the
+// listener's send words its own 404 the same way (cmd/listener/api.go). The api's
+// sendResolvedDelivery records it bare for a target that names no session, and the api's
+// retryableDeliveryFailure, a mention's session pin (resolveMentionTarget) and Dispatch's own
+// queueing (mayQueueForUnknownSession) read it.
 const NoLiveSessionPrefix = "no live session"
 
 // ProjectWithheldPrefix begins the failure a delivery records instead of its send to a session that
@@ -397,7 +403,8 @@ func (found Posted) HiddenAttempts(eventType string, hidden map[string]bool) []M
 // of the hidden sessions reads it: rewritten where it names a delivery to one, with its other keys
 // as stored so a key a later release adds stays, and drop for a message.accepted of one, since a
 // session id that does not exist accepts nothing. rewritten is false, and the payload nil, where
-// nothing it names is hidden.
+// nothing it names is hidden. A rewritten payload is in Canonical form, the order jsonb stores a
+// payload in, so it lists its keys as a stored payload the mask leaves as it is does.
 func MaskPayload(
 	eventType string, eventID int64, payload []byte, found Posted, hidden map[string]bool,
 	facts map[MessageAttempt]MessageFacts, queues bool,
@@ -489,11 +496,177 @@ func MaskPayload(
 	if !rewritten {
 		return nil, false, false, nil
 	}
-	encoded, err := json.Marshal(keys)
+	encoded, err := canonicalObject(keys)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("encode %s %d: %w", eventType, eventID, err)
 	}
 	return encoded, true, false, nil
+}
+
+// Canonical is raw, one JSON value, in the order jsonb stores it: every object's members, at every
+// depth, in jsonb's key order, a shorter key first and keys of one length in byte order, with the
+// last of two members of one key kept, as jsonb keeps it; every array in its own order; and each
+// scalar as its own bytes, so a string keeps its escapes. No space stands between two tokens. A
+// payload read from jsonb is in this order already, so a payload rewritten in it lists its keys as
+// one that was not rewritten does.
+func Canonical(raw []byte) (json.RawMessage, error) {
+	writer := newCanonicalWriter()
+	if err := writer.value(raw); err != nil {
+		return nil, err
+	}
+	return writer.out.Bytes(), nil
+}
+
+// ReplaceMember is object, the text of one JSON object, with the value of its member key, the last
+// such member where it lists two, replaced by value, and every other byte as it was, so its members
+// keep their order. It fails for an object with no member key.
+func ReplaceMember(object []byte, key string, value []byte) ([]byte, error) {
+	found, err := members(object)
+	if err != nil {
+		return nil, err
+	}
+	for index := len(found) - 1; index >= 0; index-- {
+		if found[index].key != key {
+			continue
+		}
+		start, end := found[index].start, found[index].end
+		replaced := make([]byte, 0, len(object)-int(end-start)+len(value))
+		replaced = append(replaced, object[:start]...)
+		replaced = append(replaced, value...)
+		return append(replaced, object[end:]...), nil
+	}
+	return nil, fmt.Errorf("the object has no member %q", key)
+}
+
+// member is one member of a JSON object: its key, decoded, and its value, which runs from byte
+// start to byte end of the object's text.
+type member struct {
+	key        string
+	value      json.RawMessage
+	start, end int64
+}
+
+// members is each member of object, the text of one JSON object, in the order the object lists
+// them.
+func members(object []byte) ([]member, error) {
+	decoder := json.NewDecoder(bytes.NewReader(object))
+	if token, err := decoder.Token(); err != nil {
+		return nil, err
+	} else if token != json.Delim('{') {
+		return nil, fmt.Errorf("a JSON object begins with {, not %v", token)
+	}
+	found := []member{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		// A token where an object's key stands is the key, a string.
+		key, _ := token.(string)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		end := decoder.InputOffset()
+		found = append(found, member{key: key, value: value, start: end - int64(len(value)), end: end})
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("more text follows a JSON object")
+	}
+	return found, nil
+}
+
+// canonicalObject is the object of keys' members in Canonical form.
+func canonicalObject(keys map[string]json.RawMessage) (json.RawMessage, error) {
+	found := make([]member, 0, len(keys))
+	for key, value := range keys {
+		found = append(found, member{key: key, value: value})
+	}
+	writer := newCanonicalWriter()
+	if err := writer.object(found); err != nil {
+		return nil, err
+	}
+	return writer.out.Bytes(), nil
+}
+
+// canonicalWriter writes JSON in Canonical form into out, each key through keys, which writes a
+// string with no HTML escape.
+type canonicalWriter struct {
+	out  *bytes.Buffer
+	keys *json.Encoder
+}
+
+func newCanonicalWriter() canonicalWriter {
+	out := &bytes.Buffer{}
+	keys := json.NewEncoder(out)
+	keys.SetEscapeHTML(false)
+	return canonicalWriter{out: out, keys: keys}
+}
+
+// value writes raw, one JSON value.
+func (w canonicalWriter) value(raw []byte) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return errors.New("no JSON value")
+	}
+	switch raw[0] {
+	case '{':
+		found, err := members(raw)
+		if err != nil {
+			return err
+		}
+		return w.object(found)
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return err
+		}
+		w.out.WriteByte('[')
+		for index, item := range items {
+			if index > 0 {
+				w.out.WriteByte(',')
+			}
+			if err := w.value(item); err != nil {
+				return err
+			}
+		}
+		w.out.WriteByte(']')
+		return nil
+	}
+	return json.Compact(w.out, raw)
+}
+
+// object writes the object of found's members in jsonb's key order, the last of two members of one
+// key kept.
+func (w canonicalWriter) object(found []member) error {
+	slices.SortStableFunc(found, func(a, b member) int {
+		return cmp.Or(cmp.Compare(len(a.key), len(b.key)), strings.Compare(a.key, b.key))
+	})
+	w.out.WriteByte('{')
+	written := 0
+	for index, item := range found {
+		if index+1 < len(found) && found[index+1].key == item.key {
+			continue
+		}
+		if written > 0 {
+			w.out.WriteByte(',')
+		}
+		written++
+		if err := w.keys.Encode(item.key); err != nil {
+			return err
+		}
+		// Encode ends what it writes with a newline.
+		w.out.Truncate(w.out.Len() - 1)
+		w.out.WriteByte(':')
+		if err := w.value(item.value); err != nil {
+			return err
+		}
+	}
+	w.out.WriteByte('}')
+	return nil
 }
 
 // mentionPins is each mention row's pin, "" for none, which is all a mask changes of a row.

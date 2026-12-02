@@ -112,6 +112,7 @@ Before the server serves, its open checks that the role it runs as is `dispatch_
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
 It hands out no connection, copy or separate pool (`store.ErrRequestPoolRefuses`).
+It keeps a floor of connections open while idle (`store.requestPoolMinConns`), inside its size, so a hedged search's second read finds one open.
 Every table is in one class of `store.RowSecurityClasses`, which `TestEveryTableIsClassedForRowSecurity` holds to the catalog.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.

@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -210,25 +211,33 @@ func (w *sendsWorld) lastAttempt(t *testing.T, table, column, id string) (state,
 	return state, failure
 }
 
-// mention is rlsOwner's comment on project's issue mentioning session, once its mention's send has
-// settled, and its id.
-func (w *sendsWorld) mention(t *testing.T, project, session string) string {
+// mention is login's comment on project's issue mentioning route in mode delivery, once its
+// mention's send has settled, and its id.
+func (w *sendsWorld) mention(t *testing.T, login, project, route, delivery string) string {
 	t.Helper()
-	posted := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", map[string]any{
-		"body": "Over to " + session + ".", "mentions": []map[string]string{{"target": "session:" + session}}, "delivery": "btw",
+	_, name, _ := strings.Cut(route, ":")
+	posted := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", map[string]any{
+		"body": "Over to " + name + ".", "mentions": []map[string]string{{"target": route}}, "delivery": delivery,
 	})
 	if posted.Code != http.StatusCreated {
-		t.Fatalf("a comment on %s mentioning %s: %d %s, want 201", w.issue[project], session, posted.Code, cutBody(posted.Body.String()))
+		t.Fatalf("a comment on %s mentioning %s: %d %s, want 201", w.issue[project], route, posted.Code, cutBody(posted.Body.String()))
 	}
 	w.awaitWork(t)
 	return decodeBody[model.Comment](t, posted).ID
 }
 
+// agentsListed reports whether login's agents list names session.
+func (w *sendsWorld) agentsListed(t *testing.T, login, session string) bool {
+	t.Helper()
+	listed := decodeBody[[]agentResponse](t, w.asOK(t, login, http.MethodGet, "/api/v1/agents", nil, http.StatusOK))
+	return slices.ContainsFunc(listed, func(row agentResponse) bool { return row.SessionID == session })
+}
+
 // withholds reports whether failure is the one an attempt to session of project's records when
-// the session does not see project (withheldFromSession): a failure under projectWithheldPrefix
-// that names the session and the project.
+// the session does not see project (withheldFromSession): a failure under
+// deliverymask.ProjectWithheldPrefix that names the session and the project.
 func withholds(failure, session, project string) bool {
-	return strings.HasPrefix(failure, projectWithheldPrefix) && strings.Contains(failure, session) && strings.Contains(failure, project)
+	return strings.HasPrefix(failure, deliverymask.ProjectWithheldPrefix) && strings.Contains(failure, session) && strings.Contains(failure, project)
 }
 
 // TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld holds every send Dispatch makes after
@@ -256,7 +265,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 			t.Fatalf("%s of %s's message to %s: attempt %s %q, %d sends; want it sent once: the row proves nothing", path, project, sendsOutside, state, failure, sent)
 		case project == rlsHush && (state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0):
 			t.Errorf("%s of %s's message to %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
-				path, project, sendsOutside, state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
+				path, project, sendsOutside, state, failure, sent, deliverymask.ProjectWithheldPrefix, sendsOutside, rlsHush)
 		}
 	}
 	t.Run("the sender lane of a message", func(t *testing.T) {
@@ -298,7 +307,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 			issue := w.issue[project]
 			message := model.Message{ID: "m1-" + project, IssueKey: &issue, Body: "A note for bob's agent.", Target: new("session:" + sendsOutside)}
 			return w.served.queueForUnknownSession(store.WithSystemWork(t.Context()), message, pending, message.ID+":btw",
-				contracts.ExpectsReplyOptional, noLiveSessionPrefix+" "+sendsOutside)
+				contracts.ExpectsReplyOptional, deliverymask.NoLiveSessionPrefix+" "+sendsOutside)
 		}
 		if withheld := queue(rlsHush); withheld.queued || withheld.envelopeID != nil || !withholds(withheld.failure, sendsOutside, rlsHush) {
 			t.Errorf("a queued send of %s's to %s = %+v, want it withheld naming why", rlsHush, sendsOutside, withheld)
@@ -318,7 +327,8 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 	// session's sight gone after its copy rule, which a Retry of the first and the sweep of the
 	// second find too.
 	w.seeHush(t, true)
-	retried, swept := w.mention(t, rlsHush, sendsOutside), w.mention(t, rlsHush, sendsOutside)
+	retried := w.mention(t, rlsOwner, rlsHush, "session:"+sendsOutside, "btw")
+	swept := w.mention(t, rlsOwner, rlsHush, "session:"+sendsOutside, "btw")
 	for _, comment := range []string{retried, swept} {
 		if state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment); state != "sent" {
 			t.Fatalf("the mention of %s on %s while it sees %s: attempt %s %q, want it sent: the rows prove nothing", sendsOutside, w.issue[rlsHush], rlsHush, state, failure)
@@ -330,7 +340,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 		state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment)
 		if sent := w.listener.sentTo(sendsOutside) - before; state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0 {
 			t.Errorf("%s of a mention of %s on %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
-				path, sendsOutside, w.issue[rlsHush], state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
+				path, sendsOutside, w.issue[rlsHush], state, failure, sent, deliverymask.ProjectWithheldPrefix, sendsOutside, rlsHush)
 		}
 	}
 	t.Run("the sender lane of a comment's mention", func(t *testing.T) {
@@ -345,7 +355,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 			})
 		}
 		before := w.listener.sentTo(sendsOutside)
-		lane := w.mention(t, rlsHush, sendsOutside)
+		lane := w.mention(t, rlsOwner, rlsHush, "session:"+sendsOutside, "btw")
 		w.served.afterMentionCopyRule = nil
 		if lostErr != nil {
 			t.Fatalf("take %s off %s's list after the copy rule: %v", rlsMember, rlsHush, lostErr)
@@ -596,12 +606,8 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 	t.Run("J1_a_session_the_writer_cannot_see_is_refused_nothing", func(t *testing.T) {
 		t.Parallel()
 		w := newSendsWorld(t, sendsSessions, nil)
-		listed := decodeBody[[]agentResponse](t, w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/agents", nil, http.StatusOK))
-		seen := func(session string) bool {
-			return slices.ContainsFunc(listed, func(row agentResponse) bool { return row.SessionID == session })
-		}
-		if seen(sendsHidden) || !seen(sendsOutside) {
-			t.Fatalf("rlsOwner's agents list is %+v, want %s and not %s: the row proves nothing", listed, sendsOutside, sendsHidden)
+		if w.agentsListed(t, rlsOwner, sendsHidden) || !w.agentsListed(t, rlsOwner, sendsOutside) {
+			t.Fatalf("rlsOwner's agents list names %s or leaves out %s, want %s and not %s: the row proves nothing", sendsHidden, sendsOutside, sendsOutside, sendsHidden)
 		}
 		hush := w.issue[rlsHush]
 		// The control: a session the writer sees is refused, so the refusal is the writer's sight's.
@@ -622,7 +628,7 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 		}
 		message := decodeBody[model.Message](t, made).ID
 		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", message); state != "failed" || !withholds(failure, sendsHidden, rlsHush) {
-			t.Errorf("the message's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, projectWithheldPrefix, sendsHidden, rlsHush)
+			t.Errorf("the message's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, deliverymask.ProjectWithheldPrefix, sendsHidden, rlsHush)
 		}
 		mentioned := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+hush+"/comments", map[string]any{
 			"body": "Over to " + sendsHidden + ".", "mentions": []map[string]string{{"target": "session:" + sendsHidden}}, "delivery": "btw",
@@ -634,7 +640,7 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 		}
 		comment := decodeBody[model.Comment](t, mentioned).ID
 		if state, failure := w.lastAttempt(t, "comment_deliveries", "comment_id", comment); state != "failed" || !withholds(failure, sendsHidden, rlsHush) {
-			t.Errorf("the mention's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, projectWithheldPrefix, sendsHidden, rlsHush)
+			t.Errorf("the mention's attempt to %s: %s %q, want it failed under %q naming %s and %s", sendsHidden, state, failure, deliverymask.ProjectWithheldPrefix, sendsHidden, rlsHush)
 		}
 		if sent := w.listener.sentTo(sendsHidden); sent != 0 {
 			t.Errorf("the listener was asked for %d sends to %s, want none", sent, sendsHidden)
@@ -668,7 +674,7 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 		}
 		if state, failure := w.lastAttempt(t, "message_deliveries", "message_id", replied.ID); state != "failed" || !withholds(failure, sendsOutside, rlsHush) {
 			t.Errorf("the reply's attempt to the role's holder %s, which no longer sees %s: %s %q, want it failed under %q naming %s and %s",
-				sendsOutside, rlsHush, state, failure, projectWithheldPrefix, sendsOutside, rlsHush)
+				sendsOutside, rlsHush, state, failure, deliverymask.ProjectWithheldPrefix, sendsOutside, rlsHush)
 		}
 		if sent := w.listener.sentTo(sendsOutside); sent != 1 {
 			t.Errorf("the listener was asked for %d sends to %s, want the root's one alone", sent, sendsOutside)
@@ -706,7 +712,7 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 				t.Fatalf("a Retry of %s's message to role:tester, held by %s: attempt %s %q, %d sends; want it sent once: the row proves nothing", project, sendsOutside, state, failure, sent)
 			case project == rlsHush && (state != "failed" || !withholds(failure, sendsOutside, rlsHush) || sent != 0):
 				t.Errorf("a Retry of %s's message to role:tester, held by %s: attempt %s %q, %d sends; want it failed under %q naming %s and %s, and nothing sent",
-					project, sendsOutside, state, failure, sent, projectWithheldPrefix, sendsOutside, rlsHush)
+					project, sendsOutside, state, failure, sent, deliverymask.ProjectWithheldPrefix, sendsOutside, rlsHush)
 			}
 		}
 	})
@@ -722,12 +728,6 @@ func TestAWriteJudgedWhenItIsSentIsRefusedNothing(t *testing.T) {
 // project and every person a full member, where she sees every session (U2).
 func TestAPersonsUnfollowOfASessionSheCannotSeeIsMade(t *testing.T) {
 	t.Parallel()
-	// seesHidden reads whether rlsOwner's agents list names sendsHidden.
-	seesHidden := func(t *testing.T, w *sendsWorld) bool {
-		t.Helper()
-		listed := decodeBody[[]agentResponse](t, w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/agents", nil, http.StatusOK))
-		return slices.ContainsFunc(listed, func(row agentResponse) bool { return row.SessionID == sendsHidden })
-	}
 	// followThenUnfollow has rlsOwner follow sendsHidden to a new ask of rlsOpen's issue and then
 	// unfollow it, each answered 204, and holds the follower row gone and the retraction of the
 	// ask's followed_by to the session stored under the unfollow's own event.
@@ -773,7 +773,7 @@ func TestAPersonsUnfollowOfASessionSheCannotSeeIsMade(t *testing.T) {
 	t.Run("U1_with_a_private_project_the_unfollow_is_made_under_its_event", func(t *testing.T) {
 		t.Parallel()
 		w := newSendsWorld(t, sendsSessions, nil)
-		if seesHidden(t, w) {
+		if w.agentsListed(t, rlsOwner, sendsHidden) {
 			t.Fatalf("rlsOwner's agents list names %s while %s is private: the row proves nothing", sendsHidden, rlsHush)
 		}
 		followThenUnfollow(t, w)
@@ -783,7 +783,7 @@ func TestAPersonsUnfollowOfASessionSheCannotSeeIsMade(t *testing.T) {
 		w := newSendsWorld(t, sendsSessions, nil)
 		w.exec(t, `update projects set visibility = 'public' where key = $1`, rlsHush)
 		w.exec(t, `update people set member_kind = 'full' where member_kind = 'restricted'`)
-		if !seesHidden(t, w) {
+		if !w.agentsListed(t, rlsOwner, sendsHidden) {
 			t.Fatalf("rlsOwner's agents list does not name %s with no private project: the control proves nothing", sendsHidden)
 		}
 		followThenUnfollow(t, w)

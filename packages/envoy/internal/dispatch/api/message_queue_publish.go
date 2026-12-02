@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -37,7 +38,7 @@ import (
 func (s *server) mayQueueForUnknownSession(
 	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
 ) bool {
-	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, noLiveSessionPrefix) {
+	if !s.queuesForUnknownSessions() || connectedOnly || !strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix) {
 		return false
 	}
 	route, err := model.ParseRoute(messageTarget(message.Target))
@@ -125,7 +126,7 @@ func (s *server) retryQueueForUnknownSession(
 	err := queue.retry(ctx,
 		func() string {
 			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, last.failure)
-			if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
+			if strings.HasPrefix(outcome.failure, deliverymask.NoLiveSessionPrefix) {
 				return ""
 			}
 			return outcome.failure

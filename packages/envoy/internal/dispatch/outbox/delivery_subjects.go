@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What a copy of an event carries of a delivery to a session its readers may not see (spec R7 of
-// INFRA-6668): the form of a delivery to a session id that does not exist (package deliverymask),
-// for each session the copy's readers may not learn of, in a delivery receipt and in the mentions
-// and attempts of every comment.*, suggestion.* and message.* payload. With no private project and
-// no limited member every copy carries what it carried before, and the outbox reads one statement
-// for it and nothing more (mayHide): once for each batch, fallback pass and handover whose copies
-// name a session other than their own reader.
+// What a copy of an event carries of a delivery to a session its readers may not see: the form of
+// a delivery to a session id that does not exist (package deliverymask), for each session the
+// copy's readers may not learn of, in a delivery receipt and in the mentions and attempts of every
+// comment.*, suggestion.* and message.* payload. With no private project and no limited member
+// every copy carries what it carried before, and the outbox reads one statement for it and nothing
+// more (mayHide): once for each batch, fallback pass and handover whose copies name a session other
+// than their own reader.
 //
 // Who reads a copy is its subject's (copyReader):
 //   - a subject many sessions may read - the owner's topic family under notifications.dispatch.,
@@ -37,14 +38,18 @@ import (
 //     it acted in no private project that the reader's recorded token list does not name
 //     (ownSight). A session always sees itself.
 //
-// A message.accepted of a hidden session is no copy at all (deliverymask.MaskPayload's drop). The
-// outbox publishes no such event: only a direct message is accepted, and a direct message's events
-// have no owner, so no batch reads them (resolveDestinations). The send is answered as reached with
-// nothing published, so nothing waits on it either way.
+// A message.accepted of a hidden session is no copy at all (deliverymask.MaskPayload's drop), and
+// that is a guard: no route publishes such an event today, since only a direct message is accepted,
+// and a direct message's events have no owner, so no batch reads them (resolveDestinations). The
+// send is answered as reached with nothing published, so nothing waits on it either way.
 //
 // Every message Dispatch sends for an unknown session is queued where the outbox runs: the outbox
 // runs only on a NATS connection, which is also the api's AgentPublisher (cmd/dispatch), so the
 // masked form of a message's attempt is the queued one where its facts allow (queues).
+
+// queues is whether the server the outbox runs in queues a message for a session no store of the
+// listener's holds, which a masked attempt's form turns on (deliverymask.MaskPayload): it always
+// does (the file's comment), and the outbox cannot ask the api's queuesForUnknownSessions.
 const queues = true
 
 // copyReader is who reads one copy: every reader of the owner's shared subjects, for an event of
@@ -70,10 +75,11 @@ func subjectReader(subject, project string) copyReader {
 	return sharedReader(project)
 }
 
-// forwardReader is the reader of a role route's copy: the holder a forward goes to, and the role's
-// next holder, unknown, for a keep on its kept lane or a route that forwards to no one.
+// forwardReader is the reader of a role route's copy: the holder a forward reaches with a copy of
+// its own (roleForward.reachesHolder), and otherwise the role's next holder, unknown: for a keep on
+// its kept lane, and for a route that forwards to no one, which sends no holder a copy.
 func forwardReader(forward *roleForward, project string) copyReader {
-	if forward.keptFor == "" && forward.holder != "" {
+	if forward.reachesHolder() {
 		return sessionReader(forward.holder)
 	}
 	return sharedReader(project)
@@ -95,15 +101,18 @@ func destinationReader(subject string, forward *roleForward, project string) cop
 type copyMasks struct {
 	deps Deps
 	// hides is whether a reader may not see some session (mayHide), read once; nil until read.
-	hides *bool
+	// private is whether a project is private, read with it, which the open reader of a shared
+	// subject is resolved with (sharedReaders).
+	hides   *bool
+	private bool
 	// hidden is, by reader, the sessions the reader may not learn of, read for every session the
 	// pass named (prepare); judged holds the pairs read.
 	hidden map[copyReader]map[string]bool
 	judged map[copyReader]map[string]bool
 	facts  map[deliverymask.MessageAttempt]deliverymask.MessageFacts
-	// people is each person a reader's sight was read for, as the access clauses read that person
-	// (personReaders), resolved once for the pass.
-	people map[string]viewerClause
+	// people is each person a reader's sight was read for, as the visibility argument the access
+	// clauses read (personReaders), resolved once for the pass.
+	people map[string][]byte
 }
 
 func newCopyMasks(deps Deps) *copyMasks {
@@ -112,7 +121,7 @@ func newCopyMasks(deps Deps) *copyMasks {
 		hidden: map[copyReader]map[string]bool{},
 		judged: map[copyReader]map[string]bool{},
 		facts:  map[deliverymask.MessageAttempt]deliverymask.MessageFacts{},
-		people: map[string]viewerClause{},
+		people: map[string][]byte{},
 	}
 }
 
@@ -232,8 +241,8 @@ func (m *copyMasks) envelopeFor(ctx context.Context, item contracts.Envelope, re
 
 // mask is item as reader reads it by what prepare read: item itself where its event names no
 // session reader may not learn of, else item with its event's payload masked
-// (deliverymask.MaskPayload), where rewritten is true. skip is a copy that is none at all, a
-// message.accepted of a hidden session.
+// (deliverymask.MaskPayload) in place, where rewritten is true. skip is a copy that is none at
+// all, a message.accepted of a hidden session, which is a guard (the file's comment).
 func (m *copyMasks) mask(item contracts.Envelope, reader copyReader) (masked contracts.Envelope, skip, rewritten bool, err error) {
 	hidden := m.hidden[reader]
 	if len(hidden) == 0 {
@@ -248,16 +257,24 @@ func (m *copyMasks) mask(item contracts.Envelope, reader copyReader) (masked con
 	if err != nil || drop || !rewritten {
 		return item, drop, false, err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(item.Payload), &fields); err != nil {
-		return item, false, false, fmt.Errorf("decode the envelope of event %d: %w", event.ID, err)
+	// Every copy's payload is the stored one decoded into a Go value and encoded again (readRows,
+	// loadFallbackEvents, envelope), which lists each object's keys in byte order at every depth, so
+	// the masked payload is put in that form too, and takes the place of the envelope's own while
+	// every other member of the envelope keeps its bytes and its place: a masked copy lists its keys
+	// as any other copy does.
+	var value any
+	if err := json.Unmarshal(payload, &value); err != nil {
+		return item, false, false, fmt.Errorf("decode the masked payload of event %d: %w", event.ID, err)
 	}
-	fields["payload"] = payload
-	encoded, err := json.Marshal(fields)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return item, false, false, fmt.Errorf("encode the envelope of event %d: %w", event.ID, err)
+		return item, false, false, fmt.Errorf("encode the masked payload of event %d: %w", event.ID, err)
 	}
-	item.Payload = string(encoded)
+	envelope, err := deliverymask.ReplaceMember([]byte(item.Payload), "payload", encoded)
+	if err != nil {
+		return item, false, false, fmt.Errorf("put the masked payload in the envelope of event %d: %w", event.ID, err)
+	}
+	item.Payload = string(envelope)
 	return item, false, true, nil
 }
 
@@ -296,11 +313,20 @@ func maskChains(ctx context.Context, deps Deps, chains []*chain) error {
 	return nil
 }
 
-// mayHide reads once whether a reader may not see some session: whether a project is private or a
-// person is a limited member, the deployment-wide form of access.SightMayWithholdSQL. With
-// neither, every reader sees every session and no copy is masked. A Deps with no store to read it
-// from answers errNoSightReader, as a holder's sight does (withholdFromUnseenHolder), so no copy
-// goes out unjudged.
+// mayHideQuery is whether a project is private, and whether a reader may not see some session:
+// access.SightMayWithholdSQL over every project, which a private project or a limited member makes
+// true. It reads one row however many projects there are; a deployment with none reads one row of
+// nulls, which a limited member alone makes true.
+var mayHideQuery = `
+	select coalesce(bool_or(p.visibility = 'private'), false), bool_or(` + access.SightMayWithholdSQL("p") + `)
+	from (values (1)) as deployment (one)
+	left join projects p on true`
+
+// mayHide reads once whether a reader may not see some session (mayHideQuery), and with it whether
+// a project is private (copyMasks.private). With neither a private project nor a limited member,
+// every reader sees every session and no copy is masked. A Deps with no store to read it from
+// answers errNoSightReader, as a holder's sight does (withholdFromUnseenHolder), so no copy goes
+// out unjudged.
 func (m *copyMasks) mayHide(ctx context.Context) (bool, error) {
 	if m.hides != nil {
 		return *m.hides, nil
@@ -308,12 +334,11 @@ func (m *copyMasks) mayHide(ctx context.Context) (bool, error) {
 	if m.deps.Store == nil {
 		return false, errNoSightReader
 	}
-	var hides bool
-	if err := m.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')
-		or exists (select 1 from people where member_kind = 'restricted')`).Scan(&hides); err != nil {
+	var private, hides bool
+	if err := m.deps.Store.Pool.QueryRow(ctx, mayHideQuery).Scan(&private, &hides); err != nil {
 		return false, fmt.Errorf("read whether a project is private or a person is a limited member: %w", err)
 	}
-	m.hides = &hides
+	m.private, m.hides = private, &hides
 	return hides, nil
 }
 
@@ -330,80 +355,57 @@ func (m *copyMasks) readHidden(ctx context.Context, reader copyReader, sessions 
 	return m.ownSight(ctx, reader.session, sessions)
 }
 
-// viewerClause is a viewer in the shape the access clauses read it (dispatch_viewer): its person,
-// session, open, sees, private and all.
-type viewerClause struct {
-	Person  *string  `json:"person"`
-	Session *string  `json:"session"`
-	Open    bool     `json:"open"`
-	Sees    []string `json:"sees"`
-	Private bool     `json:"private"`
-	All     bool     `json:"all"`
-}
-
-// clauseOf is viewer as the access clauses read it.
-func clauseOf(viewer model.Viewer) viewerClause {
-	clause := viewerClause{Open: viewer.Open, Sees: viewer.Sees, Private: viewer.AnyPrivate}
-	if viewer.Person != "" {
-		clause.Person = &viewer.Person
-	}
-	if clause.Sees == nil {
-		clause.Sees = []string{}
-	}
-	return clause
-}
-
-// personReaders is each person of logins as the access clauses read that person as a viewer
-// (access.Resolve), each resolved once for the pass (copyMasks.people). why says who the person is
-// to the reader, in the error of a resolve that fails.
-func (m *copyMasks) personReaders(ctx context.Context, logins []string, why string) ([]viewerClause, error) {
-	readers := make([]viewerClause, 0, len(logins))
+// personReaders is each person of logins as the visibility argument the access clauses read
+// (access.VisibilityArgument) of that person as a viewer (access.Resolve), each resolved once for
+// the pass (copyMasks.people). why says who the person is to the reader, in the error of a resolve
+// that fails.
+func (m *copyMasks) personReaders(ctx context.Context, logins []string, why string) ([][]byte, error) {
+	readers := make([][]byte, 0, len(logins))
 	for _, login := range logins {
-		clause, resolved := m.people[login]
+		argument, resolved := m.people[login]
 		if !resolved {
 			viewer, err := access.Resolve(ctx, m.deps.Store.Pool, model.BrowserActor(login))
 			if err != nil {
 				return nil, fmt.Errorf("resolve %s, %s: %w", login, why, err)
 			}
-			clause = clauseOf(viewer)
-			m.people[login] = clause
+			argument = access.VisibilityArgument(viewer)
+			m.people[login] = argument
 		}
-		readers = append(readers, clause)
+		readers = append(readers, argument)
 	}
 	return readers, nil
 }
 
-// sharedReadersQuery is, for project $1, whether any project is private, the projects a viewer
-// sees who sees no private project but $1, and the logins of the limited members $1 lists
-// (store.PersonSeesProjectSQL, for a person whose member kind is restricted).
+// sharedReadersQuery is, for project $1, the projects a viewer sees who sees no private project
+// but $1, and the logins of the limited members $1 lists (store.PersonSeesProjectSQL, for a person
+// whose member kind is restricted).
 var sharedReadersQuery = `
-	select exists (select 1 from projects where visibility = 'private'),
-	       coalesce((select array_agg(seen.key order by seen.key) from projects seen
+	select coalesce((select array_agg(seen.key order by seen.key) from projects seen
 	                 where seen.visibility = 'public' or seen.key = $1), '{}'),
 	       coalesce((select array_agg(limited.email order by limited.email) from people limited, projects subject
 	                 where subject.key = $1 and limited.member_kind = 'restricted'
 	                   and ` + store.PersonSeesProjectSQL("limited.email", "limited.member_kind", "subject") + `), '{}')`
 
 // sharedReaders is every reader of a subject of project's that many sessions may read, as the
-// access clauses read a viewer: a viewer who sees no private project other than project, and each
-// limited member project lists, resolved as that person (personReaders).
-func (m *copyMasks) sharedReaders(ctx context.Context, project string) ([]viewerClause, error) {
-	var private bool
+// visibility argument the access clauses read: a viewer who sees no private project other than
+// project, and each limited member project lists, resolved as that person (personReaders).
+func (m *copyMasks) sharedReaders(ctx context.Context, project string) ([][]byte, error) {
 	var sees, limited []string
-	if err := m.deps.Store.Pool.QueryRow(ctx, sharedReadersQuery, project).Scan(&private, &sees, &limited); err != nil {
+	if err := m.deps.Store.Pool.QueryRow(ctx, sharedReadersQuery, project).Scan(&sees, &limited); err != nil {
 		return nil, fmt.Errorf("read the readers of project %s's subjects: %w", project, err)
 	}
 	members, err := m.personReaders(ctx, limited, "a limited member project "+project+" lists")
 	if err != nil {
 		return nil, err
 	}
-	// The open reader is resolved as access.Resolve resolves an open viewer: private is whether
-	// any project is private, so with none it sees every session, as such a viewer does.
-	return append([]viewerClause{{Open: true, Sees: sees, Private: private}}, members...), nil
+	// The open reader is resolved as access.Resolve resolves an open viewer: AnyPrivate is whether
+	// any project is private (mayHide), so with none it sees every session, as such a viewer does.
+	open := access.VisibilityArgument(model.Viewer{Open: true, Sees: sees, AnyPrivate: m.private})
+	return append([][]byte{open}, members...), nil
 }
 
-// unseenByAnyQuery keeps, of $1 the sessions, each that a viewer of $2, a JSON array of viewers in
-// the clauses' shape, does not see (access.SessionClause).
+// unseenByAnyQuery keeps, of $1 the sessions, each that a viewer of $2, a JSON array of visibility
+// arguments (access.VisibilityArgument), does not see (access.SessionClause).
 var unseenByAnyQuery = `
 	select listed.id
 	from unnest($1::text[]) as listed (id)
@@ -411,12 +413,10 @@ var unseenByAnyQuery = `
 		select 1 from jsonb_array_elements($2::jsonb) as reader (viewer)
 		where not ` + access.SessionClause("listed.id", "reader.viewer") + `)`
 
-// unseenByAny is which of sessions some viewer of viewers does not see, in one statement.
-func unseenByAny(ctx context.Context, q access.Querier, sessions []string, viewers []viewerClause) (map[string]bool, error) {
-	encoded, err := json.Marshal(viewers)
-	if err != nil {
-		return nil, fmt.Errorf("encode the readers of a copy: %w", err)
-	}
+// unseenByAny is which of sessions some viewer of viewers, each a visibility argument, does not
+// see, in one statement.
+func unseenByAny(ctx context.Context, q access.Querier, sessions []string, viewers [][]byte) (map[string]bool, error) {
+	encoded := append(append([]byte{'['}, bytes.Join(viewers, []byte{','})...), ']')
 	rows, err := q.Query(ctx, unseenByAnyQuery, sessions, encoded)
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions a copy's readers do not see: %w", err)

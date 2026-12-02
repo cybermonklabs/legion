@@ -57,12 +57,6 @@ import (
 // judged by nothing here. With no private project and no limited member every session sees every
 // project, so nothing depends on a list, nothing is refreshed, and nothing is refused or withheld.
 
-// projectWithheldPrefix begins the failure a delivery records when its session does not see the
-// delivery's project (withheldFromSession): nothing was sent, and no later try sends it, so
-// retryableDeliveryFailure does not retry it, and Dispatch queues nothing in the listener's place
-// (mayQueueForUnknownSession reads only noLiveSessionPrefix).
-const projectWithheldPrefix = deliverymask.ProjectWithheldPrefix
-
 // sightUnreadPrefix begins the failure a delivery records when Dispatch could not read whether its
 // session sees the delivery's project (withheldFromSession), as when its database failed for a
 // moment: nothing was sent, and the next try reads the sight again, so retryableDeliveryFailure
@@ -408,8 +402,12 @@ func (s *server) judgeMessageTarget(
 // withheldFromSession is the failure a delivery to session of the issue issueKey, else of the
 // document artifactID, records instead of its send, and "" when the send may go: the session sees
 // the delivery's project (deliveryProject, readSight), or the delivery is of no project, a direct
-// message or a file of an agent's conversation. A sight that could not be read withholds the send
-// too, under sightUnreadPrefix, which a later try outlasts, rather than for good.
+// message or a file of an agent's conversation. A session that does not see the project is
+// withheld for good, under deliverymask.ProjectWithheldPrefix (deliverymask.WithheldText): nothing
+// was sent, and no later try sends it, so retryableDeliveryFailure does not retry it, and Dispatch
+// queues nothing in the listener's place (mayQueueForUnknownSession reads only
+// deliverymask.NoLiveSessionPrefix). A sight that could not be read withholds the send too, under
+// sightUnreadPrefix, which a later try outlasts, rather than for good.
 //
 // Where the verdict rests on a listener list and the stored listener record has expired, the
 // record is refreshed first (readSight): a send of the sender's lane, a Retry or the delivery sweep

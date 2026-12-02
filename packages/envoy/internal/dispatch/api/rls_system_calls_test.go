@@ -25,9 +25,11 @@ const (
 	// goroutine reading beside the request, a context.WithoutCancel of it, a mark of its own over
 	// it), so its statements run under the viewer the request resolved.
 	apiRequestWork apiWorkClass = "request work"
-	// apiViewerRead is a read of D11 that runs under a viewer on a context taken from a lifetime,
-	// where a forgotten viewer would read as the owner: its function must call
-	// store.RequireViewer, which refuses a context with no viewer whatever its mark.
+	// apiViewerRead is a read that must run under a viewer, where a forgotten viewer would read as
+	// the owner or as system work: a read of D11 on a context taken from a lifetime, or a hedged
+	// search's two reads, which run beside the request that made the search and must never run as
+	// system work. Its function must call store.RequireViewer, which refuses a context with no
+	// viewer whatever its mark.
 	apiViewerRead apiWorkClass = "a read under a viewer on a lifetime context (store.RequireViewer)"
 )
 
@@ -90,11 +92,15 @@ var apiOwnWork = map[string]apiWorkSite{
 	"live_events.go server.resumeAfterOverflow System#1":          {apiSystemWork, "the same read of the log's shape for an overflow's catch-up (row L11)"},
 	"events.go server.eventLogUnbrokenThrough System#1":           {apiSystemWork, "the ids unbroken from 1 of a log reset beneath the relay: an id is missing only where no event holds it, never where a viewer may not read the event that does"},
 
-	// The reads on a context taken from a lifetime or a socket: the delivery hub's recompute,
-	// whose change position stays system work and whose body reads under its view's viewer, and a
-	// live subscription's start.
+	// The reads on a context taken from a lifetime or a socket, and a hedged search's two reads
+	// beside the request that made it: the delivery hub's recompute, whose change position stays
+	// system work and whose body reads under its view's viewer, a live subscription's start, and
+	// the hedged search's reads, each on a hold mark of its own over the request's context.
 	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: the change position and the open P0 issues, positions in the whole change log, are system work; a view keyed by a viewer that does not see every project reads its body under that viewer (deliveryLiveSpec.sighted, rows V1, V2), and a view of a viewer that sees every project reads it as system work, as on main"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
+	"search.go server.runHedgedMeaningSearch ForConcurrentRead#1":    {apiViewerRead, "a hedged search's meaning read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
+	"search.go server.runHedgedMeaningSearch ForConcurrentRead#2":    {apiViewerRead, "a hedged search's keyword read, on a hold mark of its own over the request's context, so it runs as dispatch_app under the viewer of the request that made the search and never as system work"},
+	"search.go server.runHedgedMeaningSearch go#1":                   {apiViewerRead, "the goroutine of a hedged search's keyword read, on that read's mark over the request's context and its viewer, beside the meaning read; never system work"},
 
 	"agents.go server.agentRows lifetime#1":                                         {apiSystemWork, whyLifetimeEnded},
 	"artifact_removal.go server.removeArtifact context.WithoutCancel#1":             {apiRequestWork, "the document service's eviction of the removed document's room, on " + whyRequestCopy},
