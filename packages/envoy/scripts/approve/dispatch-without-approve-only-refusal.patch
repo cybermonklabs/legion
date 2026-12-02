@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
 +++ b/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
-@@ -2225,7 +2225,7 @@
+@@ -2227,7 +2227,7 @@
  		if !route.ResultsScope && resultsOnlyRequest(r) {
  			return apicode.ResultsOnlyToken, resultsOnlyRefusal(), true
  		}
@@ -8,4 +8,4 @@
 +		if false && !route.ApproveOnly && approveOnlyRequest(r) { // approve-check's control build: the approve-only refusal is removed
  			return apicode.ApproveOnlyToken, s.approveRefusal, true
  		}
- 		credential := readOnlyCredential(r.Context())
+ 		if route.CreatesCredential && signInApproveRequest(r) {
