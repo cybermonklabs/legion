@@ -671,12 +671,12 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		// Nothing settles against the row that has gone: the eviction ended what the room had
 		// armed. Every settlement the service still had armed at the removal - those the creation
 		// of the issue and of the document armed among them, which nothing has moved roomClock
-		// past - runs now, and each one those arm in their turn (runArmedSettlements), so a timer
+		// past - runs now, and each one those arm in their turn (settleArmed), so a timer
 		// the eviction left armed has fired, and its settlement returned, before the one read
 		// below: no room of the document is loaded again, and the service's log says nothing of
 		// the document after the removal. The service runs no room sync, so no room query of it
 		// waits on roomClock.
-		runArmedSettlements(t, "the settlements the room's service had armed at the removal", roomClock)
+		settleArmed(t, "the settlements the room's service had armed at the removal to run", roomClock)
 		if said := loggedSince(logs, from, document.ID); slices.Contains(documents.ResidentRooms(), document.ID) || said != "" {
 			t.Fatalf("the service read the removed document %s again: rooms=%v log=%s",
 				document.ID, documents.ResidentRooms(), said)
@@ -779,7 +779,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 // The removing and the second process run their document services' timers on fake clocks at
 // production's settle delay, which only the test's waits move: the wait for each process's room
 // moves that process's clock, and once the rooms have closed the test runs every settlement
-// either process still has armed (runArmedSettlements) before it reads that neither process took
+// either process still has armed (settleArmed) before it reads that neither process took
 // the room up again. The third process settles past the run (pastTheRun): no wait of the test
 // needs a settlement of it.
 func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
@@ -870,13 +870,13 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	waitForDocumentConnectionClose(t, connection)
 	// No append of either room reached the database after the removal, and neither process takes
 	// the room up again. Every settlement either process still had armed at the removal runs now,
-	// with each one those arm in their turn (runArmedSettlements), so a timer an eviction left
+	// with each one those arm in their turn (settleArmed), so a timer an eviction left
 	// armed has fired, and its settlement returned, before the one read below: doc_updates holds
 	// nothing of the document, and no room of it is resident anywhere. A room query such a
 	// settlement asks of the other process is answered at once, by a process that holds no room of
 	// the document settled, and the clocks move one at a time, so no wait for an answer rests on a
 	// move of the other clock.
-	runArmedSettlements(t, "the settlements the two processes had armed at the removal", removingClock, holdingClock)
+	settleArmed(t, "the settlements the two processes had armed at the removal to run", removingClock, holdingClock)
 	if documentAppendCount(t, database, document.ID) > 0 ||
 		slices.Contains(holding.ResidentRooms(), document.ID) ||
 		slices.Contains(removing.ResidentRooms(), document.ID) {
@@ -962,16 +962,6 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 		t.Fatalf("count the document's stored appends: %v", err)
 	}
 	return appends
-}
-
-// runArmedSettlements runs every settlement armed within reach on clocks, the fake clocks of the
-// document services under test, and each one those arm in their turn: it moves each clock through
-// every deadline armed within reach (awaitSettledOn) and returns once none is left there on any
-// of them, so every timer of those services that could act late has acted, and its function has
-// returned. what names whose settlements they are, for a failure.
-func runArmedSettlements(t *testing.T, what string, clocks ...*clocktest.Fake) {
-	t.Helper()
-	awaitSettledOn(t, what+" to have run", func() (struct{}, bool) { return struct{}{}, true }, clocks...)
 }
 
 // loggedSince is the lines of logs written after its first from bytes (logtest.Buffer.Len) that
