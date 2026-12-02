@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"runtime"
 	"runtime/debug"
@@ -90,7 +89,7 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with what the release minted it from: a GitHub account's slot names that account, and the
 // repositories of it alone, since each account's token names its own repositories.
-func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
+func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
@@ -125,7 +124,7 @@ func logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 		if permissions != "" {
 			fields = append(fields, "permissions", permissions)
 		}
-		slog.Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
+		m.logger().Info(MintMessage, append(fields, "sha256", hex.EncodeToString(sum[:]))...)
 	}
 }
 
@@ -313,7 +312,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
-			logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
+			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
 	}
 	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
@@ -339,7 +338,7 @@ func gitHubValueOf(served policy.Secret) string {
 // ctx, and the release answers at once: nothing the release answers depends on it, and a
 // give-back that waited on GitHub, up to its bound for each installation of each value, could
 // hold a session's release past the time its client gives the call. Each GiveBack bounds its own
-// revokes; one a stopping broker cuts short leaves its token to lapse, as before the give-back.
+// revokes; one a stopping broker cuts short leaves its token to lapse.
 // A GiveBack that panics leaves its value to lapse too, logged (recoverGiveBack), and the
 // give-back goes on to the next value: net/http recovers a panic only on a handler's own
 // goroutine, so one here would end the broker.
@@ -363,7 +362,7 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 		defer m.givingBack.Done()
 		for _, each := range back {
 			func() {
-				defer recoverGiveBack(each.name)
+				defer m.recoverGiveBack(each.name)
 				each.giveBack(detached, each.name, each.value, each.form)
 			}()
 		}
@@ -378,9 +377,9 @@ const giveBackPanickedMessage = "broker: a give-back of a minted value panicked;
 
 // recoverGiveBack, deferred directly around one value's GiveBack (giveBack), logs a panic there
 // (giveBackPanickedMessage) and lets the give-back go on to the next value.
-func recoverGiveBack(name string) {
+func (m *Machine) recoverGiveBack(name string) {
 	if p := recover(); p != nil {
-		slog.Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
+		m.logger().Error(giveBackPanickedMessage, "name", name, "error", panicText(p), "stack", string(debug.Stack()))
 	}
 }
 
@@ -474,6 +473,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	slog.Info(ReleasedMessage, attrs...)
+	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
 }
