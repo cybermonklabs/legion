@@ -73,8 +73,8 @@ var otherWordNotions = []string{`\w`, `\W`, `\b`, `\B`, `[:word:]`}
 
 // wordRegexp is the regular expression expr, which holds no notion of a word of its own
 // (otherWordNotions), so it reads a word only as wordClass does: wordRegexp panics on one. Each
-// regular expression of the package is built through it
-// (TestEveryPatternOfTheRulesIsBuiltThroughTheGuard).
+// regular expression of the package is built through it (the regexguard analyzer,
+// internal/lint/regexguard).
 func wordRegexp(expr string) *regexp.Regexp {
 	for _, notion := range otherWordNotions {
 		if strings.Contains(expr, notion) {

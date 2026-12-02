@@ -22,7 +22,7 @@ const followLockEvent = int64(9410001)
 
 // TestAFollowTakesTheStoreLockOrder holds Follow and the move of the node it made onto its
 // caller's event (graphstore.Caused), the follow's two steps of the store, whose call sites
-// graphstore's TestEveryStoreWriteCallSiteIsListed lists, to the lock order written on
+// the storewriters analyzer holds to the register that lists them, to the lock order written on
 // api/inbox_read.go's markInboxReadThreads, against a real Postgres. The owner
 // row comes before the follow and the event after it, both in the caller's transaction, and each
 // caller proves them where it is. What the follow takes itself is the follower row, which no

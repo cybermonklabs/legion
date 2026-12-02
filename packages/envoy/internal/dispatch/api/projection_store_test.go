@@ -148,7 +148,7 @@ var (
 // storeWriters are the store's own writers as a call names them: every function of graphstore a
 // write of graph_nodes and graph_tuples from outside it goes through
 // (graphstoretest.WriteFunctions), the one list graphstore's register of the store's write sites
-// reads too (TestEveryStoreWriteCallSiteIsListed). Among them are the node writes a projection row
+// reads too (the storewriters analyzer). Among them are the node writes a projection row
 // follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
 // (Caused, QueueCaused), which gives a link's tuple its legacy_source_seq.
 var storeWriters = func() []string {

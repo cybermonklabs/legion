@@ -4,12 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -38,15 +32,17 @@ import (
 // that neither names is a predicate nothing can bind.
 //
 // The reads it holds to the registry are every exported function of this package that reads
-// the graph for a viewer, and the test reads that list out of the package's own source, so a
-// read added later and left out of the census fails here, named. Each read is judged as a
-// whole: it fails, named, when no statement it issues binds a predicate of the registry's.
+// the graph for a viewer, each called through the record calls of graphReads. Each read is judged
+// as a whole: it fails, named, when no statement it issues binds a predicate of the registry's.
+// That the record calls name every such read the package's source declares is the storereads
+// analyzer's rule (internal/lint/storereads), which go vet runs: a read added later and left out
+// of the census fails there, named.
 //
 // A read that takes no acting person is out of that reach by construction, since the predicate
-// binds the acting credential and such a read has none to bind. So the test also lists every
-// exported read of the store that takes none, from the same source, and holds each one to
-// readsWithoutAViewer, which names it with the reason it answers no reader. A read in neither
-// place fails here, named, and so does an entry of that table that names no such read.
+// binds the acting credential and such a read has none to bind. So the storereads analyzer also
+// holds every exported read of the store that takes none to readsWithoutAViewer, which names it
+// with the reason it answers no reader. A read in neither place fails there, named, and so does
+// an entry of that table that names no such read.
 func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -83,23 +79,14 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	linked := seedBlockLink(t, ctx, database)
 	families := graphReads(ctx, database, linked)
 	// Each family of reads runs in a subtest of its own, on a recorder of its own, beside the
-	// other families and beside the parse of the package's source (storeReads). The group
-	// returns once every one of them has, and each hands what it read to the checks after it.
+	// other families. The group returns once every one of them has, and each hands what it read
+	// to the checks after it.
 	var (
-		mu               sync.Mutex
-		recorded         = map[string]bool{}
-		finished         int
-		viewing, without []string
+		mu       sync.Mutex
+		recorded = map[string]bool{}
+		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
-		t.Run("source", func(t *testing.T) {
-			t.Parallel()
-			listedViewing, listedWithout := storeReads(t)
-			mu.Lock()
-			defer mu.Unlock()
-			viewing, without = listedViewing, listedWithout
-			finished++
-		})
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
 				t.Parallel()
@@ -116,33 +103,13 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 			})
 		}
 	})
-	// A subtest that stops at a failed call or a failed parse names it and hands nothing over,
-	// so the reads it did not reach would read below as reads the census never calls.
-	if finished != len(families)+1 {
+	// A subtest that stops at a failed call names it and hands nothing over, so the reads it did
+	// not reach were never checked.
+	if finished != len(families) {
 		t.Fatal("a subtest of the census stopped at the failure it names above, so which reads the census records is not known")
 	}
 	if len(recorded) == 0 {
 		t.Fatal("no read of the graph was recorded, so no statement was checked")
-	}
-	t.Logf("the package's reads of the graph that take a viewer are %v", viewing)
-	for _, function := range viewing {
-		if !recorded[function] {
-			t.Errorf("%s reads the graph for a viewer and the census records no call of it, so no statement it issues was checked", function)
-		}
-	}
-	t.Logf("the package's reads of the store that take no acting person are %v", without)
-	for _, function := range without {
-		if _, named := readsWithoutAViewer[function]; !named {
-			t.Errorf("%s reads the store and takes no acting person, so it can bind no visibility predicate: "+
-				"give it the acting person and bind the registry's predicate of each kind it answers, "+
-				"or name it in readsWithoutAViewer with the reason it answers no reader", function)
-		}
-	}
-	for _, function := range slices.Sorted(maps.Keys(readsWithoutAViewer)) {
-		if !slices.Contains(without, function) {
-			t.Errorf("readsWithoutAViewer names %s, which is no exported read of this package that takes no acting person: "+
-				"a read that takes one is held to the predicates above, and a read that is gone needs no reason", function)
-		}
 	}
 }
 
@@ -167,7 +134,7 @@ const (
 )
 
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
-// the reason it binds no predicate (storeReads lists them from the package's source).
+// the reason it binds no predicate (the storereads analyzer holds it to the package's source).
 var readsWithoutAViewer = map[string]string{
 	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
@@ -617,62 +584,6 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 		t.Fatalf("commit the block link seed: %v", err)
 	}
 	return artifact
-}
-
-// storeReads is every exported function of this package that reads the store, read out of the
-// package's own source rather than kept as a list: one that takes the Queryer it reads on, or
-// the *pgx.Batch it queues its statement in. viewing is those that take a model.Actor beside it,
-// or a *model.Actor where nil is no person (ResolvePrefixes), the reads of the graph for a
-// viewer, and without is the rest. A method is named by its receiver's type and its own name.
-func storeReads(t *testing.T) (viewing, without []string) {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatalf("list the package's source: %v", err)
-	}
-	fileSet := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(fileSet, file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || !function.Name.IsExported() {
-				continue
-			}
-			var viewer, queries bool
-			for _, parameter := range function.Type.Params.List {
-				switch types.ExprString(parameter.Type) {
-				case "model.Actor", "*model.Actor":
-					viewer = true
-				case "Queryer", "*pgx.Batch":
-					queries = true
-				}
-			}
-			if !queries {
-				continue
-			}
-			name := function.Name.Name
-			if function.Recv != nil {
-				name = strings.TrimPrefix(types.ExprString(function.Recv.List[0].Type), "*") + "." + name
-			}
-			if viewer {
-				viewing = append(viewing, name)
-			} else {
-				without = append(without, name)
-			}
-		}
-	}
-	if len(viewing) == 0 {
-		t.Fatal("the package's source holds no read of the graph that takes a viewer, so the census could check none")
-	}
-	sort.Strings(viewing)
-	sort.Strings(without)
-	return viewing, without
 }
 
 // recordingQueryer is the Queryer a read runs on while this test reads the statements it issues.

@@ -22,7 +22,7 @@ import (
 // TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow do not prove: writeBlockRefBatch,
 // writeCommentBatch, writeRoleBatch and writeSessionBatch, and the two batches of the passes over
 // the project of every node, writeObjectBatch and writeScopeBatch (projects_lock_steps_test.go),
-// each a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed lists.
+// each a store write call site the register the storewriters analyzer holds lists.
 // graphstore's TestEveryStoreWriteTakesOneLockOrder cannot run them, since this package imports
 // graphstore.
 //

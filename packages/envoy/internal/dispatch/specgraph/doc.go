@@ -24,7 +24,7 @@
 // closing parenthesis or an ellipsis, or that has no space after its stop, are for the reviewer of
 // R25, who judges what no program decides (R49).
 //
-// The package is logic over bytes and values: it reaches no store, no route and no database
-// (TestSpecgraphReachesNoStore), so the spec-check command, Dispatch's importer and the pilot can
-// all call the same rules.
+// The package is logic over bytes and values: it reaches no store, no route and no database (the
+// specgraphimports analyzer, internal/lint/specgraphimports), so the spec-check command,
+// Dispatch's importer and the pilot can all call the same rules.
 package specgraph

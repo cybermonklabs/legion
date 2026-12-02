@@ -21,8 +21,8 @@ import (
 // does not hold - claim - writes these so the store holds what the swapped-in schema declares:
 // graph_edges' tuple arm reads a pointer's allowed targets from that attribute node
 // (block_pointer_targets), and a stamped pointer row is answered by that arm, so without the node
-// the arm finds no limit at all. It is docs' helper of the same name: graphstore's
-// TestEveryStoreWriteCallSiteIsListed refuses a raw write of the store outside a test file, so
+// the arm finds no limit at all. It is docs' helper of the same name: the storewriters analyzer
+// (internal/lint/storewriters) refuses a raw write of the store outside a test file, so
 // the two packages cannot share it through pmdoctest.
 func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
 	t.Helper()

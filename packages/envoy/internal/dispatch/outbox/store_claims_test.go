@@ -299,7 +299,7 @@ func claimTuplesUnder(t *testing.T, database *store.Store, role string, event in
 // the session, caused by the comment.created event the copy is the envelope of, and the session's
 // node beside it. A copy the pass did not publish delivered nothing and states nothing.
 //
-// recordFallbackCopies is a store write call site graphstore's TestEveryStoreWriteCallSiteIsListed
+// recordFallbackCopies is a store write call site the register the storewriters analyzer holds
 // lists, and this is its lock order: one statement on a pooled connection, like recordBatch, that
 // takes no owner row and appends no event, writes the session's node row first and the tuple
 // after it. Both are held, each in a transaction of its own, and the record must queue behind the

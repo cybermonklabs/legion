@@ -718,12 +718,13 @@ var projectedWrite = regexp.MustCompile(`(?is)\b(insert into|update|delete from)
 // passed on as a value: a pass that writes the store through graphstore holds no statement of its
 // own, and a scan of SQL alone would never see it. asks.Follow picks graphstore.WriteArms or
 // graphstore.WriteArmsUncaused by its cause and then calls what it picked, so a scan for calls
-// alone would read it as no writer, where graphstore's TestEveryStoreWriteCallSiteIsListed reads
-// the same use as one. The names are graphstoretest.WriteFunctions, the one list of every function
-// a write of the store from outside graphstore goes through, which that test and api's scan of
-// the projected tables' writers read too, so a writer the store gains is scanned here with no
-// second list to keep: QueueSessionRecorded writes a session's node through arms of its own, and a
-// pass that wrote the store through it alone would otherwise be read as no writer at all.
+// alone would read it as no writer, where the storewriters analyzer (internal/lint/storewriters)
+// reads the same use as one. The names are graphstoretest.WriteFunctions, the one list of every
+// function a write of the store from outside graphstore goes through, which that analyzer and
+// api's scan of the projected tables' writers read too, so a writer the store gains is scanned
+// here with no second list to keep: QueueSessionRecorded writes a session's node through arms of
+// its own, and a pass that wrote the store through it alone would otherwise be read as no writer
+// at all.
 var storeWriterCall = regexp.MustCompile(`\bgraphstore\.(` + strings.Join(graphstoretest.WriteFunctions(), "|") + `)\b`)
 
 // projectionRead matches one read of either side of a projection: a projected table or the

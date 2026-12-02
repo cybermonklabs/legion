@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
+	"github.com/sjawhar/envoy/internal/lint/headcuts"
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
+	"github.com/sjawhar/envoy/internal/lint/historytypes"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
@@ -25,12 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
+	"github.com/sjawhar/envoy/internal/lint/regexguard"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/routefacts"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
+	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
+	"github.com/sjawhar/envoy/internal/lint/storereads"
+	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
@@ -46,7 +52,9 @@ var Analyzers = []*analysis.Analyzer{
 	eventinsert.Analyzer,
 	expectsreply.Analyzer,
 	formgate.Analyzer,
+	headcuts.Analyzer,
 	headsreads.Analyzer,
+	historytypes.Analyzer,
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
@@ -54,10 +62,14 @@ var Analyzers = []*analysis.Analyzer{
 	ownerlocks.Analyzer,
 	punctdoc.Analyzer,
 	querykeys.Analyzer,
+	regexguard.Analyzer,
 	revieworder.Analyzer,
 	reviewwrite.Analyzer,
 	routefacts.Analyzer,
 	routefiles.Analyzer,
 	schemawake.Analyzer,
 	senderlocks.Analyzer,
+	specgraphimports.Analyzer,
+	storereads.Analyzer,
+	storewriters.Analyzer,
 }

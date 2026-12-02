@@ -26,7 +26,7 @@ import (
 const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
+// c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twelve of them
 // live here, and this test drives them all:
 //

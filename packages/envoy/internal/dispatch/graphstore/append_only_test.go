@@ -10,11 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -257,21 +254,4 @@ func repositoryPath(root, path string) (string, error) {
 		return "", fmt.Errorf("name %s under %s: %w", path, root, err)
 	}
 	return filepath.ToSlash(relative), nil
-}
-
-// inParallel calls work once for each index below n, on runtime.GOMAXPROCS(0) goroutines, and
-// returns once every call has returned. A call runs off the test's goroutine, so it calls no
-// method of the test's t: it keeps what it found at its index, and the test reads the indexes in
-// order after, so what the test reports does not depend on which call finished first.
-func inParallel(n int, work func(index int)) {
-	var next atomic.Int64
-	var workers sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), n) {
-		workers.Go(func() {
-			for index := int(next.Add(1)) - 1; index < n; index = int(next.Add(1)) - 1 {
-				work(index)
-			}
-		})
-	}
-	workers.Wait()
 }

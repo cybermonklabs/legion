@@ -1,23 +1,10 @@
 package specgraph
 
-//ci:builds packages/envoy/internal/dispatch/specgraph . TestEachHistoryOfThePackageIsAnInputType runs go list -deps -export over the imports of the package's non-test source
-
 import (
 	"bytes"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
-	"go/ast"
-	"go/importer"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"io"
 	"maps"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -108,94 +95,10 @@ func scenarioFileTypes() map[string]reflect.Type {
 // libraryInputTypes is the type of each input that a caller of the library gives: an Input of
 // Derive and deriveChecks, the FixtureHistory that a scenario gives as its History, the GitHistory
 // of a clone, and the units of WaitCycle. A type of the package that implements History is reached
-// through an interface, which no walk of the types enters, so the list names each one, and
-// TestEachHistoryOfThePackageIsAnInputType fails for one that it does not name; a type of a caller
-// that implements History is the caller's.
+// through an interface, which no walk of the types enters, so the list names each one, and the
+// historytypes analyzer (internal/lint/historytypes) reports one that it does not name; a type of
+// a caller that implements History is the caller's.
 var libraryInputTypes = []reflect.Type{reflect.TypeFor[Input](), reflect.TypeFor[FixtureHistory](), reflect.TypeFor[GitHistory](), reflect.TypeFor[[]Unit]()}
-
-// TestEachHistoryOfThePackageIsAnInputType reads the non-test source of the package with go/types,
-// and fails for each exported type of it that implements History, by value or by pointer, that
-// libraryInputTypes does not name, and when it finds no such type at all, since it then read none.
-// It reads each package that the source imports from the export data that go list -deps -export
-// writes for it, not from that package's source; it lists those imports, and not the package
-// itself, whose export data the check never reads. A caller gives only an exported type; an
-// unexported one, such as fixtureTrees, the judge's view of a FixtureHistory, is built by the
-// package from an input whose members the marks already read.
-func TestEachHistoryOfThePackageIsAnInputType(t *testing.T) {
-	t.Parallel()
-	dir, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	var files []*ast.File
-	imports := map[string]bool{}
-	for _, path := range paths {
-		if !strings.HasSuffix(path, "_test.go") {
-			f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatal(err)
-			}
-			files = append(files, f)
-			for _, imp := range f.Imports {
-				imported, err := strconv.Unquote(imp.Path.Value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				imports[imported] = true
-			}
-		}
-	}
-	list := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Export"}, slices.Sorted(maps.Keys(imports))...)...)
-	list.Dir = dir
-	var stderr bytes.Buffer
-	list.Stderr = &stderr
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go %s in %s: %v\n%s", strings.Join(list.Args[1:], " "), dir, err, stderr.String())
-	}
-	exports := map[string]string{}
-	decoder := jsontext.NewDecoder(bytes.NewReader(out))
-	for {
-		var listed struct{ ImportPath, Export string }
-		if err := json.UnmarshalDecode(decoder, &listed); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			t.Fatalf("read go list's answer in %s: %v", dir, err)
-		}
-		exports[listed.ImportPath] = listed.Export
-	}
-	lookup := func(path string) (io.ReadCloser, error) {
-		if exports[path] == "" {
-			return nil, fmt.Errorf("go list -deps -export in %s wrote no export data for %s, which the package imports", dir, path)
-		}
-		return os.Open(exports[path])
-	}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup), IgnoreFuncBodies: true}
-	pkg, err := conf.Check("specgraph", fset, files, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	history := pkg.Scope().Lookup("History").Type().Underlying().(*types.Interface)
-	found := 0
-	for _, name := range pkg.Scope().Names() {
-		typ, ok := pkg.Scope().Lookup(name).(*types.TypeName)
-		if !ok || !typ.Exported() || types.IsInterface(typ.Type()) || !types.Implements(typ.Type(), history) && !types.Implements(types.NewPointer(typ.Type()), history) {
-			continue
-		}
-		found++
-		if !slices.ContainsFunc(libraryInputTypes, func(input reflect.Type) bool { return input.Name() == name }) {
-			t.Errorf("%s implements History, and libraryInputTypes does not name it, so no test checks the marks of its members", name)
-		}
-	}
-	if found == 0 {
-		t.Error("go/types found no type of the package that implements History, so the test read none")
-	}
-}
 
 // structTypes is each struct type of this package that a value of type t holds, t itself first,
 // through pointers, slices, maps and members. It does not go into Tree, the spec files of

@@ -1,0 +1,9 @@
+// Package lockstep holds the register of the store's writers.
+package lockstep
+
+// storeWriteCallSites is the register, each site beside its driver.
+var storeWriteCallSites = map[string]string{
+	"asks/followers.go#Follow":         "asks#TestAFollowTakesTheStoreLockOrder",            // allowed: a driver of the form the register names
+	"api/server.go#appendCausingEvent": "api TestEveryApiStoreWriterTakesTheStoreLockOrder", // want `^storewriters: storeWriteCallSites names "api TestEveryApiStoreWriterTakesTheStoreLockOrder" beside api/server\.go#appendCausingEvent, which is no test that drives its lock steps: name one as "<package dir>#<TestName>", the package's directory named as a site's file is \(from internal/dispatch where it lives under it\), and a test of that package that runs api/server\.go#appendCausingEvent and holds each of its steps in another transaction to read where it waits$`
+	"api/asks.go#openAsk":              "",                                                  // want `^storewriters: storeWriteCallSites names "" beside api/asks\.go#openAsk, which is no test`
+}
