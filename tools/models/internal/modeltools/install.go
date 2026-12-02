@@ -14,11 +14,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
 const installer = ".github/actions/install-model-tools/install.sh"
 
-func toolsDir(root string) (string, error) {
+func ToolsDir(root string) (string, error) {
 	dir := os.Getenv("MODELS_TOOLS_DIR")
 	if dir == "" {
 		dir = filepath.Join(os.TempDir(), "legion-models-tools")
@@ -62,9 +64,28 @@ func toolsDir(root string) (string, error) {
 }
 
 func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writer) error {
-	dir, err := toolsDir(root)
+	values, order, err := tools(ctx, root, java, stderr)
 	if err != nil {
 		return err
+	}
+	var output strings.Builder
+	for _, key := range order {
+		fmt.Fprintf(&output, "%s=%s\n", key, values[key])
+	}
+	_, err = io.WriteString(stdout, output.String())
+	return err
+}
+
+// Tools returns the validated settings emitted by the pinned installer.
+func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, error) {
+	values, _, err := tools(ctx, root, java, stderr)
+	return values, err
+}
+
+func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, []string, error) {
+	dir, err := ToolsDir(root)
+	if err != nil {
+		return nil, nil, err
 	}
 	args := []string{filepath.Join(root, installer)}
 	required := []string{"QUINT", "QUINT_VERSION", "QUINT_HOME", "QUINT_EVALUATOR_VERSION"}
@@ -81,37 +102,34 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Errorf("model tools installer exited %d", exit.ExitCode())
+		return nil, nil, fmt.Errorf("model tools installer exited %d", exit.ExitCode())
 	}
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n"), "\n")
-	if len(output) == 0 {
-		lines = nil
-	}
-	seen := map[string]bool{}
-	for _, line := range lines {
+	values := make(map[string]string, len(required))
+	order := make([]string, 0, len(required))
+	for line := range manifest.Lines(string(output)) {
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || value == "" || !slices.Contains(required, key) || seen[key] {
-			return fmt.Errorf("unexpected model tools installer output: %s", strconv.Quote(line))
+		if !ok || value == "" || !slices.Contains(required, key) || values[key] != "" {
+			return nil, nil, fmt.Errorf("unexpected model tools installer output: %s", strconv.Quote(line))
 		}
-		seen[key] = true
+		values[key] = value
+		order = append(order, key)
 	}
 	var missing []string
 	for _, key := range required {
-		if !seen[key] {
+		if values[key] == "" {
 			missing = append(missing, key)
 		}
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return fmt.Errorf("model tools installer omitted %s", strings.Join(missing, ", "))
+		return nil, nil, fmt.Errorf("model tools installer omitted %s", strings.Join(missing, ", "))
 	}
-	_, err = io.WriteString(stdout, strings.Join(lines, "\n")+"\n")
-	return err
+	return values, order, nil
 }
