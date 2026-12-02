@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 func serializationFailure() error {
@@ -229,7 +230,8 @@ func attemptBody(t *testing.T, size int) (contentType string, data []byte) {
 
 func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 	// Not parallel: the test sets TMPDIR to observe just its request's spool files.
-	t.Setenv("TMPDIR", t.TempDir())
+	spoolDir := testtmp.Dir(t, "dispatch-keyed-body-1234567890")
+	t.Setenv("TMPDIR", spoolDir)
 	for _, name := range []string{"v1 JSON", "v1 form", "v2 nested comment", "keyed v2 upload", "unkeyed spool removed", "route body limit"} {
 		t.Run(name, func(t *testing.T) {
 			var s server
@@ -280,7 +282,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 					if file == nil || len(file.Content) != keyedBodyInMemory+1 {
 						t.Fatal("upload did not decode its whole file")
 					}
-					if spools, _ := filepath.Glob(filepath.Join(os.TempDir(), "dispatch-keyed-body-*")); len(spools) != 1 {
+					if spools, _ := filepath.Glob(filepath.Join(spoolDir, "dispatch-keyed-body-*")); len(spools) != 1 {
 						t.Fatalf("%d keyed spools, want exactly the original spool", len(spools))
 					}
 				default:
@@ -323,7 +325,7 @@ func TestEachAttemptStartsFromTheRequestAsItArrived(t *testing.T) {
 			} else if calls != 2 || response.Code != 204 {
 				t.Fatalf("ran %d times, answered %d %s", calls, response.Code, response.Body.String())
 			}
-			spools, err := os.ReadDir(os.TempDir())
+			spools, err := os.ReadDir(spoolDir)
 			if err != nil || len(spools) != 0 {
 				t.Fatalf("spools left after the request: %v (%v)", spools, err)
 			}

@@ -139,6 +139,8 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// documentTestHooks enables the room hooks in docs, independently of mounting the API hooks.
+	documentTestHooks bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -457,7 +459,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		TestHooks: options.testHooks,
+		TestHooks: options.documentTestHooks,
 		Origins:   origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:

@@ -288,12 +288,52 @@ type sourceRow struct {
 	handler ast.Expr
 }
 
+// returnedExpression reads a factory whose entire body returns one value. Other shapes
+// must be handled explicitly rather than silently leaving a handler out of the guards.
+func returnedExpression(body *ast.BlockStmt) ast.Expr {
+	if len(body.List) == 1 {
+		if ret, ok := body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			return ret.Results[0]
+		}
+	}
+	return nil
+}
+
+// recoveryHandlerInSource follows a typed binding to the handler its writer factory returns.
+// The v1 declaration wraps the binding in a function; the v2 row holds the binding itself.
+func recoveryHandlerInSource(graph *lockGraph, binding ast.Expr) ast.Expr {
+	if wrapper, ok := ast.Unparen(binding).(*ast.FuncLit); ok {
+		binding = returnedExpression(wrapper.Body)
+	}
+	call, ok := ast.Unparen(binding).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		method := graph.functionValue(selector)
+		if len(method) != 1 || method[0] != graph.named["api.recoveryRoute.onlyWhen"] {
+			return nil
+		}
+		call, ok = ast.Unparen(selector.X).(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+	}
+	binder := graph.functionValue(call.Fun)
+	if len(binder) != 1 || binder[0] != graph.named["api.bindRecoveryRoute"] || len(call.Args) != 4 {
+		return nil
+	}
+	factory := graph.functionValue(call.Args[1])
+	if len(factory) != 1 {
+		return nil
+	}
+	return returnedExpression(factory[0].body)
+}
+
 // tableRowsInSource reads the table's routes from the source that declares them, since a handler
 // read at run time is a function value and what these guards ask is what that function's source
-// runs: each route file's routeDecl, whose method, pattern and handler fields name an http.Method
-// constant, a pattern and a method expression of the server, and each routeRow, whose method,
-// pattern and handler columns name an http.Method constant, a version-free pattern and a method
-// of the server. A route is named by every route the server mounts it as, read off the table with
+// runs: each routeDecl or routeRow gives a method, pattern and a handler or typed recovery binding.
+// A route is named by every route the server mounts it as, read off the table with
 // its test hooks in: a route file at its pattern, a hook at its /api/v1 and its /api/v2/_test
 // path, a routeRow at /api/v1 and /api/v2 where it is mounted there. Every route the table mounts
 // is named by one route read here, so a declaration the read misses fails rather than leaving its
@@ -351,7 +391,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 					}
 				}
 			}
-			if columns["Method"] == nil || columns["Pattern"] == nil || columns["Handler"] == nil {
+			if columns["Method"] == nil || columns["Pattern"] == nil {
 				return
 			}
 			method, ok := methodOf(columns["Method"])
@@ -363,15 +403,23 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
 				return
 			}
+			handler := columns["Handler"]
+			if binding := columns["Recovery"]; binding != nil {
+				handler = recoveryHandlerInSource(graph, binding)
+			}
+			if handler == nil || len(graph.functionValue(handler)) == 0 {
+				t.Errorf("%s holds a %s %s whose handler the guard cannot read", source.path, method, pattern)
+				return
+			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				add(source.path, method, handler, true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.path, method, handler, false, patterns...)
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)

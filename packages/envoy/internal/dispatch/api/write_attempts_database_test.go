@@ -469,7 +469,9 @@ func TestTheConflictHookFailsTheTransactionItNames(t *testing.T) {
 
 func TestAFailedAttemptsLedgerAndSlotAreReleasedBeforeTheNextJoins(t *testing.T) {
 	t.Parallel()
-	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{testHooks: true, documentSocket: true, settle: time.Hour})
+	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, documentSocket: true, settle: time.Hour,
+	})
 	issue := createInteractionIssue(t, handler, "RM", "Live room retries", "before")
 	document := issue.PrimaryArtifactID
 	connectBrowserPeer(t, deps.Docs.(*docs.Service), document)

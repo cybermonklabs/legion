@@ -350,6 +350,7 @@
         },
         "x-auth": "any",
         "x-refusal-codes": {
+          "PROJECT_SCOPE": 403,
           "WRITE_CONFLICT": 503
         },
         "x-test-hook": true,
@@ -464,6 +465,7 @@
         },
         "x-auth": "any",
         "x-refusal-codes": {
+          "PROJECT_SCOPE": 403,
           "WRITE_CONFLICT": 503
         },
         "x-test-hook": true,
@@ -522,6 +524,7 @@
         },
         "x-auth": "any",
         "x-refusal-codes": {
+          "PROJECT_SCOPE": 403,
           "WRITE_CONFLICT": 503
         },
         "x-test-hook": true,
@@ -567,6 +570,7 @@
         },
         "x-auth": "any",
         "x-refusal-codes": {
+          "PROJECT_SCOPE": 403,
           "WRITE_CONFLICT": 503
         },
         "x-test-hook": true,
@@ -612,6 +616,7 @@
         },
         "x-auth": "any",
         "x-refusal-codes": {
+          "PROJECT_SCOPE": 403,
           "WRITE_CONFLICT": 503
         },
         "x-test-hook": true,
@@ -13701,7 +13706,8 @@
           "STEP_OTHER_ISSUE": 409,
           "STEP_WRITER": 403,
           "TOKEN_REVOKED": 401,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "WRITE_CONFLICT": 503
         },
         "x-write-scope": "project"
       }
@@ -20012,7 +20018,8 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "TOKEN_REVOKED": 401,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "WRITE_CONFLICT": 503
         },
         "x-write-scope": "project"
       }
@@ -21937,7 +21944,8 @@
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
           "TOKEN_REVOKED": 401,
-          "UNAUTHORIZED": 401
+          "UNAUTHORIZED": 401,
+          "WRITE_CONFLICT": 503
         },
         "x-write-scope": "session"
       }

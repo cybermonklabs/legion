@@ -1311,6 +1311,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	}
 	if writeMethod(route.Method) {
 		handler = s.writeAttempts(route.Method, route.Pattern, route.bodyLimit(), decoder, handler)
+		if route.Auth == authAny || route.Auth == authBearer {
+			handler = s.authenticateBeforeWriteSpool(handler)
+		}
 	}
 	if keyedMethod(route) {
 		handler = s.keyedWrites(route, handler)

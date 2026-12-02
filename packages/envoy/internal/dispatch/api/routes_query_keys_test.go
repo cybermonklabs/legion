@@ -38,6 +38,15 @@ var queryKeyExceptions = map[string]string{
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 
+// queryKeysOfPrivateHooks are the files whose handlers no route of the table serves, each with
+// why: no parameters struct names their keys because no public contract holds them. A file on
+// this list may read any query key; every other file is held as above.
+var queryKeysOfPrivateHooks = map[string]string{
+	"write_conflict_hook.go": "the conflict hook's GET /_test/write-attempts reads method and path; " +
+		"it is mounted under Deps.TestHooksEnabled outside the route table, so that neither OpenAPI " +
+		"document nor either route index names it (TestTheConflictHookIsInNoPublicContract)",
+}
+
 // queryKeysReadThroughAHelper are the reads this walk cannot resolve, because the helper takes
 // the key as a parameter and the literal is at the call rather than at the read. The list is
 // pinned rather than described: a new unresolvable read changes it and fails, so the hole stays
@@ -83,6 +92,12 @@ func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
 		queryKeys, formKeys, dynamic := queryKeysReadByForm(parsed)
 		for _, site := range dynamic {
 			unresolved = append(unresolved, filepath.Base(file)+": "+site)
+		}
+		if reason, private := queryKeysOfPrivateHooks[filepath.Base(file)]; private {
+			if reason == "" {
+				t.Errorf("%s is on queryKeysOfPrivateHooks with no reason", filepath.Base(file))
+			}
+			continue
 		}
 		// A file that declares no route handler is a shared helper (events.go, issue_page.go,
 		// answers.go and their kind), and its reads belong to whichever routes call it, so they

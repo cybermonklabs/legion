@@ -1099,7 +1099,12 @@ var callerCodes = []apicode.Code{
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	if !route.v2Bound() {
 		if writeMethod(route.Method) {
-			return map[string]any{apicode.WriteConflict.Name(): openAPICodeStatus(apicode.WriteConflict)}
+			codes := map[string]any{apicode.WriteConflict.Name(): openAPICodeStatus(apicode.WriteConflict)}
+			if route.Version == apiV2 && route.Scope == scopeProject {
+				// Even test hooks outside the v2 shape rules run behind the project check.
+				codes[apicode.ProjectScope.Name()] = openAPICodeStatus(apicode.ProjectScope)
+			}
+			return codes
 		}
 		return nil
 	}

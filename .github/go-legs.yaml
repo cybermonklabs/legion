@@ -532,10 +532,13 @@ packages/envoy:
       - internal/dispatch/delivery/citebody     # 1 s
       - internal/dispatch/delivery/deliveryseed
       - internal/dispatch/delivery/deliverytest
+      - internal/dispatch/store/cmd/classcorpus
       - internal/dispatch/store/cmd/connections
       - internal/dispatch/store/cmd/sqlfunctions
       - internal/dispatch/store/internal/functionlist
       - internal/dispatch/store/internal/sqlclass
+      - internal/dispatch/store/internal/sqlparse
+      - internal/dispatch/store/internal/txrecord
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/collabtest
       - internal/dispatch/store/storetest/lockstep

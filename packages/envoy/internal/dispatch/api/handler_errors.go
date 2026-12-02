@@ -127,8 +127,10 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
-		w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err}
+	if r != nil {
+		if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
+			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err}
+		}
 	}
 	// Database admission refusals and unanswered commits take precedence over SQLSTATE
 	// conflicts when their mappings arrive. Conflict eligibility reads the answer below.

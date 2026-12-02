@@ -9151,6 +9151,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -13103,6 +13106,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "project"
       }
     },
@@ -14796,6 +14802,9 @@
           }
         },
         "x-auth": "any",
+        "x-refusal-codes": {
+          "WRITE_CONFLICT": 503
+        },
         "x-write-scope": "session"
       }
     },
