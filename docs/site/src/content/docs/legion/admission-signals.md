@@ -35,8 +35,8 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
   A report of model requests and a turn's start or end run a pass only where they change a signal's hold against the last committed pass, or move the value of a series other than the provider's headroom by at least that series' step ([the limits](#the-limits)).
   Without such a change, a pass would decide what the pass before it decided.
   While the rule is off every hold is 0, so a report runs no pass, and a turn's start or end runs one only where it moves the idle share by its step.
-  A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone.
-  The rule of which report or turn runs a pass has one definition, `signals.SeriesMoved` in the daemon's package `internal/signals`.
+  A turn of an issue that holds no slot runs no pass, since the idle share counts the slot holders alone, and a paused project runs no pass either; both are decided before the series comparison.
+  Whether a series moved has one definition, `signals.SeriesMoved` in the daemon's package `internal/signals`.
 
 - While the rule is on, the daemon keeps one timer for the project, set to the next moment at which a signal with a limit would cross it with no event, as when a kill leaves its hour.
   At that moment the timer fires and runs an admission pass, which can start the issues below P0 that the crossing lets start.
@@ -76,8 +76,9 @@ A holder's state is the one that the `slots` line of `legion state` gives it ([O
 Its idle time runs from the end of its last turn, or from the moment it took its slot where that is later.
 With no holder, the share is 0.
 
-**Not recorded**: where the daemon's read of the slot holders' claims fails, at an admission pass or at a read of the state (`the daemon's read of the slot holders' claims failed: <why>`).
+**Not recorded**: at an admission pass, where the daemon's read of the slot holders' claims fails (`the daemon's read of the slot holders' claims failed: <why>`).
 Such a pass goes on, and admits by the other signals and the cap.
+A read of the state reads the same claims first for the slots view, so a failed read answers `500 state unavailable` rather than an unrecorded idle reading.
 Every input is the daemon's own, its slots and the start and the end of each turn, so the share waits for no span to fill.
 
 ### `queue`

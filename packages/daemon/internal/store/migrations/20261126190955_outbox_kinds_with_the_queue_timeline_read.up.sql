@@ -18,10 +18,10 @@
 -- the publication of a project's controller's 20261201022639_project_controller_publish stand
 -- above it and write the list again without queue_timeline_read, so
 -- 20261201195152_outbox_kinds_with_the_queue_timeline_read_again, above them all, writes it last,
--- with the kind. No other migration of its release writes the list: one written again in
--- 20261126020201, without retro_bound, merge_holds_changed and the state kinds, would refuse on
--- the roll forward of that migration's way back every row of those kinds the earlier release
--- queued, and Migrate with it (SQLSTATE 23514).
+-- with the kind and without merge_holds_changed. 20261126020201_queue_events writes no list: one
+-- written again in 20261126020201, without retro_bound, merge_holds_changed and the state kinds,
+-- would refuse on the roll forward of that migration's way back every row of those kinds the
+-- earlier release queued, and Migrate with it (SQLSTATE 23514).
 --
 -- It names project_controller_publish, the kind 20261201022639 adds, though its version stands
 -- below that one's: a store main migrated through 20261201022639 has not recorded this version
@@ -30,9 +30,6 @@
 -- applies it again, and a list without the kind would fail its ADD CONSTRAINT on that row
 -- (SQLSTATE 23514), and Migrate with it. On a store migrated afresh, which holds no row,
 -- 20261129041016 then writes the list without the kind, and 20261201022639 adds it again.
---
--- Earlier builds of this branch wrote this list with fewer kinds, and another in 20261126020201;
--- a database one of them migrated is a test's own, to make again.
 --
 -- A daemon of an earlier release refuses no row at the database, since this list admits every
 -- kind it writes, and runs no queue_timeline_read row: none of its outbox lanes lists the kind

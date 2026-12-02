@@ -30,9 +30,11 @@
 --     reason rather than as an empty queue.
 --
 -- The outbox kind that reads a pull request's timeline after a queue move, queue_timeline_read,
--- is admitted by 20261126190955_outbox_kinds_with_the_queue_timeline_read, whose version stands
--- above every list of the kind check. This migration writes no list, so its way back and its roll
--- forward leave the kind check as it stands.
+-- is admitted by 20261126190955_outbox_kinds_with_the_queue_timeline_read and then, after
+-- 20261129041016_drop_merge_holds and 20261201022639_project_controller_publish, by
+-- 20261201195152_outbox_kinds_with_the_queue_timeline_read_again, whose list is the last on every
+-- database. This migration writes no list, so its way back and its roll forward leave the kind
+-- check as it stands.
 --
 -- Every time is written from GitHub's timeline or the daemon's clock, never by a column default.
 --

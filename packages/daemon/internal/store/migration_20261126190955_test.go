@@ -28,20 +28,14 @@ const queueTimelineReadVersion = 20261126190955
 // daemon no longer submits.
 func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, queueTimelineReadVersion-1)
-	queue := func(kind string) error {
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
-		return err
-	}
-	err := queue("queue_timeline_read")
+	err := queueRowOfKind(store, "queue_timeline_read")
 	if err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a queue_timeline_read row before the migration = %v, want the kind constraint to refuse it: it is the row the migration exists for", err)
 	}
 	t.Logf("before the migration a queue_timeline_read row is refused: %v", err)
-	err = queue("project_controller_publish")
+	err = queueRowOfKind(store, "project_controller_publish")
 	if err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a project_controller_publish row before the migration = %v, want the kind constraint to refuse it: the run retros' list names no such kind", err)
 	}
@@ -63,15 +57,15 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 		t.Fatalf("the list names %d kinds, want the 39 the migration writes", len(kinds))
 	}
 	for _, kind := range kinds {
-		if err := queue(kind); err != nil {
+		if err := queueRowOfKind(store, kind); err != nil {
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
 	t.Logf("after the migration the outbox takes all %d kinds, queue_timeline_read and project_controller_publish among them", len(kinds))
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+	if err := queueRowOfKind(store, "quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
 	}
-	if err := queue("ready_merge"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
+	if err := queueRowOfKind(store, "ready_merge"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 }
@@ -114,9 +108,9 @@ const queueTimelineReadAgainVersion = 20261201195152
 // applies again, and the merge holds' way back do. That release keeps its version rows, so the
 // step is no way back. A chain of this release's eight alone keeps the row queued at the head, so
 // the lists of 20261126190955 and 20261201195152, which its roll forward writes again, must take
-// it. The control is the step's absence: the chain through the run retros' way back and each
-// longer one then fail on that row (SQLSTATE 23514), at the roll forward's 20261126164240 or at
-// the merge holds' way back, while the chain through the step models' way back still passes.
+// it. The control is the step's absence: every chain past the eight then fails on that row
+// (SQLSTATE 23514), at the merge holds' way back, which writes the check without
+// project_controller_publish.
 //
 // The steps of that rollback that are no migration header's way back are left out, since none
 // deletes a schema_version row or touches outbox_kind_check: the edit that takes
@@ -154,17 +148,17 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{approvalAsksVersion, approvalAsksRelease},
 		{queueEventsVersion, queueEventsRelease},
 		{memoryKillsVersion, memoryKillsRelease},
-		// "runs its way back ... after the eight of the line above where the store carries the
-		// release that admits by signals".
+		// The merge holds' line: runs after this release's eight ways back and controller
+		// publication's delete; its list names no queue_timeline_read, and the roll forward writes
+		// the list of step 1 after it.
+		{dropMergeHoldsVersion, dropMergeHoldsRelease},
+		// The run retros' line: "then the way back of the line above for the release that counts
+		// each step's models".
 		{launchTotalsVersion, launchTotalsRelease},
 		// The run retros' line: "then the way back of its own section".
 		{runRetrosVersion, runRetrosRelease},
 		// "then the way back of the line above for the release that releases a left session's claim".
 		{claimLeftVersion, claimLeftRelease},
-		// The merge holds' line: "runs the way back in the header of
-		// 20261129041016_drop_merge_holds.up.sql too, ... before or after the line above's", whose
-		// list names no queue_timeline_read; the roll forward writes the list of step 1 after it.
-		{dropMergeHoldsVersion, dropMergeHoldsRelease},
 		// "and then the steps of #5285's line above", which "runs the way back of the line above
 		// first", that of the release that lets a message wake go ahead.
 		{messageWakePacingVersion, "the release that lets a message wake go ahead of the other paced wakes"},
@@ -193,7 +187,6 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 	if !slices.Contains(kinds, record.OutboxKindProjectControllerPublish) {
 		t.Fatalf("no lane runs %s, so no chain here holds the row a list without the kind refuses", record.OutboxKindProjectControllerPublish)
 	}
-	const insert = "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
 	for n := range order {
 		chain := order[:n+1]
 		name := fmt.Sprintf("ways back 1 to %d, through %s", n+1, chain[n].what)
@@ -201,7 +194,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 			ctx := context.Background()
 			store := migratedStore(t)
 			for _, kind := range kinds {
-				if _, err := store.Pool().Exec(ctx, insert, string(kind)); err != nil {
+				if err := queueRowOfKind(store, string(kind)); err != nil {
 					t.Errorf("%s: before the rollback, an outbox row of kind %s: %v", name, kind, err)
 				}
 			}
@@ -226,7 +219,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 				t.Fatalf("clear the rows queued before the rollback of the chain %q: %v", name, err)
 			}
 			for _, kind := range kinds {
-				if _, err := store.Pool().Exec(ctx, insert, string(kind)); err != nil {
+				if err := queueRowOfKind(store, string(kind)); err != nil {
 					t.Errorf("after the way back of %s and the roll forward, an outbox row of kind %s: %v", at, kind, err)
 				}
 			}
