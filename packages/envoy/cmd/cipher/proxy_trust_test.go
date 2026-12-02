@@ -566,7 +566,7 @@ func TestPrepareAirlockLeavesTheTrustAloneWhereTheSystemStoreHoldsTheRoot(t *tes
 			if err != nil {
 				t.Fatalf("prepareAirlock: %v", err)
 			}
-			vars, err := airlockVars(environ, release, files)
+			vars, err := airlockVars(environ, releasedOf(t, environ, nil, release), release, files)
 			if err != nil {
 				t.Fatalf("airlockVars: %v", err)
 			}
