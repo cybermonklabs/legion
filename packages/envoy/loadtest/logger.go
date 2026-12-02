@@ -39,8 +39,7 @@ type stampedWriter struct {
 }
 
 func (w stampedWriter) Write(line []byte) (int, error) {
-	stamped := make([]byte, 0, len(logTimeLayout)+1+len(line))
-	stamped = w.now().UTC().AppendFormat(stamped, logTimeLayout)
+	stamped := w.now().UTC().AppendFormat(make([]byte, 0, len(logTimeLayout)+1), logTimeLayout)
 	stamped = append(stamped, ' ')
 	stamped = append(stamped, line...)
 	if _, err := w.out.Write(stamped); err != nil {
