@@ -19,7 +19,7 @@ import (
 const RequestWait = 10 * time.Second
 
 // Request sends body, JSON-encoded (an empty body when nil), on the JetStream API subject subject on
-// conn, within RequestWait, and reads the answer into into (DecodeAnswer). A request that draws no
+// conn, within RequestWait, and reads the answer into into (decodeAnswer). A request that draws no
 // answer within RequestWait is its error, naming the subject.
 func Request(ctx context.Context, conn *nats.Conn, subject string, body, into any) error {
 	var raw []byte
@@ -35,14 +35,14 @@ func Request(ctx context.Context, conn *nats.Conn, subject string, body, into an
 	if err != nil {
 		return fmt.Errorf("request %s: %w", subject, err)
 	}
-	return DecodeAnswer(subject, answer.Data, into)
+	return decodeAnswer(subject, answer.Data, into)
 }
 
-// DecodeAnswer reads raw, an answer to the JetStream API request on subject: the error the answer
+// decodeAnswer reads raw, an answer to the JetStream API request on subject: the error the answer
 // carries, a *jetstream.APIError wrapped with the subject, so a caller reads its err_code with
 // errors.As; else the answer decoded into into, nothing for a nil into. A body that does not decode
 // is its error.
-func DecodeAnswer(subject string, raw []byte, into any) error {
+func decodeAnswer(subject string, raw []byte, into any) error {
 	var carried struct {
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -79,7 +79,7 @@ func StreamInfo(ctx context.Context, conn *nats.Conn, name string) (streamset.In
 // each through it.
 func DecodeStreamInfo(name string, raw []byte) (streamset.Info, bool, error) {
 	var info streamset.Info
-	return streamInfoAnswer(name, &info, DecodeAnswer(streamInfoSubject(name), raw, &info))
+	return streamInfoAnswer(name, &info, decodeAnswer(streamInfoSubject(name), raw, &info))
 }
 
 // streamInfoAnswer is one STREAM.INFO answer of stream name, which decoded into info with err:
@@ -99,10 +99,9 @@ func streamInfoAnswer(name string, info *streamset.Info, err error) (streamset.I
 
 // The paged JetStream lists, by their subjects.
 const (
-	streamListSubject    = "$JS.API.STREAM.LIST"
-	streamNamesSubject   = "$JS.API.STREAM.NAMES"
-	consumerListSubject  = "$JS.API.CONSUMER.LIST."
-	consumerNamesSubject = "$JS.API.CONSUMER.NAMES."
+	streamListSubject   = "$JS.API.STREAM.LIST"
+	streamNamesSubject  = "$JS.API.STREAM.NAMES"
+	consumerListSubject = "$JS.API.CONSUMER.LIST."
 )
 
 // listPage is one page of a paged JetStream list answer: STREAM.LIST's and STREAM.NAMES's entries
@@ -248,14 +247,4 @@ func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*nats
 		func(page *listPage[*nats.ConsumerInfo]) []*nats.ConsumerInfo { return page.Consumers },
 		func(consumer *nats.ConsumerInfo) string { return consumer.Name }, nil)
 	return consumers, err
-}
-
-// ListConsumerNames is every consumer name of stream on conn, from CONSUMER.NAMES, page by page
-// (listAll's rules, accepting no `missing` name): the names the meta layer's assignments hold,
-// where CONSUMER.LIST reads each consumer's info from its own group.
-func ListConsumerNames(ctx context.Context, conn *nats.Conn, stream string) ([]string, error) {
-	names, _, err := listAll(ctx, conn, consumerNamesSubject+stream,
-		func(page *listPage[string]) []string { return page.Consumers },
-		func(name string) string { return name }, nil)
-	return names, err
 }

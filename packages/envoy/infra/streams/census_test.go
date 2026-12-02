@@ -194,8 +194,12 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 // barrier answers that one meta leader answered it and the listings: with a barrier that runs the
 // listings and then answers that the meta group moved to another term, the census is UNKNOWN,
 // naming that, and PLANT, an undeclared stream, stays. A census given no meta barrier is UNKNOWN
-// too, and PLANT stays. The control is the same census with a barrier that answers one meta
-// leader, which removes PLANT.
+// too, and PLANT stays. Then a barrier that answers one meta leader makes an undeclared stream
+// BEFORE and an undeclared consumer before on the notification stream just before it runs the
+// listing, and another pair, AFTER and after, just after the listing returns: the census names and
+// removes PLANT and the first pair, which only a listing inside the barrier sees, and neither of
+// the second, which a listing after the barrier would see. It fails when the census lists streams
+// or consumers outside the barrier, before it or after it.
 func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -229,11 +233,39 @@ func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
 	_, err = c.js.StreamInfo("PLANT")
 	require.NoError(t, err, "a census with no meta barrier removed PLANT")
 
-	report, err = streams.Census(t.Context(), conn, c.input())
+	plant := func(stream, consumer string) {
+		_, err := c.js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{consumer + ".>"}, Storage: natsgo.MemoryStorage})
+		require.NoError(t, err, "make %s", stream)
+		_, err = c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: consumer, AckPolicy: natsgo.AckExplicitPolicy})
+		require.NoError(t, err, "make consumer %s", consumer)
+	}
+	in = c.input()
+	in.MetaBarrier = func(ctx context.Context, listing func(context.Context) error) error {
+		plant("BEFORE", "before")
+		if err := listing(ctx); err != nil {
+			return err
+		}
+		plant("AFTER", "after")
+		return nil
+	}
+	report, err = streams.Census(t.Context(), conn, in)
 	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
 	requireFailureNaming(t, report, "PLANT", "undeclared")
-	_, err = c.js.StreamInfo("PLANT")
-	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "control: the census with one meta leader left PLANT")
+	requireFailureNaming(t, report, "BEFORE", "undeclared")
+	requireConsumerFailure(t, report, bus.Stream, "before", "matches no declared consumer")
+	for _, finding := range slices.Concat(report.Failures, report.Changes, report.Left) {
+		require.False(t, finding.Stream == "AFTER" || finding.Consumer == "after", "the census named %v, made after its barrier's listing: %v", finding, report.Lines())
+	}
+	for _, stream := range []string{"PLANT", "BEFORE"} {
+		_, err = c.js.StreamInfo(stream)
+		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census inside one meta leader's barrier left %s", stream)
+	}
+	_, err = c.js.StreamInfo("AFTER")
+	require.NoError(t, err, "the census removed AFTER, made after its barrier's listing")
+	left := c.consumers(t, bus.Stream)
+	require.NotContains(t, left, "before", "the census inside one meta leader's barrier left the consumer before")
+	require.Contains(t, left, "after", "the census removed the consumer after, made after its barrier's listing")
 }
 
 // With nothing planted the census is clean and removes nothing.
