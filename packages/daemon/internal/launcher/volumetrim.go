@@ -280,15 +280,15 @@ type trimmer struct {
 
 // newTrimmer is the pod's trimmer: the volume at VolumeRoot, the container's own /proc, the four
 // reclaimable roots and the real clock, with an identifier minted for the life of this launcher
-// process (randomID, as the launcher mints a connection's). Each sweep's deleter starts through
-// guard, the launcher's pidGuard (startRemover).
+// process (randomID, as the launcher mints a connection's), and removals the start of each
+// sweep's deleter (startRemover).
 func newTrimmer(
 	settings func() *shimwire.LauncherVolumeTrim,
 	trimming func() bool,
 	send func(shimwire.LauncherVolumeReport) error,
 	logf func(format string, args ...any),
 	cover RoleCover,
-	guard *pidGuard,
+	removals func(RoleCover, []*sweepDir) (entryRemover, error),
 ) *trimmer {
 	t := &trimmer{
 		id:         randomID(),
@@ -305,7 +305,7 @@ func newTrimmer(
 		roots:      ReclaimableRoots,
 		readUsage:  readVolumeUsage,
 		measure:    measureTree,
-		removals:   startRemover(guard),
+		removals:   removals,
 	}
 	t.boundReport = t.bound
 	return t

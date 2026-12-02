@@ -393,11 +393,6 @@ func (c *socketClient) event(t *testing.T, sub string) LiveEventFrame {
 	return event
 }
 
-// quietWhy is the why of quiet's span (testwait.Span) for a caller that names no later frame to
-// wait for.
-const quietWhy = "a frame the socket did not send leaves no state on the server to read, the caller names no later frame to wait for, " +
-	"and the socket's server does real network I/O, which synctest cannot wait on"
-
 // quiet fails when the socket sends any frame but a heartbeat, or ends, within within: it holds the
 // span (testwait.Span, for why), then reads every frame queued meanwhile without a wait
 // (sentNothingUnread).
