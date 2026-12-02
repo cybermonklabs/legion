@@ -123,8 +123,8 @@ type MemoryKillRecord struct {
 }
 
 // MemoryKillHeavyWork is where heavy work runs, which every memory-kill message says
-// (MemoryKillRecord.HeavyWorkRuns): where the deployment's instructions say, not in the pod
-// (main's "Heavy work … runs where your deployment's instructions say, not in this pod").
+// (MemoryKillRecord.HeavyWorkRuns): where the deployment's instructions say. That heavy work runs
+// not in the pod is the prompt's (go/architect-common.md, roles/mechanics/headless.md).
 const MemoryKillHeavyWork = "where_deployment_instructions_say"
 
 // MergeForwardAskRecord is the merge-forward ask to the role asked to merge the base forward
@@ -135,13 +135,15 @@ const MemoryKillHeavyWork = "where_deployment_instructions_say"
 // before the daemon acted (ConflictReads, ConflictReadsConfirmed on every ask), the phase the
 // issue stays in, why the daemon acted (record.ConflictWhy's word), and the branch the role asked
 // pushes the merge to (PushTo, the issue branch). The base is absent where the daemon has not
-// recorded it (record.PullRequest.Base); the conflict is stated all the same. dispatch://INFRA-4374's
-// R0 and R1 have the ask say that the head conflicts with its base and that the implementer merges
-// the base forward and pushes, and R8 of dispatch://INFRA-3686 keeps both as fields. Main's ask
-// said that a second read of GitHub confirmed the conflict, and the merger's prompt says that the
-// message says two reads found the head conflicting (roles/merger.md, #4979), so the count is a
-// field too. What the merger's ask said beside them - that the merge and its conflict are its own,
-// and that the reviewer is asked to approve the head its merge leaves - is the merger's prompt's.
+// recorded it (record.PullRequest.Base); the conflict is stated all the same.
+// dispatch://INFRA-4374's R0 and R1 have the ask say that the head conflicts with its base and that
+// the implementer merges the base forward and pushes, and R8 of dispatch://INFRA-3686 keeps the
+// conflict as HeadConflictsWithBase and the branch pushed to as PushTo. Main's ask said that a
+// second read of GitHub confirmed the conflict, and the merger's prompt says that the message says
+// two reads found the head conflicting (roles/merger.md, #4979), so the count is a field too. What
+// the merger's ask said beside them - that the merge and its conflict are its own, and that, once
+// its merge lands, the new head needs no new review and the merger merges it once the checks the
+// repository requires pass - is the merger's prompt's (go/merger.md).
 //
 // An ask whose why is that a check the base requires has not passed on the head
 // (record.ConflictCheckNotGreen) also says that GitHub runs no check on that head
@@ -163,9 +165,8 @@ type MergeForwardAskRecord struct {
 }
 
 // ConflictReadsConfirmed is what a merge-forward ask's conflict_reads says
-// (MergeForwardAskRecord): two of GitHub's reads, at least a minute apart, found the head
-// conflicting with its base, which is the confirmed conflict every ask is made for
-// (dispatch://INFRA-4374 R2, classify.ConflictRound).
+// (MergeForwardAskRecord): two of GitHub's reads found the head conflicting with its base, which is
+// the confirmed conflict every ask is made for (dispatch://INFRA-4374 R2, classify.ConflictRound).
 const ConflictReadsConfirmed = 2
 
 // ChecksOnHeadNone is what a merge-forward ask's checks_on_head says (MergeForwardAskRecord):
@@ -178,7 +179,7 @@ const ChecksOnHeadNone = "none"
 // (record.MergeForwardMessage, its hold): the facts of the ask, and the role asked to merge the
 // base forward (Asked), which on every hold is the implementer: before merging the implementer is
 // the role asked (record.MergeForwardAsker), and the merger is held only behind an ask of the
-// implementer that has not landed (workflow's holdMerger). Main's hold said "The implementer is
+// implementer that has not landed (record.MergeForwardHolds). Main's hold said "The implementer is
 // asked to merge %s forward", and the merger's prompt says that such a message says the
 // implementer is asked (roles/merger.md, #4979), so it is a field.
 //
@@ -186,10 +187,11 @@ const ChecksOnHeadNone = "none"
 // the merge does not change, and the daemon starts its process again in a clone at the new head
 // before it tells it that head (supervise's ReviewHeadHolds). Main's hold to the reviewer said so,
 // that it was to stop its review where every other worker was to stop writing the workspace, and
-// that its session was kept while the relaunch ended its process and the jobs of its turn, so the
-// reviewer's hold alone carries the two fields that say it: Workspace
-// (HoldWorkspaceOwnClone) and Relaunch (HoldRelaunchAtNewHead), as R8 of dispatch://INFRA-3686
-// keeps a fact the text gives as a field. Every other worker's hold has neither.
+// that its session was kept while the relaunch ended its process and the jobs of its turn. The
+// reviewer's hold alone carries the two fields that say so: Workspace (HoldWorkspaceOwnClone) and
+// Relaunch (HoldRelaunchAtNewHead), as R8 of dispatch://INFRA-3686 keeps a fact the text gives as a
+// field. That the reviewer stops its review, and what the relaunch ends and keeps, are its
+// prompt's (go/worker-common.md). Every other worker's hold has neither.
 type MergeForwardHoldRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -209,15 +211,14 @@ const HoldWorkspaceOwnClone = "own_clone"
 
 // HoldRelaunchAtNewHead is what a merge-forward hold's relaunch says (MergeForwardHoldRecord): the
 // daemon starts the reviewer's process again, in a clone at the new head, before it tells the
-// reviewer that head. The relaunch keeps the reviewer's session and ends its process and the jobs
-// of its turn.
+// reviewer that head. What the relaunch keeps and ends is the prompt's (go/worker-common.md).
 const HoldRelaunchAtNewHead = "at_new_head"
 
 // MergeForwardLandedRecord is the message to that same worker that the merge forward landed
 // (record.MergeForwardMessage, its landed): the pull request, the head the merge replaced, the
 // head it left (Landed), the base it brought forward, absent where the daemon has not recorded it,
-// and the phase the issue stays in. To the merger in merging the head the merge left is the head
-// it merges once the checks the repository requires pass, with no new review.
+// and the phase the issue stays in. What the merger does with the head the merge left is its
+// prompt's (roles/merger.md).
 type MergeForwardLandedRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`
@@ -227,16 +228,15 @@ type MergeForwardLandedRecord struct {
 	Phase         phase.Phase `json:"phase"`
 }
 
-// MergeForwardReviewRecord is the ask to the reviewer to read the merge forward that landed on an
-// issue whose task's reviewer step already ran, and to approve the new head or request changes
-// (record.MergeForwardMessage,
-// its review): the facts of the landed, the phase being the one the issue stands in, and the
-// review it asks for (ReviewAsked, MergeForwardReviewAsked): an approval of the new head by its
-// SHA, with the Legion footer of the review naming that head, or a request for changes, as main's
-// review said ("Then approve the new head %s by its SHA, with the Legion footer of your review
-// naming that head, or request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to
-// read the merge and approve the new head, and R8 of dispatch://INFRA-3686 keeps the ask as a
-// field.
+// MergeForwardReviewRecord is the ask to the reviewer for a review of the merge forward that landed
+// on an issue whose task's reviewer step already ran (record.MergeForwardMessage, its review): the
+// facts of the landed, the phase being the one the issue stands in, and the review it asks for
+// (ReviewAsked, MergeForwardReviewAsked): an approval of the new head by its SHA, with the Legion
+// footer of the review naming that head, or a request for changes, as main's review said ("Then
+// approve the new head %s by its SHA, with the Legion footer of your review naming that head, or
+// request changes."). dispatch://INFRA-4374's R1 has the reviewer asked to read the merge and
+// approve the new head, and R8 of dispatch://INFRA-3686 keeps the review it asks for as a field
+// (ReviewAsked). That the reviewer reads the merge, and how, is its prompt's (go/reviewer.md).
 type MergeForwardReviewRecord struct {
 	RoleHead
 	PullRequest   string      `json:"pull_request"`

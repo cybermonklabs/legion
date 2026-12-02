@@ -123,8 +123,9 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // pull request, why, and the role asked (record.MergeForwardAsker of that phase: the implementer
 // before merging, and in merging the merger). A held issue stays in the
 // phase its hold came from, where no worker works, so the hold is what makes the notice med for
-// the architect (texts' checksRedUrgency). That the role asked merges the base forward and that the
-// issue stays in its phase is what every checks-red notice says, so the architect's prompt says it
+// the architect (texts' checksRedUrgency). The notice names the role asked (Asked) and the phase
+// (Phase); that the role asked merges the base forward and that the issue stays in its phase is the
+// same for every checks-red notice, so the architect's prompt says it, and no field does
 // (internal/prompts/go/architect-common.md).
 func ChecksRedNotice(issue record.Issue, pr record.PullRequest, why record.ConflictWhy) texts.ChecksRedRecord {
 	at := record.StandsAt(issue)
@@ -601,10 +602,10 @@ func mergeForwardMessageOf(issue record.Issue, pr record.PullRequest, role claim
 // and every other way the daemon brings that worker back to its phase's work (holdSentWorker), whose
 // worker the first hold may never have reached, since a hold to a claim that failed ends
 // undelivered, or reached in a session the new launch does not keep. The hold
-// (record.MergeForwardHold) names the phase the issue stands at and has the worker stop writing
-// the workspace, merge nothing where it is the merger, and wait for the landed message, which
-// mergeForwardLanded sends it as the worker of that phase. The record's ask is left as it is. A
-// tree that lingers tells nobody.
+// (record.MergeForwardHold) names the phase the issue stands at; that the worker stops writing the
+// workspace, merges nothing where it is the merger, and waits for the landed message, which
+// mergeForwardLanded sends it as the worker of that phase, is its prompt's (go/worker-common.md).
+// The record's ask is left as it is. A tree that lingers tells nobody.
 func (e *Engine) holdStartedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	if pr == nil {
 		return nil

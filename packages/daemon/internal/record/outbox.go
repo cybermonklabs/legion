@@ -3383,7 +3383,7 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // has not passed says that GitHub runs no check on the head (texts.ChecksOnHeadNone), which R0 has
 // it say. The hold names the role asked, the implementer on every hold: before merging the
 // implementer is the role asked, and the merger is held only behind an ask of the implementer that
-// has not landed (workflow's holdMerger), as main's hold said that the implementer is asked. The
+// has not landed (MergeForwardHolds), as main's hold said that the implementer is asked. The
 // reviewer shares no workspace with the role asked: its $LEGION_WORKSPACE is its own clone of the
 // issue, which the merge does not change, and the daemon starts it again in a clone at the new
 // head before it tells it that head (supervise's ReviewHeadHolds). So the hold of a reviewer alone

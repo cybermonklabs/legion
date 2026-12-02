@@ -1555,9 +1555,10 @@ func WorkerDied(issue string, role claim.Role, at phase.Phase, failure *record.N
 
 // WorkerDiedNotWorking is the worker-died notice of a role whose claim failed while issue works a
 // phase the role does not work (claimFailed): the notice WorkerDied builds, with the phase the
-// issue works (Working) and that the failure holds nothing (NothingHeld), so the phase runs on
-// and nothing waits on the architect's retry_or_escalate, as main's notice said ("; nothing is
-// held"), which dispatch://INFRA-2009's R5 keeps.
+// issue works (Working) and that the failure holds nothing (NothingHeld), the fact main's notice
+// gave ("; nothing is held"), which dispatch://INFRA-2009's R5 keeps. That the phase runs on and
+// nothing waits on the architect's retry_or_escalate is the architect's prompt's reading
+// (go/architect-common.md).
 func WorkerDiedNotWorking(issue string, role claim.Role, at, working phase.Phase, failure *record.NoticeFailure) texts.WorkerDiedRecord {
 	died := WorkerDied(issue, role, at, failure)
 	died.Working, died.NothingHeld = working, true

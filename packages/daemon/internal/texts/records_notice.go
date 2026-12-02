@@ -65,10 +65,10 @@ type PhaseFinishedRecord struct {
 // look of a production check that lost its checking role, and why the claim failed.
 //
 // A role that does not work the issue's phase also says that nothing is held (NothingHeld): its
-// failure holds no phase, so the phase runs on and nothing waits on the architect's
-// retry_or_escalate. dispatch://INFRA-2009's R5 keeps the reason main's notice built, which said so
-// ("the %s does not work %s's phase %s; nothing is held"), and R8 of dispatch://INFRA-3686 keeps
-// it as a field.
+// failure holds no phase. What that means for the architect is its prompt's
+// (go/architect-common.md). dispatch://INFRA-2009's R5 keeps the reason main's notice built, which
+// said so ("the %s does not work %s's phase %s; nothing is held"), and R8 of dispatch://INFRA-3686
+// keeps it as a field.
 //
 // Failure is the failure record, where the daemon recorded the failure's cause. Detail is the
 // sentence the failing site wrote, where the notice carries no failure record (the tree
@@ -249,12 +249,12 @@ type PRBlockedRecord struct {
 
 // PRMergedRecord is the notice that an issue's pull request merged (workflow's merged and
 // closeMergedTelling): the pull request, the phase the issue stood in where it was not merging,
-// and each issue the close waits for. A notice whose close waits (WaitingFor) tells the architect
-// to end a child, so it keeps, word for word as main's notice gave them, the two texts
-// dispatch://INFRA-3178's R6 has such a notice say, which R8 of dispatch://INFRA-3686 keeps:
-// record.StatusNotTakenYet (StatusNotTakenYet) and the eight things of record.EndChildRule
-// (EndChildRule). A notice of a merge that closed the issue or found it out of merging tells the
-// architect to end nothing and carries neither.
+// and each issue the close waits for. A notice whose close waits (WaitingFor) keeps, word for word
+// as main's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
+// which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
+// eight things of record.EndChildRule (EndChildRule). A notice of a merge that closed the issue or
+// found it out of merging carries neither. What the notice means for the architect is its prompt's
+// (go/architect-common.md).
 // Its builder is workflow's PRMergedNotice.
 type PRMergedRecord struct {
 	NoticeHead
@@ -268,21 +268,20 @@ type PRMergedRecord struct {
 // PRMergedIntoBaseRecord is the notice that an issue's pull request merged into a known branch
 // that is not the repository's default branch (workflow's merged, which writes it through
 // PRMergedIntoBaseNotice): the pull request, the branch it merged into (Base) and the default
-// branch (DefaultBranch). It closes no issue and moves no phase. The notice tells the architect
-// above a child, or a root's own architect, what the merge means for the issue and its production
-// check (record.NoticeStartsAtParent). An issue that was done before the merge (AlreadyDone) says
-// only that the change reaches the default branch if Base carries it there, and no more. Any other
-// says how the change reaches the default branch (Reaches, a Reach word): through the merge of the
-// pull request Through names, or through a later merge of the branch WaitsFor names; and whether
-// the project's production check follows that path (ProductionCheck). A child's notice tells the
-// architect to end a child, so it keeps, word for word as main's notice gave them, the two texts
-// dispatch://INFRA-3178's R6 has such a notice say, which R8 of dispatch://INFRA-3686 keeps:
-// record.StatusNotTakenYet (StatusNotTakenYet) and the eight things of record.EndChildRule
-// (EndChildRule). A root's notice says that the issue is a root (RootIssue), which a person closes,
-// and carries neither. Earlier releases decode outbox payloads strictly and refuse this kind, so
-// the way back of migration 20261130100000 deletes its unsent rows before rollback. A row of this
-// kind that an earlier release queued, with its facts in sentences and no record, is published
-// once as it is.
+// branch (DefaultBranch). It closes no issue and moves no phase. The notice goes to the architect
+// above a child, or to a root's own architect (record.NoticeStartsAtParent). An issue that was
+// done before the merge says that it was (AlreadyDone), and no more. Any other says how the change
+// reaches the default branch (Reaches, a Reach word): through the merge of the pull request
+// Through names, or through a later merge of the branch WaitsFor names; and whether the project's
+// production check follows that path (ProductionCheck). A child's notice keeps, word for word as
+// main's notice gave them, the two texts dispatch://INFRA-3178's R6 has such a notice say,
+// which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the
+// eight things of record.EndChildRule (EndChildRule). A root's notice says that the issue is a
+// root (RootIssue) and carries neither. What the merge means for the issue, and what these fields
+// mean to the architect, are its prompt's (go/architect-common.md). Earlier releases decode outbox
+// payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
+// unsent rows before rollback. A row of this kind that an earlier release queued, with its facts
+// in sentences and no record, is published once as it is.
 // Its builder is workflow's PRMergedIntoBaseNotice.
 type PRMergedIntoBaseRecord struct {
 	NoticeHead
@@ -463,10 +462,10 @@ type ChildStatusRecord struct {
 }
 
 // ChildrenFirstRecord is the notice that a parent's own first phase waits for its open children
-// (workflow's ChildrenFirstNotice): every open child, and, since the notice tells the architect
-// how a child leaves, the eight things of record.EndChildRule word for word as main's notice gave
-// them (EndChildRule), which dispatch://INFRA-3178's R6 has such a notice say and R8 of
-// dispatch://INFRA-3686 keeps.
+// (workflow's ChildrenFirstNotice): every open child, and the eight things of record.EndChildRule
+// word for word as main's notice gave them (EndChildRule), which dispatch://INFRA-3178's R6 has
+// such a notice say and R8 of dispatch://INFRA-3686 keeps. What the notice means for the architect
+// is its prompt's (go/architect-common.md).
 type ChildrenFirstRecord struct {
 	NoticeHead
 	Children     []OpenChildFacts `json:"children"`
@@ -812,13 +811,13 @@ const LookupFailed = "failed"
 
 // SessionForgottenRecord is the notice that a worker's claim forgot the session it recorded
 // (workflow's sessionLost): the role, the phase, the session forgotten, and why it was forgotten,
-// as dispatch://INFRA-4108's R3 has each of its texts say: the pod's launcher, older than the
-// release that added the kind, could not look that session up by its id (LauncherLookup,
-// LookupFailed), and Oh My Pi did not resume it by that id (ResumedByID, false on every notice of
-// the kind). It is a kind of its own, and not session-lost, because the kind is the notice's
-// one-line message and that session was not lost: nothing of it was deleted, and a store may hold
-// it still. No earlier release decodes the kind, so the way back of migration 20261120042902_claim_agent_resume_generation
-// deletes its unsent rows.
+// as dispatch://INFRA-4108's R3 has each of its texts say: the pod's launcher could not look that
+// session up by its id (LauncherLookup, LookupFailed), and Oh My Pi did not resume it by that id
+// (ResumedByID, false on every notice of the kind). The architect's prompt says why the launcher
+// could not (go/architect-common.md). It is a kind of its own, and not session-lost, because the
+// kind is the notice's one-line message and that session was not lost: nothing of it was deleted,
+// and a store may hold it still. No earlier release decodes the kind, so the way back of migration
+// 20261120042902_claim_agent_resume_generation deletes its unsent rows.
 // Its builder is workflow's SessionForgottenNotice.
 type SessionForgottenRecord struct {
 	NoticeHead
@@ -940,12 +939,12 @@ type PlanVersionFacts struct {
 // the hold keeps (Phase, Role), what holds it (Hold, the code of the hold: an issue beneath it,
 // a root resting on its approval, or an open child), each issue the retro waits for
 // (WaitingFor), whether the parent came back to its retro by a move back (MovedBack), and, where
-// the hold is over issues beneath it or open children so the notice tells the architect to end a
-// child, the two texts dispatch://INFRA-3178's R6 has such a notice say, word for word as main's
-// notice gave them, which R8 of dispatch://INFRA-3686 keeps: record.StatusNotTakenYet
-// (StatusNotTakenYet) and the eight things of record.EndChildRule (EndChildRule); a hold over a
-// resting root carries neither. The daemon starts the retro by itself when the last of them leaves
-// the workflow (workflow's releaseHeldParents).
+// the hold is over issues beneath it or open children, the two texts dispatch://INFRA-3178's R6
+// has such a notice say, word for word as main's notice gave them, which R8 of
+// dispatch://INFRA-3686 keeps: record.StatusNotTakenYet (StatusNotTakenYet) and the eight things
+// of record.EndChildRule (EndChildRule); a hold over a resting root carries neither. What the
+// notice means for the architect is its prompt's (go/architect-common.md). The daemon starts the
+// retro by itself when the last of them leaves the workflow (workflow's releaseHeldParents).
 type RetroHeldRecord struct {
 	NoticeHead
 	Role              claim.Role  `json:"role,omitempty"`
@@ -1098,12 +1097,12 @@ type BaseMergedRecord struct {
 // return starts instead where the pull request has not merged by then (ReturnsTo, absent where it
 // is the held start), each open child with its Dispatch status, whether it was released and the
 // issue above it that a blocked_by link of its own names (Children), and what the phase-finished
-// notice it replaces carried: the worker's summary, by that worker, and the tester's verdict. Since
-// the notice tells the architect to act on its children, it carries the rules for ending a child
-// word for word as main's notice gave them (record.EndChildRule), which R8 of dispatch://INFRA-3686
-// keeps. The return names the phase it left (Phase, awaiting_children), the phase the parent is
-// back in (To), the start the wait held (HeldStart) and why the return took it there (Why, a
-// ReturnWhy word). What the wait does and what ends it are the architect's prompt's.
+// notice it replaces carried: the worker's summary, by that worker, and the tester's verdict. The
+// notice carries the rules for ending a child word for word as main's notice gave them
+// (EndChildRule, record.EndChildRule), which R8 of dispatch://INFRA-3686 keeps. The return names
+// the phase it left (Phase, awaiting_children), the phase the parent is back in (To), the start
+// the wait held (HeldStart) and why the return took it there (Why, a ReturnWhy word). What the
+// wait does and what ends it are the architect's prompt's (go/architect-common.md).
 type AwaitingChildrenRecord struct {
 	NoticeHead
 	Phase        phase.Phase          `json:"phase,omitempty"`

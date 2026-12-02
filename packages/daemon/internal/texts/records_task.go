@@ -101,8 +101,8 @@ const (
 // of an issue out of awaiting_children, where it waited on open children, names the start the
 // wait held (HeldStart) and why it was held (HeldReason: the daemon's own sentence of the cause
 // and the open children, with no word of any author's), and gives the words behind that cause, a
-// move back's reason or the architect's retry's, in the held_words block, by their author at their
-// time (HeldWords).
+// review's body, a move back's reason or the architect's retry's, in the held_words block, by their
+// author at their time (HeldWords).
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`
@@ -223,12 +223,13 @@ type PhaseResumeRecord struct {
 // on an ancestor's request as the daemon recorded it: the end that answered the wait first, where
 // it did (ActBasisEnded), then each that came after the act that answered. ActOnBasis says that a
 // changes request of the document the review was of (ActDocument, which is not the step in
-// question's where the two differ) was followed by an ancestor's approval that opened that step, so
-// the review asks for no revision now. A step that an ancestor's approval opened and that stands
-// open on another ancestor's approval now, because a registration on another basis came between
-// the answer and the send, keeps Basis opened and the approval that opened it in BasisDocument and
-// BasisVersion, and names the approval it stands on now (StandingDocument, with its version in
-// StandingVersion), which is what says that it stands open on another approval.
+// question's where the two differ) was followed by an ancestor's approval that opened that step;
+// the root architect's prompt (go/architect-root.md) says what that means for the review. A step
+// that an ancestor's approval opened and that stands open on another ancestor's approval now,
+// because a registration on another basis came between the answer and the send, keeps Basis opened
+// and the approval that opened it in BasisDocument and BasisVersion, and names the approval it
+// stands on now (StandingDocument, with its version in StandingVersion), which is what says that it
+// stands open on another approval.
 //
 // The gate of the step in question now, wherever that step has a gate, whatever the act: its
 // document as a dispatch:// link (Document), its latest version, whether it is open, and whether
@@ -239,13 +240,11 @@ type PhaseResumeRecord struct {
 // step with no gate, as a question asked before any step of the gate
 // was registered has, names no gate state: GateOpen is nil, as main's resume wrote no gate
 // sentence for it, and so is GateArmed, but on an approval (ActApproved). An approval of such a
-// step names GateArmed all the same, since whether the design gate is armed is what says whether
-// a person approved (main's "Your %s %s on %s was approved." under an armed gate, and "The design
-// gate on %s is off, so no approval of your %s %s is asked for." under one that is not). A
-// document an approval, a changes request or a version answered the wait on is that document too,
-// but where ActDocument names another. LaterChangesVersion is a changes request made after the
-// wait began that did not answer it, made on that document, whose reason goes in the later_reason
-// block with its author and time.
+// step names GateArmed all the same; the root architect's prompt (go/architect-root.md) says what
+// GateArmed means for whether a person approved. A document an approval, a changes request or a
+// version answered the wait on is that document too, but where ActDocument names another.
+// LaterChangesVersion is a changes request made after the wait began that did not answer it, made
+// on that document, whose reason goes in the later_reason block with its author and time.
 //
 // What is still with the person: the asks (dispatch:// links), and ApprovalRequest, the version of
 // the document whose approval request is with the person. What waits on the architect: the asks

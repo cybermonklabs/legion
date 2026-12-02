@@ -1068,12 +1068,12 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			texts.UrgencyOf(texts.MergeQueueRemoval, claim.RoleMerger, texts.Variant{}), want)
 	}
 
-	// The messages of a merge forward, as workflow's mergeForward, holdMerger and
-	// mergeForwardLanded queue them, each published as its step's record: the ask to the
-	// implementer (and one of a pull request recorded before the daemon kept the base, which names
-	// the head and no base), the ask to the merger in merging, the hold
-	// to the worker of the phase, the hold to a merger that entered merging while the implementer's
-	// merge had not landed, the landed to that worker, and the review past the review.
+	// The messages of a merge forward, as workflow's mergeForward, holdSentWorker,
+	// holdStartedWorker and mergeForwardLanded queue them, each published as its step's record: the
+	// ask to the implementer (and one of a pull request recorded before the daemon kept the base,
+	// which names the head and no base), the ask to the merger in merging, the hold to the worker of
+	// the phase, the hold to a merger that entered merging while the implementer's merge had not
+	// landed, the landed to that worker, and the review past the review.
 	{
 		base, head, landed := "main-"+r.words("forward/base", 5), r.sha("forward/head"), r.sha("forward/landed")
 		number := 1400 + r.n

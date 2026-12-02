@@ -709,13 +709,13 @@ func (path stackedCheckPath) reaches() string {
 
 // PRMergedIntoBaseNotice is the pr-merged-into-base notice of issue whose pull request pr merged
 // into its base, a branch that is not the default branch (texts.PRMergedIntoBaseRecord): the pull
-// request, the base and the default branch. An issue that stood at done is told only that, with
-// that it was done. Any other is told how the change reaches the default branch (reaches, a
+// request, the base and the default branch. An issue that stood at done carries those and
+// AlreadyDone alone. Any other carries how the change reaches the default branch (reaches, a
 // texts.Reach word, with the pull request through that carried it there or the branch waitsFor that
-// has to merge later), whether the production check follows that path (checksProduction), and how
-// the issue leaves the workflow: a root, which a person closes, or a child, which the architect
-// ends by the rules for ending a child, kept word for word as main's notice kept them
-// (record.StatusNotTakenYet, record.EndChildRule).
+// has to merge later) and whether the production check follows that path (checksProduction); a
+// root's notice then names the issue a root (RootIssue), and a child's carries
+// record.StatusNotTakenYet and record.EndChildRule word for word (StatusNotTakenYet, EndChildRule).
+// The architect's prompt says what each means and how the issue leaves the workflow.
 func PRMergedIntoBaseNotice(issue record.Issue, pr record.PullRequest, reaches, through, waitsFor string, checksProduction bool) texts.PRMergedIntoBaseRecord {
 	notice := texts.PRMergedIntoBaseRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRMergedIntoBase, Issue: issue.Key},
 		PullRequest: pullRequestRef(pr), Base: pr.Base, DefaultBranch: issue.DefaultBranch}
@@ -750,9 +750,10 @@ func (e *Engine) closeMergedTelling(ctx context.Context, tx pgx.Tx, issue record
 // PRMergedNotice is the pr-merged notice of issue whose pull request pr merged: the pull request,
 // the phase the issue stood in where it was not merging (at, empty where it was), and each issue
 // the close waits for (waiting, nil where the merge closed the issue or it was not merging). A
-// notice whose close waits tells the architect how a child leaves without its own merge, as main's
-// waitingForTree did: it keeps record.StatusNotTakenYet and record.EndChildRule word for word,
-// which dispatch://INFRA-3178's R6 has such a notice say (R8 of dispatch://INFRA-3686).
+// notice whose close waits carries record.StatusNotTakenYet and record.EndChildRule word for word
+// (StatusNotTakenYet, EndChildRule), the two texts dispatch://INFRA-3178's R6 has such a notice
+// say (R8 of dispatch://INFRA-3686); the architect's prompt says how an issue the close waits for
+// leaves the workflow without its own merge.
 func PRMergedNotice(issue string, pr record.PullRequest, at phase.Phase, waiting []string) texts.PRMergedRecord {
 	merged := texts.PRMergedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRMerged, Issue: issue}, PullRequest: pullRequestRef(pr), Phase: at,
 		WaitingFor: waiting}

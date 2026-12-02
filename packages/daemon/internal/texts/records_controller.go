@@ -105,7 +105,7 @@ const (
 // Dispatch event of the approval (ApprovalSeq), the first later event that changed the root's status
 // (StatusChangedSeq), the status Dispatch showed the root at when the daemon read the approval,
 // after that change (Status), that the approval queued nothing (NotQueued), and the issue whose
-// todo brings the root back (SetTodo). Main's notice said each in its reason ("the
+// todo brings the root back (SetTodo). Main's notice said each but Status in its reason ("the
 // approval, at Dispatch event %d, came before a change of %s's status: its status changed after
 // the approval, by event %d, so Legion did not queue %s as the person's handover; set %s to todo
 // to bring it back"), and R8 of dispatch://INFRA-3686 keeps each as a field; the step of setting
@@ -260,9 +260,10 @@ const (
 	DecideBacklog = "move_root_to_backlog"
 )
 
-// TreeStalledChoices is what a tree-stalled notice decides among, in main's order: ask a role what
-// it waits on, move the tree's root to backlog. Each call is a list of its own, so no notice
-// holds a list another can write.
+// TreeStalledChoices is the list a tree-stalled notice carries in Decide, in main's order: ask a
+// role what it waits on, move the tree's root to backlog. What the controller does with them is
+// the controller's prompt's (roles/controller-root.md). Each call is a list of its own, so no
+// notice holds a list another can write.
 func TreeStalledChoices() []string { return []string{DecideAskRole, DecideBacklog} }
 
 // TreeMember is one issue of a stopped tree: its key, its phase, the role whose turn it is (empty
