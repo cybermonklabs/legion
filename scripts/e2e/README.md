@@ -334,6 +334,16 @@ Each item below names a script, then what it proves.
   this build answers that path narrowed, and answers `GET /api/v1/search` carrying the member the same way, so a page an earlier release served is still answered correctly.
   Deleting `GET /api/v1/search/results`'s route file (`route_api_v1_search_results+get.go`) leaves neither build serving the path, which is the negative control
 
+- `dispatch-references-two-builds.sh`
+
+  Dispatch's references reads answer, byte for byte, what the merge base's build answers for every reader and every route form while both builds serve one PostgreSQL, driven over HTTP through two real `envoy-dispatch` binaries against one loopback PostgreSQL the caller names — the build of the commit `--base-commit` names (for INFRA-7284, the branch's merge base with `main`), taken with `git archive` into the run's own work directory, and the build of this checkout, the way a rolling release serves both at once:
+  the base build migrates the empty database and seeds a public project and a private project (with private access rows and author-reserved nodes written by SQL where no route writes them, matching `api/references_base_answers_test.go`), issues with documents, blocks, typed pointers (listed and unlisted), removed blocks, comments, messages and asks linking in both directions;
+  this build starts beside it and migrates forward;
+  for six readers authenticated through `two_builds_identity` (signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer), both builds' status and raw response bytes are compared across `GET /api/v1/issues/{key}/references` (versions absent and `latest`), `GET /api/v2/issues/{key}/references` (`relation=links`, `linked_from`, `members`), `GET /api/v1/references` and `GET /api/v2/references` (`to=` and `from=` for every node kind, bare, with `kind=mentions`, and with `since=`/`after=`), and `GET /api/v1/artifacts/{id}/references` for every document;
+  four links from nodes reserved for another author are then planted into `PUB-2` (verified visible to their author on both builds) and every compared reader's answers must stay unchanged on both builds and equal between them;
+  and the base build then writes each row of T2's table (`link-added`, `link-removed`, `block-removed`, `block-restored`, `item-block`, `held`, `listed`, `reserved`, `document-moved`, `deleted`) while this build serves, comparing both builds after each write.
+  Replacing `refs/visibility.go`'s `visibleWhere` predicate with `(true or <param>::jsonb is null)` leaks a reserved node to a reader who may not see it and fails the run naming that reader, which is the negative control
+
 - `hook-prompt-two-builds.sh`
 
   the daemon that keeps a hook prompt's row waiting while no live session holds its role ships before the listener that refuses to keep a role publish naming no source session, driven through `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` (a real daemon, a real listener binary, a `nats-server` container and a loopback PostgreSQL the caller names) from two trees — the tree of the commit `--base-commit` names, taken with `git archive` into the run's own work directory, which for this proof is `legion-v23.21.0`, the daemon release before that change, and this checkout — with the listener of either tree (`LEGION_E2E_REPO_ROOT`):
@@ -7129,7 +7139,7 @@ Python 3.9 or later, the standard library, and libpq itself, which it loads with
 Fourteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
-The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
+The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the three two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and `dispatch-references-two-builds.sh`.
 Each of those eight call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
 Seven of them source that file through [`lib/rig.sh`](#librigsh), and [`envoy-session-delivery.sh`](#envoy-session-deliverysh) sources it on its own:
 
@@ -7154,7 +7164,7 @@ That one copy also says which client each call site then writes the server with,
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
-Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
+Each of the ten proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the three two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh) and [`approved-version-news.sh`](#approved-version-newssh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
@@ -8308,8 +8318,8 @@ and takes a pane's Claude Code for its agent where that Claude Code, under anoth
 
 ## lib/two-builds.sh
 
-The harness the two live two-builds proofs share: `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
-Everything both proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
+The harness the three live two-builds proofs share: `dispatch-two-builds.sh`, `dispatch-search-two-builds.sh` and `dispatch-references-two-builds.sh`, each of which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
+Everything all three proofs do before their own cases is here, so a fix to the loopback guard or to the schema reset lands in one place: the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the fake Envoy and the start of a server.
 Each proof keeps its own header, its own ports, its own seed and its own cases.
 
 ```sh
@@ -8355,7 +8365,7 @@ Each item below names a function, then what it does.
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so each proof's seed creates its projects through these:
   `dispatch-two-builds.sh` creates CORE on the base build as the person, whose `project.created` event is what this build's migration fills CORE's default assignee from, since nobody holds its issues, and `dispatch-search-two-builds.sh` signs its person in and names them as `default_assignee` in the agent's create of SRCH and ALFA
 
-Running the two proofs at once takes a database each: both reset their own `DATABASE_URL`'s `public` schema, so one database given to both leaves each build migrating a schema the other emptied.
+Running any of the three proofs at once takes a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to two leaves each build migrating a schema the other emptied.
 Their ports differ, so nothing else collides.
 
 ## lib/nats-image.sh
