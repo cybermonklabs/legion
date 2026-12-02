@@ -481,16 +481,17 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database main migrated, upgraded with this release, ends at the schema a fresh database of
 // this release holds: each column, constraint, function, index and version recorded. This
-// migration, the merged-new-work one above it and the task copies' above both are the versions
-// main lacks, all three stand above every migration main carries, so the upgrade applies them
-// last, in version order, as a fresh database does. Were one below a migration of main that writes
-// one of the same objects, the fresh database would end at main's text and the upgraded one at
-// that migration's, and the two lines are what this test prints.
+// migration, the merged-new-work one above it, the task copies' above both and the pull requests
+// by task's above all three are the versions main lacks, all four stand above every migration main
+// carries, so the upgrade applies them last, in version order, as a fresh database does. Were one
+// below a migration of main that writes one of the same objects, the fresh database would end at
+// main's text and the upgraded one at that migration's, and the two lines are what this test
+// prints.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}

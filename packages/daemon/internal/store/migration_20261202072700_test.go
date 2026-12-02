@@ -13,7 +13,7 @@ import (
 
 // pullRequestsByTaskVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
-const pullRequestsByTaskVersion = 20261201174104
+const pullRequestsByTaskVersion = 20261202072700
 
 // pullRequestsByTaskRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -33,7 +33,7 @@ var releaseBeforesSettledHeadsKeys = []string{
 	"pull_request_settled_heads_pkey PRIMARY KEY (issue, kind, head)",
 }
 
-// 20261201174104 keys pull_requests by the issue and the branch, and the table stores no task. The
+// 20261202072700 keys pull_requests by the issue and the branch, and the table stores no task. The
 // release before kept one row for each issue, with no task column, and ran plans of one task, on a
 // database that holds the foreign key of pull_request_settled_heads on pull_requests (issue), which
 // the key change would break (SQLSTATE 2BP01) were it not dropped first: each row it wrote, each
@@ -155,7 +155,7 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 		values ('LEGION-208', 'acme/widgets', 4208, 'legion/LEGION-208.z', 'head-z', now(), '[]', 0, 0, '[]', 0, '', '')`); !refusedBy(err, "23505", "pull_requests_pkey") {
 		t.Fatalf("a second row of LEGION-208 after the way back = %v, want the key issue to refuse it (23505)", err)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261201174104`); got[0] != "0" {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, pullRequestsByTaskVersion); got[0] != "0" {
 		t.Fatalf("schema_version rows of %d after the way back = %s, want none", pullRequestsByTaskVersion, got[0])
 	}
 	if _, err := store.Migrate(ctx); err != nil {
@@ -168,7 +168,7 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 	}
 }
 
-// 20261201174104 keys what a pull request remembers of its settled heads by the issue and the
+// 20261202072700 keys what a pull request remembers of its settled heads by the issue and the
 // branch, as it keys pull_requests. A row the release before wrote takes the branch of its issue's
 // one pull request and keeps every other field. After the migration a second branch of the issue
 // keeps a memory of its own, of the same kind and head as the first branch's, and a memory of a
@@ -264,7 +264,7 @@ func TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch(t *testing.T)
 	}
 }
 
-// The way back of 20261201174104 keeps, of an issue whose plan holds several tasks, the row of the
+// The way back of 20261202072700 keeps, of an issue whose plan holds several tasks, the row of the
 // task that merges on the branch that task holds, which is not the issue's own branch. LEGION-208's
 // plan holds task a, on legion/LEGION-208, and task b, which needs a and so is the task that
 // merges, on legion/LEGION-208.b, each with its pull request and a remembered head; LEGION-209's
@@ -328,7 +328,7 @@ func TestThePullRequestsByTaskWayBackKeepsTheRowOfEachIssuesMerge(t *testing.T) 
 	}; !slices.Equal(got, want) {
 		t.Fatalf("the key of pull_requests after the way back = %q, want %q", got, want)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261201174104`); !slices.Equal(got, []string{"0"}) {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, pullRequestsByTaskVersion); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
 

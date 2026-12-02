@@ -1449,7 +1449,7 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's issue and branch (migration 20261120144241 says why, and
-	// 20261201174104 keys it by the branch), which only the whole reads load: PullRequest,
+	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequest,
 	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByNumber and PullRequestByBranch. A list read and a row read (PullRequestRow,
 	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,

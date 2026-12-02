@@ -1,4 +1,4 @@
--- 20261201174104_pull_requests_by_task.up.sql — the pull request of each task of an issue:
+-- 20261202072700_pull_requests_by_task.up.sql — the pull request of each task of an issue:
 -- pull_requests keyed by the issue and the branch, and what each pull request remembers of its
 -- settled heads keyed by them too.
 --
@@ -21,25 +21,27 @@
 -- on pull_requests (issue, branch), so each task's pull request keeps its own memory and a row
 -- deleted takes its memory with it (on delete cascade), as before. The record reads and writes the
 -- memory by the issue and the branch (record's loadSettledHeads, putSettledHeads). The migration
--- adds no outbox kind, so it writes no kind list.
+-- adds no outbox kind, so it writes no kind list: 20261202072600_task_copies, below it, still
+-- writes outbox_kind_check last.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every daemon of the database
 -- stopped, before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1;
--- a rollback past 20261201163533_task_copies too runs this block before that migration's own,
--- since this block reads plan_tasks.branch, which that one drops. The release before writes each
--- row with `on conflict (issue)`, which needs the key of one row for each issue, and its record
--- reads and writes the settled heads by the issue alone. So the block keeps, of each issue, the row
--- on the branch of the task that merges (the one task of its plan at its generation that no task
--- needs, on the branch its row holds or on legion/<KEY> where it holds none) or on legion/<KEY>
--- where the issue has no plan rows there, and deletes the others, which takes the settled heads of
--- each with it; keys pull_requests by the issue again, and pull_request_settled_heads by (issue,
--- kind, head) without its branch, with the foreign key 20261120144241 wrote; and deletes its
--- version row, which is owed to the roll-forward, so that it runs this file again. What the way back
--- costs is the row of each task's pull request but the one that merges, and what it remembered of
--- its settled heads: the record holds it no longer, so a later event of that pull request names no
--- row. While every plan holds one task, each issue holds one row, on legion/<KEY>, so the way back
--- costs nothing then.
+-- a rollback past 20261202072600_task_copies too runs this block before that migration's own: this
+-- version stands above it, the ways back of a rollback run newest first, and this block reads
+-- plan_tasks.branch, which that one drops. The release before writes each row with `on conflict
+-- (issue)`, which needs the key of one row for each issue, and its record reads and writes the
+-- settled heads by the issue alone. So the block keeps, of each issue, the row on the branch of the
+-- task that merges (the one task of its plan at its generation that no task needs, on the branch
+-- its row holds or on legion/<KEY> where it holds none) or on legion/<KEY> where the issue has no
+-- plan rows there, and deletes the others, which takes the settled heads of each with it; keys
+-- pull_requests by the issue again, and pull_request_settled_heads by (issue, kind, head) without
+-- its branch, with the foreign key 20261120144241 wrote; and deletes its version row, which is
+-- owed to the roll-forward, so that it runs this file again. What the way back costs is the row of
+-- each task's pull request but the one that merges, and what it remembered of its settled heads:
+-- the record holds it no longer, so a later event of that pull request names no row. While every
+-- plan holds one task, each issue holds one row, on legion/<KEY>, so the way back costs nothing
+-- then.
 --
 -- begin;
 -- delete from pull_requests pr where pr.branch <> coalesce((select coalesce(nullif(t.branch, ''), 'legion/' || t.issue) from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation where t.issue = pr.issue and not exists (select 1 from plan_tasks u where u.issue = t.issue and u.generation = t.generation and t.task = any(u.needs)) order by t.task limit 1), 'legion/' || pr.issue);
@@ -50,7 +52,7 @@
 -- alter table pull_requests drop constraint pull_requests_pkey, add constraint pull_requests_pkey primary key (issue);
 -- alter table pull_request_settled_heads add constraint pull_request_settled_heads_issue_fkey
 --   foreign key (issue) references pull_requests (issue) on delete cascade;
--- delete from schema_version where version = 20261201174104;
+-- delete from schema_version where version = 20261202072700;
 -- commit;
 alter table pull_request_settled_heads drop constraint pull_request_settled_heads_issue_fkey;
 alter table pull_request_settled_heads add column branch text;
