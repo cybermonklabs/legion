@@ -1106,8 +1106,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
 // columns' 20261128211638, which alter step_starts (20261117004117). This branch's
-// 20261129041016 is now the last migration that writes outbox_kind_check: it stands above
-// 20261126164240, which stands above main's 20261126163320, which stands above 20261126110259,
+// 20261201022639 is now the last migration that writes outbox_kind_check: it stands above
+// 20261129041016 and 20261126164240, which stand above main's 20261126163320 and 20261126110259,
 // and those, 20261122154643, 20261119203047 and 20261119003157 write it too, while main's
 // 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none. The cache
 // trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
@@ -1134,6 +1134,8 @@ var thisRelease = map[int]bool{
 	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true, 20261126164240: true,
 	20261128145833: true, 20261128211638: true,
 	20261129041016: true,
+	20261201022639: true,
+	20261201022640: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
 	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
 	// missing table.
@@ -1165,10 +1167,8 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // 20261126110259, whose list leaves them out. step_record, plan_record, conflict_confirm,
 // merge_forward, design_changes, the two basis seeds of 20261122154643 (pending_basis_seed,
 // reparent_seed), the three state kinds of 20261126163320 (state_change, state_admission,
-// state_boot) and retro_bound of 20261126164240 are refused too, unless the list of
-// 20261129041016, which runs after each list that names them, names them too: this branch's
-// 20261129041016 is now the last migration that writes outbox_kind_check, standing above
-// 20261126164240, main's 20261126163320 and 20261126110259.
+// state_boot) and retro_bound of 20261126164240 are refused too unless the last rewrite of
+// outbox_kind_check, 20261201022639, preserves them.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
