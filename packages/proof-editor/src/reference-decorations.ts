@@ -501,7 +501,9 @@ function fitTitles(view: EditorView): void {
     const stored = title.closest(`.${HIDDEN_TEXT_CLASS}`) ?? title.nextElementSibling;
     // The first line of the run: a reference broken over two lines keeps its title on the first
     // of them, rather than taking the width of both.
-    const box = stored instanceof HTMLElement ? stored.getClientRects()[0] : undefined;
+    // `Element`'s own method, not `instanceof HTMLElement`: the editor's window need not be the
+    // global one (a unit test draws it in a window of its own).
+    const box = stored === null ? undefined : stored.getClientRects()[0];
     return box === undefined ? 0 : box.width;
   });
   for (const [index, title] of titles.entries()) {
@@ -583,8 +585,15 @@ export const referenceDecorationsPlugin = $prose(
             : new ResizeObserver(() => fitTitles(view));
         watching?.observe(view.dom);
         return {
-          update(updated) {
-            fitTitles(updated);
+          update(updated, previous) {
+            // Only a new drawing of the references can change a title or its box's run: a
+            // keystroke elsewhere reads no layout.
+            if (
+              referencesKey.getState(updated.state)?.decorations !==
+              referencesKey.getState(previous)?.decorations
+            ) {
+              fitTitles(updated);
+            }
             const state = referencesKey.getState(updated.state);
             if (state === undefined || state.keys === keys) return;
             keys = state.keys;

@@ -486,6 +486,9 @@ test("the editor's stylesheet draws a title on one line, cut with an ellipsis", 
   expect(rule).toBeDefined();
   for (const declaration of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"])
     expect(rule).toContain(declaration);
-  // The stored text is hidden rather than removed: it stays in the document under its title.
-  expect(hiddenRule).toContain("display: none");
+  // The stored text is hidden rather than removed, and keeps its box: the title stands over it
+  // out of the flow, so a title that arrives late rewraps no line (INFRA-6758's row 26).
+  expect(hiddenRule).toContain("visibility: hidden");
+  expect(hiddenRule).not.toContain("display: none");
+  expect(rule).toContain("position: absolute");
 });
