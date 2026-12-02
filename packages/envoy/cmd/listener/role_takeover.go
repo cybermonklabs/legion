@@ -10,8 +10,8 @@
 // subject from the acknowledgement floor of its session consumer on and copies each role message of
 // the role under a minted dedupe key of its own (runTakeoverPasses, takenFrameDedupeKey), and writes
 // the record when it changed it or once its last write is takeoverRecordRefresh old; the claim
-// route's handover and the kept lane's sweep run the passes (handOverTakenRole). The session relay
-// copies a role message whose role another session holds instead of delivering it
+// route's handover and the kept lane's sweep run the passes (runTakenRoleDrain, handOverSweptLane).
+// The session relay copies a role message whose role another session holds instead of delivering it
 // (sessionRelays.takeOverFrame). Dispatch marks a send for a role route from its own identity alone
 // (internal/dispatch/envoy, Send), which is what lets a copy find a message Dispatch sent. A
 // claim that names the session it replaces adds a handover record, whose passes are these passes
@@ -418,10 +418,9 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 
 // runTakenRoleDrain is runKeptRoleDrain for a role the claim route has just granted: under the
 // role's guard and the handover's window, it runs the passes of the role's takeover records
-// (passRecords) and then hands its kept lane over, which it does whether or not this listener
-// runs passes (handOverTakenRole). An edge listener runs none (cfg.edge), as it hands no kept lane
-// over (drainKeptRole): a pass writes the kept role lane and the takeover lane, which its grant
-// publishes neither of (natsgrant.Edge).
+// (passRecords, runTakeoverPasses) and always hands its kept lane over (handOverKeptRole). An edge
+// listener does neither (cfg.edge): a pass writes the kept role lane and the takeover lane, which
+// its grant publishes neither of (natsgrant.Edge).
 func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 	if cfg.edge != nil {
 		return
@@ -442,7 +441,8 @@ func runTakenRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
 			slog.String("role", role),
 			slog.String("error", err.Error()))
 	}
-	_, err = handOverTakenRole(ctx, cfg, role, records)
+	runTakeoverPasses(ctx, cfg, records)
+	_, err = handOverKeptRole(ctx, cfg, role, cfg.now)
 	reportKeptRoleDrain(cfg, role, err)
 }
 
@@ -459,16 +459,6 @@ func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role st
 	return cfg.client.TakeoverRecords(ctx, role)
 }
 
-// handOverTakenRole runs the passes of each of records, role's takeover records, that is not
-// finished (runTakeoverPasses), so the role messages each previous holder did not read are on the
-// role's kept lane, and then hands the lane over (handOverKeptRole), for a caller holding role's
-// guard. A pass that failed is logged and leaves its record to the next pass; the lane is handed
-// over whatever the passes did.
-func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord) (keptRoleHandover, error) {
-	runTakeoverPasses(ctx, cfg, records)
-	return handOverKeptRole(ctx, cfg, role, cfg.now)
-}
-
 // runTakeoverPasses runs passes of each of records that is not finished, each record's until one
 // reads to the end of the previous holder's subject or copies nothing for the reason a pass gives
 // (runTakeoverPass), fails, or ctx ends. A pass reads at most the configuration's scan bound
@@ -477,10 +467,14 @@ func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // previous holder's floor that this listener's NATS user may not make (bus.ErrConsumerNotGranted),
 // which is logged at debug and ends every pass of records: the records came from passRecords, so
 // the grant went away since, and every other record's first pass would be refused the same.
-func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) {
+// It reports whether any pass attempted to publish a copy to its record's role, even if the
+// publish or the later record write failed.
+func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) bool {
+	var mayHaveCopied bool
 	for _, stored := range records {
 		for !stored.Record.Finished && ctx.Err() == nil {
-			next, done, err := runTakeoverPass(ctx, cfg, stored)
+			result, err := runTakeoverPass(ctx, cfg, stored)
+			mayHaveCopied = mayHaveCopied || result.mayHaveCopied
 			if err != nil {
 				refused := errors.Is(err, bus.ErrConsumerNotGranted)
 				level := slog.LevelWarn
@@ -493,16 +487,17 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 					slog.String("record", stored.Subject),
 					slog.String("error", err.Error()))
 				if refused {
-					return
+					return mayHaveCopied
 				}
 				break
 			}
-			stored = next
-			if done {
+			stored = result.record
+			if result.done {
 				break
 			}
 		}
 	}
+	return mayHaveCopied
 }
 
 // takeoverRecordRefresh is how old a takeover record's last write may be before a pass that
@@ -518,12 +513,22 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 // passes, and no write in the sweeps between.
 const takeoverRecordRefresh = 15 * time.Minute
 
-// runTakeoverPass is one pass of the takeover record stored, and returns the record as it stands
-// after the pass, and whether this record's passes are done for now: the pass read to the end of
-// the previous holder's subject, or copies nothing until a later pass, which the kept lane's sweep
-// runs.
+type takeoverPassResult struct {
+	record        bus.StoredTakeoverRecord
+	done          bool
+	mayHaveCopied bool
+}
+
+// runTakeoverPass returns the stored record after one pass, whether its passes are done for now,
+// and whether it may have stored a copy on the record's kept lane. A pass can finish for now
+// when it reaches the end of the previous holder's subject or finds that a later sweep must try again.
 //
-// It first reads the role's claim (readRoleClaimHolder). While the claim names the record's
+// After an ordinary record's hour, the pass reads the last stored sequence on the previous
+// holder's subject. It finishes without reading the claim if nothing remains at or after Next.
+// Otherwise it scans through that bound, including the last message, with the usual claim and
+// floor checks. The role forward fence ensures eligible forwards are already stored.
+//
+// While the claim (readRoleClaimHolder) names the record's
 // previous holder - its claim did not land yet or at all, or the role went back to it - the pass
 // copies nothing: that holder receives its role messages from its own session consumer
 // (sessionRelays.takeOverFrame delivers a role message to the session the claim names), and a copy
@@ -590,7 +595,7 @@ const takeoverRecordRefresh = 15 * time.Minute
 // A read or a copy that failed ends the pass with the record written at the frame it stopped at,
 // under the same rule; a failed read of where to start ends it with nothing written, and the next
 // pass reads again.
-func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) (bus.StoredTakeoverRecord, bool, error) {
+func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) (takeoverPassResult, error) {
 	record := stored.Record
 	successor, handover := bus.TakeoverSuccessor(stored.Subject)
 	started := cfg.now()
@@ -599,16 +604,20 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		life, lifeFrom = handoverRecordLife, time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 	}
 	lifeOver := started.Sub(lifeFrom) > life
-	written := func(record bus.TakeoverRecord, done bool, err error) (bus.StoredTakeoverRecord, bool, error) {
+	result := takeoverPassResult{record: stored}
+	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
 		sequence, writeErr := writeTakeoverRecord(ctx, cfg, stored, record)
 		if err := errors.Join(err, writeErr); err != nil {
-			return stored, false, err
+			return result, err
 		}
-		return bus.StoredTakeoverRecord{Subject: stored.Subject, Sequence: sequence, Record: record, Written: started}, done, nil
+		result.record = bus.StoredTakeoverRecord{Subject: stored.Subject, Sequence: sequence, Record: record, Written: started}
+		result.done = done
+		return result, nil
 	}
-	settle := func(record bus.TakeoverRecord, done bool, err error) (bus.StoredTakeoverRecord, bool, error) {
+	settle := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
 		if record == stored.Record && started.Sub(stored.Written) < takeoverRecordRefresh {
-			return stored, done && err == nil, err
+			result.done = done && err == nil
+			return result, err
 		}
 		return written(record, done, err)
 	}
@@ -619,7 +628,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	// state. It is written when that changed it, or once its last write is takeoverRecordRefresh
 	// old, with the time a waiting pass found the holder or the live session (HolderSeenAt); a
 	// handover pass logs what it copied before it stopped, and a refusal it writes.
-	setBack := func(verdict passVerdict, copied, handed int) (bus.StoredTakeoverRecord, bool, error) {
+	setBack := func(verdict passVerdict, copied, handed int) (takeoverPassResult, error) {
 		writes := true
 		switch {
 		case lifeOver && !(handover && verdict == passWaits):
@@ -643,16 +652,31 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				slog.Bool("finished", record.Finished))
 		}
 		if !writes {
-			return stored, true, nil
+			result.done = true
+			return result, nil
 		}
 		if verdict == passWaits {
 			record.HolderSeenAt = started.UnixMilli()
 		}
 		return written(record, true, nil)
 	}
+	agent := contracts.LegacyAgentSubject(record.Previous)
+	bounded := lifeOver && !handover
+	var last uint64
+	if bounded {
+		var err error
+		last, err = cfg.client.LastStoredSequence(ctx, agent)
+		if err != nil {
+			return result, fmt.Errorf("read the end of %s: %w", agent, err)
+		}
+		if last == 0 || last < record.Next {
+			record.Finished = true
+			return settle(record, true, nil)
+		}
+	}
 	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
-		return stored, false, fmt.Errorf("read role %s's claim: %w", record.Role, err)
+		return result, fmt.Errorf("read role %s's claim: %w", record.Role, err)
 	}
 	var fence *handoverFence
 	if handover {
@@ -664,19 +688,18 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		verdict = passWaits
 	case fence != nil:
 		if verdict, err = fence.judge(ctx); err != nil {
-			return stored, false, err
+			return result, err
 		}
 	}
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
 	since := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt)).Add(-roleKeepWindow)
-	agent := contracts.LegacyAgentSubject(record.Previous)
 	next := record.Next
 	if next == 0 {
 		start, missed, err := takeoverStart(ctx, cfg, record, agent, since, handover)
 		if err != nil {
-			return stored, false, err
+			return result, err
 		}
 		if missed {
 			// The next read of the consumer is the sweep's next pass, not this handover's next
@@ -702,7 +725,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			startHandover(cfg, role, runKeptRoleDrain)
 		}
 	}()
-	stop := func(err error) (bus.StoredTakeoverRecord, bool, error) {
+	stop := func(err error) (takeoverPassResult, error) {
 		record.Next = next
 		return settle(record, false, err)
 	}
@@ -712,8 +735,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
-	for range cfg.keptScanBound() {
-		message, err := cfg.client.NextStoredMessage(ctx, agent, next)
+	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
+		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -746,6 +769,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		switch kind {
 		case takenRoleCopy:
+			// Even an unanswered publish might have stored a copy.
+			result.mayHaveCopied = result.mayHaveCopied || frame.role == record.Role
 			if _, err := keepTakenRoleFrame(ctx, cfg, frame.role, frame.envelope(), message.Sequence); err != nil {
 				return stop(err)
 			}
@@ -761,6 +786,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		next = message.Sequence + 1
 	}
+	reachedEnd = reachedEnd || (bounded && next > last)
 	record.Next = next
 	record.Finished = reachedEnd && lifeOver
 	switch {
