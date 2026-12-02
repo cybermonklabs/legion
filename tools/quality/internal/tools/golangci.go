@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -325,10 +327,10 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	}
 }
 
-// Run drops explicit packages with no Go file under the default build tags and reports changed
-// files those tags leave out as unread. If any calls remain, it installs golangci-lint once into
-// env.Cache and runs those calls with the base's configuration. Inputs counts the patterns it
-// passed, a whole module counting one.
+// Run drops explicit packages that Go says the default build tags exclude entirely, and
+// reports changed files those tags leave out as unread. If any calls remain, it installs
+// golangci-lint once into env.Cache and runs those calls with the base's configuration. Inputs
+// counts the patterns it passed, a whole module counting one.
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	calls, err := golangciCalls(ctx, env, side, plan.Units)
 	if err != nil {
@@ -369,29 +371,35 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	return result, nil
 }
 
-// golangciListFormat prints the package directory, whether any Go file builds under the default
-// tags or has build constraints Go cannot parse, and the names of the Go files those tags leave
-// out, separated by tabs. A package with invalid constraints must reach golangci-lint so it can
-// report the error.
-const golangciListFormat = "{{.Dir}}\t" +
-	"{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles .InvalidGoFiles}}true{{else}}false{{end}}" +
-	"{{range .IgnoredGoFiles}}\t{{.}}{{end}}"
+// golangciListFormat asks go list for only the fields the filter needs. The JSON stream keeps
+// tabs and newlines in package errors from being mistaken for record or field separators.
+const golangciListFormat = "-json=Dir,IgnoredGoFiles,Error"
 
-// golangciReadGoList adds packages that the default tags leave out entirely to excluded and
-// files those tags leave out of the remaining packages to ignored, using absolute paths.
-func golangciReadGoList(out []byte, ignored, excluded map[string]bool) {
-	for line := range strings.SplitSeq(string(out), "\n") {
-		dir, rest, _ := strings.Cut(line, "\t")
-		builds, names, hasIgnored := strings.Cut(rest, "\t")
-		if dir == "" || !hasIgnored {
+// golangciReadGoList records excluded packages and ignored files by absolute path. It trusts
+// Go's build-constraints error rather than file lists, which can be incomplete if Go cannot
+// parse a constraint. Packages with other errors must reach golangci-lint.
+func golangciReadGoList(out []byte, ignored, excluded map[string]bool) error {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			Dir            string
+			IgnoredGoFiles []string
+			Error          struct{ Err string }
+		}
+		if err := dec.Decode(&pkg); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if pkg.Dir == "" {
 			continue
 		}
-		if builds == "false" {
-			excluded[dir] = true
+		if dir, ok := strings.CutPrefix(pkg.Error.Err, "build constraints exclude all Go files in "); ok && dir == pkg.Dir {
+			excluded[pkg.Dir] = true
 			continue
 		}
-		for name := range strings.SplitSeq(names, "\t") {
-			ignored[filepath.Join(dir, name)] = true
+		for _, name := range pkg.IgnoredGoFiles {
+			ignored[filepath.Join(pkg.Dir, name)] = true
 		}
 	}
 }
@@ -406,7 +414,7 @@ func golangciGoListArgs(root string, files []string, calls []golangciCall) (map[
 	args := make(map[string][]string, len(calls))
 	seen := map[string]bool{}
 	for _, call := range calls {
-		args[call.Module] = append([]string{"list", "-e", "-f", golangciListFormat}, call.Patterns...)
+		args[call.Module] = append([]string{"list", "-e", golangciListFormat}, call.Patterns...)
 		for _, pattern := range call.Patterns {
 			if pattern != "./..." {
 				seen[path.Join(call.Module, pattern)] = true
@@ -469,7 +477,9 @@ func golangciFilterCalls(ctx context.Context, root string, files []string, calls
 		if out.Exit != 0 {
 			return nil, nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
 		}
-		golangciReadGoList(out.Stdout, ignored, excluded)
+		if err := golangciReadGoList(out.Stdout, ignored, excluded); err != nil {
+			return nil, nil, &run.Unreadable{Reason: fmt.Sprintf("go list JSON in %s does not parse: %v", call.Module, err)}
+		}
 		calls[i].Patterns = slices.DeleteFunc(call.Patterns, func(pattern string) bool {
 			return pattern != "./..." && excluded[filepath.Join(dir, filepath.FromSlash(pattern))]
 		})
@@ -521,10 +531,9 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	return golangciParse(call.Module, out.Exit, data, out.Stderr)
 }
 
-// golangciParse turns what golangci-lint wrote in the directory of module into findings. An exit
-// other than 0 (no finding) or 1 (findings), a report that does not parse, a finding of the
-// linter typecheck (a package it could not load) and a file outside the module are each a run
-// that could not read its input.
+// golangciParse turns what golangci-lint wrote in the directory of module into findings. It
+// returns Unreadable for an exit other than 0 or 1, an invalid JSON report, a Report.Error
+// even when there are also findings, a typecheck finding, or a file outside the module.
 func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Finding, error) {
 	if exit != 0 && exit != 1 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint exited %d in %s: %s", exit, module, lastLines(stderr, 20))}
@@ -538,9 +547,15 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 				Line     int
 			}
 		}
+		Report struct {
+			Error string
+		}
 	}
 	if err := json.Unmarshal(report, &parsed); err != nil {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint's JSON report in %s does not parse: %v", module, err)}
+	}
+	if parsed.Report.Error != "" {
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint in %s: %s", module, parsed.Report.Error)}
 	}
 	if parsed.Issues == nil {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint's JSON report in %s holds no Issues list", module)}
