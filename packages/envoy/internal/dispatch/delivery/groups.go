@@ -152,27 +152,62 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 }
 
 // refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
-// when groupID is nil).
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
+// when groupID is nil), in session order.
+//
+// The membership of the write's own actor - the session its route accepted, which puts itself in
+// a group - is read as the owner (store.AsOwner), and every other session's under the request
+// role: a session a shared-token request names in its body is seen by no viewer but its own while
+// a project is private (access.SessionClause), so its own request reads no membership of it, and
+// insertMembers, which writes that membership as the owner, would meet the members' primary key
+// (23505) where this refusal is owed. What the owner's read answers is the refusal itself: the
+// group that holds the actor's own session.
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, actor model.Actor) error {
 	if len(sessions) == 0 {
 		return nil
 	}
-	var held SessionInGroupError
-	err := tx.QueryRow(ctx, `
-		select m.session_id, g.id::text, g.name
-		from delivery_session_group_members m
-		join delivery_session_groups g on g.id = m.group_id
-		where m.session_id = any($1) and g.id is distinct from $2::uuid
-		order by m.session_id
-		limit 1
-	`, sessions, groupID).Scan(&held.Session, &held.GroupID, &held.GroupName)
-	if errors.Is(err, pgx.ErrNoRows) {
+	held := func(tx pgx.Tx, sessions []string) (*SessionInGroupError, error) {
+		var found SessionInGroupError
+		err := tx.QueryRow(ctx, `
+			select m.session_id, g.id::text, g.name
+			from delivery_session_group_members m
+			join delivery_session_groups g on g.id = m.group_id
+			where m.session_id = any($1) and g.id is distinct from $2::uuid
+			order by m.session_id
+			limit 1
+		`, sessions, groupID).Scan(&found.Session, &found.GroupID, &found.GroupName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &found, nil
+	}
+	own, others := actorMembership(sessions, actor)
+	var first *SessionInGroupError
+	if len(others) > 0 {
+		found, err := held(tx, others)
+		if err != nil {
+			return err
+		}
+		first = found
+	}
+	if own != "" {
+		var found *SessionInGroupError
+		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) (err error) {
+			found, err = held(tx, []string{own})
+			return err
+		}); err != nil {
+			return err
+		}
+		if found != nil && (first == nil || found.Session < first.Session) {
+			first = found
+		}
+	}
+	if first == nil {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return &held
+	return first
 }
 
 // refuseTakenName refuses a name another group than groupID has, compared without regard to case.
@@ -244,7 +279,7 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseHeldSessions(ctx, tx, nil, sessions); err != nil {
+	if err := refuseHeldSessions(ctx, tx, nil, sessions, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
@@ -335,6 +370,23 @@ func actorMembership(sessions []string, actor model.Actor) (own string, others [
 	return actor.ID, others
 }
 
+// holdsActor reports whether the group id holds the session of the write's own actor, read as the
+// owner (store.AsOwner) for the reason insertMembers writes that membership as the owner: while a
+// project is private its own request reads no membership of a session no viewer but its own sees.
+// A write whose actor is no session reads nothing.
+func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) (bool, error) {
+	if actor.Kind != "session" {
+		return false, nil
+	}
+	var held bool
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			select exists (select from delivery_session_group_members where group_id = $1::uuid and session_id = $2)
+		`, id, actor.ID).Scan(&held)
+	})
+	return held, err
+}
+
 // SessionGroupUpdate is one edit of a group: a new name, sessions to add and sessions to remove,
 // each optional. Adding a session the group holds, or removing one it does not, changes nothing.
 type SessionGroupUpdate struct {
@@ -346,6 +398,12 @@ type SessionGroupUpdate struct {
 // UpdateSessionGroup applies update to the group id in tx, after the same refusals as
 // CreateSessionGroup for what it adds and names, and ErrSessionGroupEmpty for an edit that
 // removes every session.
+//
+// The sessions it decides on are the group's members as the request role reads them and, where
+// the group holds it, the session of the write's own actor (holdsActor), which that read leaves
+// out while its viewer does not see it: so a session takes itself out of a group, a group that
+// holds only that session is not empty, and adding itself again changes nothing. The group it
+// answers is read under the request role, as every read of a group is.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
@@ -354,6 +412,15 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, err
 	}
+	own, err := holdsActor(ctx, tx, id, actor)
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	held := current.Sessions
+	if own && !slices.Contains(held, actor.ID) {
+		held = append(slices.Clone(held), actor.ID)
+		slices.Sort(held)
+	}
 	name := current.Name
 	setsName := update.Name != nil && *update.Name != current.Name
 	if setsName {
@@ -361,7 +428,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	}
 	members := []string{}
 	removed := []string{}
-	for _, session := range current.Sessions {
+	for _, session := range held {
 		if slices.Contains(update.Remove, session) {
 			removed = append(removed, session)
 			continue
@@ -378,7 +445,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if len(members) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
-	if err := refuseHeldSessions(ctx, tx, &id, added); err != nil {
+	if err := refuseHeldSessions(ctx, tx, &id, added, actor); err != nil {
 		return SessionGroup{}, err
 	}
 	if setsName {

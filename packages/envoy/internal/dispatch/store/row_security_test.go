@@ -202,6 +202,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"sync_route_roster_session_projects": definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
 	"projects_session_projects_swept":    definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
 	"user_threads_record":                definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
+	"events_session_title":               definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before"),
 	"dispatch_node_visible":              definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
 	"dispatch_tuple_end_visible":         definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
 	"dispatch_broadcast_visible":         definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
@@ -293,7 +294,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_project_last_seq_at":          definer("the projects shadow's last_seq: it is given the key of a project the caller read under row security and a cut, and answers the newest seq of that project's own events at the cut"),
 	"dispatch_project_default_assignee_at":  definer("the projects shadow's default assignee: it is given the key of a project the caller read under row security and a cut, and answers that project's newest default assignee at the cut and whether a later one exists (events_project_setting)"),
 	"dispatch_project_settings_at":          definer("the projects shadow's gated steps, default repository and proven sessions: it is given the key of a project the caller read under row security and two times, and answers that project's newest project.created or project.updated payloads at the cut and whether a later one exists (events_project_setting)"),
-	"dispatch_repo_project_mapped":          definer("the repo_projects shadow's rows no event names: it is given the repository of a mapping the caller read under row security, and answers whether any settings.repo_project.updated names it (events_repo_project)"),
 	"dispatch_ask_state_at":                 definer("the asks shadow and the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's newest state event at the cut (events_ask_state)"),
 	"dispatch_ask_state_after":              definer("the statements of an ask's wording and anchor at a cut: it is given the id of an ask the caller read under row security and a cut, and answers that ask's first state event after the cut (events_ask_state)"),
 	"dispatch_ask_handed_back_at":           definer("the asks shadow's handed_back_reply_id: it is given the id of an ask the caller read under row security and a cut, and answers the id of that ask's newest hand-back at the cut (events_ask_state)"),
@@ -311,9 +311,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
 	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
-	// A repository mapping deleted since the cut has no row the caller can read, so its read is form
-	// F3: it applies repo_projects' own policy to each mapping it answers.
-	"dispatch_repo_project_mappings_at": definer("the repo_projects shadow's mappings from events: settings.repo_project.updated's payload keys are not leakproof, and a mapping deleted since the cut has no row to key by, so it reads the mappings at the cut as the owner and answers only those repo_projects' policy passes for the viewer (the fast path, then the viewer's list or dispatch_sees_project of the mapping's project)"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
@@ -399,7 +396,6 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"embeddings_label_project_key":            invoker,
 	"embeddings_owner_project_key":            invoker,
 	"events_notify":                           invoker,
-	"events_session_title":                    invoker,
 	"github_read_attempts_notify":             invoker,
 	"issue_embedding_spec":                    invoker,
 	"issue_embedding_text":                    invoker,

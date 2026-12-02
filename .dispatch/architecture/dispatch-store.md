@@ -97,7 +97,7 @@ The index stays because this release adds no migration.
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261201231703_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261202060312_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
@@ -108,6 +108,7 @@ A table with content of a project has row security enabled, not forced, and one 
 The readers of the settings (`dispatch_viewer_sees()` and the others) fail closed, so a bare connection of the request pool reads no row of a table with a policy.
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
 `store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, and the facts of the party it is made in the name of (`graphstore.UncausedTuple.ToActor`): the person node and the `answered_by` and `decided_by` tuples of an answer it settles, and the node of the session its route accepted as its actor with that session's `authored_by`, `alias_of` and `followed_by`, whose far end its writer may not see.
+It writes the node of the session a delivery attempt's stored row names in the same way, with an answered attempt's `delivered_to`.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.
