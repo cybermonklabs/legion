@@ -134,10 +134,10 @@ var subjectTokenAlgorithms = []jose.SignatureAlgorithm{
 // an issuer before its transaction: the approver's member kind (approverKind), the projects check
 // (projectAccess) and the subject token's key set (keyFunc, exchangeKeysContext). Each wait ends
 // exchangeReadLimit after it starts, or exchangeReadReserve before the token route's bound
-// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext and
-// ReadDeadline). A read of Dispatch cut short is one Dispatch did not answer, decided by the
-// answer the broker kept, and a key-set read cut short is answered from the cached set, as each is
-// during an outage; either way the request goes on with time left.
+// (wire.OAuthDeadline, 8 seconds), whichever comes first (projectaccess.ReadContext). A read of
+// Dispatch cut short is one Dispatch did not answer, decided by the answer the broker kept, and a
+// key-set read cut short is answered from the cached set, as each is during an outage; either way
+// the request goes on with time left.
 //
 // The waits run in turn, with the hold gate's ask between them (heldRefusal), which ends at the
 // gate's own 3 seconds or half a second before the route's bound. A trade waits on the key set or
@@ -364,15 +364,18 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 }
 
 // exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
-// JWT types waits by (oidc.WithKeysDeadline): exchangeReadLimit from now, or exchangeReadReserve
-// before ctx's own deadline, whichever comes first, as for a read of Dispatch
-// (projectaccess.ReadDeadline). The library reads the token types in its request step and again
-// in its response step, so it runs twice per exchange; the actor and subject tokens' key lookups
-// both run in the request step, so they share one keys deadline, and the second read makes no
-// lookup. A wait it ends leaves ctx itself live, so the key source answers from its cached set
-// where that set holds the key, however stale.
+// JWT types waits by (oidc.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
+// exchangeReadReserve before ctx's own deadline, whichever comes first, as a read of Dispatch's
+// does (projectaccess.ReadContext). The library reads the token types in its request step and
+// again in its response step, so it runs twice per exchange; the actor and subject tokens' key
+// lookups both run in the request step, so they share one keys deadline, and the second read makes
+// no lookup. A wait it ends leaves ctx itself live, so the key source answers from its cached set
+// where that set holds the key, however stale. The token types live as long as the exchange, with
+// no step after their last lookup to release the deadline's timer, so ctx's end releases it, if
+// the deadline has not.
 func exchangeKeysContext(ctx context.Context) context.Context {
-	deadline, _ := projectaccess.ReadDeadline(ctx, exchangeReadLimit, exchangeReadReserve)
+	deadline, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
 }
 
