@@ -62,3 +62,34 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
 	}
 }
+
+// TestAnswerWhoseSessionIsReplacedMeanwhileIsALease replaces the session's file while the answer's
+// model call is open, as another process writing the session would: the file no longer reads as
+// the session's journal. The answer's Oh My Pi finds that at its next write, the model call's
+// message_end, and under OMP_SESSION_EXCLUSIVE=1 seals the session and stops, though only after
+// it has looked for the holder, while the reply that call made can still reach the engine. The
+// answer ends with the lease fault and posts nothing: the sealed session holds no reply.
+func TestAnswerWhoseSessionIsReplacedMeanwhileIsALease(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	files := testbin.SessionFiles(t, r.sessions)
+	if len(files) != 1 {
+		t.Fatalf("session files = %v; want the agent's one session", files)
+	}
+	replace := func() {
+		body, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		header, _, _ := strings.Cut(string(body), "\n")
+		other := strings.ReplaceAll(header, r.session, "01a1f5de-4835-7667-b005-e99e3e17ee99") + "\n"
+		if err := os.WriteFile(files[0], []byte(other), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	r.stand.then(step{during: replace, body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != Lease || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, r.session) {
+		t.Errorf("reply = %+v; want the lease fault naming the session, and nothing to post", reply)
+	}
+}

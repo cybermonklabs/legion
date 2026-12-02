@@ -62,7 +62,10 @@ func (c *Client) Prompt(ctx context.Context, message string) (string, error) {
 }
 
 // Abort stops the running turn and withdraws every host tool call still pending, each answered to
-// the model as aborted. Once an abort has succeeded, Close sends none of its own.
+// the model as aborted. Once an abort has succeeded, Close sends none of its own. Oh My Pi writes
+// what the abort ended before its answer to it, such as the message_end of the model call it cut
+// short, with that call's tokens so far, so the client puts a frame of TypeAbortAnswered into
+// Events where the answer came, and a reader that reads Events to that frame has read them all.
 func (c *Client) Abort(ctx context.Context) error {
 	if _, err := c.Call(ctx, "abort", nil); err != nil {
 		return err

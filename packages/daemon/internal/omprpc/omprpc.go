@@ -480,10 +480,19 @@ func (c *Client) dispatch(line []byte) {
 		c.mu.Lock()
 		answer, ok := c.pending[resp.ID]
 		delete(c.pending, resp.ID)
+		fenced := ok && resp.Command == "abort"
+		if fenced {
+			// Every frame Oh My Pi wrote before its answer to the abort is queued by now, the aborted
+			// model call's message_end among them (TypeAbortAnswered).
+			c.queue = append(c.queue, Frame{Type: TypeAbortAnswered})
+		}
 		c.mu.Unlock()
 		if !ok {
 			c.log.Warn("omprpc: a response no call waits for", "id", resp.ID, "command", resp.Command, "success", resp.Success, "error", resp.Error)
 			return
+		}
+		if fenced {
+			c.wake()
 		}
 		answer <- resp
 	case typeReady:

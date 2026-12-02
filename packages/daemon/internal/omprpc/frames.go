@@ -151,8 +151,8 @@ const (
 	RoleUser       = "user"
 	RoleAssistant  = "assistant"
 	RoleToolResult = "toolResult"
-	StopToolUse    = "toolUse"
 	StopLength     = "length"
+	StopError      = "error"
 	BlockText      = "text"
 	BlockToolCall  = "toolCall"
 )
@@ -316,8 +316,12 @@ const (
 	TypeNotice         = "notice"
 	TypeMessageStart   = "message_start"
 	TypeMessageEnd     = "message_end"
-	typeResponse       = "response"
-	typeReady          = "ready"
+	// TypeAbortAnswered is no frame of Oh My Pi's: the client puts one into Events at the place Oh
+	// My Pi's answer to an abort came (Abort), after every frame Oh My Pi wrote before that answer,
+	// so a reader that reads Events to it has read each of them.
+	TypeAbortAnswered = "omprpc.abort_answered"
+	typeResponse      = "response"
+	typeReady         = "ready"
 )
 
 // known are the types of every frame the pin writes to its stdout: the session events (RpcAgentEvent

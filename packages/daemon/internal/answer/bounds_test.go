@@ -42,6 +42,45 @@ func TestAnswerTimeBound(t *testing.T) {
 	}
 }
 
+// TestAnswerCountsTheTokensOfTheCallItsBoundCut gives a stand-in that opens its model call, with
+// its input tokens in its message_start, and then stalls past a short time bound. The engine aborts
+// the answer at the bound, and Oh My Pi writes the aborted call's message_end, with the tokens it
+// used so far, before its answer to the abort: the answer counts that one model call and its
+// tokens and their cost, so what an answer cut off by its bound spent reaches the day's spend.
+func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
+	const bound = 6 * time.Second
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+	r.stand.then(step{opening: anthropicMessageStart(standInUsage), delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != AnswerSeconds || reply.Text != "" || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the answer_seconds fault after the one model call, and nothing to post", reply)
+	}
+	if reply.Usage.InputTokens != int64(standInUsage.input) || reply.CostUSD <= 0 {
+		t.Errorf("reply's usage = %+v, cost %v; want the %d input tokens the cut call's message_start reported, at a cost above zero", reply.Usage, reply.CostUSD, standInUsage.input)
+	}
+}
+
+// TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls gives the answer a model_calls bound of 1
+// and a stand-in whose one model call asks for a gh call and ends with Anthropic's end_turn, which
+// Oh My Pi reads as stop reason stop and whose calls it runs all the same: the answer ends as
+// model_calls at that call's message_end, as for a call that ends with tool_use, so no gh call
+// runs, Oh My Pi calls the model no second time, and nothing is posted.
+func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
+	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicStream("end_turn", standInUsage, anthropicToolUse(ghView))})
+	reply := r.answer(r.request())
+	if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || !strings.Contains(reply.Detail, "called tools and no reply") {
+		t.Fatalf("reply = %+v; want the model_calls fault at the one model call, which called tools and no reply", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the stand-in got %d model requests for the answer; want the one", got)
+	}
+	if calls := r.gh.made(); len(calls) != 0 {
+		t.Errorf("gh calls = %+v; want none", calls)
+	}
+}
+
 // TestAnswerModelCallsBound gives a stand-in that asks for a gh call on every model call: the engine
 // ends the answer after the last call the model_calls bound allows, with the fault naming that
 // bound; the gh calls before it ran, and the one the last call asked for did not.

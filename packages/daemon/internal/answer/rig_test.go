@@ -144,6 +144,15 @@ func anthropicStreamFailed(errorJSON string, u usage, blocks ...sseBlock) string
 	return b.String()
 }
 
+// anthropicMessageStart is an Anthropic Messages stream's opening alone: its message_start, with
+// u's input and cache tokens, and one text block whole: a model call under way whose provider then
+// stalls.
+func anthropicMessageStart(u usage) string {
+	var b strings.Builder
+	anthropicOpening(&b, u, anthropicText("Looking at the pull request."))
+	return b.String()
+}
+
 // anthropicOpening writes into b an Anthropic Messages stream's message_start and each of blocks
 // whole, and answers the writer of the stream's further events.
 func anthropicOpening(b *strings.Builder, u usage, blocks ...sseBlock) func(name, data string) {
@@ -249,9 +258,12 @@ func completionStream(model string, u usage, deltas, finish string) string {
 // step is one model call's answer a stand-in gives: an SSE body after a delay, or an error status
 // with a JSON body.
 type step struct {
-	body   string
-	delay  time.Duration
-	status int
+	body string
+	// opening is streamed, and flushed, before the delay, as a stream's first events are; body
+	// follows the delay.
+	opening string
+	delay   time.Duration
+	status  int
 	// during runs before the stand-in answers, while the model call is open.
 	during func()
 }
@@ -336,6 +348,13 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if next.during != nil {
 		next.during()
+	}
+	if next.opening != "" {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, next.opening)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 	}
 	if next.delay > 0 {
 		select {
