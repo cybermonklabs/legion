@@ -390,7 +390,7 @@ func TestAWildcardGainRewindsToTheKeysOfTheProjectsTheConsumerDidNotFilterOn(t *
 		if err != nil {
 			t.Fatalf("encode the value of %s: %v", put.value.Key(), err)
 		}
-		privateProjectsCopy{view}.Apply(kvwatch.Entry{Key: put.value.Key(), Revision: uint64(n + 1), Value: data, Op: kvwatch.OpPut, Created: put.at}, kvwatch.Read{})
+		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: put.value.Key(), Revision: uint64(n + 1), Value: data, Op: kvwatch.OpPut, Created: put.at}, kvwatch.Read{})
 	}
 	view.mu.Lock()
 	view.state, view.confirmedAt = privateProjectsWatched, view.now()

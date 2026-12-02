@@ -96,10 +96,11 @@ type viewRow struct {
 //   - forged_after_a_valid_value: a value that is no record on PRIV's key and on limited-members, on
 //     a view that saw a valid value of each: each keeps its last valid value;
 //   - forged_with_no_valid_value: the same values on a view that never saw a valid one: PRIV
-//     unknown, and every person's limitation unknown, so a claim by a token that names a person is
-//     503 for PUB's role too;
+//     unknown, and every person's limitation unknown, so every /v1 call of a token that names a
+//     person is 503, of PUB too;
 //   - silent_watch: no confirmation for longer than privatebucket.FailClosedAfter: PRIV and PUB
-//     unknown, and every caller of a project refused 503;
+//     unknown, and every caller of a project refused 503; with no limited-members key, no person
+//     is limited;
 //   - reconnect_keeps_the_key: the hub restarted under the same grant: PRIV private again.
 //
 // The rule-removal runs of each fail-closed rule of the view fail at least one row each.
@@ -216,10 +217,9 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "forged_with_no_valid_value", options: withKey, copies: true,
 			reach: func(t *testing.T, rig *privateRig) {
-				rig.forgeValue(t, viewPriv, []byte(forgedValue))
-				revision := rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue))
 				viewStart(t, rig)
-				rig.awaitApplied(t, revision)
+				rig.forgeValue(t, viewPriv, []byte(forgedValue))
+				rig.awaitApplied(t, rig.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 			},
 			priv: projectUnknown, pub: projectPublic, limit: limitUnknown,
 		},
@@ -229,7 +229,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 				viewStart(t, rig, viewPrivValue)
 				rig.failClosed(t)
 			},
-			priv: projectUnknown, pub: projectUnknown, limit: limitUnknown,
+			priv: projectUnknown, pub: projectUnknown, limit: limitNone,
 		},
 		{
 			name: "reconnect_keeps_the_key", options: withKey, copies: true,
@@ -334,10 +334,12 @@ func viewRecreate(t *testing.T, rig *privateRig) {
 	rig.createBucket(t)
 }
 
-// viewWant is the status a caller of a project answers for the view's answer: ok for a public or
-// private project, and the 503 for an unknown one.
-func viewWant(answer projectState, ok int) int {
-	if answer == projectUnknown {
+// viewWant is the status a call on one of viewTokens answers, each of which names a person, for
+// the view's answer for its project and its limitation of that person: ok for a public or private
+// project, and the 503 for an unknown one, or for any project while the view cannot tell the
+// person's limitation (apiAuth).
+func viewWant(answer projectState, limit limitState, ok int) int {
+	if answer == projectUnknown || limit == limitUnknown {
 		return http.StatusServiceUnavailable
 	}
 	return ok
@@ -407,7 +409,7 @@ func viewCallers(t *testing.T, rig *privateRig, row viewRow, privEvents map[stri
 		}
 
 		what := "a publish of " + project.name
-		want := viewWant(project.answer, http.StatusOK)
+		want := viewWant(project.answer, row.limit, http.StatusOK)
 		stored(t, what, want, func() string {
 			return call(t, what, sender, "/v1/messages/publish", publishFields(viewSender, project.topic, what), want)
 		})
@@ -423,21 +425,24 @@ func viewCallers(t *testing.T, rig *privateRig, row viewRow, privEvents map[stri
 				return call(t, what, named, "/v1/messages/send", sendFields(viewNamed, viewTarget, what, ""), want)
 			})
 			before := rig.lastSeq(t)
-			requireEdgeRefusal(t, rig.post(t, named, "/v1/messages/send", sendFields(viewNamed, viewTarget, "a send from a token held to PRIV naming PUB", viewPub)),
-				http.StatusForbidden, sendProjectNotHeld, "a send from a token held to PRIV naming PUB")
+			naming := rig.post(t, named, "/v1/messages/send", sendFields(viewNamed, viewTarget, "a send from a token held to PRIV naming PUB", viewPub))
+			if row.limit == limitUnknown {
+				requireStatus(t, naming, http.StatusServiceUnavailable, "a send from a token held to PRIV naming PUB")
+				if code := answerCode(naming); code != privateProjectsUnconfirmedCode {
+					t.Fatalf("a send from a token held to PRIV naming PUB answered code %q, want %q", code, privateProjectsUnconfirmedCode)
+				}
+			} else {
+				requireEdgeRefusal(t, naming, http.StatusForbidden, sendProjectNotHeld, "a send from a token held to PRIV naming PUB")
+			}
 			if stored := rig.storedSince(t, before); len(stored) != 0 {
 				t.Fatalf("the refused send from a token held to PRIV naming PUB stored %v; want nothing", subjectsOf(stored))
 			}
 		}
 
 		what = "a claim of " + project.role
-		claimWant := want
-		if row.limit == limitUnknown {
-			claimWant = http.StatusServiceUnavailable
-		}
 		claimed := rig.post(t, holder, "/v1/roles/set", map[string]any{"session_id": viewHolder, "role": project.role})
-		requireStatus(t, claimed, claimWant, what)
-		if claimWant == http.StatusServiceUnavailable && answerCode(claimed) != privateProjectsUnconfirmedCode {
+		requireStatus(t, claimed, want, what)
+		if want == http.StatusServiceUnavailable && answerCode(claimed) != privateProjectsUnconfirmedCode {
 			t.Fatalf("%s answered code %q, want %q", what, answerCode(claimed), privateProjectsUnconfirmedCode)
 		}
 
@@ -460,7 +465,7 @@ func viewCallers(t *testing.T, rig *privateRig, row viewRow, privEvents map[stri
 		}
 
 		what = "a role message of " + project.name + " nobody holds"
-		keepWant := viewWant(project.answer, http.StatusAccepted)
+		keepWant := viewWant(project.answer, row.limit, http.StatusAccepted)
 		before = rig.lastSeq(t)
 		event := call(t, what, sender, "/v1/messages/publish", publishFields(viewSender, contracts.RoleTopicPrefix+project.kept, what), keepWant)
 		if keepWant == http.StatusAccepted {

@@ -264,7 +264,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	var served atomic.Pointer[listenerDeps]
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream, delivery: allPublicDelivery()}
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())

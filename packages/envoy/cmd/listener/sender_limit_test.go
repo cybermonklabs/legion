@@ -197,13 +197,13 @@ func TestSenderLimitSettings(t *testing.T) {
 		}
 		client := setupPublishTestClient(t)
 		registry, sessions := setupSessionsTest(t, nil, nil)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}, 100)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, delivery: allPublicDelivery()}, 100)
 	})
 
 	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
 		client := setupPublishTestClient(t)
 		registry, sessions := setupSessionsTest(t, nil, nil)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions}, 100)
+		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}, 100)
 	})
 }
 

@@ -171,10 +171,11 @@ func withEdgeHold(ctx context.Context, logger *logging.Logger) context.Context {
 }
 
 // withLimitedHold marks a request a limited member's session made (apiAuth): every rule here
-// holds it to projects (E, as privateProjects.limitation answers it: the projects the person sees,
-// keeping each closing or private one only where the token lists it), while GitHub topics pass
-// with no repository reader and a Slack topic passes for one exact channel that a project of E
-// names in view.
+// holds it to projects (E, as privateProjects.limitation answers it: while the view is current,
+// the projects the person sees, keeping each closing or private one only where the token lists
+// it; while it is not, each project the last valid limited-members value names for the person
+// whose last record in the view the session sees), while GitHub topics pass with no repository
+// reader and a Slack topic passes for one exact channel that a project of E names in view.
 func withLimitedHold(ctx context.Context, projects []string, view *privateProjects, logger *logging.Logger) context.Context {
 	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{
 		logger:          logger,

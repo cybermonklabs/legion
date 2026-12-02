@@ -99,7 +99,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 	sockets := newRelaySockets(rig.harness.client, tokens, logger)
 	sockets.repositories = socketReader
 	routes := http.NewServeMux()
-	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)
+	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader, delivery: allPublicDelivery()}, "test-machine", logger)
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, edgeProjects: projects, privateProjects: rig.harness.config.privateProjects, logger: logger}, routes))
 	t.Cleanup(server.Close)
 	t.Cleanup(sockets.stop)

@@ -62,8 +62,9 @@ const (
 	// copy, carried or in the held set: the hub lost a bucket Dispatch wrote, or the grant that read
 	// it, so its absence says nothing of which projects are private. The view
 	// keeps every value it held and carries each key (carried), and is not current, so every
-	// project and every person's limitation answers unknown, as for a silent
-	// watch. It asks again every ProbeEvery; Dispatch's reconcile creates the bucket again within
+	// project answers unknown, as for a silent watch, and a person's limitation follows the last
+	// valid limited-members value the view holds, unknown where it holds none (limitation). It
+	// asks again every ProbeEvery; Dispatch's reconcile creates the bucket again within
 	// privatebucket.ReconcileEvery, and the view is watched again once the first read of a watch of
 	// that bucket completes. Dispatch creates the bucket empty and then puts each key, so the view
 	// keeps each carried key for one ReconcileEvery after that watch began, whatever the new
@@ -88,7 +89,8 @@ func (s privateProjectsState) String() string {
 
 // privateProjectsUnconfirmedCode is the code (listenerwire.APIError.Code) of the 503 a route
 // answers while the view answers unknown for the message's project (refuseUnknown), or, on the
-// Slack route, for any project, and the claim route for a claim it cannot decide yet.
+// Slack route, for any project, and the claim route for a claim it cannot decide yet, and the one
+// apiAuth answers a broker token that names a person whose limitation the view cannot tell.
 const privateProjectsUnconfirmedCode = "private_projects_unconfirmed"
 
 // privateProjectsUnconfirmedError is the error sentence of that 503.
@@ -174,6 +176,12 @@ type privateProjects struct {
 	carried    map[string]heldValue
 	carryUntil time.Time
 	watcher    *kvwatch.Watcher
+	// generation moves each time the view retires its watcher (retireLocked): at each settle and
+	// at end. A watcher's copy holds the generation the view installed it in (watch), and a
+	// callback of a copy whose generation the view has moved past changes nothing in the view
+	// (privateProjectsCopy.retiredLocked): a callback that waited on mu while the view retired its
+	// watcher lands after it.
+	generation uint64
 	// stopped is set by end: no watcher starts after it.
 	stopped   bool
 	listeners []func(privateProjectsChange)
@@ -544,9 +552,10 @@ func (v *privateProjects) keyTime(project string, had map[string]struct{}) (time
 type limitState uint8
 
 const (
-	// limitUnknown is a view that cannot tell who is limited now: it has had no answer yet, or is
-	// not current, or the limited-members key holds a value that is no record and the view has seen
-	// no valid value of it, or the key is in the held set alone. It is the zero value.
+	// limitUnknown is a view that holds no valid limited-members value to answer by: it has had no
+	// answer yet, or is lost and neither its copy nor its carry holds a valid value of the key, or
+	// the key holds a value that is no record and the view has seen no valid value of it, or the
+	// key is in the held set alone. It is the zero value.
 	limitUnknown limitState = iota
 	// limitNone is a person the view knows is no limited member: no limited-members key, a valid
 	// value that does not name the person, a token that names no person, or a view that never held
@@ -557,19 +566,31 @@ const (
 )
 
 // limitation is the view's one answer for a person (privateProjects.limitation): its state, the
-// projects a limited member is held to, and whether the last valid limited-members value names
-// anyone at all, which a reader that cannot tell a session's person asks.
+// projects a limited member is held to, whether the last valid limited-members value names
+// anyone at all, which a reader that cannot tell a session's person asks, and whether the view
+// was current when it answered (currentLocked). While it is not, a limited member is held to each
+// project the value names for it whose last record in the view the session sees (lastSeenLocked),
+// and the relay holds each frame of its session (privateVerdict), since the view can tell none of
+// those projects then.
 type limitation struct {
 	state       limitState
 	projects    []string
 	namesAnyone bool
+	current     bool
 }
 
 // limitation is the view's one answer for person ("" for a token that names none) on a session
-// whose token lists tokenProjects, read under mu. A limited member is held to each project the
-// last valid limited-members value names for the person that answers public, and to each that
-// answers private and that the session sees (projectAnswer.seenBy); a project that answers
-// unknown holds the member to nothing.
+// whose token lists tokenProjects, read under mu, in every state from the last valid
+// limited-members value the view holds, its copy's, else the one it carries from a lost or
+// recreated bucket (getLocked), current or not. A person that value names is a limited member.
+// While the view is current it is held to each project the value names for the person that
+// answers public, and to each that answers private and that the session sees
+// (projectAnswer.seenBy); a project that answers unknown holds the member to nothing. While the
+// view is not current it is held to each project the value names for the person whose last
+// record in the view the session sees (lastSeenLocked). A person it does not name is no limited
+// member. A view that holds no value of the key and does not hold it in its held set limits no
+// one, unless it has had no answer yet or is lost: a lost view whose copy and carry hold no valid
+// value of the key, and a view that has had no answer, cannot tell who is limited.
 func (v *privateProjects) limitation(person string, tokenProjects []string) limitation {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -577,19 +598,13 @@ func (v *privateProjects) limitation(person string, tokenProjects []string) limi
 }
 
 func (v *privateProjects) limitationLocked(person string, tokenProjects []string) limitation {
-	var answer limitation
-	if !v.currentLocked() {
+	answer := limitation{current: v.currentLocked()}
+	if v.state == privateProjectsStarting {
 		return answer
 	}
-	// A refused or missing bucket is the view's state only while it holds no key: a refusal or a
-	// missing bucket met while it holds one settles it lost (settle), which is not current.
-	if v.state != privateProjectsWatched {
-		answer.state = limitNone
-		return answer
-	}
-	kept, ok := v.values.Get(privatebucket.LimitedMembersKey)
+	kept, ok := v.getLocked(privatebucket.LimitedMembersKey)
 	if !ok {
-		if _, held := v.held[privatebucket.LimitedMembersKey]; !held {
+		if _, held := v.held[privatebucket.LimitedMembersKey]; !held && v.state != privateProjectsLost {
 			answer.state = limitNone
 		}
 		return answer
@@ -605,11 +620,30 @@ func (v *privateProjects) limitationLocked(person string, tokenProjects []string
 	}
 	answer.state, answer.projects = limitLimited, make([]string, 0, len(named))
 	for _, project := range named {
-		if seen := v.projectLocked(project); seen.public() || seen.seenBy(tokenProjects, person) {
+		if answer.current {
+			if seen := v.projectLocked(project); seen.public() || seen.seenBy(tokenProjects, person) {
+				answer.projects = append(answer.projects, project)
+			}
+		} else if v.lastSeenLocked(project, tokenProjects, person) {
 			answer.projects = append(answer.projects, project)
 		}
 	}
 	return answer
+}
+
+// lastSeenLocked reports, under mu, whether a session whose token lists tokenProjects, for person,
+// sees project by the view's last record of it, whatever the view's state: the view holds no key
+// of it, in its copy, its carry or its held set, so it was public; or the last valid value the
+// view holds of its key (getLocked) is a project the session sees (projectAnswer.seenBy). A key
+// the view holds with no valid value, or in its held set alone, is seen by no session.
+func (v *privateProjects) lastSeenLocked(project string, tokenProjects []string, person string) bool {
+	held, ok := v.getLocked(project)
+	if !ok {
+		_, inHeld := v.held[project]
+		return !inHeld
+	}
+	value, valid := held.value.(privatebucket.Project)
+	return valid && projectAnswer{project: project, state: projectPrivate, value: value}.seenBy(tokenProjects, person)
 }
 
 // slackChannel is the closing or private project whose valid value names Slack channel, in the
@@ -837,12 +871,12 @@ func (v *privateProjects) open() {
 // carries last until one privatebucket.ReconcileEvery after this watch began (carryUntil): the
 // bucket found again may be one Dispatch's reconcile has created and not yet put every key in.
 func (v *privateProjects) watch(kv bus.KeyValue) {
-	watcher := kvwatch.New("private projects", kv, privateProjectsCopy{v}, kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now))
 	v.mu.Lock()
 	if v.stopped {
 		v.mu.Unlock()
 		return
 	}
+	watcher := kvwatch.New("private projects", kv, privateProjectsCopy{v: v, generation: v.generation}, kvwatch.WithLogger(v.logger.Slog()), kvwatch.WithNow(v.now))
 	v.watcher = watcher
 	if v.state == privateProjectsLost {
 		v.carryUntil = v.now().Add(privatebucket.ReconcileEvery)
@@ -857,13 +891,14 @@ func (v *privateProjects) watch(kv bus.KeyValue) {
 }
 
 // settle settles the view refused or missing, on the hub's answer cause: the copy's watcher, if
-// any, ends, every value goes, carried ones too, and the answer confirms the view (a refused view
-// needs none). A refusal or a missing bucket, or a watch whose stream is gone, while the view holds
-// a key, a project's or limited-members, of its copy, carried or in the held set (holdsKeyLocked),
-// says nothing of which projects are private: the hub lost a bucket Dispatch wrote, or a grant that
-// read it no longer does. The view settles lost (privateProjectsLost) instead, its watcher ends,
-// every value stays, each key the view holds is carried (carryLocked), and nothing confirms it, so
-// it fails closed until the bucket answers again. A settle that changes the state logs it once: a
+// any, is retired (retireLocked) and ends, every value goes, carried ones too, and the answer
+// confirms the view (a refused view needs none). A refusal or a missing bucket, or a watch whose
+// stream is gone, while the view holds a key, a project's or limited-members, of its copy, carried
+// or in the held set (holdsKeyLocked), says nothing of which projects are private: the hub lost a
+// bucket Dispatch wrote, or a grant that read it no longer does. The view settles lost
+// (privateProjectsLost) instead, its watcher is retired and ends, every value stays, each key the
+// view holds is carried (carryLocked), and nothing confirms it, so it fails closed until the
+// bucket answers again. A settle that changes the state logs it once: a
 // refusal at WARN, as every request the listener's grant refuses is logged (main's grant,
 // natsgrant.Listener, names no bucket), a lost bucket at WARN, and a missing bucket at INFO.
 func (v *privateProjects) settle(state privateProjectsState, cause error) {
@@ -871,8 +906,7 @@ func (v *privateProjects) settle(state privateProjectsState, cause error) {
 	if v.holdsKeyLocked() {
 		state = privateProjectsLost
 	}
-	watcher := v.watcher
-	v.watcher = nil
+	watcher := v.retireLocked()
 	changed := v.state != state
 	switch {
 	case state == privateProjectsLost:
@@ -1023,18 +1057,28 @@ func (v *privateProjects) disconnected() {
 	}
 }
 
-// end stops the view's loop and ends the copy's watcher within ctx, while the connection still
-// carries its consumer's delete: the client's drain runs it (bus.Client.AddDrainHook).
+// end stops the view's loop, retires the copy's watcher (retireLocked) and ends it within ctx,
+// while the connection still carries its consumer's delete: the client's drain runs it
+// (bus.Client.AddDrainHook).
 func (v *privateProjects) end(ctx context.Context) {
 	v.endOnce.Do(func() { close(v.ended) })
 	v.mu.Lock()
-	watcher := v.watcher
-	v.watcher = nil
+	watcher := v.retireLocked()
 	v.stopped = true
 	v.mu.Unlock()
 	if watcher != nil {
 		watcher.End(ctx)
 	}
+}
+
+// retireLocked takes the view's watcher away, under mu, and returns it, nil when it had none, for
+// the caller to end. It moves the generation, so each callback of that watcher's copy from here on
+// changes nothing in the view, one that waited on mu meanwhile among them (privateProjectsCopy).
+func (v *privateProjects) retireLocked() *kvwatch.Watcher {
+	watcher := v.watcher
+	v.watcher = nil
+	v.generation++
+	return watcher
 }
 
 // decode is the copy's reading of a record (kvwatch.Rows.Decode), called under mu. A value
@@ -1082,8 +1126,21 @@ func (v *privateProjects) removed(key string, _ heldValue) {
 	v.notifyLocked(privateProjectsChange{Key: key})
 }
 
-// privateProjectsCopy is the view as the cache its watcher feeds (kvwatch.Cache).
-type privateProjectsCopy struct{ v *privateProjects }
+// privateProjectsCopy is the view as the cache its watcher feeds (kvwatch.Cache): the view, and
+// the generation the view installed the watcher in (watch). Each callback reads, under mu, whether
+// the view has retired that watcher since (retiredLocked), and changes nothing in the view when
+// it has: a settle, or end, may retire it while a callback waits on mu, and a key that callback
+// put in the copy the settle emptied would stand in a view that answers every project public.
+type privateProjectsCopy struct {
+	v          *privateProjects
+	generation uint64
+}
+
+// retiredLocked reports, under mu, whether the view has retired the watcher that feeds c
+// (retireLocked).
+func (c privateProjectsCopy) retiredLocked() bool {
+	return c.generation != c.v.generation
+}
 
 // BeginRead begins a read of the copy's bucket. The first read of a watch begun after the view
 // lost its bucket (privateProjectsLost) reads a bucket created again, whose revisions number from 1
@@ -1099,6 +1156,9 @@ func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if c.retiredLocked() {
+		return
+	}
 	switch {
 	case v.state == privateProjectsLost:
 		read.Recreated = true
@@ -1120,6 +1180,10 @@ func (c privateProjectsCopy) BeginRead(read kvwatch.Read) {
 func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
+	if c.retiredLocked() {
+		v.mu.Unlock()
+		return
+	}
 	changed := entry.Op == kvwatch.OpPut && entry.Revision > v.values.FenceFor(read.Epoch, entry.Key)
 	// decode never answers an error: a value that is no record keeps the key's last valid value.
 	_ = v.values.Delivered(entry)
@@ -1139,6 +1203,10 @@ func (c privateProjectsCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 func (c privateProjectsCopy) CompleteRead(read kvwatch.Read) {
 	v := c.v
 	v.mu.Lock()
+	if c.retiredLocked() {
+		v.mu.Unlock()
+		return
+	}
 	returned := v.state == privateProjectsLost
 	if returned {
 		v.state = privateProjectsWatched
@@ -1192,8 +1260,9 @@ func refuseUnknown(w http.ResponseWriter, answer projectAnswer, record *requestR
 
 // writeUnconfirmed answers w the 503 private_projects_unconfirmed with Retry-After the probe's
 // period, and records it on record when the route keeps one: refuseUnknown's answer, the Slack
-// route's while any project answers unknown, and the claim route's for a claim the view cannot
-// decide yet (privateRoleRefusal).
+// route's while any project answers unknown, the claim route's for a claim the view cannot
+// decide yet (privateRoleRefusal), and apiAuth's for a broker token that names a person whose
+// limitation the view cannot tell.
 func writeUnconfirmed(w http.ResponseWriter, record *requestRecord) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(privatebucket.ProbeEvery/time.Second)))
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: privateProjectsUnconfirmedCode, Error: privateProjectsUnconfirmedError})

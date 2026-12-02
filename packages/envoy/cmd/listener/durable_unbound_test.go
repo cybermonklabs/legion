@@ -94,7 +94,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
 		t.Fatalf("wait for session cache: %v", err)
 	}
-	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer}
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, delivery: allPublicDelivery()}
 }
 
 // serveHealthz returns a get() that serves one /healthz request over deps, as the listener mounts

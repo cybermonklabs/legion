@@ -108,6 +108,13 @@ func allPublicView() *privateProjects {
 	return view
 }
 
+// allPublicDelivery is a delivery configuration that holds allPublicView() and nothing else: the
+// one a route test whose deps need nothing more of the delivery gives them, since each /v1 route
+// asks the view through it (listenerDeps.view).
+func allPublicDelivery() *listenerDeliveryHandlerConfig {
+	return &listenerDeliveryHandlerConfig{privateProjects: allPublicView()}
+}
+
 // privateRigOptions is what a test chooses of its rig.
 type privateRigOptions struct {
 	// grant is the listener user's grant.
@@ -368,16 +375,17 @@ func (r *privateRig) holdConfirmations(t *testing.T) (release func(), reads func
 }
 
 // failClosed holds the view's confirmations (holdConfirmations), moves its clock past
-// privatebucket.FailClosedAfter and waits for it to fail closed, so it answers every project and
-// every person's limitation unknown until the returned release, after which its next probe confirms
-// it again. The test's cleanup releases it too. A probe that read the stream before the hold was
-// installed confirms the view when it ends, at the clock's time then, so the clock moves only once
-// a probe has read through the hold: the view's loop probes one at a time, so every probe begun
-// before the hold has ended by then, and no confirmation is stamped past the move. Nothing else
-// confirms the view meanwhile but a read of the bucket that completes (a reconnect's, or one of a
-// bucket created again) or a refused or missing bucket, none of which a row makes while it holds
-// the view failed closed: a key it puts or deletes reaches the copy through the running watch,
-// which confirms nothing.
+// privatebucket.FailClosedAfter and waits for it to fail closed, so it answers every project
+// unknown, and holds every limited member's requests to each project limited-members names for
+// it whose last record the member sees, until the returned release, after which its next probe
+// confirms it again. The test's cleanup releases it too. A probe that read the stream before the
+// hold was installed confirms the view when it ends, at the clock's time then, so the clock moves
+// only once a probe has read through the hold: the view's loop probes one at a time, so every
+// probe begun before the hold has ended by then, and no confirmation is stamped past the move.
+// Nothing else confirms the view meanwhile but a read of the bucket that completes (a reconnect's,
+// or one of a bucket created again) or a refused or missing bucket, none of which a row makes
+// while it holds the view failed closed: a key it puts or deletes reaches the copy through the
+// running watch, which confirms nothing.
 func (r *privateRig) failClosed(t *testing.T) (release func()) {
 	t.Helper()
 	release, reads := r.holdConfirmations(t)

@@ -187,7 +187,7 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 				stallGet: tc.stallGet,
 				released: released,
 			})
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 
 			recorder := httptest.NewRecorder()
 			attempt, endAttempt := context.WithTimeout(context.Background(), contracts.ListenerCallTimeout)

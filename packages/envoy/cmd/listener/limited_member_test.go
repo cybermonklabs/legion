@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -57,6 +59,7 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		slackSession   = "ses_lim_slack"
 		failLimSession = "ses_lim_fail_limited"
 		failFulSession = "ses_lim_fail_full"
+		failOthSession = "ses_lim_fail_other"
 		turningSession = "ses_lim_turning"
 		pubOnlySession = "ses_lim_pub_only"
 	)
@@ -106,15 +109,48 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		return item
 	}
 
-	subscribe := func(t *testing.T, token, session string, topics ...string) *httptest.ResponseRecorder {
+	subscribeOn := func(t *testing.T, on *privateRig, token, session string, topics ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		return rig.post(t, token, "/v1/interests/subscribe", map[string]any{
+		return on.post(t, token, "/v1/interests/subscribe", map[string]any{
 			"session_id": session,
 			"machine_id": privateRigMachine,
 			"dir":        "/tmp/" + session,
 			"topics":     topics,
 			"delivery":   map[string]any{"consumer": true, "epoch": "epoch-" + session},
 		})
+	}
+	subscribe := func(t *testing.T, token, session string, topics ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		return subscribeOn(t, rig, token, session, topics...)
+	}
+
+	// listedSessionsOn is the session of each row GET /v1/sessions answers token on the rig on.
+	listedSessionsOn := func(t *testing.T, on *privateRig, token string) []string {
+		t.Helper()
+		recorder := on.call(t, http.MethodGet, token, "/v1/sessions", "")
+		requireStatus(t, recorder, http.StatusOK, "GET /v1/sessions")
+		var rows []listenerwire.SessionInfo
+		if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode the session list %s: %v", recorder.Body.String(), err)
+		}
+		listed := make([]string, 0, len(rows))
+		for _, row := range rows {
+			listed = append(listed, row.SessionID)
+		}
+		return listed
+	}
+	listedSessions := func(t *testing.T, token string) []string {
+		t.Helper()
+		return listedSessionsOn(t, rig, token)
+	}
+
+	// requireUnconfirmed fails the test unless recorder is the 503 private_projects_unconfirmed.
+	requireUnconfirmed := func(t *testing.T, recorder *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		requireStatus(t, recorder, http.StatusServiceUnavailable, what)
+		if code := answerCode(recorder); code != privateProjectsUnconfirmedCode {
+			t.Fatalf("%s answered code %q, want %q", what, code, privateProjectsUnconfirmedCode)
+		}
 	}
 
 	pubTopic := "notifications.dispatch.issue.PUB.PUB-1.>"
@@ -271,17 +307,79 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		ev := dispatchComment(t, limitedPub, 10, "PUB event while failed closed")
 		seq := storeAsDispatch(t, rig, ev.Topic, ev)
 
-		// While the view has failed closed it cannot tell who is limited, so the frames of every
-		// session whose token names a person, a full member's as a limited member's, are held
-		// unacknowledged while it has failed closed: each consumer delivers the message again
-		// (requireHeld).
-		rig.requireHeld(t, full, seq, ev.EventID)
+		// While the view has failed closed it follows the last valid limited-members value, which
+		// does not name the full member: its session takes the public frame. The limited member's
+		// frame is held unacknowledged meanwhile: its consumer delivers the message again
+		// (requireHeld), and the session takes it once the view is confirmed again.
+		requireEnvoySubject(t, full, "PUB event to the full member while failed closed", ev.EventID, ev.Topic)
 		rig.requireHeld(t, lim, seq, ev.EventID)
 
 		release()
 		rig.awaitCurrent(t)
 		requireEnvoySubject(t, lim, "held PUB event once confirmed again", ev.EventID, ev.Topic)
-		requireEnvoySubject(t, full, "held PUB event to full member once confirmed again", ev.EventID, ev.Topic)
+	})
+
+	t.Run("fail_closed_requests", func(t *testing.T) {
+		ownTopic := "notifications.dispatch.issue.PUB.PUB-10.>"
+		otherTopic := "notifications.dispatch.issue.OTHER.OTHER-10.>"
+		limToken := rig.token(failLimSession, limitedPerson, limitedPub)
+		fullToken := rig.token(failFulSession, limitedFull, limitedPub)
+		rig.awaitCurrent(t)
+		rig.startSession(t, rig.token(failOthSession, limitedFull, limitedOther), failOthSession, otherTopic)
+
+		release := rig.failClosed(t)
+
+		// The limited member's requests are held to every project the last valid limited-members
+		// value names for it, and the full member's to none. So the limited member's registration
+		// of PUB's topic is served, its registration of OTHER's topic is refused as the edge
+		// refuses one, and its session list shows no session of OTHER alone, which the full
+		// member's shows.
+		requireStatus(t, subscribe(t, limToken, failLimSession, ownTopic), http.StatusOK, "the limited member's registration of PUB's topic while the view has failed closed")
+		requireTopicRefusal(t, subscribe(t, limToken, failLimSession, otherTopic), edgeTopicNotInProject, otherTopic)
+		if listed := listedSessions(t, limToken); slices.Contains(listed, failOthSession) {
+			t.Fatalf("GET /v1/sessions of the limited member while the view has failed closed lists %s, a session of OTHER alone: %v", failOthSession, listed)
+		}
+		if listed := listedSessions(t, fullToken); !slices.Contains(listed, failOthSession) {
+			t.Fatalf("GET /v1/sessions of the full member while the view has failed closed lists no %s: %v", failOthSession, listed)
+		}
+
+		release()
+		rig.awaitCurrent(t)
+	})
+
+	t.Run("fail_closed_unseen_private_project", func(t *testing.T) {
+		// HUSH is a private project that limited-members gives the limited member, whose value
+		// does not name the member though its token lists HUSH. While the view has failed closed,
+		// the member's requests are held to the projects whose last record in the view it sees:
+		// PUB, which never held a key, and not HUSH. So its registration of PUB's topic is served,
+		// its registration of HUSH's topic is refused as the edge refuses one, and its session
+		// list shows no session of HUSH alone.
+		const (
+			hush        = "HUSH"
+			limSession  = "ses_lim_unseen_limited"
+			hushSession = "ses_lim_unseen_hush"
+			ownTopic    = "notifications.dispatch.issue.PUB.PUB-50.>"
+			hushTopic   = "notifications.dispatch.issue.HUSH.HUSH-50.>"
+		)
+		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+		fresh.putValue(t, privatebucket.NewProject(hush, nil, []string{limitedWitness}))
+		fresh.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{limitedPerson: {hush, limitedPub}}))
+		fresh.startView(t)
+		fresh.awaitCurrent(t)
+		limToken := fresh.token(limSession, limitedPerson, hush, limitedPub)
+		fresh.startSession(t, limToken, limSession, ownTopic)
+		fresh.startSession(t, fresh.token(hushSession, limitedWitness, hush), hushSession, hushTopic)
+
+		release := fresh.failClosed(t)
+
+		requireStatus(t, subscribeOn(t, fresh, limToken, limSession, ownTopic), http.StatusOK, "the limited member's registration of PUB's topic while the view has failed closed")
+		requireTopicRefusal(t, subscribeOn(t, fresh, limToken, limSession, hushTopic), edgeTopicNotInProject, hushTopic)
+		if listed := listedSessionsOn(t, fresh, limToken); slices.Contains(listed, hushSession) {
+			t.Fatalf("GET /v1/sessions of the limited member while the view has failed closed lists %s, a session of HUSH alone, whose value does not name the member: %v", hushSession, listed)
+		}
+
+		release()
+		fresh.awaitCurrent(t)
 	})
 
 	t.Run("becomes_limited", func(t *testing.T) {
@@ -323,35 +421,40 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 	t.Run("forged_limited_members_on_new_listener", func(t *testing.T) {
 		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, roleLane: true})
-		fresh.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue))
 		fresh.startView(t)
 		fresh.awaitCurrent(t)
 
 		const (
-			personSession  = "ses_s6_person"
-			serviceSession = "ses_s6_service"
+			personSession  = "ses_forged_person"
+			serviceSession = "ses_forged_service"
 			topic          = "notifications.dispatch.issue.PUB.PUB-30.>"
+			otherTopic     = "notifications.dispatch.issue.OTHER.OTHER-30.>"
 			role           = "legion-pub-pub-30-reviewer"
 		)
 		personToken := fresh.token(personSession, limitedFull, limitedPub)
 		serviceToken := fresh.token(serviceSession, "", limitedPub)
 		person := fresh.startSession(t, personToken, personSession, topic)
 		service := fresh.startSession(t, serviceToken, serviceSession, topic)
+		// The first value of limited-members this listener reads is no record, so it has seen no
+		// valid value of the key and cannot tell who is limited.
+		fresh.awaitApplied(t, fresh.forgeValue(t, privatebucket.LimitedMembersKey, []byte(forgedValue)))
 
-		claim := fresh.post(t, personToken, "/v1/roles/set", map[string]any{
+		// Every request of a token that names a person is 503: a registration of another
+		// project's topic, the session list and a role claim.
+		requireUnconfirmed(t, subscribeOn(t, fresh, personToken, personSession, otherTopic),
+			"person registration of OTHER's topic while limited-members holds only a forged value")
+		requireUnconfirmed(t, fresh.call(t, http.MethodGet, personToken, "/v1/sessions", ""),
+			"person session list while limited-members holds only a forged value")
+		requireUnconfirmed(t, fresh.post(t, personToken, "/v1/roles/set", map[string]any{
 			"session_id": personSession,
 			"role":       role,
-		})
-		requireStatus(t, claim, http.StatusServiceUnavailable, "person role claim while limited-members holds only a forged value")
-		if code := answerCode(claim); code != privateProjectsUnconfirmedCode {
-			t.Fatalf("role claim error code = %q, want %q", code, privateProjectsUnconfirmedCode)
-		}
+		}), "person role claim while limited-members holds only a forged value")
 
-		ev := dispatchComment(t, limitedPub, 30, "PUB event during S6")
+		ev := dispatchComment(t, limitedPub, 30, "PUB event while limited-members holds only a forged value")
 		seq := storeAsDispatch(t, fresh, ev.Topic, ev)
 
 		// Service token (names no person) is served as usual.
-		requireEnvoySubject(t, service, "PUB event to service token in S6", ev.EventID, ev.Topic)
+		requireEnvoySubject(t, service, "PUB event to a service token while limited-members holds only a forged value", ev.EventID, ev.Topic)
 		// Person session has its frame held unacknowledged: its consumer delivers it again.
 		fresh.requireHeld(t, person, seq, ev.EventID)
 
@@ -360,6 +463,40 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		fresh.awaitApplied(t, rev)
 		requireEnvoySubject(t, person, "held PUB event once valid limited-members arrives", ev.EventID, ev.Topic)
 		fresh.claim(t, personToken, personSession, role, "")
+	})
+
+	t.Run("start_no_answer_yet", func(t *testing.T) {
+		// The view has had no answer, so it cannot tell who is limited. main mounts /v1 behind a
+		// starting gate that answers "service starting" until the view's first answer, so this
+		// row asks apiAuth on its own, over the view at its start: a limited member's
+		// registration of another project's topic and its session list are each 503.
+		fresh := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+		v1 := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, fresh.broker), privateProjects: fresh.view, logger: fresh.harness.config.logger}, fresh.mux)
+		const session = "ses_start_limited"
+		token := fresh.token(session, limitedPerson, limitedPub)
+		call := func(method, path string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			encoded := ""
+			if body != nil {
+				data, err := json.Marshal(body)
+				if err != nil {
+					t.Fatalf("encode the body of %s: %v", path, err)
+				}
+				encoded = string(data)
+			}
+			recorder := httptest.NewRecorder()
+			v1.ServeHTTP(recorder, brokerTokenRequest(t, fresh.caller, method, path, token, encoded))
+			return recorder
+		}
+		otherTopic := "notifications.dispatch.issue.OTHER.OTHER-40.>"
+		requireUnconfirmed(t, call(http.MethodPost, "/v1/interests/subscribe", map[string]any{
+			"session_id": session,
+			"machine_id": privateRigMachine,
+			"dir":        "/tmp/" + session,
+			"topics":     []string{otherTopic},
+			"delivery":   map[string]any{"consumer": true, "epoch": "epoch-" + session},
+		}), "limited member registration of OTHER's topic before the view's first answer")
+		requireUnconfirmed(t, call(http.MethodGet, "/v1/sessions", nil), "limited member session list before the view's first answer")
 	})
 
 	t.Run("absent_limited_members_holds_nothing", func(t *testing.T) {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -85,7 +86,7 @@ func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 	view.mu.Lock()
 	view.state = privateProjectsWatched
 	view.mu.Unlock()
-	cache := privateProjectsCopy{view}
+	cache := privateProjectsCopy{v: view}
 	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}), 1<<20)
 	if err != nil {
 		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
@@ -110,6 +111,59 @@ func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 	clock.advance(privatebucket.ReconcileEvery + time.Second)
 	view.endCarry()
 	requireViewAnswer(t, view, gatePrivate, projectPublic, "once the second carry has ended and the loop has dropped it")
+}
+
+// A callback of a watcher the view has retired changes nothing in the view: the view retires its
+// watcher as it settles or ends, and a callback that waited on the view's lock meanwhile lands
+// after that. The view is driven by hand, with no loop: it reads an empty bucket whole through
+// the copy of one watcher, and settles missing, as a probe that finds the bucket's stream gone
+// settles it. That watcher's Apply of PRIV's key lands next. The view of a missing bucket answers
+// every project public, so its copy and its held set must hold no key of PRIV then, and they do
+// not. Then the clock passes privatebucket.FailClosedAfter, so the view of the missing bucket is
+// no longer current, and the retired watcher's CompleteRead lands: it confirms nothing, and the
+// view stays not current until its own probe answers.
+func TestACallbackOfAWatcherTheViewRetiredChangesNothing(t *testing.T) {
+	t.Parallel()
+	clock := &edgeClock{}
+	view := newPrivateProjects(logging.NewWithWriter("private-projects", io.Discard))
+	view.now = clock.now
+	view.mu.Lock()
+	view.state = privateProjectsWatched
+	retired := privateProjectsCopy{v: view, generation: view.generation}
+	view.mu.Unlock()
+	read := kvwatch.Read{Epoch: 1}
+	retired.BeginRead(read)
+	retired.CompleteRead(read)
+	view.settle(privateProjectsMissing, errors.New("the stream of the bucket is gone"))
+	view.mu.Lock()
+	state, current := view.state, view.currentLocked()
+	view.mu.Unlock()
+	if state != privateProjectsMissing || !current {
+		t.Fatalf("the view that read an empty bucket and met its stream gone is %s, current %t; want %s and current", state, current, privateProjectsMissing)
+	}
+
+	data, err := privatebucket.Encode(privatebucket.NewProject(gatePrivate, nil, []string{gateMember}), 1<<20)
+	if err != nil {
+		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
+	}
+	retired.Apply(kvwatch.Entry{Key: gatePrivate, Revision: 1, Value: data, Op: kvwatch.OpPut, Created: clock.now()}, read)
+	requireViewAnswer(t, view, gatePrivate, projectPublic, "once the view settled missing and the watcher it retired applied the key")
+	view.mu.Lock()
+	_, copied := view.values.Get(gatePrivate)
+	_, held := view.held[gatePrivate]
+	view.mu.Unlock()
+	if copied || held {
+		t.Fatalf("the view answers %s public while its copy holds the key (%t) or its held set does (%t), once the watcher it retired applied the key; want neither", gatePrivate, copied, held)
+	}
+
+	clock.advance(privatebucket.FailClosedAfter + time.Second)
+	retired.CompleteRead(read)
+	view.mu.Lock()
+	current = view.currentLocked()
+	view.mu.Unlock()
+	if current {
+		t.Fatal("a read the watcher the view retired completed confirms the view of the missing bucket; want it not current until the view's own probe answers")
+	}
 }
 
 // requireViewAnswer fails the test unless view answers project want.

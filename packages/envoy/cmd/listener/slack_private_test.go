@@ -193,7 +193,7 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", val.Key(), err)
 		}
-		privateProjectsCopy{view}.Apply(kvwatch.Entry{Key: val.Key(), Revision: rev, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
+		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: val.Key(), Revision: rev, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
 	}
 	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil))
 	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil))

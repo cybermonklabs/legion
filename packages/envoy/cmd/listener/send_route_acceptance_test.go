@@ -197,7 +197,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	if _, err := sessions.Get(target); err != nil {
 		t.Fatalf("the listener's cache does not hold %s (%v): the 503 below could come from the session read", target, err)
 	}
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 	send := func() (*httptest.ResponseRecorder, time.Duration) {
 		recorder := httptest.NewRecorder()
 		started := time.Now()
@@ -315,7 +315,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			if _, err := sessions.Get(target); err != nil {
 				t.Fatalf("the listener's cache does not hold %s (%v): the target's read could be what fails", target, err)
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 			serve := func() (*httptest.ResponseRecorder, time.Duration) {
 				recorder := httptest.NewRecorder()
 				started := time.Now()

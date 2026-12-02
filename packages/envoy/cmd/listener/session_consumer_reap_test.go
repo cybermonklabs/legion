@@ -76,7 +76,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	}
 	t.Cleanup(consumers.Close)
 	mux := http.NewServeMux()
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}
+	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: allPublicDelivery()}
 	registerV1Routes(mux, deps, "test-machine", logger)
 	return &sessionConsumerReapRig{sessions: sessions, delivery: delivery, deps: deps, consumers: consumers, mux: mux, now: now}
 }

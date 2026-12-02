@@ -94,7 +94,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		t.Fatalf("the interest cache holds %v, want %s and not %s", ids, cached, missed)
 	}
 
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 	get := func(handler http.HandlerFunc, path string) (*httptest.ResponseRecorder, time.Duration) {
 		recorder := httptest.NewRecorder()
 		started := time.Now()

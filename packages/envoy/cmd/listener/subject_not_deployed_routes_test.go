@@ -507,7 +507,7 @@ func TestTheKeptLaneQuestionIsAskedOfTheFormTheKeepStoresIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode %s's value: %v", project, err)
 	}
-	privateProjectsCopy{cfg.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
+	privateProjectsCopy{v: cfg.privateProjects}.Apply(kvwatch.Entry{Key: project, Revision: 1, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
 
 	if err := keptLaneRefusal(cfg, role, project); !errors.Is(err, bus.ErrSubjectNotDeployed) {
 		t.Fatalf("the kept lane question for a send naming %s to role %s answered %v, want a refusal wrapping bus.ErrSubjectNotDeployed: its keep stores on %s", project, role, err, private)

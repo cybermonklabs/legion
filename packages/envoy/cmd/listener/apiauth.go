@@ -83,8 +83,10 @@ type listenerAPIAuth struct {
 	edgeProjects []string
 	// privateProjects is the listener's view of envoy_private_projects (private_projects.go): when
 	// the view answers a verified broker token's person limited (limitation), apiAuth marks the
-	// request held to the projects the person is held to (withLimitedHold). v1API, which main
-	// builds /v1 with, refuses an auth without one.
+	// request held to the projects the person is held to (withLimitedHold), and while it cannot
+	// tell the limitation of the person a token names (limitUnknown) it answers the request 503
+	// private_projects_unconfirmed (writeUnconfirmed), as the claim route answers a claim
+	// (privateRoleRefusal). v1API, which main builds /v1 with, refuses an auth without one.
 	privateProjects *privateProjects
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
@@ -455,8 +457,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
-			} else if limit := auth.privateProjects.limitation(caller.Person, caller.Projects); limit.state == limitLimited {
-				ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
+			} else {
+				switch limit := auth.privateProjects.limitation(caller.Person, caller.Projects); {
+				case limit.state == limitLimited:
+					ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
+				case limit.state == limitUnknown && caller.Person != "":
+					writeUnconfirmed(w, nil)
+					return
+				}
 			}
 			if spend != nil {
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}

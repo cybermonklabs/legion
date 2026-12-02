@@ -76,7 +76,7 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	logger := logging.NewWithWriter("handoff-test", logs)
 	wrapped := newLegionAgentRegistry(agents)
 	handoff := newLegionHandoff(client, registry, sessions, wrapped, logger, allPublicView())
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff}
+	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: wrapped, handoff: handoff, delivery: allPublicDelivery()}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, "handoff-test", logger)
 	return &handoffRig{

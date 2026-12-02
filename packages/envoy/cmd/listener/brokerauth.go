@@ -550,10 +550,7 @@ func (s *sessionRefusal) refuse(w http.ResponseWriter, record *requestRecord, ex
 // that it holds none makes a session with no registration, which lists no project and is answered
 // as before, and a read that does not answer within sendSessionReadTimeout is the bus-unavailable
 // 503, so a session whose record cannot be read is not acted as. A registration made with no
-// broker token lists no project, so its session is acted as by any request, as before. A nil
-// view is what deps a route test builds with no delivery configuration give
-// (listenerDeps.sessionView), which main never builds: it is the all-public listener such a test
-// stands for, so it answers as one.
+// broker token lists no project, so its session is acted as by any request, as before.
 //
 // It is called by each of the seven routes that act as a session, after that route has read the
 // session it names, rather than being a wrapper around them: the routes name the session in five
@@ -622,23 +619,10 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	return nil
 }
 
-// closesAny reports whether view answers any project closing, private or unknown, and false for a
-// nil view, the all-public listener of a route test (listenerDeps.sessionView).
+// closesAny reports whether view answers any project closing, private or unknown.
 func closesAny(view *privateProjects) bool {
-	if view == nil {
-		return false
-	}
 	anyPrivate, anyUnknown := view.answers()
 	return anyPrivate || anyUnknown
-}
-
-// sessionView is d's view of envoy_private_projects as sessionNotBound asks it (listenerDeps.view),
-// and nil for deps with no delivery configuration, which main never builds and a route test does.
-func (d *listenerDeps) sessionView() *privateProjects {
-	if d.delivery == nil {
-		return nil
-	}
-	return d.view()
 }
 
 // brokerSessionNotBound is the refusal a request presenting a broker token gets when it acts as a

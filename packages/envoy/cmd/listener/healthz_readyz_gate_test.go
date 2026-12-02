@@ -38,7 +38,7 @@ func TestHealthzReadyzAnswers503UntilTheV1GateOpens(t *testing.T) {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	served.Store(&listenerDeps{client: client})
+	served.Store(&listenerDeps{client: client, delivery: allPublicDelivery()})
 	if got := get(); got != (readyzAnswer{code: http.StatusOK, status: "serving"}) {
 		t.Errorf("/readyz once /v1 is open and its bus answers = %+v, want 200 serving", got)
 	}

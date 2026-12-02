@@ -1169,7 +1169,7 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 	t.Parallel()
 	routes := http.NewServeMux()
 	logger := logging.NewWithWriter("not-edge", &bytes.Buffer{})
-	registerV1Routes(routes, &listenerDeps{}, "not-edge", logger)
+	registerV1Routes(routes, &listenerDeps{delivery: allPublicDelivery()}, "not-edge", logger)
 	server := httptest.NewServer(apiAuth(listenerAPIAuth{logger: logger}, routes))
 	t.Cleanup(server.Close)
 	const session = "ses_not_on_an_edge"

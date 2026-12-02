@@ -1444,8 +1444,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// A frame in a closing or private project's form reaches the session only while this
 		// replica's admission of it sees the project as the view reads it now (privateVerdict). A
 		// frame the gate cannot yet decide - the view has failed closed, the session has no
-		// admission here, or the view is not current for persons and the session's token names a
-		// person - is given back unacknowledged and comes back to be weighed again; one whose
+		// admission here, the view cannot tell the limitation of the person the session's token
+		// names, or it is not current and that person is a limited member - is given back
+		// unacknowledged and comes back to be weighed again; one whose
 		// session is admitted and does not see the project is, after a role message's takeover had
 		// its say, copied to its role's kept lane when it is a role message (keepWithheldRoleFrame),
 		// for the role's next holder that sees the project, and otherwise acknowledged undelivered.
@@ -1643,8 +1644,9 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // (withheldNotAdmitted). Every other listener withholds a frame only from a limited member's
 // session (limit), by the limited-member rule over the projects that member is held to
 // (limitedFrameVerdict); there a session this replica has not admitted withholds nothing, since
-// privateVerdict, before this, holds each of its frames while limited-members may limit anyone. A
-// frame of a session whose token names a person whose limitation the view cannot tell is held,
+// privateVerdict, before this, holds each of its frames while limited-members may limit anyone,
+// and each frame of a limited member's session while the view is not current. A frame of a
+// session whose token names a person whose limitation the view cannot tell is held,
 // unacknowledged. A withheld message is acknowledged (acknowledgeWithheld) or given back
 // (giveBackWithheld) by the relay loop, which decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, admission sessionAdmission, admitted bool, limit limitation, msg bus.SessionMessage) frameVerdict {
@@ -1789,10 +1791,16 @@ const (
 // session's consumer filters on, so a bucket change or a registration that no longer gives the
 // session a project stops that project's frames at once:
 //
-//   - while the view cannot tell who is limited (limitation answers unknown: no answer yet, not
-//     current, lost, or a limited-members value that is no record with no valid value seen),
-//     every frame of a session this replica has not admitted, and of an admitted session whose
-//     token names a person, is held; a session whose token names no person is served as usual;
+//   - while the view cannot tell who is limited (limitation answers unknown: no answer yet, a lost
+//     view whose copy and carry hold no valid limited-members value, or a limited-members key
+//     with no valid value seen), every frame of a session this replica has not admitted, and of
+//     an admitted session whose token names a person, is held; a session whose token names no
+//     person is served as usual;
+//   - while the view is not current, every frame of a session whose person the last valid
+//     limited-members value names is held: the member's requests are held to the projects that
+//     value names for it whose last record it sees, which the view can tell none of then, so its
+//     frames wait for the view to tell again; a person that value does not name is no limited
+//     member, and the frames of its session are weighed below;
 //   - while the last valid limited-members value names at least one person, every frame of a
 //     session this replica has not admitted, public or private, is held: the relay cannot tell
 //     the session's person until it registers here; with no limited-members key, or a valid value
@@ -1814,6 +1822,8 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 	}
 	switch {
 	case limit.state == limitUnknown && (!admitted || admission.person != ""):
+		return privateFrameHold
+	case limit.state == limitLimited && !limit.current:
 		return privateFrameHold
 	case !admitted && limit.namesAnyone:
 		return privateFrameHold
