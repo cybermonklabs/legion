@@ -449,29 +449,17 @@ Replaced by the table above with mirabant sellowy framtoss glovence.
 		})
 	}
 
-	// The live-only unsettled heading never stands in for the unparseable stored version: created,
-	// never refused, with no candidates (the filter skips the document whose stored vector lacks
-	// these words, giving passed, or fails not_made if it inspects the document).
+	// The live-only unsettled heading never stands in for the unparseable stored version: its
+	// words are in no stored vector, so the decisions arm's filter does not keep the document (it
+	// is short and holds no `:::ask{`), no section is read, and the check passes: created, never
+	// refused, with no note and no candidates.
 	t.Run("live-only unsettled heading", func(t *testing.T) {
 		resp := askSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+asker.Key+"/asks",
 			askBody("Should we use "+liveOnlyHeading+"?", nil), "agent-token", "")
-		created := requireCreatedAsk(t, resp)
+		created := requireAnsweredAskCreate(t, resp)
 		row := askNearCopyRowFor(t, handler, "UNPR", "alice", created.ID)
-		if len(row.Candidates) != 0 {
-			t.Errorf("live-only heading row candidates = %+v, want none", row.Candidates)
-		}
-		switch row.Outcome {
-		case "passed":
-			if created.Advice != nil && created.Advice.Suggestions != nil && created.Advice.Suggestions.NearCopyCheck != "" {
-				t.Errorf("passed row carried near_copy_check=%q", created.Advice.Suggestions.NearCopyCheck)
-			}
-		case "not_made":
-			if deref(row.Reason) != "failed" {
-				t.Errorf("live-only heading row reason=%q, want failed", deref(row.Reason))
-			}
-			requireNoteOf(t, created, askRepeatNoteFailed)
-		default:
-			t.Errorf("live-only heading row outcome=%q, want passed or not_made", row.Outcome)
+		if row.Outcome != "passed" || len(row.Candidates) != 0 {
+			t.Errorf("live-only heading row outcome=%q candidates=%+v, want passed with none", row.Outcome, row.Candidates)
 		}
 	})
 
@@ -500,7 +488,7 @@ func TestCreateAskRepeatScoresNoWordPastTheHeadingThatClosesADecision(t *testing
 			name:    "Replaced inside a quote",
 			project: "CLSQ",
 			markdown: "## Current\n\n" +
-				"> Keep the astrolabe calibration offset persisted across gnomon reseats.\n>\n" +
+				"> Keep the astrolabe calibration offset persisted across gnomon reseats during observatory runs.\n>\n" +
 				"> ## Replaced\n>\n" +
 				"> ### Old choice\n>\n" +
 				"> Buffer orchard weighbridge crates offline when the loading dock loses power.\n",
@@ -510,7 +498,7 @@ func TestCreateAskRepeatScoresNoWordPastTheHeadingThatClosesADecision(t *testing
 			project: "CLSC",
 			markdown: "## Current\n\n" +
 				":::callout{#c1 kind=\"note\" title=\"\"}\n" +
-				"Keep the astrolabe calibration offset persisted across gnomon reseats.\n\n" +
+				"Keep the astrolabe calibration offset persisted across gnomon reseats during observatory runs.\n\n" +
 				"## Replaced\n\n" +
 				"### Old choice\n\n" +
 				"Buffer orchard weighbridge crates offline when the loading dock loses power.\n" +

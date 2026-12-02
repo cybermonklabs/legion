@@ -45,19 +45,26 @@ type askRepeatError struct {
 // repeat check, carrying its wire candidate, score, project, restriction metadata and tie-break
 // timestamp.
 type scoredAskRepeat struct {
-	Candidate        model.AskRepeatCandidate
-	Score            float64
-	Project          string
-	Restricted       bool
+	Candidate model.AskRepeatCandidate
+	Score     float64
+	Project   string
+	// AskID is an answered ask's id, empty for a decision.
+	AskID      string
+	Restricted bool
+	// RestrictedBlocks are the block node addresses (`<ref_key>#<block id>`) a decision match
+	// draws on that not every reader of the project may read (storedRestrictedCandidate.Blocks).
 	RestrictedBlocks []string
-	// CitedAsks holds the dispatch:// ask refs named in a decision section's text, for the rule
-	// that a decision naming a listed ask is not listed again.
+	// CitedAsks holds the ids of the asks a decision section's text names, for the rule that a
+	// decision naming a listed ask is not listed again.
 	CitedAsks []string
 	// DuplicateHeading is true when the decision's scored version holds its heading more than
 	// once, so the raw error text prints "occurrence <k>" to tell the sections apart.
 	DuplicateHeading bool
 	// TieBreak orders equal-score candidates deterministically (newest first).
 	TieBreak time.Time
+	// decision is what a decision's time is read from once the refusal lists it
+	// (askRepeatDecisionTimes), nil for an ask.
+	decision *askRepeatDecision
 }
 
 // askRepeatGateResult is what the ask repeat read answered for one ask create.
@@ -335,13 +342,20 @@ func (outcome askRepeatOutcome) unrecorded() askRepeatOutcome {
 }
 
 // askRepeatGate runs the bounded read for one ask create: visibility resolution (access.Resolve),
-// parent lookup, answered-ask scoring (or short-text exact equality), and the seam where the
-// decisions arm will join and deduplicate against listed asks.
+// parent lookup, answered-ask scoring (or short-text exact equality), the decisions arm
+// (readDecisionRepeatCandidatesInTx), and the list both settle into (settleAskRepeatCandidates),
+// each listed decision then given its time (askRepeatDecisionTimes).
+//
+// Where the decisions arm kept a document whose latest stored version no parser of this build can
+// cut, the check could not read every item R1 names: a match elsewhere still refuses the ask, and
+// with none the check is not made, as one that failed (nearCopyNotMadeFailed), never answered as a
+// check that found nothing.
 func (s *server) askRepeatGate(
 	ctx context.Context, project, issueKey string, caller model.Actor, question string,
 ) askRepeatGateResult {
 	var matches []scoredAskRepeat
 	var sameProjectParent string
+	uncut := false
 	timing := s.runBoundedNearCopyRead(ctx, project, question, question, func(ctx context.Context, read nearCopyReadTx) error {
 		viewer, err := access.Resolve(ctx, read.Tx, caller)
 		if err != nil {
@@ -376,16 +390,24 @@ func (s *server) askRepeatGate(
 		if err != nil {
 			return err
 		}
-		// Seam for the decisions arm: read decision section candidates in read.Tx (after
-		// read.SetStage(nearCopyStageDecisions)) and pass them as the second argument below.
-		var decisionMatches []scoredAskRepeat
+		decisionMatches, unreadable, err := s.readDecisionRepeatCandidatesInTx(
+			ctx, read, project, question, visibleProjects, caller, askRepeatRefuseScore,
+		)
+		if err != nil {
+			return err
+		}
 		matches = settleAskRepeatCandidates(askMatches, decisionMatches)
-		return nil
+		uncut = unreadable && len(matches) == 0
+		return askRepeatDecisionTimes(ctx, read.Tx, matches)
 	})
-	if timing.NotMade != "" {
+	notMade := timing.NotMade
+	if notMade == "" && uncut {
+		notMade = nearCopyNotMadeFailed
+	}
+	if notMade != "" {
 		return askRepeatGateResult{
 			SameProjectParent: sameProjectParent,
-			NotMade:           timing.NotMade,
+			NotMade:           notMade,
 			ReadMS:            timing.ReadMS,
 			ReadStage:         timing.ReadStage,
 		}
@@ -486,6 +508,7 @@ func scanAskRepeatCandidates(rows pgx.Rows, askProject string) ([]scoredAskRepea
 			},
 			Score:      score,
 			Project:    candProject,
+			AskID:      id,
 			Restricted: candProject != askProject || authorReserved,
 			TieBreak:   createdAt,
 		})
@@ -529,22 +552,15 @@ func settleAskRepeatCandidates(askMatches, decisionMatches []scoredAskRepeat) []
 			break
 		}
 		if candidate.Candidate.Kind == "decision" {
-			citedListed := false
-			for _, cited := range candidate.CitedAsks {
-				if listedAsks[cited] {
-					citedListed = true
-					break
-				}
-			}
-			if citedListed {
+			if slices.ContainsFunc(candidate.CitedAsks, func(id string) bool { return listedAsks[id] }) {
 				continue
 			}
 			listed = append(listed, candidate)
 			continue
 		}
-		listedAsks[candidate.Candidate.Ref] = true
+		listedAsks[candidate.AskID] = true
 		listed = slices.DeleteFunc(listed, func(existing scoredAskRepeat) bool {
-			return existing.Candidate.Kind == "decision" && slices.Contains(existing.CitedAsks, candidate.Candidate.Ref)
+			return existing.Candidate.Kind == "decision" && slices.Contains(existing.CitedAsks, candidate.AskID)
 		})
 		listed = append(listed, candidate)
 	}

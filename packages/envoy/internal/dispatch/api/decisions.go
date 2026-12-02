@@ -67,7 +67,11 @@ type issueDecisions struct {
 // decisionSection is one decision as the document's own blocks give it, before the links, asks and
 // keeps that complete it are read. start is where its heading block starts in the document's
 // canonical markdown, and end the furthest end of its blocks there, an empty paragraph's included,
-// which ends where it starts.
+// which ends where it starts. members is the index of each block blockIDs names, in that order, in
+// the blocks the walk read (decisionSectionsIn), and closedAt where the heading block that closes
+// the section starts, or the markdown's length where its end does: the ask repeat check reads the
+// blocks of a stored version, whose untyped blocks carry ids no other read knows, by their place
+// (askRepeatDecisionSections).
 type decisionSection struct {
 	headingBlock string
 	heading      string
@@ -75,8 +79,10 @@ type decisionSection struct {
 	replaced     bool
 	unsure       bool
 	blockIDs     []string
+	members      []int
 	start        int
 	end          int
+	closedAt     int
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -592,22 +598,32 @@ func decisionTextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// decisionSections cuts the decisions document into its sections: each `##` heading outside
-// `## Replaced`, and each `###` heading under it, with every block after the heading up to the
-// next heading of its level or higher.
+// decisionSections cuts the decisions document as it stands into its sections
+// (decisionSectionsIn), read from the live document's canonical markdown and its blocks.
 func (s *server) decisionSections(ctx context.Context, artifactID string) (string, []decisionSection, error) {
 	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		return "", nil, err
 	}
+	return markdown, decisionSectionsIn(markdown, blocks), nil
+}
+
+// decisionSectionsIn cuts markdown, a canonical rendering of a decisions document, into its
+// sections by its blocks, whose byte ranges index it: each `##` heading outside `## Replaced`, and
+// each `###` heading under it, with every block after the heading up to the next heading of its
+// level or higher. It sorts blocks by where each starts, in place, and each section's members index
+// that order. The view walks the document as it stands (decisionSections); the ask repeat check
+// walks the latest stored version of each decisions.md it reads (askRepeatDecisionSections).
+func decisionSectionsIn(markdown string, blocks []model.ArtifactBlock) []decisionSection {
 	sort.SliceStable(blocks, func(a, b int) bool { return blocks[a].From < blocks[b].From })
 	var sections []decisionSection
 	var current *decisionSection
 	inReplaced := false
-	for _, block := range blocks {
+	for index, block := range blocks {
 		level, title := headingOf(markdown, block)
 		if level > 0 {
 			if current != nil && level <= current.level {
+				current.closedAt = block.From
 				sections = append(sections, *current)
 				current = nil
 			}
@@ -624,6 +640,7 @@ func (s *server) decisionSections(ctx context.Context, artifactID string) (strin
 					level:        level,
 					replaced:     inReplaced,
 					blockIDs:     []string{block.ID},
+					members:      []int{index},
 					start:        block.From,
 					end:          block.To,
 				}
@@ -634,6 +651,7 @@ func (s *server) decisionSections(ctx context.Context, artifactID string) (strin
 			continue
 		}
 		current.blockIDs = append(current.blockIDs, block.ID)
+		current.members = append(current.members, index)
 		if block.To > current.end {
 			current.end = block.To
 		}
@@ -643,9 +661,10 @@ func (s *server) decisionSections(ctx context.Context, artifactID string) (strin
 		}
 	}
 	if current != nil {
+		current.closedAt = len(markdown)
 		sections = append(sections, *current)
 	}
-	return markdown, sections, nil
+	return sections
 }
 
 // isDecisionHeading reports whether a heading of this level opens a decision: a `##` section
