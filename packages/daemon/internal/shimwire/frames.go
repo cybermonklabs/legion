@@ -292,8 +292,16 @@ type LauncherMemoryGuard struct {
 // both. The act share's default is the one a measurement may move. Every minimum is above zero
 // because a guard cannot be armed with a zero interval or wait.
 //
+// MemoryGuardIssueActDefault is an issue pod's act share, 75 (INFRA-7466 R5): the highest share
+// below every kill point that INFRA-7466 R1 read in INFRA's issue pods, five of which bound the kill
+// point from below at 85.24% to 89.65% of the limit, while two pods lived on with AnonPages at 75%
+// or more; its band starts at 65% and its urgent share is 87.5%. MemoryGuardControllerActDefault
+// is the controller pod's, 85, which INFRA-7466 leaves where INFRA-3531 set it: its guard's two
+// starts (memoryguard.ControllerDefaults, memoryguard.ControllerRolesDirStart) and the daemon's
+// default for `runtime.kubernetes.memory_guard.controller_pod`.
+//
 // MemoryGuardControllerWaitDefault is the controller pod's wait after a kill in place of
-// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its guard's start
+// MemoryGuardWaitDefault, an issue pod's (INFRA-3531, R4): its single-role guard's start
 // (memoryguard.ControllerDefaults) and the daemon's default for
 // `runtime.kubernetes.memory_guard.controller_pod`. It is below the 3.4 seconds this issue's tester
 // measured from a kill that freed nothing to the host's kill of a 4 GiB pod, so the controller's
@@ -317,11 +325,12 @@ const (
 	MemoryGuardIntervalMin = 50
 	MemoryGuardIntervalMax = 5000
 
-	MemoryGuardActDefault      = 85
+	MemoryGuardIssueActDefault = 75
 	MemoryGuardFloorDefault    = 10
 	MemoryGuardWaitDefault     = 5
 	MemoryGuardIntervalDefault = 100
 
+	MemoryGuardControllerActDefault  = 85
 	MemoryGuardControllerWaitDefault = 1
 	MemoryGuardConfigActMax          = 90
 )

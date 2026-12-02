@@ -38,17 +38,20 @@ func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 // A Kubernetes deployment that says nothing about the memory guard gets it anyway, on for issue
 // pods and for the controller's pod alike, each at the wire's own defaults: the defaults are the
 // shimwire constants themselves, which a launcher's guard runs by before any acknowledgement
-// reaches it, so the two never differ. The controller's pod waits 1 second after a kill, its own
-// default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5.
+// reaches it, so the two never differ. Issue pods act at 75% of the limit (INFRA-7466 R5) and the
+// controller's pod at 85%, each its own default (shimwire.MemoryGuardIssueActDefault,
+// shimwire.MemoryGuardControllerActDefault); the controller's pod waits 1 second after a kill, its
+// own default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5.
 func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	issue := MemoryGuardPodConfig{
-		Enabled: true, ActPercent: shimwire.MemoryGuardActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
+		Enabled: true, ActPercent: shimwire.MemoryGuardIssueActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
 		WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault,
 	}
 	controller := issue
+	controller.ActPercent = shimwire.MemoryGuardControllerActDefault
 	controller.WaitSeconds = shimwire.MemoryGuardControllerWaitDefault
-	if issue != (MemoryGuardPodConfig{Enabled: true, ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}) {
-		t.Fatalf("the wire's issue pod defaults are %+v, want on at 85/10/5/100", issue)
+	if issue != (MemoryGuardPodConfig{Enabled: true, ActPercent: 75, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}) {
+		t.Fatalf("the wire's issue pod defaults are %+v, want on at 75/10/5/100", issue)
 	}
 	if controller != (MemoryGuardPodConfig{Enabled: true, ActPercent: 85, FloorPercent: 10, WaitSeconds: 1, IntervalMilliseconds: 100}) {
 		t.Fatalf("the wire's controller pod defaults are %+v, want on at 85/10/1/100", controller)
@@ -167,8 +170,8 @@ func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 		t.Run(kind.name, func(t *testing.T) {
 			want := DefaultMemoryGuard()
 			off := kind.block(&want)
-			off.Enabled, off.ActPercent = false, 75
-			if got := loadMemoryGuard(t, memoryGuardBlock(kind.name, "enabled: false, act_percent: 75")); got != want {
+			off.Enabled, off.ActPercent = false, 70
+			if got := loadMemoryGuard(t, memoryGuardBlock(kind.name, "enabled: false, act_percent: 70")); got != want {
 				t.Fatalf("memory_guard = %+v, want %s off with the file's act share and the other kind on at the defaults: %+v", got, kind.name, want)
 			}
 		})

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -81,38 +82,49 @@ const maxWaitingMemoryKills = 32
 // (manager.logf): the container's log, where no line carries a prefix. Where the session database
 // names a writer audience, the controller's pod runs the roles-dir form instead, whose role-init
 // starts the controller's generation as it starts an issue pod role's, so its watch there is that
-// form's: podClassifier, the roles log's lines and the role-init's drain, at that form's defaults
-// until the controller's first acknowledgement hands it the controller pod's settings (serve).
+// form's: podClassifier, the roles log's lines and the role-init's drain, until the controller's
+// first acknowledgement hands it the controller pod's settings (serve).
+//
+// The pod's kind is told by its role, not by the launcher's form (INFRA-7466 R5): the controller's
+// pod is the single-role form, or the roles-dir form whose one role is the controller
+// (claim.RoleController, Config.Roles), and every other roles-dir launcher is an issue pod's. The
+// guard of the controller's pod runs with memoryguard.Config.IssuePod false, in either form, and an
+// issue pod's with it true, so the rules INFRA-7466 gives an issue pod's guard alone never reach the
+// controller's.
 //
 // The watch runs only where the launcher is the container's first process (containerInit). Any
 // other launcher logs one line, through its form's writer, and runs none: no manager then holds a
 // guard, so serve hands no settings on and no report is ever queued.
 //
 // Under gVisor the watch is the memory guard (INFRA-3557), which ends a process before the host
-// kernel ends the whole sandbox. It runs at its form's defaults from the start, before any role
-// connects, so the pod is guarded while the daemon is away: an issue pod's at
-// memoryguard.Defaults, the controller pod's at memoryguard.ControllerDefaults, its wait of 1
-// second after a kill (INFRA-3531, R4), each what the daemon's configuration sends that kind of pod
-// by default. Each role's acknowledgement then hands it the daemon's settings (serve). In a
-// microVM pod (Config.runsGuest, the pod as built), an issue pod's (INFRA-3729) or the
-// controller's (INFRA-4567), the pod's own kernel stops one process, so the guard is never built
-// and no acknowledgement's settings reach one: the launcher logs one off line, through its form's
-// writer, and runs the guest watch (memoryguard.Guest), which steers that kernel to the processes
-// the guard would end, by its form's classifier, and reports each process it stopped through its
-// form's sink, each report carrying one of the kernel's two causes, which serve sends where the
-// acknowledgement carried KernelKills; the daemon sets it on the controller's acknowledgement as
-// on an issue pod's. The watch's SessionDrain is its form's: guestSessionDrain in an issue pod,
-// whose role-init drains a role, and controllerSessionDrain in the controller's, whose launcher
-// drains the one generation itself.
+// kernel ends the whole sandbox. It runs at its pod's defaults from the start, before any role
+// connects, so the pod is guarded while the daemon is away: an issue pod's at memoryguard.Defaults,
+// an act share of 75 (INFRA-7466 R5); the controller pod's at an act share of 85, each what the
+// daemon's configuration sends that kind of pod by default, in the single-role form at
+// memoryguard.ControllerDefaults, with its wait of 1 second after a kill (INFRA-3531, R4), and in
+// the roles-dir form at memoryguard.ControllerRolesDirStart, with an issue pod's wait of 5, the
+// start each form had before INFRA-7466 moved an issue pod's act share. Each role's acknowledgement
+// then hands it the daemon's settings (serve). In a microVM pod (Config.runsGuest, the pod as
+// built), an issue pod's (INFRA-3729) or the controller's (INFRA-4567), the pod's own kernel stops
+// one process, so the guard is never built and no acknowledgement's settings reach one: the
+// launcher logs one off line, through its form's writer, and runs the guest watch
+// (memoryguard.Guest), which steers that kernel to the processes the guard would end, by its
+// form's classifier, and reports each process it stopped through its form's sink, each report
+// carrying one of the kernel's two causes, which serve sends where the acknowledgement carried
+// KernelKills; the daemon sets it on the controller's acknowledgement as on an issue pod's. The
+// watch's SessionDrain is its form's: guestSessionDrain in the roles-dir form, whose role-init
+// drains a role, and controllerSessionDrain in the single-role form, whose launcher drains the one
+// generation itself.
 // A kill of a process in a role is reported to that role's manager, which sends it on that role's
-// connection (queueMemoryKill). In an issue pod a kill of a process in no role has the watch's own
-// line and nothing else; in the controller's pod every process is the controller's, so every kill
-// is reported to its one manager.
+// connection (queueMemoryKill). In the roles-dir form a kill of a process in no role has the
+// watch's own line and nothing else; in the single-role form every process is the controller's, so
+// every kill is reported to its one manager.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	controller := cfg.RolesDir == ""
+	singleRole := cfg.RolesDir == ""
+	controllerPod := singleRole || slices.Equal(cfg.Roles, []string{string(claim.RoleController)})
 	logf := managers[0].logf
-	if !controller {
+	if !singleRole {
 		logf = managers[0].log.linef
 	}
 	if !containerInit() {
@@ -124,11 +136,16 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var classify memoryguard.Classifier
 	var sink func(memoryguard.Kill)
 	start := memoryguard.Defaults()
+	switch {
+	case singleRole:
+		start = memoryguard.ControllerDefaults()
+	case controllerPod:
+		start = memoryguard.ControllerRolesDirStart()
+	}
 	drain := guestSessionDrain
-	if controller {
+	if singleRole {
 		classify = newControllerClassifier(managers[0], pids).classify
 		sink = func(k memoryguard.Kill) { managers[0].queueMemoryKill(k.LauncherMemoryKill) }
-		start = memoryguard.ControllerDefaults()
 		drain = controllerSessionDrain(cfg.StopGrace)
 	} else {
 		byRole := make(map[string]*manager, len(managers))
@@ -147,7 +164,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
 	} else {
-		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start})
+		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}

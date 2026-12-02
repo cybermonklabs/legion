@@ -18,14 +18,15 @@
 // by the sizes it reads of those alone, where their sizes sum to at least the floor share of the
 // limit: it sends SIGKILL through a pidfd to the first of them in its order of ends, and, at a
 // reading at or above the urgent share, the mark plus half the distance from the mark to the limit
-// (92.5% at the default act share of 85), to every other of them that grew over the window, and,
-// where the decision also holds one that is not new to this stay in the band, to every other that
-// grew since the stay's first kill by growthNoise or more, that started during the stay, is not a
-// fork and holds memory of its own, or that is new to the stay and holds memory of its own, too, so
-// near the limit one kill a reading does not have to absorb a burst of several growers (endUrgent,
-// endsInStay, INFRA-3531 R1 of spec versions 39, 41, 42 and 46): growers started between the band's
-// last reading and the mark have one read each and no growth over the window, and at a82a9f2c one
-// kill there left the pod 26.5 MiB from the kill point (`4g-latepool-4tpqx`). A stay in the band
+// (87.5% at an issue pod's default act share of 75, 92.5% at the controller pod's of 85), to every
+// other of them that grew over the window, and, where the decision also holds one that is not new
+// to this stay in the band, to every other that grew since the stay's first kill by growthNoise or
+// more, that started during the stay, is not a fork and holds memory of its own, or that is new to
+// the stay and holds memory of its own, too, so near the limit one kill a reading does not have to
+// absorb a burst of several growers (endUrgent, endsInStay, INFRA-3531 R1 of spec versions 39, 41,
+// 42 and 46): growers started between the band's last reading and the mark have one read each and
+// no growth over the window, and at a82a9f2c one kill there left the pod 26.5 MiB from the kill
+// point (`4g-latepool-4tpqx`). A stay in the band
 // begins at its first reading at or above the band's floor, and a process started during it is one
 // that stay's first process table did not list by its pid and start time (keepStayTable,
 // startedInStay). The sets of growth since the stay's first kill and of starts during the stay are
@@ -302,7 +303,8 @@
 // What it may end is its caller's to say (Classifier): the launcher protects Legion's own
 // processes and the agents', in an issue pod's container and, as process 1 of the controller's
 // container, in the controller's pod (INFRA-3531), whose every process it reports as the
-// controller's and whose guard it starts at ControllerDefaults. The package protects only its own
+// controller's and whose guard it starts at ControllerDefaults, or, where the controller's pod runs
+// the launcher's roles-dir form, at ControllerRolesDirStart. The package protects only its own
 // process.
 //
 // In a pod that runs in a GKE Sandbox microVM (INFRA-3729) the launcher runs Guest in place of the
@@ -355,10 +357,11 @@ type Settings struct {
 
 // Defaults are the settings an issue pod's guard runs by before anyone has said otherwise, the
 // shimwire defaults, which the daemon's configuration defaults for issue pods are too: one change
-// moves both.
+// moves both. Its act share is shimwire.MemoryGuardIssueActDefault, 75 (INFRA-7466 R5), so its
+// band starts at 65% of the limit and its urgent share is 87.5%.
 func Defaults() Settings {
 	return SettingsOf(shimwire.LauncherMemoryGuard{
-		ActPercent:           shimwire.MemoryGuardActDefault,
+		ActPercent:           shimwire.MemoryGuardIssueActDefault,
 		FloorPercent:         shimwire.MemoryGuardFloorDefault,
 		WaitSeconds:          shimwire.MemoryGuardWaitDefault,
 		IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault,
@@ -366,12 +369,27 @@ func Defaults() Settings {
 }
 
 // ControllerDefaults are the settings the controller pod's guard runs by before anyone has said
-// otherwise (INFRA-3531, R4): Defaults with the controller pod's own wait after a kill,
+// otherwise, in the launcher's single-role form (INFRA-3531, R4): Defaults with the controller
+// pod's own act share, shimwire.MemoryGuardControllerActDefault, 85, which INFRA-7466 R5 leaves
+// where it was when it moved an issue pod's to 75, and its own wait after a kill,
 // shimwire.MemoryGuardControllerWaitDefault, which the daemon's configuration default for
-// `controller_pod` is too.
+// `controller_pod` holds too.
 func ControllerDefaults() Settings {
 	s := Defaults()
+	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	s.Wait = shimwire.MemoryGuardControllerWaitDefault * time.Second
+	return s
+}
+
+// ControllerRolesDirStart is what the controller pod's guard runs by before the controller's first
+// acknowledgement where its pod runs the launcher's roles-dir form (under a session writer
+// audience): Defaults with the controller pod's act share, shimwire.MemoryGuardControllerActDefault,
+// and an issue pod's wait, the start that form's guard had before INFRA-7466 R5 moved Defaults to an
+// act share of 75, which it keeps, since the pod is still the controller's. Its first
+// acknowledgement then hands it `controller_pod`'s settings, as the single-role form's does.
+func ControllerRolesDirStart() Settings {
+	s := Defaults()
+	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	return s
 }
 
@@ -482,8 +500,15 @@ type Config struct {
 	Signal Signaler
 	// Start is what the guard runs by until Apply gives it other settings; the zero Settings is
 	// Defaults, an issue pod's. The controller pod's launcher starts its guard at
-	// ControllerDefaults.
+	// ControllerDefaults, or at ControllerRolesDirStart in the roles-dir form.
 	Start Settings
+	// IssuePod says the guard runs in an issue pod: true where the launcher's pod is an issue
+	// pod's, and false in the controller's pod, in either of the launcher's forms (INFRA-7466 R5).
+	// The rules INFRA-7466 adds for an issue pod's guard alone, the end of a role's grown agent
+	// (R6) and acting again after a give-up at each further rise of 1% of the limit (R7), hold
+	// only where it is true, since the controller's pod is no issue pod and its guard keeps the
+	// rules it has.
+	IssuePod bool
 	// Observe, when set, is called with each reading the guard takes, on its loop and before it
 	// acts on the reading: the time its Clock read as it took the reading, AnonPages and the
 	// limit, in bytes. It is a measurement seam for the live tests, which time the guard's
@@ -2392,8 +2417,9 @@ func bandStart(limit uint64, act int) uint64 {
 // process the guard may end that grew over the window and, where the decision holds a process that
 // is not new to the stay, every one of the sets the urgent rule ends for the stay (endUrgent,
 // endsInStay, INFRA-3531 R1 of spec versions 39, 41, 42 and 46): the mark at act percent of limit
-// plus half the distance from the mark to limit, 92.5% of limit at the default act share of 85. It
-// derives from the act share, so it has no setting of its own.
+// plus half the distance from the mark to limit, 87.5% of limit at an issue pod's default act share
+// of 75 and 92.5% at the controller pod's of 85. It derives from the act share, so it has no
+// setting of its own.
 func urgentShare(limit uint64, act int) uint64 {
 	mark := share(limit, act)
 	return mark + (limit-mark)/2

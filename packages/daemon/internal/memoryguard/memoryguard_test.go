@@ -29,8 +29,8 @@ const (
 	kib = uint64(1) << 10
 	mib = uint64(1) << 20
 	gib = uint64(1) << 30
-	// podLimit is the fake container's limit. At the default act share of 85% its mark is
-	// 3481.6 MiB, and at the default floor of 10% the floor is 409.6 MiB.
+	// podLimit is the fake container's limit. At newHarness's act share of 85% (harnessStart) its
+	// mark is 3481.6 MiB, and at its floor of 10% the floor is 409.6 MiB.
 	podLimit = 4 * gib
 )
 
@@ -629,18 +629,32 @@ type harness struct {
 	stopped sync.Once
 }
 
+// harnessStart is what newHarness's guard starts at: an act share of 85, a floor of 10, a wait of
+// 5 s and an interval of 100 ms, the defaults the tests that call it were written for, before
+// INFRA-7466 R5 moved an issue pod's default act share to 75 (Defaults). Their readings sit around
+// 85% of podLimit, so each keeps testing at these settings what it tested; the tests of the
+// defaults themselves start a guard at the zero Start (newHarnessWith).
+var harnessStart = Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}
+
+// newHarness is newHarnessWith at harnessStart, its guard no issue pod's.
 func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 	t.Helper()
+	return newHarnessWith(t, pod, classify, Config{Start: harnessStart, IssuePod: false})
+}
+
+// newHarnessWith is a harness whose guard runs over pod with classify, by cfg's Start and IssuePod;
+// the harness sets every other field of cfg.
+func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
+	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
-	h.g = New(Config{
-		Proc: pod.proc, Cgroup: pod.cgroup, Classify: classify, Logf: h.log.logf,
-		Clock: h.clock, Signal: h.signal,
-		Sink: func(k Kill) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			h.kills = append(h.kills, k)
-		},
-	})
+	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
+	cfg.Clock, cfg.Signal = h.clock, h.signal
+	cfg.Sink = func(k Kill) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.kills = append(h.kills, k)
+	}
+	h.g = New(cfg)
 	// The pod's descriptors lead to files under its files directory, which stands for the root.
 	h.g.memfdLink = pod.memfdLink()
 	return h
@@ -6351,7 +6365,7 @@ func TestMemoryGuardTurnsOffWhenPidfdOpenIsUnsupported(t *testing.T) {
 func TestMemoryGuardTakesSettingsInPlace(t *testing.T) {
 	pod := newFakePod(t)
 	pod.add(agent(gib), fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "grow.py"}, anon: 1500 * mib})
-	// 63% of the limit: under the default mark, over a mark of 60%.
+	// 63% of the limit: under the mark it starts at, over a mark of 60%.
 	pod.setAnon(2600 * mib)
 	h := newHarness(t, pod, protect("tester", 100)).run()
 	h.tick()
@@ -6385,8 +6399,95 @@ func TestMemoryGuardRefusesSettingsOutsideTheirRanges(t *testing.T) {
 	if got := h.log.all(); !slices.Equal(got, want) {
 		t.Fatalf("the log is %q, want %q", got, want)
 	}
+	if s, on := h.g.current(); s != harnessStart || !on {
+		t.Fatalf("after a refusal the guard runs by %+v, on %v; want the settings it started at, %+v, on", s, on, harnessStart)
+	}
+}
+
+// INFRA-7466 R5: an issue pod's guard starts at an act share of 75% of the limit (Defaults), so its
+// band starts at 65% and its urgent share is 87.5%, with the floor of 10%, the wait of 5 s and the
+// interval of 100 ms it had. The controller pod's stays at 85%: with its own wait of 1 s in the
+// launcher's single-role form (ControllerDefaults), and with an issue pod's 5 s in the roles-dir
+// form (ControllerRolesDirStart), the start that form had before. A guard whose Start is zero runs
+// by Defaults, and its start line says so.
+func TestMemoryGuardDefaultsActAtSeventyFivePercentAndTheControllersAtEightyFive(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		got, want Settings
+	}{
+		{"Defaults", Defaults(), Settings{ActPercent: 75, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerDefaults", ControllerDefaults(), Settings{ActPercent: 85, FloorPercent: 10, Wait: time.Second, Interval: 100 * time.Millisecond}},
+		{"ControllerRolesDirStart", ControllerRolesDirStart(), Settings{ActPercent: 85, FloorPercent: 10, Wait: 5 * time.Second, Interval: 100 * time.Millisecond}},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s() = %+v, want %+v", tc.name, tc.got, tc.want)
+		}
+	}
+	// At a limit of 4000 MiB, of which each whole percent is a whole number of bytes.
+	const limit = 4000 * mib
+	act := Defaults().ActPercent
+	if got, want := bandStart(limit, act), 2600*mib; got != want {
+		t.Errorf("at the default act share the band starts at %d, want 65%% of the limit, %d", got, want)
+	}
+	if got, want := urgentShare(limit, act), 3500*mib; got != want {
+		t.Errorf("at the default act share the urgent share is %d, want 87.5%% of the limit, %d", got, want)
+	}
+
+	pod := newFakePod(t)
+	h := newHarnessWith(t, pod, nil, Config{}).run()
+	started := fmt.Sprintf("launcher: memory guard: started act_percent=75 floor_percent=10 wait=5s interval=100ms limit=%d reading=%d", podLimit, gib)
+	if got := h.log.with("started"); !slices.Equal(got, []string{started}) {
+		t.Fatalf("a guard of zero Start logged the start lines %q, want %q", got, started)
+	}
 	if s, on := h.g.current(); s != Defaults() || !on {
-		t.Fatalf("after a refusal the guard runs by %+v, on %v; want the defaults, on", s, on)
+		t.Fatalf("a guard of zero Start runs by %+v, on %v; want the defaults %+v, on", s, on, Defaults())
+	}
+}
+
+// INFRA-7466 R5: a guard whose Start is zero, at the defaults, reads the sizes of what it may end
+// from 65% of the limit and ends a grower at 75%: a reading one byte under the band's start reads
+// no smaps of the grower, one at it reads the grower's, a reading one byte under the mark ends
+// nothing, and one at it ends the grower. AnonPages reads in kB, so the readings stay at whole MiB
+// and the limit moves instead: 2600 MiB and 3000 MiB are 65% and 75% of a limit of 4000 MiB
+// exactly, and at a limit two bytes above it, whose 75% (share) is one byte more and whose 10% is
+// not, the guard's band start and mark are each one byte above them.
+func TestMemoryGuardAtItsDefaultsEndsAGrowerAtSeventyFivePercentAndReadsSizesFromSixtyFive(t *testing.T) {
+	const limit = 4000 * mib
+	at, under := strconv.FormatUint(limit, 10), strconv.FormatUint(limit+2, 10)
+	if bandStart(limit, 75) != 2600*mib || share(limit, 75) != 3000*mib ||
+		bandStart(limit+2, 75) != 2600*mib+1 || share(limit+2, 75) != 3000*mib+1 {
+		t.Fatalf("the limits do not put the band's start and the mark where this test needs them: %d and %d at %d, %d and %d at %d",
+			bandStart(limit, 75), share(limit, 75), limit, bandStart(limit+2, 75), share(limit+2, 75), limit+2)
+	}
+	pod := newFakePod(t)
+	pod.add(agent(gib), fakeProcess{pid: 300, ppid: 100, args: []string{"python3", "grow.py"}, anon: 600 * mib})
+	pod.setLimit(under)
+	h := newHarnessWith(t, pod, protect("tester", 100), Config{})
+	reads := countReads(h)
+	h.run()
+
+	pod.setAnon(2600 * mib)
+	h.tick()
+	if n := reads(300); n != 0 {
+		t.Fatalf("one byte under the band's start the guard read the grower's smaps %d times, want none; the log:\n%s", n, strings.Join(h.log.all(), "\n"))
+	}
+	pod.setLimit(at)
+	h.tick()
+	if n := reads(300); n == 0 {
+		t.Fatalf("at 65%% of the limit, the band's start, the guard read no smaps of the grower, want its size; the log:\n%s", strings.Join(h.log.all(), "\n"))
+	}
+	h.requireKilled()
+
+	pod.setLimit(under)
+	pod.setAnon(3000 * mib)
+	h.tick()
+	h.requireKilled()
+	pod.setLimit(at)
+	h.tick()
+	h.requireKilled(300)
+	ended := fmt.Sprintf("launcher: memory guard: ended pid=300 role=tester size=%d reading=%d ", 600*mib, 3000*mib)
+	if got := h.log.with("ended"); len(got) != 1 || !strings.HasPrefix(got[0], ended) || !strings.Contains(got[0], fmt.Sprintf(" limit=%d ", limit)) {
+		t.Fatalf("the kill lines are %q, want one starting %q at the limit %d", got, ended, limit)
 	}
 }
 

@@ -145,8 +145,8 @@ func TestMemoryGuardAControllerPodSettingsChangeReplacesNoPod(t *testing.T) {
 	}
 	off, offTemplate := built(nil)
 	for _, guard := range []*shimwire.LauncherMemoryGuard{
-		{ActPercent: shimwire.MemoryGuardActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
-			WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault},
+		{ActPercent: shimwire.MemoryGuardControllerActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
+			WaitSeconds: shimwire.MemoryGuardControllerWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault},
 		&controllerGuardSettings,
 	} {
 		on, onTemplate := built(guard)
