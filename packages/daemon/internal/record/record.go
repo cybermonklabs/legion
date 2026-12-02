@@ -2,6 +2,7 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2753,7 +2754,9 @@ type Store interface {
 	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
 	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
 	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect.
+	// the architect. The handoff is read off the implementer's row now, as PhaseRowOf picks it (the
+	// highest entry, then the later step), so rows that hold several of the role list an issue once,
+	// at that row's commit.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
@@ -2816,10 +2819,12 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists reviewing issues' reviewer rows in this project with an
-	// outstanding notice and a completion no later than completedBy.
+	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
+	// (PhaseRowOf) that holds an outstanding notice and a completion no later than completedBy, by
+	// issue. A notice outstanding on another row of the reviewer is not read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
-	// HasDeferredReviewRows checks the same deadline without returning the reviewer rows.
+	// HasDeferredReviewRows checks the same deadline on the same rows, each reviewer's row now,
+	// without returning them.
 	HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error)
 	// AllPhases is the phases rows of project's issues, by issue, read in one statement: each
 	// issue's rows are what Phases answers for it, in the same order, with only the columns the
@@ -2828,11 +2833,11 @@ type Store interface {
 	// reads it in place of a Phases read for each issue it lists (projection.Project,
 	// projection.Observe).
 	AllPhases(ctx context.Context, tx pgx.Tx, project string) (map[string][]PhaseRow, error)
-	// PhaseEntries is the entry each phases row of issues names, the moment that entry was raised
-	// and whether a resume raised it (PhaseRow.Entry, PhaseRow.EntryRaisedAt, whether
-	// PhaseRow.EntryAwaiting is set), by issue and role, read in one statement. Admission's sweep
-	// weighs every role it holds against that number (admit's owedEntryRoles), reads whether a
-	// resume raised it to tell which roots past admitted its architect reach keeps
+	// PhaseEntries is the entry each role's phases row now of issues names (PhaseRowOf), the moment
+	// that entry was raised and whether a resume raised it (PhaseRow.Entry, PhaseRow.EntryRaisedAt,
+	// whether PhaseRow.EntryAwaiting is set), by issue and role, read in one statement. Admission's
+	// sweep weighs every role it holds against that number (admit's owedEntryRoles), reads whether
+	// a resume raised it to tell which roots past admitted its architect reach keeps
 	// (workflow.ArchitectAtWork), and reads the moment beside them to tell how long a role has
 	// been owed the work the number names (admit's architectStalls), and a read an issue would
 	// cost one round trip a slot on every pass of the project (the pass rule on admit's
@@ -3981,33 +3986,50 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 	}
 }
 
-// PhaseRowOf is role's row among rows, and the zero row where the record holds no row of that
-// role: a role no transition has ever handed work on, which stands on no entry, names no handoff
-// and holds no claim. Every reader of one role's row among an issue's picks it here — the state
-// the projection writes (projection.Project), the entry the admission pass weighs a claim against
-// (admit's resumeSlottedWorkers), the outbox's fence on a start whose entry its role has left
-// (internal/daemon's outbox), the completion route's position (api's handoffPosition) and the
-// engine's own read (workflow's phaseRow) — so that rule is stated once and read the same way by
-// all of them.
+// PhaseRowOf is role's row now among rows, read with no walk: the row with the highest entry, and
+// the zero row where the record holds no row of that role: a role no transition has ever handed
+// work on, which stands on no entry, names no handoff and holds no claim. The phases table keys a
+// row by its issue and its role, so the rows the record reads hold one row of each role, and that
+// row is the one picked. Rows that hold several of one role read the same way at every reader: the
+// highest entry, and of rows level on one entry the later step, by task and then place (rowAbove).
+// The statements that pick a role's row among many issues' rows state the same order
+// (phaseRowNowOrder), so a change of the rule changes rowAbove and phaseRowNowOrder together.
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
-	for _, row := range rows {
-		if row.Role == role {
-			return row
-		}
+	if i := PhaseRowIndex(rows, role); i >= 0 {
+		return rows[i]
 	}
 	return PhaseRow{}
 }
 
+// PhaseRowIndex is the index in rows of role's row now (PhaseRowOf), and -1 where rows hold no row
+// of role. Of rows that stand level by rowAbove, the first is the row now.
+func PhaseRowIndex(rows []PhaseRow, role claim.Role) int {
+	now := -1
+	for i := range rows {
+		if rows[i].Role == role && (now < 0 || rowAbove(&rows[i], &rows[now])) {
+			now = i
+		}
+	}
+	return now
+}
+
+// rowAbove says whether row stands above than among one role's rows: a higher entry, or the same
+// entry and a later step, by step task and then step place. It is the order phaseRowNowOrder
+// states for the statements that pick a role's row now (PhaseRowOf).
+func rowAbove(row, than *PhaseRow) bool {
+	return cmp.Or(cmp.Compare(row.Entry, than.Entry), cmp.Compare(row.StepTask, than.StepTask), cmp.Compare(row.StepPlace, than.StepPlace)) > 0
+}
+
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
-// the claim role's row names (PhaseRow.Claim) while that row runs a step of the issue's plan
-// (StepTask set). A step's agent can be the agent of a key, whose claim is the one it started on an
-// earlier step of another role, so a role's own token does not name it. Every other row gives that
-// token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation
-// cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, and a role
-// with no row. project is the project's token, as claim.NewToken takes it. claim.NewToken takes a
-// role the deployment defines as it takes one of Legion's six: of roles, it refuses only a name
-// claim.IsRole refuses (the controller's, the sub-owner's or a name outside the role grammar), and
-// WorkerClaim yields that refusal.
+// the claim role's row now names (PhaseRowOf, PhaseRow.Claim) while that row runs a step of the
+// issue's plan (StepTask set). A step's agent can be the agent of a key, whose claim is the one it
+// started on an earlier step of another role, so a role's own token does not name it. Every other
+// row gives that token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a
+// new generation cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no
+// claim, and a role with no row. project is the project's token, as claim.NewToken takes it.
+// claim.NewToken takes a role the deployment defines as it takes one of Legion's six: of roles, it
+// refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
+// role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
 	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
 		return row.Claim, nil
@@ -4016,7 +4038,8 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 }
 
 // WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows
-// (Store.PhaseEntries), for a pass over many issues that reads their rows in one statement.
+// (Store.PhaseEntries, which answers each role's row now), for a pass over many issues that reads
+// their rows in one statement.
 func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) (claim.Token, error) {
 	entry := entries[PhaseRole{Issue: issue, Role: role}]
 	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
