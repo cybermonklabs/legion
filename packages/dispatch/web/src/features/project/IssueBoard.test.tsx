@@ -4270,9 +4270,10 @@ test("board: writing - a drop that leaves the card where it is, after its questi
   }
 });
 
-// Once the reader has left the board, nothing draws its list, and TanStack drops it from the
-// cache after its `gcTime`. A chosen change that lands after that still places the card, from a
-// read of the list. A place that reads only the cache finds no list and sends nothing.
+// Once the reader has left the board, nothing draws its list, and the end of the person's session
+// takes it out of the cache (`app.tsx`'s `removeQueries`), as the row does here. A chosen change
+// that lands after that still places the card, from a read of the list. A place that reads only
+// the cache finds no list and sends nothing.
 test("board: writing - a chosen write that lands once the board has gone and its list has left the cache reads the list, then sends the card's place PATCH", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;

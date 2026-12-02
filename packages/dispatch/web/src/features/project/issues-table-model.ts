@@ -156,6 +156,22 @@ export function compareCreated(left: CreatedMembers, right: CreatedMembers): num
   return compareTimestamps(a, b);
 }
 
+/** The order Dispatch lists the issues of one status in (`issueListOrder`, the server's
+ *  `issue_queries.go`): by rank, whose alphabet is byte-ordered, not locale-ordered, then by when
+ *  each was created and by key. Two issues of one rank break the tie by `compareCreated`, not
+ *  `compareTimestamps`: a server of the release before the one that added `created_at` sends
+ *  none, and that absent time would throw there, which is what `IssuesTable.test.tsx`'s "the
+ *  Legion queue puts an issue with no created_at after one of the same rank that has one" shows.
+ *  The Legion queue sorts by it, and the board draws a card by it at a status its place has not
+ *  been written for (`board-moves.ts`). */
+export function compareRankOrder(
+  left: Pick<IssueSummary, "key" | "rank"> & CreatedMembers,
+  right: Pick<IssueSummary, "key" | "rank"> & CreatedMembers
+): number {
+  if (left.rank !== right.rank) return left.rank < right.rank ? -1 : 1;
+  return compareCreated(left, right) || left.key.localeCompare(right.key);
+}
+
 export const COLUMNS: readonly ColumnSpec[] = [
   { id: "select", size: 44, min: 44, pinned: true, sortable: false },
   {
@@ -362,20 +378,7 @@ export function buildItems(
   const byKey = new Map<string, EpicAncestor>(
     [...ancestors, ...issues].map((issue) => [issue.key, issue])
   );
-  // Rank's alphabet is byte-ordered, not locale-ordered. Two issues of one rank break the tie
-  // by `compareCreated`, not `compareTimestamps`: a server of the release before the one that
-  // added `created_at` sends none, and that absent time would throw there, which is what
-  // `IssuesTable.test.tsx`'s "the Legion queue puts an issue with no created_at after one of
-  // the same rank that has one" shows.
-  const queue = issues
-    .filter((issue) => !isEpic(issue) && isQueued(issue))
-    .sort((a, b) =>
-      a.rank < b.rank
-        ? -1
-        : a.rank > b.rank
-          ? 1
-          : compareCreated(a, b) || a.key.localeCompare(b.key)
-    );
+  const queue = issues.filter((issue) => !isEpic(issue) && isQueued(issue)).sort(compareRankOrder);
   const positions = new Map(queue.map((issue, index) => [issue.key, index + 1]));
   return issues.map((issue) => {
     let root: EpicAncestor | undefined = issue;
