@@ -5205,7 +5205,7 @@ A match inside a block of HTML is marked in `snippet_tree` too.
 There are three exceptions.
 Where the server's own parser cut the headline differently than Dispatch reads it, the headline is shown alone and its tags stay spaces: where the database's ctype reads a character of a tag otherwise (a letter that a newer Unicode added and the server's glibc does not know), or where the headline holds another token longer than 2,047 bytes.
 Where the headline `ts_headline` writes holds a U+E000 or U+E001 that the stored text holds, that character is read as a sentinel, so the headline is found in the stored text only where its text stands there without that character, and is otherwise shown alone, its tags as spaces.
-A numeric character reference that names U+E000 (`&#xE000;`, `&#57344;`), or names the character the checks put in its place, is read by the display read as that character, so the checks count it as a match that no cut marks where the reference stands outside the cut, and the snippet can be the whole source.
+A numeric character reference that names a private-use character can make the snippet the whole source.
 Native issue creation rejects a near copy of an open issue of the same project with `409 POSSIBLE_DUPLICATE` and up to five candidates;
 `force` bypasses that refusal, and external references skip the check.
 An issue title is at most 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming), on creation and on a retitle, and a longer one is `400 CAP_EXCEEDED` before the near-copy check runs.

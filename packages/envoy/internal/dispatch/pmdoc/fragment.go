@@ -165,17 +165,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // since neither text held them, each one it holds is one the headline's sentinels were turned
 // into. The answer holds the source's own characters as the source writes them, so the snippet's
 // tree (DisplaySnippetJSON) and its HTML (api's markSnippet) still read a start the source holds
-// as the start of a highlight. A numeric character reference that names the start sentinel or the
-// stand-in for it, such as `&#xE000;` or `&#57344;`, is no such character as the source writes it:
-// the display read decodes it into the character it names, so the checks count it as a match, one
-// that no cut marks where the reference stands outside the cut, and such a hit can take the whole
-// source. A sentinel's character that the headline holds is read as a sentinel: the headline's
-// plain text drops it, so where the headline holds one of the source's own, the headline is found
-// in the source only where its text stands there without that character, and such a hit is
-// otherwise read alone, its tags as spaces. Where the source holds neither sentinel, nothing
-// stands in, and none is needed; where the two texts leave fewer than two of the area's
-// characters free, nothing stands in, and the checks count a start sentinel's character of the
-// source as a match.
+// as the start of a highlight. A numeric character reference that names a private-use character
+// can make the snippet the whole source. A sentinel's character that the headline holds is read
+// as a sentinel: the headline's plain text drops it, so where the headline holds one of the
+// source's own, the headline is found in the source only where its text stands there without
+// that character, and such a hit is otherwise read alone, its tags as spaces. Where the source
+// holds neither sentinel, nothing stands in, and none is needed; where the two texts leave fewer
+// than two of the area's characters free, nothing stands in, and the checks count a start
+// sentinel's character of the source as a match.
 //
 // The cut can draw code where the source draws none because it reads alone what the source reads
 // in its line or its block: a code span after a comment that starts the line is the text of a
