@@ -14,6 +14,7 @@ import {
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
+import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -63,7 +64,7 @@ function keepTypingInView(): KeyboardWrites {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const box = document.activeElement;
-        if (box instanceof HTMLTextAreaElement) box.scrollIntoView({ block: "nearest" });
+        if (box instanceof HTMLTextAreaElement) placeInView(box, { block: "nearest" });
       });
     },
   };
@@ -187,7 +188,7 @@ export function PhoneReadingView({
       ? undefined
       : () => {
           const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-          if (scroller !== null && scroller !== undefined) scroller.scrollTop = 0;
+          if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
           go();
         };
   const previous = step(steps.previous);
