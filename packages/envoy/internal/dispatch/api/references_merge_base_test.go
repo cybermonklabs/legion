@@ -31,8 +31,11 @@ import (
 // mergeBaseCommit is the commit the statements below were rendered at: the merge base of
 // INFRA-7284's branch, whose commits since then add tests and refs.EdgesTag and change no
 // statement. When the branch's base moves, the copy is frozen again at the new base: render the
-// statements there, exactly as each read sends them, and replace every one below.
-const mergeBaseCommit = "b1f34b4bd1a33cfb7ac9c09d8e4d075f00b5a15c"
+// statements there, exactly as each read sends them, and replace every one below. They were
+// rendered at b1f34b4bd1a33cfb7ac9c09d8e4d075f00b5a15c; at this commit refs/closure.go,
+// refs/visibility.go and every function of refs/graph.go that readEdgeRows' text is made of are
+// byte for byte as they were there, so each statement renders the same.
+const mergeBaseCommit = "53a8a2d72bdd0aa70fd0e2c956c854c950e18099"
 
 // baseShimMode is which read a baseStatements stands under.
 type baseShimMode int

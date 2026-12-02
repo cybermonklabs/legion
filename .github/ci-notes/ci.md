@@ -3585,28 +3585,34 @@ measure no time, which the race job of each of these packages therefore cannot m
 keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations, which the race
 runtime's own allocations would be counted into; the API's priorities read's four tests run over a
 corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy work, and the
-bound's test prints read times, which the detector stretches; and the documents package measures the
-heap a room keeps, which the detector's shadow memory and instrumentation move. Those are out of the
-race build altogether (//go:build !race), and the two render-reuse storms run fewer seeds and fewer
-edits under it (raceEnabled), so this is their full-size run. The API's two tests of the work of the
-walks of the list of terms read raceEnabled too: the race build walks each of their sizes and holds
-what each walk found, and the API's first line in the step counts each walk's statements in a build
-of the package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres. The API's second line runs the four on the
-Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
-(DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
+bound's test prints read times, which the detector stretches, beside the references read's three
+tests (the form inventory and the merge-base and visibility comparisons over every reader and form,
+INFRA-7284); and the documents package measures the heap a room keeps, which the detector's shadow
+memory and instrumentation move. Those are out of the race build altogether (//go:build !race), and
+the two render-reuse storms run fewer seeds and fewer edits under it (raceEnabled), so this is their
+full-size run. The API's two tests of the work of the walks of the list of terms read raceEnabled
+too: the race build walks each of their sizes and holds what each walk found, and the API's first
+line in the step counts each walk's statements in a build of the package's tests with coverage
+counters (spec_form_terms_counted_test.go), on the service's Postgres. The API's second line runs
+the seven on the Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
+(DISPATCH_TEST_DATABASE_URL): the priorities bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
-command line every Postgres service is held to, which preloads nothing. The four assert no time: the
-bound's test holds the answers of the reads it times, their shape under each plan (the statements,
-the round trips and the event probes) and each form's buffers on the generic plan against the plan
-for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
-and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
-builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
-a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
-(TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
-840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
+command line every Postgres service is held to, which preloads nothing. None of the seven asserts a
+time: the priorities bound's test holds the answers of the reads it times, their shape under each
+plan (the statements, the round trips and the event probes) and each form's buffers on the generic
+plan against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
+holds to the bound, the other three priorities tests hold answers, walks and buffer ratios on clones
+of the corpus the first of them builds once per test binary (storetest.OpenFrom), and the three
+references tests hold the form inventory and every reader's answers against the merge base's
+statements, so all seven run in one go test, on the same server. On a four-CPU build pod
+(c4d-highmem-8, INFRA-5791), the bound's test (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan)
+took 93.7 s for the corpus's build and its 840 reads,
+TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
 TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
-TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. The documents
+TestThePrioritiesReadAnswersAsTheMergeBaseAnswers 12.3 s, 151.4 s for the package's run. In the
+INFRA-7284 issue pod under GOMAXPROCS=2, TestTheReferenceReadsAnswerAsTheBaseAnswers took 225.2 s,
+TestALinkFromANodeTheReaderMayNotReadChangesNoAnswer 53.3 s and
+TestEveryFormOfTheReferenceReadsIsMeasuredAndCompared 0.1 s. The documents
 package's line runs under Go's cleanup detector (GODEBUG=checkfinalizers=1), as envoy-go-race-docs'
 run of the rest of it does, since it is the one package that registers a cleanup (ci_job_reads.py's
 CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
@@ -3623,17 +3629,19 @@ it. 10 minutes each is ample.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
-The priorities read's four tests over its corpus of production's counts run on a Postgres that
-preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
-bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
-on such a server. A server loads that module only at its start, and the job's Postgres service
-starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
-which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
-nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
-(.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
-which the runner already holds, on port 5433, with the settings those checks name, and holds it
-to preloading the module before the step "Test what the race build cannot run at all or at full
-size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+The priorities read's four tests over its corpus of production's counts and the references read's
+three tests run on a Postgres that preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in
+.github/scripts/ci_job_reads.py): the priorities bound's test reads each statement's database time
+from it, INFRA-5791's checks run those four on such a server, and running INFRA-7284's three tests of
+./internal/dispatch/api beside them keeps the package in one `go test`. A server loads that module
+only at its start, and the job's Postgres service starts on the one command line
+.github/scripts/postgres-service-settings.sh --command prints, which check-workflow-files.sh's rule
+7 holds every Postgres service to and which preloads nothing. So envoy-go-race-impossible's step
+"Start a Postgres that preloads pg_stat_statements" (.github/workflows/ci-job-envoy-go.yaml) starts
+one more Postgres, from the service's own image, which the runner already holds, on port 5433, with
+the settings those checks name, and holds it to preloading the module before the step "Test what
+the race build cannot run at all or at full size" runs the seven on it. Its 3 minutes bound the
+seconds a server takes to start.
 
 ## The CPU time of each envoy-go test binary
 
