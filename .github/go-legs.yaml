@@ -417,6 +417,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - envoybus
       - awsbody
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
