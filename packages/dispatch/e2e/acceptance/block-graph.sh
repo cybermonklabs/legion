@@ -657,12 +657,17 @@ get "/api/v1/references?from=$(q "$reply_ref")"
 want_status 200 R12 "?from=<reply> answers"
 expect R12 "?from=<reply>'s replies_to node is the comment as its own reference reads it" \
   "[$node]" "$defs"'[.edges[] | select(.kind == "replies_to") | .node | same]'
+# A session's own reference, dispatch://agent/<session id>, names no node the reference graph
+# holds (refs.TargetOf), so /api/v1/references refuses it: the check reads the session as the
+# other end of the ask's followed_by edge.
 get "/api/v1/references?from=$(q "$ask_ref")&kind=followed_by"
 want_status 200 R12 "?from=<ask>&kind=followed_by answers"
-expect R12 "the session following the ask has no recorded facts" \
-  "$(jq -cnS --arg s "$session" '[{kind: "session", id: $s, made_by: [], made_at: null,
-    changed_by: [], changed_at: null, parent: null, parent_version: null}]')" \
-  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | same]'
+expect R12 "the session following the ask carries its store row's facts: made by itself, no parent" \
+  "$(jq -cnS --arg s "$session" --argjson facts "$(wanted "$me" "$me" null null)" \
+    '[{kind: "session", id: $s} + $facts]')" \
+  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | {kind, id} + facts]'
+expect R12 "the session following the ask, never changed, was last changed when it was made" true \
+  '[.edges[] | select(.kind == "followed_by") | .node | .made_at == .changed_at] == [true]'
 node_of R12 "$(block_ref "$list" "$item_paragraph")"
 get "/api/v1/references?from=$(q "$list")"
 want_status 200 R12 "?from=list.md answers"
@@ -1293,7 +1298,7 @@ grep -qxF -- "- $tuesday ($tuesday_ref)" "$work/out" ||
 pass A6 "read shows it on the option"
 mapfile -t under < <(grep -A 2 -xF -- "- $monday ($monday_ref)" "$work/out")
 [[ "${#under[@]}" == 3 && "${under[1]}" == "  Referenced by:" &&
-  "${under[2]}" == "  - mentions comment $citing_ref block b1 "* ]] ||
+  "${under[2]}" == "  - mentions from comment $citing_ref block b1 "* ]] ||
   fail A6 "read lists the comment citing the option under that option" \
     "$(printf '%s\n' "${under[@]-}")"
 pass A6 "read lists the comment citing the option under that option"

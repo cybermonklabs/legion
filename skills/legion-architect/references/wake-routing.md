@@ -19,11 +19,12 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `checks-red` | The daemon asked the implementer, or in `merging` the merger, to merge the base forward; the issue stays in the phase the notice names. Start nothing ("A conflicting head" in acceptance.md). |
 | `review-stuck` | No review decides the round, or the approval is of other code: tell the reviewer on the notice's `topic` to approve the head or request changes; ask a person when it answers again with no review. GitHub will not merge the head (no `topic`): sort its `reason` as your role prompt says. |
 | `pr-merged` | Merged, not closed: it waits to reach `merging`, or for the issues beneath it. Start nothing. |
+| `base-merged` | Stacked work's base merged: act as your prompt's acceptance part says. |
 | `pr-closed-unmerged` | Decide whether the work reopens, restarts or ends, and give the reason. A phase worker makes the repository change. |
 | `pull-request-missing` | Tell the implementer to open the pull request from the branch the reason names. |
 | `child-status` | A child left, re-entered, joined the tree or started. The daemon starts what runs. |
 | `child-closed` | Section 2. File any new child it calls for as `skill://legion-architect/references/decomposition.md` says, and release it at once. |
-| `children-first` | Release every child that should run. Move one that should not run now where your role prompt's `children-first` paragraph says, then ask the person on the root when it should run; sign off neither issue until they answer. A `blocked_by` link up the parent chain: ask a person to remove it. |
+| `children-first` | Release every child that should run. Move one that should not run now where your role prompt's `children-first` paragraph says. A `blocked_by` link up the parent chain: ask a person to remove it. |
 | `child-release-stalled` | Read the parent's record (`read_record`); release the parent first when the reason says so, then the child again. A parent that never records is a finding. |
 | `child-not-recorded` | Set the child's repository (`dispatch issue-update --repo owner/name`) and release it again. A missing named App is a `dispatch ask` on the child's issue; release the child once it is installed. |
 | `worker-died` | A phase worker: the issue is held; `retry_or_escalate` with `retry` for an agent or transient failure (its `reason` says what changed), `escalate` for an environmental one or a prompt too large for its pod. A child's own architect: the child is yours until it runs again; read its record and handoffs, and tell the role working its phase to send questions to you. A finished role: nothing is held; read its handoff. |
@@ -31,8 +32,7 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `worker-silent` | The daemon already sent the work again; start nothing. Where a suspension holds the agent, ask its holder to resume it ("An agent of your tree that needs an action" in operations.md). |
 | `session-lost`, `session-forgotten` | Yours alone: the worker's session is gone and a fresh agent runs the role. Bring it up to date as "A lost session" in wake-routing-steps.md says. |
 | `provider-errors` | "An agent of your tree that needs an action" in operations.md. |
-| `merge-holds-changed` | "A merge hold" in acceptance.md. |
-| `worker-background-stalled` | Read what the session waits on: a missing surface or a person needs your decision, a long build does not. |
+| `worker-background-stalled` | Read the activity hold. For an adoption hold, check the holding claim named in the reason. End a hung job, or ask the controller to stop or retry the claim. |
 | `held` | No `reason`: answer the `worker-died` that comes with it. Only your `escalate` hands it to the controller. `reason: "escalated"`: the controller has it; start nothing. |
 | `message-refused` | Post what a person still needs yourself. Where Dispatch refused the status itself, ask a person to set it. |
 | `status-reasserted` | Ask a person when the status write the daemon set back reads as a wish to stop the tree. |

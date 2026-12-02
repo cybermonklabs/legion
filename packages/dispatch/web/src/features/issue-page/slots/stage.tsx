@@ -45,9 +45,9 @@ import { ViewVerificationSlot } from "./view-verification";
  * (`useFollowing`: the location's key with the address) and none after it, so a view may say it
  * again on any render once its reads have settled. Where its tree draws no node - an item the
  * issue holds none of, an item of another issue, an id written short, an item whose read failed,
- * a turn of a thread only agents wrote in, a block no node carries - the stage draws the body in
- * the view's place for the rest of that following, which lands as the outline does; a new
- * following asks the view again.
+ * a turn of a thread the history holds (`agents-only.ts`), a block no node carries - the stage
+ * draws the body in the view's place for the rest of that following, which lands as the outline
+ * does; a new following asks the view again.
  *
  * `DocumentStages` stands around the chosen slot: a document has one editor on the page, which
  * the row being edited in takes onto its own stage (`document-stage.tsx`). The outline is drawn
@@ -299,9 +299,9 @@ export function ViewStage({
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
  * failed read's line drawn in it that leaves the page with the focus in it says so
  * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
- * tab-stop row, or to the tree itself, in that order, unless something else took it in the
- * render the line left in: once the line is off the page the browser has moved the focus to the
- * page's body, where nothing says where the reader was.
+ * tab-stop row, or to the tree itself, in that order, without scrolling. If something else
+ * took the focus in the render the line left in, it stays there. Otherwise the browser has moved
+ * the focus to the page's body, where nothing says where the reader was.
  */
 function StageBox({
   box: given,
@@ -324,7 +324,7 @@ function StageBox({
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY) ??
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
         stage.querySelector<HTMLElement>(SLOT_TREE);
-      if (to !== null) focusOn(to);
+      to?.focus({ preventScroll: true });
     });
   }, [box]);
   return (

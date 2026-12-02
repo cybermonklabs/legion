@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +34,17 @@ func secretUpdates(writes []action) []string {
 		}
 	}
 	return names
+}
+
+// secretReadsByName counts Secret gets by name among the runtime's requests.
+func secretReadsByName(requests []action) map[string]int {
+	reads := map[string]int{}
+	for _, request := range requests {
+		if request.verb == "get" && request.resource == "secrets" {
+			reads[request.name]++
+		}
+	}
+	return reads
 }
 
 // linesHolding are the lines of logged that hold text.
@@ -152,9 +165,12 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		o.GitHubCredential = func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app := string(appauth.AppRoleFor(role))
-			if refuse.Load() && appauth.AppRoleFor(role) == appauth.Implement {
+		credential := func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			app, err := appauth.AppRoleFor(role, nil)
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
+			if refuse.Load() && app == appauth.Implement {
 				return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 			}
 			owner := strings.ToLower(repo.Owner())
@@ -162,15 +178,16 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 				owner = "sjawhar"
 			}
 			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-				"acme": ghconfig.Render("ghs_"+app+"_"+*lease.Load()+"_read", app, staticCredentialExpiry),
-				owner:  ghconfig.Render("ghs_"+app+"_"+*lease.Load(), app, staticCredentialExpiry),
+				"acme": ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load()+"_read", string(app), staticCredentialExpiry),
+				owner:  ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load(), string(app), staticCredentialExpiry),
 			}}, nil
 		}
+		o.GitHubBundles = appauth.BundlesOf(credential)
 		// The controller's bundle comes from the one function that answers by owner, over the same
 		// lease: its launch asks for no owner and its refresh for the one its Secret records.
 		// Once refuse holds, its bundle holds no directory for the owner the pod was fixed at.
 		o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-			bundle, err := o.GitHubCredential(ctx, claim.RoleController, ghrepo.Repository{})
+			bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
 			if err != nil || defaultOwner == "" {
 				return bundle, err
 			}
@@ -197,7 +214,7 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	g.r.refreshGitHubCredentials(g.ctx)
 	var want []string
 	for _, role := range claim.Roles {
-		if appauth.AppRoleFor(role) == appauth.Review {
+		if appOf(t, role) == appauth.Review {
 			want = append(want, roleSecretName(issue, role))
 		}
 	}
@@ -207,10 +224,10 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	for _, role := range claim.Roles {
 		secret := g.secret(roleSecretName(issue, role))
 		lease := second
-		if appauth.AppRoleFor(role) == appauth.Implement {
+		if appOf(t, role) == appauth.Implement {
 			lease = first
 		}
-		app := string(appauth.AppRoleFor(role))
+		app := string(appOf(t, role))
 		for owner, expected := range map[string]string{"sjawhar": "ghs_" + app + "_" + lease, "acme": "ghs_" + app + "_" + lease + "_read"} {
 			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != expected {
 				t.Errorf("%s's %s hosts.yml holds %q (%v), want %q", role, owner, token, err, expected)
@@ -248,15 +265,18 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		o.GitHubCredential = func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app := appauth.AppRoleFor(role)
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			app, err := appauth.AppRoleFor(role, nil)
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
 			asked, _ := built.LoadOrStore(app, new(atomic.Int64))
 			asked.(*atomic.Int64).Add(1)
 			if fail.Load() && app == appauth.Implement {
 				return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
 			}
 			return staticCredential(ctx, role, repo)
-		}
+		})
 	}))
 	g.spawn(rootSpec(t))
 	built.Clear()
@@ -303,7 +323,7 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	var asked atomic.Pointer[string]
 	asked.Store(new(string))
 	logs := &lockedLog{}
-	app := string(appauth.AppRoleFor(claim.RoleController))
+	app := string(appOf(t, claim.RoleController))
 	// The project served sjawhar alone when the controller's pod was launched, and has since
 	// gained acme, which sorts before it.
 	bundle := func(dflt string) ghconfig.Bundle {
@@ -323,13 +343,13 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		o.GitHubCredential = func(_ context.Context, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		o.GitHubBundles = appauth.BundlesOf(func(_ context.Context, _ claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			owner := strings.ToLower(repo.Owner())
 			if owner == "" {
 				owner = first()
 			}
 			return bundle(owner), nil
-		}
+		})
 		o.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 			asked.Store(&defaultOwner)
 			if defaultOwner == "" {
@@ -344,7 +364,7 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 		t.Fatalf("the controller's Secret records the default %q, want the one owner its launch served, sjawhar", recorded)
 	}
 	gained.Store(true)
-	if asked, _ := g.r.gitHubCredential(g.ctx, claim.RoleController, ghrepo.Repository{}); asked.Default != "acme" {
+	if asked, _ := g.r.newGitHubBundles().Bundle(g.ctx, claim.RoleController, ghrepo.Repository{}); asked.Default != "acme" {
 		t.Fatalf("a bundle asked for by repository defaults to %q, want the project's new first owner acme, which the Secret does not record", asked.Default)
 	}
 	g.clearActions()
@@ -470,11 +490,21 @@ func (l *leaseTokens) minted(repo ghrepo.Repository) int {
 // pod of its own — and returns that pod's name.
 func spawnIssue(t *testing.T, g *rig, key string) string {
 	t.Helper()
+	return spawnIssueOn(t, g, key, ghrepo.Repository{})
+}
+
+// spawnIssueOn launches an issue whose pod and cache are both for repo.
+func spawnIssueOn(t *testing.T, g *rig, key string, repo ghrepo.Repository) string {
+	t.Helper()
 	token, err := claim.NewToken(testProject, key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.spawn(testSpec(t, token, claim.RoleArchitect, key))
+	spec := testSpec(t, token, claim.RoleArchitect, key)
+	if !repo.IsZero() {
+		spec.Repository = repo
+	}
+	g.spawn(spec)
 	return SandboxName(token)
 }
 
@@ -500,11 +530,11 @@ func refreshTick(g *rig) {
 // its workspace-init has done. The kubelet can run the init container again after it rebuilds the
 // pod's sandbox, and workspace-init reads the token's file anew before every transfer from GitHub,
 // so a boot token aged past the hour GitHub gives one would leave the pod unable to fetch its
-// repository again. The repository cache's Secret follows on the same tick. Only the token is
-// rewritten; the cache's bearer token beside it stays. A pod no launcher runs in any more, one the
-// walk can judge nothing by, and a Secret another Sandbox owns are left as they are. The lease is
-// minted once for a repository however many of its pods the walk holds, and a repository whose mint
-// fails is logged once and left to the next tick.
+// repository again. The repository cache's Secret follows on the same tick. The cache's bearer
+// token in each pod's Secret stays because the cache's token did not change. A pod no launcher
+// runs in any more, one the walk can judge nothing by, and a Secret another Sandbox owns are left
+// as they are. The lease is minted once per repository, and a repository whose mint fails is
+// logged once and left to the next tick.
 func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 	t.Parallel()
 	t.Run("every live pod and the repository cache follow the lease", func(t *testing.T) {
@@ -628,12 +658,7 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		if updated := secretUpdates(g.writes()); len(updated) != 0 {
 			t.Errorf("the tick updated %v while every Secret held the lease", updated)
 		}
-		reads := map[string]int{}
-		for _, request := range g.requests() {
-			if request.verb == "get" && request.resource == "secrets" {
-				reads[request.name]++
-			}
-		}
+		reads := secretReadsByName(g.requests())
 		for _, name := range minting {
 			if reads[secretName(name)] != 1 {
 				t.Errorf("the tick read %s's provisioning Secret %d times, want once", name, reads[secretName(name)])
@@ -740,43 +765,574 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 			}
 		}
 	})
+}
 
-	t.Run("a write that conflicts is retried once on a fresh read", func(t *testing.T) {
-		tokens := &leaseTokens{}
-		first, second := "first", "second"
-		tokens.lease.Store(&first)
-		g := newRig(t, nil, withOptions(func(o *Options) { o.Tokens = tokens }))
-		repo := rootSpec(t).Repository
-		owner, cache := repo.Owner(), CacheSandboxName(testProject, repo)
-		pod := spawnIssue(t, g, "LEGION-316")
-		var conflicted atomic.Bool
-		g.kube.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-			secret := a.(k8stesting.UpdateAction).GetObject().(*corev1.Secret)
-			if secret.Name == secretName(pod) && conflicted.CompareAndSwap(false, true) {
-				editSecret(g, secretName(pod), func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte("written-between") })
-				return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), secretName(pod), errors.New("the object has been modified"))
+const (
+	cacheTokenRefreshed  = "sandbox runtime: repository cache token refreshed"
+	cacheTokenReadFailed = "sandbox runtime: repository cache token read failed"
+)
+
+// newCacheRefreshRig starts the refresher fixtures on the first GitHub lease.
+func newCacheRefreshRig(t *testing.T) (*rig, *leaseTokens, *logBuffer) {
+	t.Helper()
+	tokens := &leaseTokens{}
+	first := "first"
+	tokens.lease.Store(&first)
+	logs := &logBuffer{}
+	return newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens })), tokens, logs
+}
+
+// deleteCacheSecret models loss of the Secret without a delete by the runtime.
+func deleteCacheSecret(g *rig, cache string) {
+	g.t.Helper()
+	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, cacheSecretName(cache)); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// setCacheToken changes the API's cache token without changing the runtime's remembered copy.
+func setCacheToken(g *rig, cache, token string) {
+	g.t.Helper()
+	editSecret(g, cacheSecretName(cache), func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte(token) })
+}
+
+// cacheSecretToken reads the fixture's cache token without recording an API request.
+func cacheSecretToken(g *rig, cache string) string {
+	g.t.Helper()
+	secret := g.secret(cacheSecretName(cache))
+	if secret == nil {
+		g.t.Fatalf("the cache %s has no Secret, want its Secret with a bearer token", cache)
+	}
+	return string(secret.Data[cacheTokenKey])
+}
+
+// wantBootTokens checks both keys without printing any of their values.
+func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string) {
+	g.t.Helper()
+	s := g.secret(secretName(pod))
+	if s == nil {
+		g.t.Errorf("%s has no boot Secret, want a Secret with both tokens", pod)
+		return
+	}
+	if got := string(s.Data[cacheTokenKey]); got != cacheToken {
+		held := "a different cache token"
+		if got == "" {
+			held = "no cache token"
+		}
+		g.t.Errorf("%s's boot Secret holds %s, want %s", pod, held, cacheTokenDescription)
+	}
+	if string(s.Data[provisionTokenKey]) != lease {
+		g.t.Errorf("%s's boot Secret holds a different provisioning lease, want the expected lease", pod)
+	}
+	if len(s.Data) != 2 {
+		g.t.Errorf("%s's boot Secret holds %d data keys, want just the cache token and provisioning lease", pod, len(s.Data))
+	}
+}
+
+// wantCacheReadWarnings checks the count and fields of cache read failures without printing logs.
+func wantCacheReadWarnings(t *testing.T, logged string, repo ghrepo.Repository, cache string, want int) {
+	t.Helper()
+	lines := linesHolding(logged, cacheTokenReadFailed)
+	if len(lines) != want {
+		t.Errorf("the runtime logged %d repository cache token read failed lines for %s, want %d", len(lines), cache, want)
+	}
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if !slices.Contains(fields, "cache="+cache) || !slices.Contains(fields, "repo="+repo.String()) ||
+			!slices.Contains(fields, "level=WARN") || !strings.Contains(line, " err=") {
+			t.Errorf("a repository cache token read failed line lacks a warning level, error, or matching repo and cache fields, want all four for %s", cache)
+		}
+	}
+}
+
+// Every regenerated cache token reaches the boot Secrets of live issue pods in both init layouts.
+// A missing or malformed token leaves the boot Secrets alone on the tick that repairs the cache.
+func TestEveryWayACachesTokenChangesReachesEveryLivePod(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		remake    bool
+		malformed bool
+	}{
+		{name: "the cache is made again", remake: true},
+		{name: "the cache's Secret is lost"},
+		{name: "the cache's Secret holds a malformed token", malformed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g, _, logs := newCacheRefreshRig(t)
+			legacy := spawnIssueOn(t, g, "ACME-1", cacheRepo)
+			running := spawnIssueOn(t, g, "ACME-2", cacheRepo)
+			initializingPod := spawnIssueOn(t, g, "ACME-3", cacheRepo)
+			restarting := spawnIssueOn(t, g, "ACME-4", cacheRepo)
+			unscheduled := spawnIssueOn(t, g, "ACME-5", cacheRepo)
+			pods := []string{running, initializingPod, restarting, unscheduled, legacy}
+			cacheStored(g, cacheRepo)
+			cache := CacheSandboxName(testProject, cacheRepo)
+			old := cacheSecretToken(g, cache)
+			const lease = "ghs_first_acme"
+			for _, pod := range pods {
+				wantBootTokens(g, pod, old, lease, "the cache's token at launch")
+			}
+
+			g.editPod(initializingPod, "the store to hold the pod running workspace-init", initializing)
+			g.editPod(restarting, "the store to hold the pod restarting workspace-init after a 401", func(p *corev1.Pod) {
+				initializing(p)
+				status := &p.Status.InitContainerStatuses[0]
+				status.RestartCount = 1
+				status.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+				status.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: 3, Reason: "Error"}
+			})
+			g.update(g.pod(unscheduled), func(p *corev1.Pod) {
+				p.Spec.NodeName = ""
+				p.Status = corev1.PodStatus{Phase: corev1.PodPending}
+			})
+			g.eventually("the store to hold the unscheduled pod before any init runs", func() bool {
+				p := g.r.storedPod(unscheduled)
+				return p != nil && p.Spec.NodeName == "" && p.Status.Phase == corev1.PodPending && len(p.Status.InitContainerStatuses) == 0
+			})
+			var legacySpec corev1.PodSpec
+			var legacyStatus corev1.PodStatus
+			g.update(g.pod(legacy), func(p *corev1.Pod) {
+				// In legion-v25.2.3 workspace-fetch mounts the whole boot Secret.
+				// workspace-init provisions from the feed without mounting that Secret.
+				image := p.Spec.InitContainers[0].Image
+				p.Spec.InitContainers = []corev1.Container{
+					{
+						Name: "workspace-fetch", Image: image,
+						Command:      []string{"legion", "workspace-init", "fetch", "--repo", "acme/widgets", "--feed", "/legion/feed"},
+						VolumeMounts: []corev1.VolumeMount{{Name: provisionVolume, MountPath: "/var/run/legion/provision", ReadOnly: true}},
+						Env:          []corev1.EnvVar{{Name: "LEGION_REPOSITORY_CACHE_TOKEN_FILE", Value: "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"}},
+					},
+					{
+						Name: "workspace-init", Image: image,
+						Command: []string{"legion", "workspace-init", "provision", "--issue", "ACME-1", "--repo", "acme/widgets",
+							"--default-branch", "main", "--root", "/legion", "--credential-helper", "!legion git-credential", "--feed", "/legion/feed"},
+					},
+				}
+				for i, v := range p.Spec.Volumes {
+					if v.Name == provisionVolume {
+						p.Spec.Volumes[i].Secret = &corev1.SecretVolumeSource{
+							SecretName: secretName(legacy),
+							Items:      []corev1.KeyToPath{{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey}},
+						}
+					}
+				}
+				p.Status = runningStatusOf(p.Spec)
+				fetched := *p.Status.InitContainerStatuses[0].DeepCopy()
+				fetched.Name = "workspace-fetch"
+				p.Status.InitContainerStatuses = append([]corev1.ContainerStatus{fetched}, p.Status.InitContainerStatuses...)
+				legacySpec, legacyStatus = p.Spec, p.Status
+			})
+			g.eventually("the store to hold the Running pod in the legion-v25.2.3 layout", func() bool {
+				p := g.r.storedPod(legacy)
+				return p != nil && reflect.DeepEqual(p.Spec, legacySpec) && reflect.DeepEqual(p.Status, legacyStatus)
+			})
+
+			const malformed = "not-a-token"
+			if row.malformed {
+				setCacheToken(g, cache, malformed)
+			} else {
+				if row.remake {
+					if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, cache); err != nil {
+						t.Fatal(err)
+					}
+					if err := g.kube.Tracker().Delete(podsGVR, testNamespace, cache); err != nil {
+						t.Fatal(err)
+					}
+				}
+				deleteCacheSecret(g, cache)
+			}
+			if row.remake {
+				if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				g.clearActions()
+				refreshTick(g)
+				updates := secretUpdates(g.writes())
+				for _, pod := range pods {
+					wantBootTokens(g, pod, old, lease, "the old token until the next tick")
+					if slices.Contains(updates, secretName(pod)) {
+						t.Errorf("the first tick updated %s's boot Secret, want no write until the cache token is valid", pod)
+					}
+				}
+				if row.malformed {
+					wantCacheReadWarnings(t, logs.String(), cacheRepo, cache, 1)
+				} else {
+					wantCacheReadWarnings(t, logs.String(), cacheRepo, cache, 0)
+				}
+			}
+
+			newToken := cacheSecretToken(g, cache)
+			if !cacheBearerShape.MatchString(newToken) || newToken == old {
+				t.Fatalf("the cache %s did not get a different valid token, want a new token", cache)
+			}
+			refreshTick(g)
+
+			logged := logs.String()
+			refreshed := linesHolding(logged, cacheTokenRefreshed)
+			for _, pod := range pods {
+				wantBootTokens(g, pod, newToken, lease, "the cache's new token")
+				var count int
+				for _, line := range refreshed {
+					fields := strings.Fields(line)
+					if slices.Contains(fields, "sandbox="+pod) {
+						count++
+						if !slices.Contains(fields, "repo="+cacheRepo.String()) || !slices.Contains(fields, "cache="+cache) || !slices.Contains(fields, "level=INFO") {
+							t.Errorf("%s's repository cache token refreshed line lacks the info level or matching repo and cache fields, want all three", pod)
+						}
+					}
+				}
+				if count != 1 {
+					t.Errorf("the runtime logged %d repository cache token refreshed lines for %s, want one", count, pod)
+				}
+			}
+			if len(refreshed) != len(pods) {
+				t.Errorf("the runtime logged %d repository cache token refreshed lines, want %d", len(refreshed), len(pods))
+			}
+			for _, token := range []string{old, newToken, lease, malformed} {
+				if strings.Contains(logged, token) {
+					t.Error("a log line contains a token value, want no token values in logs")
+				}
+			}
+			if row.malformed {
+				hexToken := regexp.MustCompile(`[0-9a-fA-F]{64}`)
+				for _, line := range linesHolding(logged, cacheTokenReadFailed) {
+					if hexToken.MatchString(line) {
+						t.Error("a repository cache token read failed line contains 64 hex digits, want no token values")
+					}
+				}
+			}
+		})
+	}
+}
+
+// The walk keeps the last token when it cannot judge a pod or its cache.
+// An available lease or cache token is refreshed independently, with one write when needed.
+func TestTheCacheTokenRefreshLeavesWhatItCannotJudge(t *testing.T) {
+	t.Parallel()
+	const firstLease = "ghs_first_acme"
+	const secondLease = "ghs_second_acme"
+	next := strings.Repeat("1", 64)
+	gadgets := ghrepo.MustParse("acme/gadgets")
+	cache := CacheSandboxName(testProject, cacheRepo)
+	gadgetCache := CacheSandboxName(testProject, gadgets)
+
+	t.Run("pods the walk skips", func(t *testing.T) {
+		t.Parallel()
+		g, _, _ := newCacheRefreshRig(t)
+		skipped := []struct {
+			key  string
+			edit func(*corev1.Pod)
+			held func(*corev1.Pod) bool
+		}{
+			{"ACME-1", func(p *corev1.Pod) { now := metav1.Now(); p.DeletionTimestamp = &now },
+				func(p *corev1.Pod) bool { return p.DeletionTimestamp != nil }},
+			{"ACME-2", func(p *corev1.Pod) { p.Status.Phase = corev1.PodSucceeded },
+				func(p *corev1.Pod) bool { return p.Status.Phase == corev1.PodSucceeded }},
+			{"ACME-3", func(p *corev1.Pod) { p.Status.Phase = corev1.PodFailed },
+				func(p *corev1.Pod) bool { return p.Status.Phase == corev1.PodFailed }},
+			{"ACME-4", func(p *corev1.Pod) { delete(p.Labels, labelIssue) },
+				func(p *corev1.Pod) bool { return p.Labels[labelIssue] == "" }},
+			{"ACME-5", func(p *corev1.Pod) { p.OwnerReferences = nil },
+				func(p *corev1.Pod) bool { return len(p.OwnerReferences) == 0 }},
+			{"ACME-6", func(p *corev1.Pod) {
+				for i, c := range p.Spec.InitContainers {
+					if at := slices.Index(c.Command, "--repo"); c.Name == initContainer && at >= 0 {
+						p.Spec.InitContainers[i].Command[at+1] = cacheRepo.Name()
+					}
+				}
+			}, func(p *corev1.Pod) bool { _, named := fetchRepository(p); return !named }},
+		}
+		var pods []string
+		for _, row := range skipped {
+			pods = append(pods, spawnIssueOn(t, g, row.key, cacheRepo))
+		}
+		for i, row := range skipped {
+			pod := pods[i]
+			g.update(g.pod(pod), row.edit)
+			g.eventually("the store to hold the skipped pod "+pod+" as edited", func() bool {
+				p := g.r.storedPod(pod)
+				return p != nil && row.held(p)
+			})
+		}
+		old := cacheSecretToken(g, cache)
+		setCacheToken(g, cache, next)
+		g.clearActions()
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		reads := secretReadsByName(g.requests())
+		for _, pod := range pods {
+			wantBootTokens(g, pod, old, firstLease, "the old cache token")
+			if got := reads[secretName(pod)]; got != 0 {
+				t.Errorf("the walk read %s's boot Secret %d times, want none", pod, got)
+			}
+		}
+	})
+
+	t.Run("a Secret another Sandbox owns", func(t *testing.T) {
+		t.Parallel()
+		g, _, _ := newCacheRefreshRig(t)
+		pod := spawnIssueOn(t, g, "ACME-1", cacheRepo)
+		boot := secretName(pod)
+		editSecret(g, boot, func(s *corev1.Secret) { s.OwnerReferences[0].UID = "uid-another-sandbox" })
+		before := g.secret(boot)
+		setCacheToken(g, cache, next)
+		g.clearActions()
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		if !reflect.DeepEqual(g.secret(boot), before) {
+			t.Errorf("the walk changed %s's foreign boot Secret, want it kept as it was", pod)
+		}
+		if updated := secretUpdates(g.writes()); slices.Contains(updated, boot) {
+			t.Errorf("the walk updated %s's foreign boot Secret, want no update", pod)
+		}
+	})
+
+	t.Run("a cache that has no Secret", func(t *testing.T) {
+		t.Parallel()
+		g, _, logs := newCacheRefreshRig(t)
+		pod := spawnIssueOn(t, g, "ACME-1", cacheRepo)
+		cacheStored(g, cacheRepo)
+		old := cacheSecretToken(g, cache)
+		if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, cache); err != nil {
+			t.Fatal(err)
+		}
+		deleteCacheSecret(g, cache)
+		g.eventually("the cache Sandbox to leave the store", func() bool {
+			s, err := g.r.storedSandbox(cache)
+			return err == nil && s == nil
+		})
+		g.clearActions()
+
+		for range 2 {
+			refreshTick(g)
+			wantBootTokens(g, pod, old, firstLease, "the old cache token")
+		}
+
+		if updated := secretUpdates(g.writes()); slices.Contains(updated, secretName(pod)) {
+			t.Errorf("the ticks updated %s's boot Secret, want no update while the cache is absent", pod)
+		}
+		if n := len(linesHolding(logs.String(), "sandbox runtime: repository cache token")); n != 0 {
+			t.Errorf("the runtime logged %d repository cache token lines, want none while the cache is absent", n)
+		}
+	})
+
+	t.Run("a cache Secret the API refuses", func(t *testing.T) {
+		t.Parallel()
+		g, tokens, logs := newCacheRefreshRig(t)
+		pods := []string{spawnIssueOn(t, g, "ACME-1", cacheRepo), spawnIssueOn(t, g, "ACME-2", cacheRepo)}
+		cacheStored(g, cacheRepo)
+		old := cacheSecretToken(g, cache)
+		g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if a.(k8stesting.GetAction).GetName() == cacheSecretName(cache) {
+				return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), cacheSecretName(cache), errors.New("the API refuses the cache Secret"))
 			}
 			return false, nil, nil
 		})
-		tokens.lease.Store(&second)
-		g.clearActions()
+		tokens.lease.Store(new("second"))
 
-		refreshTick(g)
-
-		// The rig records a request once the conflict reactor has let it through, so the refused
-		// write is the reactor's own evidence and the retry the one recorded update.
-		if updated := secretUpdates(g.writes()); !conflicted.Load() || !slices.Equal(updated, []string{secretName(pod), cacheSecretName(cache)}) {
-			t.Fatalf("the tick's recorded updates were %v after a conflict served: %t; want one retry of %s and the cache's",
-				updated, conflicted.Load(), secretName(pod))
-		}
-		after := g.secret(secretName(pod))
-		if got := string(after.Data[provisionTokenKey]); got != "ghs_second_"+owner {
-			t.Errorf("the retried write left %q, want the second lease's", got)
-		}
-		if string(after.Data[cacheTokenKey]) != "written-between" {
-			t.Errorf("the retry wrote over the cache token written between read and write: %q", after.Data[cacheTokenKey])
+		for tick := 1; tick <= 2; tick++ {
+			refreshTick(g)
+			for _, pod := range pods {
+				wantBootTokens(g, pod, old, secondLease, "the old cache token")
+			}
+			wantCacheReadWarnings(t, logs.String(), cacheRepo, cache, tick)
 		}
 	})
+
+	t.Run("a mint that fails", func(t *testing.T) {
+		t.Parallel()
+		g, tokens, logs := newCacheRefreshRig(t)
+		pods := []string{spawnIssueOn(t, g, "ACME-1", cacheRepo), spawnIssueOn(t, g, "ACME-2", cacheRepo)}
+		setCacheToken(g, cache, next)
+		tokens.refuse.Store(new(cacheRepo.String()))
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		for _, pod := range pods {
+			wantBootTokens(g, pod, next, firstLease, "the cache's new token")
+		}
+		failures := linesHolding(logs.String(), "sandbox runtime: provisioning token mint failed")
+		if len(failures) != 1 {
+			t.Errorf("the walk logged %d provisioning token mint failed lines, want one for %s", len(failures), cacheRepo)
+		} else if !strings.Contains(failures[0], "repo="+cacheRepo.String()) ||
+			!strings.Contains(failures[0], "level=WARN") || !strings.Contains(failures[0], " err=") {
+			t.Errorf("the mint failure line lacks the repository, warning level, or error, want all three for %s", cacheRepo)
+		}
+	})
+
+	t.Run("an unchanged lease", func(t *testing.T) {
+		t.Parallel()
+		g, _, logs := newCacheRefreshRig(t)
+		pods := []string{spawnIssueOn(t, g, "ACME-1", cacheRepo), spawnIssueOn(t, g, "ACME-2", cacheRepo)}
+		setCacheToken(g, cache, next)
+		g.clearActions()
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		for _, pod := range pods {
+			wantBootTokens(g, pod, next, firstLease, "the cache's new token")
+		}
+		want := []string{secretName(pods[0]), secretName(pods[1])}
+		if updated := slices.Sorted(slices.Values(secretUpdates(g.writes()))); !slices.Equal(updated, want) {
+			t.Errorf("the walk updated Secrets %v, want one update per boot Secret: %v", updated, want)
+		}
+		logged := logs.String()
+		if got := len(linesHolding(logged, cacheTokenRefreshed)); got != len(pods) {
+			t.Errorf("the walk logged %d repository cache token refreshed lines, want %d", got, len(pods))
+		}
+		if got := len(linesHolding(logged, "sandbox runtime: provisioning token refreshed")); got != 0 {
+			t.Errorf("the walk logged %d provisioning token refreshed lines, want none for the unchanged lease", got)
+		}
+	})
+
+	t.Run("two repositories", func(t *testing.T) {
+		t.Parallel()
+		g, _, _ := newCacheRefreshRig(t)
+		widgetsPods := []string{spawnIssueOn(t, g, "ACME-1", cacheRepo), spawnIssueOn(t, g, "ACME-2", cacheRepo)}
+		gadgetPods := []string{spawnIssueOn(t, g, "ACME-3", gadgets), spawnIssueOn(t, g, "ACME-4", gadgets)}
+		gadgetToken := strings.Repeat("2", 64)
+		setCacheToken(g, cache, next)
+		setCacheToken(g, gadgetCache, gadgetToken)
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		for _, pod := range widgetsPods {
+			wantBootTokens(g, pod, next, firstLease, "the new token for "+cacheRepo.String())
+		}
+		for _, pod := range gadgetPods {
+			wantBootTokens(g, pod, gadgetToken, firstLease, "the new token for "+gadgets.String())
+		}
+	})
+
+	t.Run("a conflict", func(t *testing.T) {
+		t.Parallel()
+		g, tokens, logs := newCacheRefreshRig(t)
+		pod := spawnIssueOn(t, g, "ACME-1", cacheRepo)
+		boot, cacheSecret := secretName(pod), cacheSecretName(cache)
+		t2 := strings.Repeat("2", 64)
+		setCacheToken(g, cache, next)
+		var beforeRetry int
+		conflicts := conflictSecretUpdates(g, boot, 1, func(s *corev1.Secret) {
+			beforeRetry = len(g.requests())
+			setCacheToken(g, cache, t2)
+			s.Data[cacheTokenKey] = []byte(t2)
+		})
+		tokens.lease.Store(new("second"))
+		g.clearActions()
+
+		// The cache maintenance pass also reads the cache Secret. Count only the walk's reads.
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		if updated := secretUpdates(g.writes()); conflicts.Load() != 1 || !slices.Equal(updated, []string{boot}) {
+			t.Errorf("the walk had %d conflicts and recorded updates to %v, want one conflict and one retry of %s", conflicts.Load(), updated, boot)
+		}
+		wantBootTokens(g, pod, t2, secondLease, "the newer cache token written during the conflict")
+		if got := len(linesHolding(logs.String(), cacheTokenRefreshed)); got != 0 {
+			t.Errorf("the walk logged %d repository cache token refreshed lines for %s, want none on a lease-only retry", got, pod)
+		}
+		requests := g.requests()
+		initialReads, retryReads := secretReadsByName(requests[:beforeRetry]), secretReadsByName(requests[beforeRetry:])
+		for _, name := range []string{boot, cacheSecret} {
+			if got := retryReads[name]; got != 1 {
+				t.Errorf("the retry read Secret %s %d times, want once", name, got)
+			}
+			if got := initialReads[name]; got != 1 {
+				t.Errorf("the walk read Secret %s %d times before the conflict, want once", name, got)
+			}
+		}
+	})
+
+	t.Run("nothing changed", func(t *testing.T) {
+		t.Parallel()
+		g, tokens, _ := newCacheRefreshRig(t)
+		pods := []string{spawnIssueOn(t, g, "ACME-1", cacheRepo), spawnIssueOn(t, g, "ACME-2", cacheRepo)}
+		cacheStored(g, cacheRepo)
+		tokens.lease.Store(new("second"))
+		refreshTick(g)
+		g.clearActions()
+
+		g.r.refreshGitHubCredentials(g.ctx)
+
+		if writes := g.writes(); len(writes) != 0 {
+			t.Errorf("the walk wrote %v, want no writes when both tokens are current", writes)
+		}
+		reads := secretReadsByName(g.requests())
+		for _, pod := range pods {
+			if got := reads[secretName(pod)]; got != 1 {
+				t.Errorf("the walk read %s's boot Secret %d times, want once", pod, got)
+			}
+		}
+		if got := reads[cacheSecretName(cache)]; got != 1 {
+			t.Errorf("the walk read %s's cache Secret %d times, want once", cache, got)
+		}
+	})
+}
+
+// A launch can make a pod's cache again and write the cache's new token into the pod's boot
+// Secret after the walk has read that cache's Secret and before it reads the boot Secret. The
+// walk's read of the boot Secret then carries the launch's write, so its update is no conflict,
+// and a token the walk decided from its earlier read of the cache would put the old cache's token
+// back: the token the new cache answers 401 to. Each row makes that launch at one read of a boot
+// Secret and requires the launched pod to keep the cache's current token; the second row makes it
+// at the second pod of a repository, after the walk has read the cache's Secret for the first.
+func TestTheWalkNeverWritesAnOlderCacheTokenOverALaunchsNewerOne(t *testing.T) {
+	t.Parallel()
+	const lease = "ghs_first_acme"
+	cache := CacheSandboxName(testProject, cacheRepo)
+	for _, row := range []struct {
+		name string
+		keys []string
+	}{
+		{name: "a launch between the reads of the cache's Secret and the pod's boot Secret", keys: []string{"ACME-1"}},
+		{name: "a launch at the second pod of a repository", keys: []string{"ACME-1", "ACME-2"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g, _, _ := newCacheRefreshRig(t)
+			var pods, boots []string
+			for _, key := range row.keys {
+				pod := spawnIssueOn(t, g, key, cacheRepo)
+				pods, boots = append(pods, pod), append(boots, secretName(pod))
+			}
+			newer := strings.Repeat("2", 64)
+			if cacheSecretToken(g, cache) == newer {
+				t.Fatal("the cache's token at launch is the launch's newer token; the row proves nothing")
+			}
+			var bootReads atomic.Int32
+			var launched atomic.Pointer[string]
+			g.kube.PrependReactor("get", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				name := a.(k8stesting.GetAction).GetName()
+				if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
+					return false, nil, nil
+				}
+				// The launch: the cache made again with a new token, and the pod provisioned with it
+				// (issuePod.provision), before the get it answers reads the boot Secret.
+				setCacheToken(g, cache, newer)
+				editSecret(g, name, func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte(newer) })
+				launched.Store(&name)
+				return false, nil, nil
+			})
+
+			g.r.refreshGitHubCredentials(g.ctx)
+
+			boot := launched.Load()
+			if boot == nil {
+				t.Fatalf("the walk read the boot Secrets %d times, want each of %v read once", bootReads.Load(), boots)
+			}
+			pod := pods[slices.Index(boots, *boot)]
+			wantBootTokens(g, pod, newer, lease, "the newer token the launch wrote")
+
+			g.r.refreshGitHubCredentials(g.ctx)
+			for _, pod := range pods {
+				wantBootTokens(g, pod, newer, lease, "the cache's current token at the next walk")
+			}
+		})
+	}
 }
 
 // recordedSmoke is the repository every test spec records (testSpec), and servingSmoke the one
@@ -842,7 +1398,7 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	installs := installedOnServed{repos: listed}
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubCredential = appauth.GitHubCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
+		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, nil, nil)
 		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -851,7 +1407,7 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	g.spawn(rootSpec(t))
 	issue := SandboxName(rootToken)
 	role := claim.RoleArchitect
-	app := appauth.AppRoleFor(role)
+	app := appOf(t, role)
 	name := roleSecretName(issue, role)
 	write := leaseNamed(app, "cybermonklabs", "write")
 	if repo, named := fetchRepository(g.pod(issue)); !named || repo.String() != recordedSmoke.String() {
@@ -922,7 +1478,7 @@ func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appau
 	}))
 	g.spawn(rootSpec(t))
 	pod = SandboxName(rootToken)
-	return g, pod, roleSecretName(pod, claim.RoleArchitect), appauth.AppRoleFor(claim.RoleArchitect), logs
+	return g, pod, roleSecretName(pod, claim.RoleArchitect), appOf(t, claim.RoleArchitect), logs
 }
 
 // staleGhKeys records dflt as the default of every role's Secret of the issue pod named pod, and
@@ -1139,7 +1695,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				o.CacheRepositories = listed
 				o.Tokens = servingTokens{served: served, renames: renames}
-				o.GitHubCredential = appauth.GitHubCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
+				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, nil, nil)
 				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
 					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
@@ -1169,7 +1725,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 			refreshed := func(when string, next state) {
 				t.Helper()
 				held.Store(&next.repos)
-				if bundle, err := g.r.gitHubCredential(g.ctx, claim.RoleArchitect, recordedSmoke); err != nil || bundle.Default != next.routed {
+				if bundle, err := g.r.newGitHubBundles().Bundle(g.ctx, claim.RoleArchitect, recordedSmoke); err != nil || bundle.Default != next.routed {
 					t.Fatalf("%s: a bundle built for %s defaults to %q (%v), want %s", when, recordedSmoke, bundle.Default, err, next.routed)
 				}
 				if next.pairs == pairs {
@@ -1180,7 +1736,7 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				g.r.refreshGitHubCredentials(g.ctx)
 
 				for _, role := range roles {
-					secret, app := g.secret(roleSecretName(pod, role)), appauth.AppRoleFor(role)
+					secret, app := g.secret(roleSecretName(pod, role)), appOf(t, role)
 					want := map[string]string{"cybermonklabs": leaseNamed(app, "cybermonklabs", "write"), "sjawhar": leaseNamed(app, "sjawhar", "write")}
 					if got := hostsTokens(t, secret, dirs...); !maps.Equal(got, want) {
 						t.Errorf("%s: the tick left %s's directories holding %v, want %v: a live pod's tokens are refreshed whichever directory a bundle built now routes its repository to",

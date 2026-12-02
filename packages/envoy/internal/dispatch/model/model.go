@@ -61,12 +61,13 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 // surface shares DISPATCH_SCOPES in @legion/contracts.
 var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0}
 
-// ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami lists it among such
-// a credential's scopes, and a read-only personal token's set holds it: POST
-// /api/v1/me/agent-tokens takes it as a mint word and keeps it in agent_read_tokens.scopes, the
-// token list names it, and PATCH /api/v1/me/agent-tokens/{id} refuses it. No credential holds it
-// as a scope: Credential.ReadOnly marks the credential, Credential.Scopes never carries the word,
-// and no route requires it, so no recorded act names it either.
+// ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
+// list it among such a credential's scopes, and a read-only personal token's set holds it: POST
+// /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens take it as a mint word and keep it in
+// agent_read_tokens.scopes, the token lists name it, and PATCH /api/v1/me/agent-tokens/{id} and
+// PATCH /api/v2/me/agent-tokens/{id} refuse it. No credential holds it as a scope:
+// Credential.ReadOnly marks the credential, Credential.Scopes never carries the word, and no route
+// requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
 // ActorAct names the agent that acted when a credential acted for its person, so a write records
@@ -726,9 +727,9 @@ type Priority struct {
 	MadeBy               Actor       `json:"made_by"`
 }
 
-// PriorityAct is one act of a priority's own history, as GET /api/v1/priorities/{id}/history
-// answers it: one tuple of the log the priority is the projection of
-// (internal/dispatch/prioritystore). Field is what was stated — `title`, `description`, `owner`,
+// PriorityAct is one act of a priority's own history, as GET /api/v1/priorities/{id}/history and
+// GET /api/v2/priorities/{id}/acts answer it: one tuple of the log the priority is the projection
+// of (internal/dispatch/prioritystore). Field is what was stated — `title`, `description`, `owner`,
 // `rank`, `state` and `visibility` are the attributes, `advances` the one relation — and the act
 // carries Value or Issue by which of the two it is: an attribute write carries the value it
 // wrote in Value and no Issue, and an `advances` act carries the issue at the other end in Issue
@@ -746,19 +747,21 @@ type PriorityAct struct {
 	At       time.Time `json:"at"`
 }
 
-// Priorities is the body GET /api/v1/priorities answers: every live priority, in rank order,
-// each with the work under it, and the two fault lists. It is an object rather than a bare array
-// because the counts of the work under each priority and the two fault lists — work in flight
-// under no priority, and priority work parked in `backlog` or `icebox` — are answered by this
-// same route, under keys of their own, and a bare array would have no room for them.
+// Priorities is the body GET /api/v1/priorities answers, and what GET /api/v2/priorities pages
+// (api.listPrioritiesV2): every live priority, in rank order, each with the work under it, and the
+// two fault lists. It is an object rather than a bare array because the counts of the work under
+// each priority and the two fault lists — work in flight under no priority, and priority work
+// parked in `backlog` or `icebox` — are answered by the same read, under keys of their own, and a
+// bare array would have no room for them.
 //
 // Empty carries the sentence the page draws when the store holds no live priority at all: the
 // answer is then 200 with an empty list rather than an error, since a deployment that has
 // written no priority yet is not a failed read. It is absent as soon as one priority is live,
 // however the two faults read.
 //
-// `?summary=true` answers the two fault counts alone: Priorities is then empty, and each fault
-// carries its Count with no list beside it, which is what the navigation rail reads.
+// /api/v1's `?summary=true`, and /api/v2's limit=0 with no include=fault_issues, answer the two
+// fault counts alone: Priorities is then empty, and each fault carries its Count with no list
+// beside it, which is what the navigation rail reads.
 type Priorities struct {
 	Priorities          []PriorityRow       `json:"priorities"`
 	WorkUnderNoPriority WorkUnderNoPriority `json:"work_under_no_priority"`
@@ -842,20 +845,6 @@ type PriorityIssue struct {
 	Advances  []IssueAdvance `json:"advances"`
 	MovedAt   *time.Time     `json:"moved_at"`
 	MovedBy   *Actor         `json:"moved_by"`
-}
-
-// RepoProject is one row of repo_projects. GET /api/v1/settings/repo-projects answers the rows
-// as the last release left them, and nothing writes them now. Default marks the row that was its
-// project's default repository. This release's migration copied it to the project's
-// default_repo. RenamedTo is the full `owner/name` this repository is called today, null for one
-// that was never renamed: the boot reads these pairs once (store.ReadRepoRenames).
-type RepoProject struct {
-	Repo      string    `json:"repo"`
-	Project   string    `json:"project"`
-	Default   bool      `json:"default"`
-	RenamedTo *string   `json:"renamed_to"`
-	CreatedBy Actor     `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // ArchitectureSource names a repository and branch a project's architecture
@@ -1230,19 +1219,19 @@ type SearchResult struct {
 	// the read of its state keeps it nil too.
 	Ask *SearchAsk `json:"ask,omitempty"`
 	// Author is who wrote a comment, a message or an ask hit, read from the item's row once
-	// GET /api/v1/search ran (api.attachAskStates, api.attachItemAuthors), so a reader of the hit
-	// alone can say who said it. It is nil on an issue hit and a document hit, and on an item
-	// removed after the search ran.
+	// GET /api/v1/search or GET /api/v2/search-results ran (api.attachAskStates,
+	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
+	// issue hit and a document hit, and on an item removed after the search ran.
 	Author *Actor `json:"author,omitempty"`
 }
 
-// SearchQueryReading is how GET /api/v1/search read the words it was given: Operators names the
-// operator forms the query was read as using (contracts.SearchOperatorPhrase,
-// SearchOperatorOr, SearchOperatorExclude), empty for a query that wrote none, and Broadened is
-// whether the answer came from the fallback search over the query's rarest words, which runs for
-// a query the words as typed match nothing at all for (api.runSearch, api.searchRarestWords). A
-// caller showing a person what was done with their words reads it rather than parsing them
-// again. Mirrors contracts' SearchQueryReading.
+// SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
+// were given: Operators names the operator forms the query was read as using
+// (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
+// wrote none, and Broadened is whether the answer came from the fallback search over the query's
+// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
+// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
+// than parsing them again. Mirrors contracts' SearchQueryReading.
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -1270,10 +1259,9 @@ type SearchResponse struct {
 	Limit     int   `json:"limit"`
 	Offset    int   `json:"offset"`
 	TookMS    int64 `json:"took_ms"`
-	// Degraded names why search fell back to keyword-only ranking this request - today only
-	// "embedder_unavailable" (contracts.SearchDegradedEmbedderUnavailable; LEGION-549: no
-	// embedder configured, the query's own embedding timed out, or the model service answered an
-	// error) - and is empty when meaning search ran normally.
+	// Degraded names why search returned keyword-only results: "embedder_unavailable"
+	// when no query embedding could be obtained, or "meaning_timeout" when the meaning
+	// statement timed out. Empty for a normal answer, including an explicit keyword search.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the
@@ -1283,10 +1271,10 @@ type SearchResponse struct {
 }
 
 // SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage). Identity is the embedder's
-// identity (embed.Embedder.Identity), Place ("bedrock", "azure", or "dev" for the local
-// harness's own embedder, which no deployment runs) and Model are read from it; all three are
-// null when no embedder is configured, and then nothing is current.
+// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
+// Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
+// "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
+// it; all three are null when no embedder is configured, and then nothing is current.
 //
 // Kinds and Total cover what the index holds; NotIndexed names what it does not, so a reader
 // can tell a kind that is covered and complete from one nothing indexes at all.
@@ -1337,11 +1325,11 @@ type SearchCoverageCounts struct {
 	OldestLackingSeconds *int64 `json:"oldest_lacking_seconds"`
 }
 
-// DispatchLimits is what GET /api/v1/limits answers: the bounds the server holds a write to, each
-// read from the constant that enforces it. BlockUnits and AskUnits are UTF-16 code units, as is
-// EventBodyUnits, the longest body an event carries whole; ItemBlocks is the most blocks one body
-// may hold and AskOptions the most options one ask may have; RequestBytes, DocumentBytes and
-// HandoffBytes are UTF-8 bytes.
+// DispatchLimits is what GET /api/v1/limits and GET /api/v2/limit-set answer: the bounds the server
+// holds a write to, each read from the constant that enforces it. BlockUnits and AskUnits are
+// UTF-16 code units, as is EventBodyUnits, the longest body an event carries whole; ItemBlocks is
+// the most blocks one body may hold and AskOptions the most options one ask may have;
+// RequestBytes, DocumentBytes and HandoffBytes are UTF-8 bytes.
 type DispatchLimits struct {
 	BlockUnits     int   `json:"block_units"`
 	ItemBlocks     int   `json:"item_blocks"`
@@ -1415,10 +1403,12 @@ type Suggestions struct {
 	NearCopyCheck   string               `json:"near_copy_check,omitempty"`
 }
 
-// RelatedChecksReport is GET /api/v1/related-checks: how the related-item checks recorded in
-// related_checks within one window went, so a deploy's checks can be counted against
-// its targets. Project, SourceKind, From and To echo the filters, each null when not given (every
-// project, every source kind, no lower or upper bound); From is inclusive and To exclusive.
+// RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
+// answers as api.relatedCheckStatsV2: how the related-item checks recorded in related_checks within
+// one window went, so a deploy's checks can be counted against its targets. On /api/v1, Project,
+// SourceKind, From and To echo the filters, each null when not given (every project, every source
+// kind, no lower or upper bound); /api/v2 echoes project as the list project= names, [] for none
+// (api.relatedCheckStatsV2). From is inclusive and To exclusive.
 //
 // BySourceKind, ByOutcome, BySearch and ByReason count the checks by each column; BySearch counts
 // a check not made under "not_made", and ByReason leaves out the checks that had no reason (those
@@ -1545,7 +1535,8 @@ type IssueChild struct {
 	Claim         *IssueClaim    `json:"claim,omitempty"`
 }
 
-// ArchitectureTree is GET /api/v1/projects/{key}/architecture: the project's
+// ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
+// /api/v2/projects/{key}/architecture (api.getArchitectureTree): the project's
 // component model — every source's components together — with the work
 // attached to it. Counting rule: a component
 // counts every distinct issue whose effective set names it or any component it
@@ -1685,6 +1676,61 @@ const (
 	ArtifactRolePlan         = "plan"
 	ArtifactRoleDecisions    = "decisions"
 )
+
+// ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
+// every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
+// other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
+// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// (priorityIDFromTitle) are spelled by it.
+func ArtifactSlug(name string) string {
+	var slug strings.Builder
+	previousDash := false
+	for _, r := range strings.ToLower(name) {
+		// ASCII only: every grammar that reads a slug back - text.artifactSlugPattern, the
+		// dashboard's own artifactSlugPattern, 0009's cleanup of malformed references - spells it
+		// [a-z0-9]+(-[a-z0-9]+)*, so a slug holding another letter would be stored and then name
+		// nothing, and the picture a `![name](dispatch://.../artifact/<slug>@vN)` line shows would
+		// never load (LEGION-541).
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			slug.WriteRune(r)
+			previousDash = false
+			continue
+		}
+		if slug.Len() > 0 && !previousDash {
+			slug.WriteByte('-')
+			previousDash = true
+		}
+	}
+	result := strings.Trim(slug.String(), "-")
+	if result == "" {
+		return "artifact"
+	}
+	return result
+}
+
+// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
+// the one place the two spellings are written. Everything that asks what part a document plays is
+// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
+// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
+// read, and documentRoleOf, which names the part one row plays — and so is the Decisions view,
+// which finds an issue's decisions document by the slug its reference names
+// (`dispatch://KEY/artifact/decisions-md`). Read it, never write it.
+var RoleDocumentSlugs = map[string]string{
+	ArtifactRoleVerification: "verification-md",
+	ArtifactRolePlan:         "plan-md",
+	ArtifactRoleDecisions:    "decisions-md",
+}
+
+// RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
+// that names none of them.
+func RoleOfDocumentSlug(slug string) string {
+	for role, named := range RoleDocumentSlugs {
+		if named == slug {
+			return role
+		}
+	}
+	return ""
+}
 
 // ArtifactReview is one human review of a document, pinned to the version it was
 // given on: an approval, or a request for changes with a reason. EventSeq is the
@@ -1868,7 +1914,9 @@ type BasisLearnedAt struct {
 // CheckPassStands is the one line that answers the gate's question for a check: whether a pass
 // of it stands at what it compared its results with, against the check's words now, and from
 // which roles. Roles is empty for every answer but PassStandsYes. A pass whose check's words
-// moved does not stand, and a retracted result counts for nothing.
+// moved does not stand, and a retracted result counts for nothing. A pass recorded by a session
+// that held no role of its recording issue (CheckResult.Role "") names no role: NoRole says
+// that such a pass stands, and no role "" is ever in Roles.
 //
 // A `before_merge` check compared with heads has subjects, the heads a pass must stand at: each
 // open pull request's head, or where the issue has none, the newest merged one's final head. A
@@ -1889,6 +1937,7 @@ type BasisLearnedAt struct {
 type CheckPassStands struct {
 	Answer   string              `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string            `json:"roles,omitempty"`
+	NoRole   bool                `json:"no_role,omitempty"`
 	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy"`
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`
@@ -1902,8 +1951,10 @@ type CheckPassStands struct {
 // PassStandsReasonPassAndFail where a pass and a fail that count at one commit of a `before_merge`
 // check, from any role, make that commit's state unknown, or with PassSubjectReasonReadFailed
 // where the check is one CI proves and GitHub's check runs at that head could not be read. Roles
-// names each role whose pass counts there, for PassStandsYes alone. Results holds the ids of the
-// results that decide the state: for PassStandsYes the newest pass of each role in Roles, for
+// names each role whose pass counts there, for PassStandsYes alone, and NoRole says that a pass of
+// a session that held no role counts there. Results holds the ids of the
+// results that decide the state: for PassStandsYes the newest pass of each role in Roles and,
+// where NoRole is set, the newest pass of a session with no role, for
 // PassStandsNo with PassSubjectReasonFail the newest fail, for PassStandsReasonPassAndFail the
 // newest pass and the newest fail, and for PassSubjectReasonNoResult and
 // PassSubjectReasonReadFailed none. CI is the read of a check CI proves at that head, in the
@@ -1913,6 +1964,7 @@ type PassStandsSubject struct {
 	Answer  string     `json:"answer" enum:"yes,no,unknown"`
 	Reason  string     `json:"reason,omitempty" enum:"fail,no_result,pass_and_fail,read_failed"`
 	Roles   []string   `json:"roles,omitempty"`
+	NoRole  bool       `json:"no_role,omitempty"`
 	Results []string   `json:"results,omitempty"`
 	CI      *CheckCI   `json:"ci,omitempty"`
 }
@@ -2049,7 +2101,13 @@ type SpecCheckRecorder struct {
 // version both moved, since a block respelled by another renderer version takes a new digest
 // and keeps its changed version (refs.BlockIndexing.KeepRespelled). CommitStands,
 // CheckWordsMoved and Retracted are read when the results are read and are absent from the
-// record's own answer.
+// record's own answer. Role is the role that the recording session held on IssueKey when the
+// result was recorded, as the Legion daemon published it (issue_role_holders), and "" for a
+// session or a person that held none, or for a session whose credential did not prove it on a
+// project that records proven sessions; the role a request names is never stored
+// (dispatch://INFRA-3994). A result Dispatch derives from a CI check run holds "ci" (the
+// producer, never a role a session held). A row recorded by an earlier release holds the role its
+// request named.
 type CheckResult struct {
 	ID              string    `json:"id"`
 	IssueKey        string    `json:"issue_key"`
@@ -2131,8 +2189,9 @@ type CheckResultRetraction struct {
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CI is what Dispatch read of the run that
 // `ci_check` names, set only for a check CI proves, and CI.Run is that run's name. Such a check's
-// one result is the one derived from that run. Text is the block's words with every link and
-// dispatch:// reference dropped (the pull-request line reads them); TextTree is the block's own
+// one result is the one derived from that run. Text is the block's words with each link's text
+// and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
+// address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is
@@ -2185,12 +2244,15 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
 // open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number; each subject of the check carries the read at its head.
+// pull request of the highest number, or in a read at a commit (?at=) the read at the head that
+// commit is; each subject of the check carries the read at its head.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
 // each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
-// is set where Dispatch read no head (the cases no_head and read_failed). Result is the id of the
+// is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
+// that is none of the heads the check is derived at (the case not_derived_at), Commit is that
+// commit and Repo is not set: Dispatch read no check run there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
@@ -2208,7 +2270,7 @@ type CheckCI struct {
 // IssueCoverage is what each requirement of an issue's spec lacks: the requirements the spec
 // marks, in document order, and one Gaps line per gap, which `dispatch read --issue` prints
 // after `Coverage: `. HasPlan says whether the issue has a plan document; before it has one, a
-// requirement with no plan task is no gap, since the plan comes after the spec's approval.
+// requirement with no plan task is no gap.
 // Nothing is ever refused for a gap.
 type IssueCoverage struct {
 	Issue          string                `json:"issue"`
@@ -2223,7 +2285,8 @@ type IssueCoverage struct {
 // any status, that name it in `serves`. Gaps is this requirement's own gap lines, the ones
 // IssueCoverage.Gaps carries for it, so a reader draws them beside the requirement without
 // parsing the sentence back. Text and TextTree are the requirement's words as a CheckBlock's
-// are: the words with no link or reference, and the block's whole content as a tree.
+// are: the words with no link target and each dispatch:// address as written, and the block's
+// whole content as a tree.
 type RequirementCoverage struct {
 	BlockID   string      `json:"block_id"`
 	Ref       string      `json:"ref"`
@@ -2341,6 +2404,32 @@ type ArtifactBlock struct {
 	DescendantIDs []string              `json:"-"`
 }
 
+// TextAsk is one entry of the asks member the text routes answer (GET
+// /api/v1/artifacts/{id}/text and its issue and project slug variants): an ask block of the
+// markdown they serve, in document order, with its answer as the ask's node holds it - its
+// answer_state, answered_by, answered_at, selected and answer tuples - and the asks row saying only
+// which ask indexes the block. A person's answer is held once, on the ask's node, so that markdown
+// holds none of it; each field carries the name
+// and the value the server-owned attribute of the block carried in the release before. State is
+// the block's ask's state, open where its node holds none; for a copy of an ask of another
+// document of the same owner, the source's, with CopiedFrom the source's id and
+// CopiedFromDocument its document's dispatch:// address; for a block of a closed issue's document
+// that no settlement has indexed, resolved; and absent for any other block no ask indexes yet, a
+// question nobody has opened, which the text routes showed with no state before they took the
+// attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
+// 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
+// words) are present on an answered ask alone.
+type TextAsk struct {
+	BlockID            string    `json:"block_id"`
+	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
+	AnsweredBy         string    `json:"answered_by,omitempty"`
+	AnsweredAt         string    `json:"answered_at,omitempty"`
+	Selected           *[]string `json:"selected,omitempty"`
+	Answer             *string   `json:"answer,omitempty"`
+	CopiedFrom         string    `json:"copied_from,omitempty"`
+	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
+}
+
 // BlockAttributeValue is one attribute a typed block carries: the name its type declares it
 // under, the value the block holds, as its opening line writes it with no escape and no quotes
 // (pmdoc.TypedBlockAttributes), and the kind the block schema declares that attribute
@@ -2354,8 +2443,9 @@ type BlockAttributeValue struct {
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
-// /api/v1/artifacts/{id}/blocks lists them under the table: each row and cell placed as GET
-// /api/v1/artifacts/{id}/blocks/{block_id} places it, from the same live tree.
+// /api/v1/artifacts/{id}/blocks, and /api/v2's document reads under include=blocks, list them
+// under the table: each row and cell placed as GET /api/v1/artifacts/{id}/blocks/{block_id} and
+// GET /api/v2/artifacts/{id}/blocks/{block_id} place it, from the same live tree.
 type BlockTable struct {
 	Rows []BlockTableRow `json:"rows"`
 }
@@ -2389,8 +2479,9 @@ type BlockReferences struct {
 }
 
 // BlockPath is where a block stands in its document: GET /api/v1/artifacts/{id}/blocks/{block_id}'s
-// answer, and the anchor_block a comment's or ask's single read carries for its anchor's block.
-// Derived from the live document at read time; nothing stores it.
+// and GET /api/v2/artifacts/{id}/blocks/{block_id}'s answer, and the anchor_block a comment's or
+// ask's single read carries for its anchor's block. Derived from the live document at read time;
+// nothing stores it.
 type BlockPath struct {
 	ID    string           `json:"id"`
 	Type  string           `json:"type"`
@@ -2422,8 +2513,9 @@ type TablePosition struct {
 }
 
 // AnchorPosition is where a comment's or an ask's anchor's block stands in the live document. Set
-// by the single-record reads alone (GET /api/v1/comments/{id}, GET /api/v1/asks/{id}), never by
-// lists or events.
+// by the single-record reads (GET /api/v1/comments/{id}, GET /api/v1/asks/{id}, GET
+// /api/v2/comments/{id}, GET /api/v2/asks/{id}) and by the ask an /api/v2 write of one answers
+// (api.completeWrittenAskV2), never by lists or events.
 type AnchorPosition struct {
 	// AnchorBlock is nil when there is no anchor, the anchor names no block, the block has left
 	// the document, or the document could not be read, which AnchorBlockError then names.
@@ -2443,14 +2535,23 @@ type Version struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Size is how many bytes the version stores: a file's or an image's bytes, or a document's
 	// markdown, the rendering the version recorded.
-	Size   *int    `json:"size,omitempty"`
-	MIME   *string `json:"mime,omitempty"`
+	Size *int    `json:"size,omitempty"`
+	MIME *string `json:"mime,omitempty"`
+	// SHA256 is the sha256 (hex) of the bytes of a version stored as bytes: a file's or an
+	// image's version, or a document's version that an upload of a file made, which the insert
+	// of such a version writes (queueFileVersion) and artifact_versions.sha256 holds. A document
+	// version, stored as its markdown, never carries it in an artifact's list of versions. `dispatch
+	// doc-read --version` (packages/envoy-client/src/dispatch-commands/documents.ts,
+	// docReadCommand) reads a document's version that carries it as bytes, as a file is read, so a
+	// change that hashes a document's markdown into this field must change that reader too. The
+	// JSON answer of one document version (serveArtifactVersion) sets it to the sha256 of
+	// the markdown it answers.
 	SHA256 *string `json:"sha256,omitempty"`
 	// Token is a file's or an image's version token (FileVersionToken): what an upload replacing
 	// that version names as its precondition's document token, and what `dispatch doc-read`
 	// prints for it. Every read of a version row states it (StateFileTokens). A document's version
 	// carries none here, since a document's token is its live tree's (GET
-	// /api/v1/artifacts/{id}/text).
+	// /api/v1/artifacts/{id}/text, GET /api/v2/artifacts/{id}?include=text).
 	Token *string `json:"token,omitempty"`
 }
 
@@ -2513,12 +2614,15 @@ type Ask struct {
 	OpenedEventID *int64         `json:"opened_event_id,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	// ReferencedByCount is batched with ask-list reads so a card can suppress an empty backlink
-	// disclosure without issuing one graph request per ask. It is absent from mutation responses.
+	// disclosure without issuing one graph request per ask. It is absent from /api/v1's ask write
+	// answers and present in /api/v2's, whose write and no-op alike count the backlinks as the
+	// caller (api.writtenAskV2's readBack).
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from mutation responses and zero
-	// while the ask's parts are not indexed yet, where no revision can be pinned.
+	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
+	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
 	EditedAt *string `json:"edited_at"`
 	// Approval names the document an approval ask is about; nil for questions.
@@ -2672,6 +2776,16 @@ type AskFollowerEventPayload struct {
 	By        Actor  `json:"by"`
 }
 
+// ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
+// which session joined or left which comment thread, named by its root comment, and who did it.
+// The types are not comment.* ones: every reader of a comment.* event reads a comment's own
+// fields from it (its id and body), and this names a thread and a session.
+type ThreadFollowerEventPayload struct {
+	CommentID string `json:"comment_id"`
+	SessionID string `json:"session_id"`
+	By        Actor  `json:"by"`
+}
+
 // AskLastReply is the newest comment in an ask's thread, carried on inbox rows and on the issue
 // detail's open asks so a human can see who spoke last. Its Turn decides an ordinary ask's
 // WaitingOn; a moved approval request and one handed back after this reply override it.
@@ -2720,9 +2834,20 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
 // AskAnsweredEventPayload is an ask.answered payload. PreviousAnswer is set only when a human
 // replaces their earlier answer; the asker and every follower receive it through the same event
 // path as the first answer.
+//
+// NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
+// answer's text names, each once and in the order the text names them, read by the rules of a
+// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// told, and a reference no route reads names nobody. The outbox sends the event to each of them
+// as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
+// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// not one an approve-only token makes, so the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval tell no party their text names. Absent when
+// the answer names nobody.
 type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`
+	NamedTargets   []string   `json:"named_targets,omitempty"`
 }
 
 // IssueEventPayload is the wire payload of every `issue.*` event: the issue's own fields, flat,
@@ -3109,17 +3234,17 @@ type SessionAnswerAsk struct {
 }
 
 // SessionAnswer is one thing a person wrote that Dispatch delivered to a session, on
-// GET /api/v1/agents/{session_id}/answers: an ask's current answer, a comment at its current
-// body, a message, or a person's decline of an ask, each (Kind, ID) once. Author is always a
-// user. Text is the person's own words in full ("" for an answer that chose options only, and for
-// a decline the person wrote no note with). DispatchWords is set only on a decline of an ask the
-// session wrote or follows: the words Dispatch wrote for the asking agent (DeclineDispatchWords),
-// kept apart from the person's note so no reader has to cut one out of the other. Selected and
-// Replaced are an answer's, each omitted when empty or false; EditedAt is an edited comment's or
-// message's, and DeletedAt with DeletedBy mark a post its author deleted, whose Text is then
-// empty; Ask is set on an answer, on a decline and on a reply in an ask's thread. Owner and Ref
-// are nil for a direct message, which is on no issue and has no dispatch:// address; Href is then
-// /agents/<session>/live.
+// GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
+// ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
+// each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
+// answer that chose options only, and for a decline the person wrote no note with). DispatchWords
+// is set only on a decline of an ask the session wrote or follows: the words Dispatch wrote for the
+// asking agent (DeclineDispatchWords), kept apart from the person's note so no reader has to cut
+// one out of the other. Selected and Replaced are an answer's, each omitted when empty or false;
+// EditedAt is an edited comment's or message's, and DeletedAt with DeletedBy mark a post its author
+// deleted, whose Text is then empty; Ask is set on an answer, on a decline and on a reply in an
+// ask's thread. Owner and Ref are nil for a direct message, which is on no issue and has no
+// dispatch:// address; Href is then /agents/<session>/live.
 type SessionAnswer struct {
 	Kind     string     `json:"kind"`
 	Relation string     `json:"relation"`
@@ -3198,7 +3323,7 @@ type Mention struct {
 // CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
 // goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
 // that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
-// mention's first attempt is opened in it (createCommentFor in internal/dispatch/api), so this is
+// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
 // one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
 // dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
 // key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
@@ -3304,7 +3429,15 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
+
+// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
+// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
+// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
+// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
+func DeliveryClaimFreeAfterSQL(lapse string) string {
+	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
+}
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
@@ -3715,7 +3848,8 @@ type Comment struct {
 //
 // EditedAt, DeletedAt and DeletedBy are the marks of the quoted post, read from its own row, so a
 // read that prints the reply without its parent (GET /api/v1/comments/{id} or GET
-// /api/v1/issues/{key}/messages/{id} of the reply) still says the post was edited or deleted.
+// /api/v1/issues/{key}/messages/{id} of the reply, and GET /api/v2/comments/{id} or GET
+// /api/v2/messages/{id}) still says the post was edited or deleted.
 // EditedAt is the time its author last edited it, absent on a post nobody edited, as the delete
 // mark is absent while the post stands: contracts' ReplyBlockSchema is held to this shape's
 // document (dispatch-api-owned.ts) and must read a frame written before a mark as it did
@@ -3748,7 +3882,8 @@ type ReplyBlock struct {
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
-// /api/v1/messages/{id}/blocks: the comment or message as a graph node, the comment's revision (a
+// /api/v1/messages/{id}/blocks, and what GET /api/v2/comments/{id} and GET /api/v2/messages/{id}
+// carry with include=blocks: the comment or message as a graph node, the comment's revision (a
 // message records none, its author's edit of it included, so it has none), whether its blocks
 // are indexed from the body it stores, and its current blocks in body order. While the item is
 // owed an index, or its index was made from another body than the stored one, Indexed is false
@@ -3870,7 +4005,8 @@ type ChangedReference struct {
 // contracts.DispatchItemBlocks on how many blocks it holds), so one body can be far longer than
 // any single NATS payload: an event carries the first contracts.DispatchEventBodyMax UTF-16
 // units of it and says so, and every reader gets the rest from the server by reading the item
-// itself (GET /api/v1/comments/{id}, GET /api/v1/messages/{id}).
+// itself (GET /api/v1/comments/{id} or GET /api/v2/comments/{id}, GET /api/v1/messages/{id} or GET
+// /api/v2/messages/{id}).
 //
 // A body of at most that many units rides whole and answers false. A longer one is cut at the
 // last blank line inside the bound, else at the last line break inside it, else at the last
@@ -3911,7 +4047,8 @@ func EventBody(body string) (string, bool) {
 type CommentEventPayload struct {
 	Comment
 	// BodyTruncated is that Body is the first part of the comment's body and not all of it
-	// (EventBody). A reader that needs the rest reads GET /api/v1/comments/{id}.
+	// (EventBody). A reader that needs the rest reads GET /api/v1/comments/{id} or GET
+	// /api/v2/comments/{id}.
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ArtifactName  string `json:"artifact_name"`
 	// ProjectKey and ArtifactSlug identify the document owning an artifact comment,
@@ -4071,8 +4208,9 @@ type MessageDelivery struct {
 	// written before Dispatch recorded it, which is never read as a person's.
 	RequestedBy *Actor `json:"requested_by"`
 	// AcceptedAt and AcceptedAs record that the attempt's session took the message
-	// (POST /api/v1/messages/{id}/deliveries/{attempt}/accept), and as what: "user_turn", the
-	// session's own user turn. At most one attempt of a message is ever accepted.
+	// (POST /api/v1/messages/{id}/deliveries/{attempt}/accept, or PUT
+	// /api/v2/messages/{id}/deliveries/{attempt}/state with state accepted), and as what:
+	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
 }
@@ -4104,7 +4242,8 @@ func ConnectedOnlyColumn(connectedOnly bool) *string {
 type MessageEventPayload struct {
 	Message
 	// BodyTruncated is that Body is the first part of the message's body and not all of it
-	// (EventBody). A reader that needs the rest reads GET /api/v1/messages/{id}.
+	// (EventBody). A reader that needs the rest reads GET /api/v1/messages/{id} or GET
+	// /api/v2/messages/{id}.
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ReplyBody     string `json:"reply_body,omitempty"`
 	// ThreadTarget is the target of the reply's thread root: the conversation the reply
@@ -4136,13 +4275,13 @@ type UserAgentStateEventPayload struct {
 	SessionID string `json:"session_id"`
 }
 
-// PriorityEventPayload is `priority.updated`: one write of one priority committed, through
-// POST /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id} (api/priorities.go). It
-// names the priority and which of the three writes it was, and carries nothing else: a reader
-// refetches its priorities reads on every write, and on a delete also the work under that
-// priority, the work under none and every issue read or listing whose rows advance it
-// (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority belongs
-// to no project, so the outbox publishes it nowhere and it never notifies (events.Quiet).
+// PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
+// /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
+// /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
+// carries nothing else: a reader refetches its priorities reads on every write, and on a delete
+// also the work under that priority, the work under none and every issue read or listing whose rows
+// advance it (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority
+// belongs to no project, so the outbox publishes it nowhere and it never notifies (events.Quiet).
 type PriorityEventPayload struct {
 	ID string `json:"id"`
 	// Change is PriorityCreated, PriorityChanged or PriorityDeleted.
@@ -4159,9 +4298,11 @@ const (
 
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
-// thread when one thread was marked (PUT /api/v1/me/threads/{id}/read); a mark-all
-// (POST /api/v1/me/inbox/read) names no thread, since one event stands for every thread it marked
-// in that project. It is owned by the thread's project, like `user_state.updated`, and never
+// thread when one thread's read mark moved (PUT /api/v1/me/threads/{id}/read, or a thread mark's
+// read_through under /api/v2). A mark-all (POST /api/v1/me/inbox/read, or PATCH /api/v2/me/marks
+// by filter), and a dismissal or a restore (POST /api/v1/me/inbox/dismiss, or a thread mark's
+// dismissed under /api/v2), name no thread, since one event stands for every thread it changed in
+// that project. It is owned by the thread's project, like `user_state.updated`, and never
 // notifies.
 type UserThreadStateEventPayload struct {
 	Login    string `json:"login"`
@@ -4200,9 +4341,11 @@ type MessageAcceptedEventPayload struct {
 }
 
 // HandoffSummary is one phase handoff without its body: what GET /api/v1/issues/{key}/handoffs
-// lists, newest first, and what POST /api/v1/issues/{key}/handoffs/{phase} answers. Phase is a
-// lowercase slug (Legion writes plan, implement, test and review), Version counts from 1 within
-// the issue and phase, and Author is the session that wrote it.
+// lists, newest first, and what POST /api/v1/issues/{key}/handoffs/{phase} answers; GET
+// /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
+// /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
+// implement, test and review), Version counts from 1 within the issue and phase, and Author is the
+// session that wrote it.
 type HandoffSummary struct {
 	ID        string    `json:"id"`
 	IssueKey  string    `json:"issue_key"`
@@ -4228,43 +4371,58 @@ type HandoffRecordedEventPayload struct {
 }
 
 // StepRecord is one run of one step of an issue's workflow, as the Legion daemon wrote it at the
-// run's start and at its end (PUT /api/v1/issues/{key}/steps/{id}) and as the read of the issue
-// lists it. Task is the plan's task, `default` for an issue whose owner gave no plan; Step is the
-// step's place in the task from 1, and 0 for a retro and a merge, which Kind tells apart. Type is
-// "" for those two kinds, Agent the claim token of the role that ran it ("" for a merge GitHub
-// made), Session the claim's session and Model `<provider>/<model>`, or the model alone where the
-// agent named no provider, each "" where the daemon knew none. Generation is the issue's run, and
-// Attempt, which no write stores, the place of this run among the issue's runs of the same task,
-// step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
+// run's start and at its end (PUT /api/v1/issues/{key}/steps/{id}, and PUT
+// /api/v2/issues/{key}/steps/{id}) and as the read of the issue lists it. Task is the plan's task,
+// `default` for an issue whose owner gave no plan; Step is the step's place in the task from 1, and
+// 0 for a retro and a merge, which Kind tells apart. Type is "" for those two kinds, Agent the
+// claim token of the role that ran it ("" for a merge GitHub made), Session the claim's session
+// and Model `<provider>/<model>`, or the model alone where the agent named no provider, each ""
+// where the daemon knew none. Model is the model that answered the agent last. SetModel is the
+// model the role set its agent to, "" where the record names none. Answers is each model that
+// answered the agent's calls during the run, with its count of calls. It is null where the record
+// does not know them, and [] for a run whose agent made no call. Generation is the issue's run,
+// and Attempt, which no write stores, the place of this run among the issue's runs of the same
+// task, step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
 // ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
 // the merge's place, and Report the handoff its ending role named, each null where the run has
 // none. Rating and RatingReason are a retro's alone: the rating, 1 to 5, that the agent that did
 // the retro gave the plan the issue ran, and its reason, each null where the record holds none
-// (PUT /api/v1/issues/{key}/steps/{id}/rating writes them). Experiment and Variant are the
-// experiment a draw put the issue in and the variant it drew there, each null where the record
-// holds none (PUT /api/v1/issues/{key}/steps/{id}/experiment writes them).
+// (PUT /api/v1/issues/{key}/steps/{id}/rating, and PUT /api/v2/issues/{key}/steps/{id}/rating,
+// write them). Experiment and Variant are the experiment a draw put the issue in and the variant it
+// drew there, each null where the record holds none (PUT
+// /api/v1/issues/{key}/steps/{id}/experiment, and PUT /api/v2/issues/{key}/steps/{id}/experiment,
+// write them).
 type StepRecord struct {
-	ID           string     `json:"id"`
-	Issue        string     `json:"issue"`
-	Task         string     `json:"task"`
-	Step         int        `json:"step"`
-	Kind         string     `json:"kind" enum:"step,retro,merge"`
-	Role         string     `json:"role"`
-	Type         string     `json:"type"`
-	Agent        string     `json:"agent"`
-	Session      string     `json:"session"`
-	Model        string     `json:"model"`
-	Generation   int64      `json:"generation"`
-	Attempt      int        `json:"attempt"`
-	StartedAt    *time.Time `json:"started_at"`
-	EndedAt      *time.Time `json:"ended_at"`
-	Result       string     `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int       `json:"returned_to"`
-	Report       *string    `json:"report"`
-	Rating       *int       `json:"rating"`
-	RatingReason *string    `json:"rating_reason"`
-	Experiment   *string    `json:"experiment"`
-	Variant      *string    `json:"variant"`
+	ID           string       `json:"id"`
+	Issue        string       `json:"issue"`
+	Task         string       `json:"task"`
+	Step         int          `json:"step"`
+	Kind         string       `json:"kind" enum:"step,retro,merge"`
+	Role         string       `json:"role"`
+	Type         string       `json:"type"`
+	Agent        string       `json:"agent"`
+	Session      string       `json:"session"`
+	Model        string       `json:"model"`
+	SetModel     string       `json:"set_model"`
+	Answers      []StepAnswer `json:"answers"`
+	Generation   int64        `json:"generation"`
+	Attempt      int          `json:"attempt"`
+	StartedAt    *time.Time   `json:"started_at"`
+	EndedAt      *time.Time   `json:"ended_at"`
+	Result       string       `json:"result" enum:",passed,failed,stopped"`
+	ReturnedTo   *int         `json:"returned_to"`
+	Report       *string      `json:"report"`
+	Rating       *int         `json:"rating"`
+	RatingReason *string      `json:"rating_reason"`
+	Experiment   *string      `json:"experiment"`
+	Variant      *string      `json:"variant"`
+}
+
+// StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
+// its count of calls during the step, 1 or more.
+type StepAnswer struct {
+	Model string `json:"model"`
+	Calls int64  `json:"calls"`
 }
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
@@ -4296,10 +4454,13 @@ type PlannedStep struct {
 	State string `json:"state" enum:"not started,running,passed,failed,stopped"`
 }
 
-// IssueSteps is GET /api/v1/issues/{key}/steps: the tasks of the issue's newest plan, in the
-// plan's order, each with its needs, its planned steps and every run of them; then every other
-// task with a run, in the order of each such task's first run. An issue with no plan and no run
-// answers no task; a key no issue carries answers 404 NOT_FOUND, and no IssueSteps.
+// IssueSteps is GET /api/v1/issues/{key}/steps, and what /api/v2 reads page
+// (api.issueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
+// /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
+// newest plan, in the plan's order, each with its needs, its planned steps and every run of them;
+// then every other task with a run, in the order of each such task's first run. An issue with no
+// plan and no run answers no task; a key no issue carries answers 404 NOT_FOUND on /api/v1, and no
+// IssueSteps.
 type IssueSteps struct {
 	Issue string     `json:"issue"`
 	Tasks []StepTask `json:"tasks"`
@@ -4318,10 +4479,10 @@ type PlanTask struct {
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that
 // run's work started and replaced it at each later version of the owner's plan that Legion took
-// (PUT /api/v1/issues/{key}/plans/{id}): its run (Generation), its source, the owner's document
-// and the version of it the plan was read from (both null for the source default, the default
-// steps of an issue whose owner gave none, or whose experiment's group takes none from its
-// owner), and its tasks.
+// (PUT /api/v1/issues/{key}/plans/{id}, and PUT /api/v2/issues/{key}/plans/{id}): its run
+// (Generation), its source, the owner's document and the version of it the plan was read from
+// (both null for the source default, the default steps of an issue whose owner gave none, or
+// whose experiment's group takes none from its owner), and its tasks.
 type PlanRecord struct {
 	ID         string     `json:"id"`
 	Issue      string     `json:"issue"`
@@ -4343,32 +4504,48 @@ type PlanRating struct {
 }
 
 // FinishedIssue is one issue of a project that is done and closed, as GET
-// /api/v1/projects/{key}/plans lists it: its plan (that of its newest run, null for an issue whose
-// work started before Legion wrote plans or that Legion never ran), the rating of each of its
-// retros in the order they ran, the earliest start and the latest end of its step records and the
-// whole seconds between them (each null where no record holds one, and the seconds null too where
-// that end is before that start), its count of step records of kind step that failed, and the
-// experiment a draw put it in and the variant it drew there, as the step records of its newest run
-// name them (each null where they name none).
+// /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its plan (that of its
+// newest run, null for an issue whose work started before Legion wrote plans or that Legion never
+// ran), the rating of each of its retros in the order they ran, the earliest start and the latest
+// end of its step records and the whole seconds between them (each null where no record holds one,
+// and the seconds null too where that end is before that start), its count of step records of kind
+// step that failed, and the experiment a draw put it in and the variant it drew there, as the step
+// records of its newest run name them (each null where they name none). SetModelSteps counts its
+// step records that name an agent against their set model.
 type FinishedIssue struct {
-	Issue           string       `json:"issue"`
-	Title           string       `json:"title"`
-	ClosedAt        time.Time    `json:"closed_at"`
-	Plan            *PlanRecord  `json:"plan"`
-	Ratings         []PlanRating `json:"ratings"`
-	StartedAt       *time.Time   `json:"started_at"`
-	EndedAt         *time.Time   `json:"ended_at"`
-	DurationSeconds *int64       `json:"duration_seconds"`
-	FailedSteps     int          `json:"failed_steps"`
-	Experiment      *string      `json:"experiment"`
-	Variant         *string      `json:"variant"`
+	Issue           string        `json:"issue"`
+	Title           string        `json:"title"`
+	ClosedAt        time.Time     `json:"closed_at"`
+	Plan            *PlanRecord   `json:"plan"`
+	Ratings         []PlanRating  `json:"ratings"`
+	StartedAt       *time.Time    `json:"started_at"`
+	EndedAt         *time.Time    `json:"ended_at"`
+	DurationSeconds *int64        `json:"duration_seconds"`
+	FailedSteps     int           `json:"failed_steps"`
+	Experiment      *string       `json:"experiment"`
+	Variant         *string       `json:"variant"`
+	SetModelSteps   SetModelSteps `json:"set_model_steps"`
 }
 
-// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project, newest
-// close first.
+// SetModelSteps counts the step records of one finished issue that name an agent, each record in
+// one count. On counts a record that names its set model, knows its answers and names no other
+// model, [] included. Off counts a record that names its set model, knows its answers and names
+// another model. Unknown counts every other record.
+type SetModelSteps struct {
+	On      int `json:"on"`
+	Off     int `json:"off"`
+	Unknown int `json:"unknown"`
+}
+
+// ProjectPlans is GET /api/v1/projects/{key}/plans: each finished issue of the project the query
+// keeps, newest close first. Total and FinishedTotal are answered with ?limit= alone: Total counts
+// every issue the window and ?planned_or_rated= keep, those the limit leaves out among them, and
+// FinishedTotal every finished issue of the window; a read without ?limit= carries neither.
 type ProjectPlans struct {
-	Project string          `json:"project"`
-	Issues  []FinishedIssue `json:"issues"`
+	Project       string          `json:"project"`
+	Issues        []FinishedIssue `json:"issues"`
+	Total         *int            `json:"total,omitempty"`
+	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
 // ReferencedBy identifies a post or artifact that mentions an artifact.
@@ -4556,11 +4733,26 @@ type GraphReferences struct {
 // spaces or tabs after a list marker or `>`, written as spaces with each tab counted to the next
 // multiple of four from its own column. With its opening line at column 0, such a block keeps
 // every line as written; an opening line four spaces or a tab in opens no typed block, so that
-// text answers the tree of its whole stored text. A typed block in a quote answers the tree of its
-// whole stored text, its opening line included, and so does a block of a comment, a message or an
-// ask whose closing fence stands four spaces or a tab in, since that fence closes nothing in its
-// text. Only a member whose Kind is block carries one, and only for a caller that sent
-// `Dispatch-Trees: 1`.
+// text answers the tree of its whole stored text. A document's block that stands in a list item,
+// a quote or a footnote definition, a list or a quote among them, has its containers' prefix taken
+// off each line after the first, outermost first, the containers read from the block index, so a
+// typed block in a quote answers the tree of its content, as one at the top level does, and a list
+// in a list item the tree of its own items. A document's block whose bytes stand at two or more
+// starts that container syntax allows in its outermost container's text, where two of those starts
+// write different prefixes, as where a code block before it in the same quote holds the same bytes
+// after a quote marker of its own, takes its prefix from its own range in its document's parse, or
+// from the first such start where that parse gives it no range or where the request has already
+// read the 16 documents it reads at most for such blocks and for footnote definitions. A
+// document's block whose placement in its outermost container's text passes the request's budget
+// of placement work takes its prefix from its own range in its document's parse too, within those
+// 16 documents, and past them, or where that parse gives it no range, reads as a block whose
+// containers the block index does not record. Where the block index records no container of a
+// document's block, a typed block has the prefix its closing fence carries taken off each line
+// after the first, as the coverage and the results reads take it, and any other block answers the
+// tree of its stored text as it stands. A block of a comment, a message or an ask whose closing
+// fence stands four spaces or a tab in answers the tree of its whole stored text, its opening line
+// included, since that fence closes nothing in its text. Only a member whose Kind is block carries
+// one, and only for a caller that sent `Dispatch-Trees: 1`.
 type ReferenceTarget struct {
 	Ref  string `json:"ref"`
 	Kind string `json:"kind"`
@@ -4579,9 +4771,27 @@ type ReferenceTarget struct {
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
 	// the mark says why. Both are absent on a post that stands and on every other kind.
-	DeletedAt *time.Time  `json:"deleted_at,omitempty"`
-	DeletedBy *Actor      `json:"deleted_by,omitempty"`
-	TextTree  DisplayTree `json:"text_tree,omitempty"`
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// Author is the actor that made the target, on a member naming a comment, a message or an
+	// ask, a block of a comment or a message, or a part of an ask, as the target's graph node
+	// carries its first maker (GraphNode.MadeBy): a comment's or a message's author, and so a
+	// block of one's, an ask's asker, and for a part of an ask the one that made that part, the
+	// asker for the question and an option and the answerer for the answer. A deleted post's
+	// member carries it, since the post keeps its place. Absent on a member of any other kind,
+	// on a gone member, a block of a deleted post among them, and where no maker is recorded.
+	Author *Actor `json:"author,omitempty"`
+	// AskPart is the type of a part of an ask, on a member naming that part: question, option
+	// or answer (refs.AskParts). Absent on a gone member and on every other kind, a block of a
+	// comment or a message included.
+	AskPart string `json:"ask_part,omitempty" enum:"question,option,answer"`
+	// DocumentName is the name of the project document an ask or a comment is written on, as
+	// every read of that document names it (Artifact.Name), on a member naming the ask or the
+	// comment, a part of the ask or a block of the comment: the owner such a reference names
+	// in place of an issue. Absent on a member naming an item of an issue, an item of that
+	// issue's documents included, on a gone member and on every other kind.
+	DocumentName string      `json:"document_name,omitempty"`
+	TextTree     DisplayTree `json:"text_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in
@@ -4778,8 +4988,8 @@ var (
 // The daemon holds its own copy of this rule (packages/daemon/internal/record/project.go,
 // OutOfWorkflow): the two are separate values in separate Go modules that have to be changed
 // together, not one shared list, as the `legion` label already is (api/issue_parent.go). It is
-// named here because a write's advice reads it, to say whether a design gate recorded on an
-// issue holds any READY back (api.supersededApprovalGates).
+// named here because an issue's status write reads it, to say which statuses the owning
+// architect may write (api.statusChangeOptions.architectWrites).
 var IssueStatusesOutOfWorkflow = []string{IssueStatusTriage, "icebox", "backlog", "done"}
 
 var issueStatusSet = func() map[string]struct{} {

@@ -12,11 +12,13 @@
       "**",
       "!!packages/contracts/fixtures/classification",
       "!!packages/contracts/fixtures/daemon-api",
+      "!!packages/contracts/fixtures/hash-gate",
       "!!packages/contracts/fixtures/live",
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
+      "!!packages/contracts/src/dispatch-api-v2.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
       "!!packages/daemon/internal/runtime/sandbox/testdata/golden",
       "!!packages/envoy/internal/dispatch/asof/testdata",
@@ -27,6 +29,7 @@
       "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
+      "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/infra/scripts/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
@@ -48,6 +51,7 @@
       "!packages/envoy-client/src/__tests__/fixtures/command-surface.json",
       "!packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
       "!packages/contracts/schemas/dispatch-openapi.json",
+      "!packages/contracts/schemas/dispatch-openapi-v2.json",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
@@ -115,6 +119,7 @@
         "!packages/proof-editor/src/editor/schema/leaf-marks.ts",
         "!packages/proof-editor/src/nested-links.ts",
         "!packages/proof-editor/src/whole-addresses.ts",
+        "!packages/proof-editor/src/without-empty-texts.ts",
         "!packages/proof-editor/src/tests/block-ids-cost.test.ts",
         "!packages/proof-editor/src/tests/reference-links-import.test.ts",
         "packages/proof-editor/upstream/**"
@@ -142,6 +147,16 @@
                     ],
                     "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
+                  "@legion/contracts/actor-label": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                  },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
                     "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
@@ -153,7 +168,7 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/routes", "./routes"],
+                    "group": ["**/refs/page-routes", "./page-routes"],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   }
@@ -183,6 +198,16 @@
                     ],
                     "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
+                  "@legion/contracts/actor-label": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                  },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
                     "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
@@ -194,7 +219,7 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/routes", "./routes"],
+                    "group": ["**/refs/page-routes", "./page-routes"],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   },
@@ -245,6 +270,16 @@
                       "shortSessionId"
                     ],
                     "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
+                  },
+                  "@legion/contracts/actor-label": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
                   }
                 }
               }
@@ -272,6 +307,16 @@
                     ],
                     "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
                   },
+                  "@legion/contracts/actor-label": {
+                    "importNames": [
+                      "actorAttribution",
+                      "actorLabel",
+                      "actorName",
+                      "sessionLabel",
+                      "shortSessionId"
+                    ],
+                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
+                  },
                   "@tanstack/react-query": "A ui module (features/*/ui/) holds no data: it takes values and callbacks as props, or reads a context the app provides.",
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
@@ -284,7 +329,7 @@
                 },
                 "patterns": [
                   {
-                    "group": ["**/refs/routes", "./routes"],
+                    "group": ["**/refs/page-routes", "./page-routes"],
                     "importNamePattern": "AGENT_LIVE_PATH",
                     "message": "A link to an agent's live conversation is AgentName's (features/refs/AgentName.tsx)."
                   },
@@ -321,6 +366,7 @@
     {
       "includes": [
         "packages/dispatch/web/src/features/refs/AgentName.tsx",
+        "packages/dispatch/web/src/features/refs/SessionName.tsx",
         "packages/dispatch/web/src/features/refs/routes.ts"
       ],
       "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }

@@ -29,15 +29,17 @@ const (
 )
 
 // deliveryRecord is one line of the listener's delivery log, which logging.DeliveryLog writes as
-// JSON: its level and message, the session, topic and event every delivery line carries, and the
-// error a line of a failure adds. A field the line does not carry decodes as its zero value.
+// JSON: its level and message, the session, topic, event and delivery status every delivery line
+// carries, and the error a line of a failure adds. A field the line does not carry decodes as its
+// zero value.
 type deliveryRecord struct {
-	Level     string `json:"level"`
-	Msg       string `json:"msg"`
-	SessionID string `json:"session_id"`
-	Topic     string `json:"topic"`
-	EventID   string `json:"event_id"`
-	Error     string `json:"error"`
+	Level          string `json:"level"`
+	Msg            string `json:"msg"`
+	SessionID      string `json:"session_id"`
+	Topic          string `json:"topic"`
+	EventID        string `json:"event_id"`
+	DeliveryStatus string `json:"delivery_status"`
+	Error          string `json:"error"`
 }
 
 // deliveryRecords decodes every line the harness logged whose msg is message. Counting them is how
@@ -379,8 +381,8 @@ func agentWakesFor(t *testing.T, subscription *natsgo.Subscription, sessionID st
 	}
 }
 
-// A released Legion role's session loses its record when it stops, while its interest row, which
-// names the listener it registered through, stays until the reaper deletes it 10 to 20 minutes
+// A released Legion role's session loses its record when it stops, while its interest row still
+// names the listener it registered through until the reaper stops or deletes it 10 to 20 minutes
 // later. A copy on its agent subject - a person's answer Dispatch routes to it, say - then takes
 // the path of a session with no record: it waits once for the agent wait, and then this listener
 // reports one wake, which brings the pod back. It is never acknowledged in silence, as a copy

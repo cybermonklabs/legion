@@ -40,7 +40,7 @@ import (
 // with stored.go's waits so changed, the probe and the consumer request answer only when the
 // attempt ends; with nats.go's, the forward does.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
-	// Serial (busTestParallelism): each answer has a wall-clock bound, heldBound and heldMargin.
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
@@ -91,11 +91,25 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
-	for range 2 {
-		testwait.Receive(t, "control: a request to begin its wait for the reply", waiting)
+	// The two requests wait for goOn once their reply wait begins, so neither answers before
+	// letGo. Each control wait below reads answers beside its own channel: a request that answered
+	// makes neither fact, and a wait on its channel alone would run on until testwait gives up near
+	// the test binary's deadline, naming the fact and not the answer.
+	beforeAnAnswer := func(what string, fact <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-fact:
+		case a := <-answers:
+			t.Fatalf("control: %s answered while the row waited for %s: %v", a.what, what, a.err)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
+		}
 	}
 	for range 2 {
-		testwait.Receive(t, "control: the responder to answer a request", responded)
+		beforeAnAnswer("a request to begin its wait for the reply", waiting)
+	}
+	for range 2 {
+		beforeAnAnswer("the responder to answer a request", responded)
 	}
 	// The server takes the responder's answers before it answers the responder's flush, and sends
 	// them to the client before it answers the client's own flush.

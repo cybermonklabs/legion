@@ -9,8 +9,9 @@
 #   the rule, and stores nothing of them; a `ci_check` on a fresh block id is stored, and the old
 #   id used again by a new block is refused again; a check carrying neither `ci_check` nor `run`
 #   is stored as it is today; a document socket that declares the old schema version (3) is
-#   admitted read-only, and one that declares the new one (4) read-write. The live editor's half
-#   of k1, a person pasting the four blocks, is the browser row of e2e/verification.e2e.ts.
+#   admitted read-only, and one that declares the version the server's manifest declares
+#   read-write. The live editor's half of k1, a person pasting the four blocks, is the browser
+#   row of e2e/verification.e2e.ts.
 # - k2: `dispatch results` derives the result of the check from the named run at the issue's open
 #   pull request head: the run's name, conclusion, output and URL, and the pull-request body line,
 #   which names the run and no recorder; a failed run prints fail; check_results holds no row for
@@ -39,6 +40,11 @@
 # check runs, replacing every repository it served. That repository is PROJECT's default where
 # PROJECT has one, since every issue then resolves to it and a recorded result's commit must be
 # one it holds, and otherwise one of this run's own, which is no project's default.
+#
+# Dispatch stores, as a result's role, the role its recording session holds on the issue, so
+# before its first result the run gives its own session the tester role of k1's issue, as the
+# Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
+# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -86,6 +92,16 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 readonly script_dir
 readonly cli_entry="$script_dir/../../../envoy-client/bin/dispatch.ts"
 readonly socket_entry="$script_dir/socket-scope.ts"
+readonly block_manifest="$script_dir/../../../envoy/internal/dispatch/pmdoc/schema/blocks.json"
+# The block schema version the server's manifest declares, read from this checkout's manifest,
+# which the server this run drives is built from: the version the schema read answers and a
+# document socket must declare to be admitted read-write.
+manifest_version="$(jq -er '.version | numbers' "$block_manifest" 2>&1)" || {
+  printf 'the block schema manifest %s declares no version: %s\n' "$block_manifest" \
+    "$manifest_version" >&2
+  exit 2
+}
+readonly manifest_version
 bun_bin="$(command -v bun)"
 readonly bun_bin
 readonly saved_path="$PATH"
@@ -281,15 +297,16 @@ fake_pull() {
 
 # stage_head SECTION ISSUE NUMBER SHA STATE: pull request NUMBER of ISSUE is STATE (open or
 # merged) at SHA, in the fake and in Dispatch's own head record, as a `pull_request` event would
-# have stored it. attribution_rule is delivery.AttributionRuleVersion, so the reconcile has no
-# merged row to judge again either; were it to, it reads the same pull request from the fake.
+# have stored it. attribution_rule mirrors delivery.AttributionRuleVersion (raise it when that
+# constant increases), so the reconcile has no merged row to judge again either; were it to, it
+# reads the same pull request from the fake.
 stage_head() {
   fake_pull "$@"
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 2, now())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 12, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
@@ -490,6 +507,9 @@ line k1 "dispatch doc-read reads c-contracts back with its ci_check" \
 line k1 "a check carrying neither ci_check nor run is stored as it is today" \
   ":::check{#c-plain surface=\"cli\" when=\"before_merge\" negative_control=\"$k1_control\"}"
 
+# Dispatch stores the role the recording session holds on the issue, and k4 reads the tester's
+# pass back by that role, so this run's session holds k1's tester role before its first result.
+hold_roles k1 "$k1" "tester=$session"
 run k1 "record a tester's pass for c-held" result --issue "$k1" --check c-held --role tester \
   --verdict pass --commit "$held_commit" --surface cli --run "bash e2e/acceptance/ci-check.sh" \
   --observed "the ci-check acceptance run recorded it"
@@ -554,7 +574,8 @@ refused_write "a new block under the old id c-held, carrying ci_check" "$work/k1
 # The sockets: the scope Hocuspocus's authentication answers, as the browser's provider reads it.
 get "/api/v1/schema/blocks"
 want_status 200 k1 "the block schema answers"
-expect k1 "the block schema is version 4" 4 '.version'
+expect k1 "the block schema is version $manifest_version, the one its manifest declares" \
+  "$manifest_version" '.version'
 curl -sS -o /dev/null -D "$work/signin" "$base/auth/_dev/signin?login=$(q "$dev_login")" \
   2>"$work/curl" || fail k1 "sign $dev_login in" "$(<"$work/curl")"
 sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' "$work/signin" | paste -sd ';' >"$work/cookie"
@@ -573,9 +594,10 @@ socket_scope() {
 socket_scope 3
 [[ "$scope" == readonly ]] || fail k1 "the socket on schema version 3 is read-only" "its scope is $scope"
 pass k1 "the socket on schema version 3 is admitted with scope readonly"
-socket_scope 4
-[[ "$scope" == read-write ]] || fail k1 "the socket on schema version 4 writes" "its scope is $scope"
-pass k1 "the socket on schema version 4 is admitted with scope read-write"
+socket_scope "$manifest_version"
+[[ "$scope" == read-write ]] ||
+  fail k1 "the socket on schema version $manifest_version writes" "its scope is $scope"
+pass k1 "the socket on schema version $manifest_version is admitted with scope read-write"
 
 # --- k2: the derived result, the merge, one read for three checks, the newest head --------------
 

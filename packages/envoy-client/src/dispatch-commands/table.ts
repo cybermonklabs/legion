@@ -1,12 +1,6 @@
 import type { dispatchToolSpecs } from "@legion/contracts";
 import { apiCommand } from "./api";
-import {
-  askCommand,
-  editAskCommand,
-  followCommand,
-  openAsksCommand,
-  resolveAskCommand,
-} from "./asks";
+import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import type {
   CommandContext,
   DispatchToolResult,
@@ -21,10 +15,12 @@ import {
   deleteMessageCommand,
   editCommentCommand,
   editMessageCommand,
+  followCommand,
   messageCommand,
   resolveCommentCommand,
   sendToAgentCommand,
   suggestCommand,
+  unfollowCommand,
 } from "./conversation";
 import { deployCommand, deploysCommand } from "./deploy";
 import {
@@ -58,6 +54,7 @@ import { readCommand } from "./read";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
+import { specSourceCommand } from "./spec-source";
 import { stepsCommand } from "./steps";
 
 /** Every command the contract names, so a command added there without a handler here fails to
@@ -166,10 +163,12 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_project_update: acting(projectUpdateCommand),
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),
+  dispatch_spec_source: acting(specSourceCommand),
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),
   dispatch_follow: acting(followCommand),
+  dispatch_unfollow: acting(unfollowCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
   dispatch_comment: acting(commentCommand),
   dispatch_suggest: acting(suggestCommand),

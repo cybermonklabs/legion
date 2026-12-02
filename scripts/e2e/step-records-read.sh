@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The read, after the merge, of the step records of one issue a deployed Legion ran to done: it
 # runs `dispatch steps --issue <ISSUE>` once and prints what the command printed, then runs
-# `dispatch plans --project <PROJECT>` once, <PROJECT> the key's part before its number, and
-# prints the line of <ISSUE> alone, and judges the records by that plan. It reads an issue that is
-# done, so every step of it has ended.
+# `dispatch plans --project <PROJECT> --since 1970-01-01T00:00:00Z` once, <PROJECT> the key's part
+# before its number, and prints the line of <ISSUE> alone, and judges the records by that plan.
+# The explicit window lists every finished issue of the project under the plain header: with no
+# `--since` the command lists only the newest issues that have a plan or a rating, under another
+# header. It reads an issue that is done, so every step of it has ended.
 #
 #   scripts/e2e/step-records-read.sh INFRA-123
 #
@@ -44,11 +46,11 @@ case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 read_require_dispatch
 read_dispatch steps --issue "$issue"
 steps_out=$read_out
-read_dispatch_quiet plans --project "$project"
+read_dispatch_quiet plans --project "$project" --since 1970-01-01T00:00:00Z
 
 # Each line after the header is one finished issue, as `dispatch plans` prints it
 # (packages/envoy-client/src/dispatch-commands/plans.ts):
-#   <issue> closed <closed_at> plan <none|<source> (<n> tasks: <steps of the first|->)> ratings … time … failed steps <n>
+#   <issue> closed <closed_at> plan <none|<source> (<n> tasks: <steps of the first|->)> ratings … time … failed steps <n> on set model …
 # The awk prints the line of the issue, then the steps of its plan, or the reason it cannot.
 planned=$(awk -v project="$project" -v issue="$issue" '
   function unknown(why) { print why; status = 2; exit status }
@@ -90,11 +92,19 @@ printf '%s\n' "${planned%%$'\n'*}"
 # issue's newest run name an experiment, the line `Experiment <experiment>: variant <variant>.`,
 # and no such line where they name none; then one run per line, except the line of a task of the
 # issue's plan, which comes before its runs and is no run:
-#   <task> <step> <kind> <role> <type|-> attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running>
+#   <task> <step> <kind> <role> <type|-> attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running> set <set model|-> answered <answers>
 #   task <task> needs <[tasks]|[]|->: <place> <step> <state>, …
-# The line `Experiment …` is read only right after the header; anywhere else it is no run.
+# The line `Experiment …` is read only right after the header; anywhere else it is no run. A set
+# model is `-` or a model: printable ASCII with no space, 1 to 128 characters. The answers are
+# `running`, `unknown`, `none`, or each model as `<model>=<calls>(<share>%)`, joined by `,`. A
+# line in another form is no run.
 awk -v issue="$issue" -v steps="${planned#*$'\n'}" '
   function unknown(why) { print "UNKNOWN: " why; status = 2; exit status }
+  BEGIN {
+    # One model that answered: its name, its calls (at least 1) and their share in whole percent.
+    answer = "[!-~]+=[1-9][0-9]*\\((100|[1-9]?[0-9])%\\)"
+    answers = "^(running|unknown|none|" answer "(," answer ")*)$"
+  }
   NR == 1 {
     if ($0 !~ ("^" issue ": [0-9]+ steps in [0-9]+ tasks$")) unknown("the first line of the answer is no header of " issue ": " $0)
     listed = $2 + 0
@@ -105,7 +115,8 @@ awk -v issue="$issue" -v steps="${planned#*$'\n'}" '
   NR == 2 && /^Experiment [a-z0-9-]+: variant [a-z0-9-]+\.$/ { next }
   $1 == "task" && $3 == "needs" { next }
   {
-    if (NF != 12 || $6 != "attempt") unknown("the line is no run: " $0)
+    if (NF != 16 || $6 != "attempt" || $13 != "set" || $15 != "answered") unknown("the line is no run: " $0)
+    if ($14 !~ /^[!-~]+$/ || length($14) > 128 || $16 !~ answers) unknown("the line is no run: " $0)
     runs++
     place = ($3 == "step") ? "step " $2 : "the " $3
     seen[place] = 1

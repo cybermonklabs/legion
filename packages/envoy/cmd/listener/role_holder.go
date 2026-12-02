@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -24,8 +25,11 @@ import (
 // roleHolderSessions is the session side of a role-holder resolution (roles.SessionLookup): this
 // listener's session registry, which judges a record on its own windows (EntryState) and
 // remembers a departed session's last registration (LastSeen) already, with the one read a
-// resolution adds.
-type roleHolderSessions struct{ *session.SessionRegistry }
+// resolution adds, its bound timed on clock.
+type roleHolderSessions struct {
+	*session.SessionRegistry
+	clock clock.Timeouts
+}
 
 // Holder is the claim holder's record for a resolution, whatever state that record is in: the
 // cached one while it reads live, and otherwise the session bucket itself (Refresh), because the
@@ -33,37 +37,100 @@ type roleHolderSessions struct{ *session.SessionRegistry }
 // registered a moment ago, or one this listener has not re-read since its bus connection came
 // back, is in the bucket before it is here, and a holder that re-registered while its cached
 // record stood stalled must be found. The bucket read is bounded by roleHolderReadTimeout within
-// ctx, as every role path's session read is, so a route answers inside the budget its own caller
-// holds.
+// ctx, timed on s.clock, as every role path's session read is, so a route answers inside the
+// budget its own caller holds.
 //
 // nats.ErrKeyNotFound is the registry's word that no record stands, a key no session can register
 // under among them (session.SessionRegistry.Refresh, bus.ErrRefused); the resolution reads it as
 // a holder with nothing to date it, and takes nothing from it either way. Any other error is a
 // read that did not answer.
 func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	if entry, state := s.Lookup(sessionID); state == session.Live {
-		return entry, nil
-	}
-	readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
-	defer cancel()
-	return s.Refresh(readCtx, sessionID)
+	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.Refresh)
 }
 
-// leaderHolderSessions is roleHolderSessions for the one resolution that reads the leaders: a role
-// send that asks to be kept and names no source session, which the route refuses with nothing kept
-// when its role has no live holder (roleSend.noHolder). A `keep: false` send and a send whose keep
-// failed are refused on a "no live holder" too, and read the cache; roleSend.resolve says why
-// they need no read of the leaders. Its holder is always read from the session bucket stream's
-// leader (bucketSessionEntry), never from the cache and never by a direct get. A cached record
-// read live can pass its live deadline before the resolution judges it (roles.ResolveHolder reads
-// the holder's state again), and on a replicated bucket a copy that has not applied a
-// registration made a moment ago answers that the session has no record; either would refuse the
-// send for a holder that can take it. nats.ErrKeyNotFound is the leader's word that no record
-// stands, as it is Holder's.
-type leaderHolderSessions struct{ *session.SessionRegistry }
+// cachedThenLeaderHolderSessions is roleHolderSessions with its bucket read, made after the cache,
+// from the session bucket stream's leader (session.SessionRegistry.RefreshFromLeader) instead of
+// by a direct get, for the one resolution that reads through it: the kept lane handover's
+// (handOverKeptRole), which reads the claim from the role bucket stream's leader too
+// (leaderRoleClaims) and, for a holder it reads as not live, walks the lane with no holder and
+// leaves the copy on it until the next handover, a sweep minutes later where nothing else starts
+// one.
+//
+// A direct get of a replicated bucket is answered by any copy near enough to current, and a copy
+// that has not applied the registration of a session that took the role a moment ago answers that
+// it holds no record: the holder reads lapsed, and the session holding the role live is passed
+// over.
+//
+// Like Holder, it answers the cached record while that reads live, so only a holder this
+// listener's cache does not show live costs the leader a read. What the leader answers is applied
+// to the cache (RefreshFromLeader), so the next resolution of that holder finds it there. A cached
+// record read live can pass its live deadline before the resolution judges it, and the handover
+// then walks with no holder; that takes nothing away, since the copy waits on the lane for the
+// next handover, so the handover keeps the cache's answer. The resolutions whose miss refuses a
+// send or hands its message off, which no read takes back, read every holder from the leader
+// instead (leaderHolderSessions). Its bucket read is bounded by roleHolderReadTimeout, timed on
+// clock.
+type cachedThenLeaderHolderSessions struct {
+	*session.SessionRegistry
+	clock clock.Timeouts
+}
+
+func (s cachedThenLeaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
+	return holderRecord(ctx, s.clock, s.SessionRegistry, sessionID, s.RefreshFromLeader)
+}
+
+// holderRecord is a resolution's read of the record of its claim's holder (roles.SessionLookup's
+// Holder): the cached record while it reads live, and otherwise read's answer from the session
+// bucket, bounded by roleHolderReadTimeout within ctx, timed on clk (withRoleHolderReadBound).
+func holderRecord(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string, read func(context.Context, string) (session.SessionEntry, error)) (session.SessionEntry, error) {
+	if entry, state := sessions.Lookup(sessionID); state == session.Live {
+		return entry, nil
+	}
+	readCtx, cancel := withRoleHolderReadBound(ctx, clk)
+	defer cancel()
+	return read(readCtx, sessionID)
+}
+
+// withRoleHolderReadBound is the context each role path's read under roleHolderReadTimeout is
+// made under: ctx bounded by roleHolderReadTimeout, timed on clk, the clock of the code that makes
+// the read (clock.WithShownTimeout, so nats.go reads a deadline on it whichever clock it is).
+func withRoleHolderReadBound(ctx context.Context, clk clock.Timeouts) (context.Context, context.CancelFunc) {
+	return clock.WithShownTimeout(clk, ctx, roleHolderReadTimeout)
+}
+
+// leaderHolderSessions is roleHolderSessions for the resolutions that read their holder from the
+// leader whatever the cache holds (resolveRoleHolderFromLeaders). Its holder is always read from
+// the session bucket stream's leader (bucketSessionEntry), never from the cache, as
+// cachedThenLeaderHolderSessions reads one the cache shows live, and never by a direct get. A
+// cached record read live can pass its live deadline before the resolution judges it
+// (roles.ResolveHolder reads the holder's state again), and on a replicated bucket a copy that has
+// not applied a registration made a moment ago answers that the session has no record; either
+// would refuse a send, or hand its message off, for a holder that can take it.
+// nats.ErrKeyNotFound is the leader's word that no record stands, as it is Holder's. The read is
+// bounded by roleHolderReadTimeout, timed on clock.
+type leaderHolderSessions struct {
+	*session.SessionRegistry
+	clock clock.Timeouts
+}
 
 func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	return bucketSessionEntry(ctx, s.SessionRegistry, sessionID, roleHolderReadTimeout)
+	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, roleHolderReadTimeout)
+}
+
+// resolveRoleHolderFromLeaders resolves role's holder within ctx (roles.ResolveHolder) from the
+// buckets' stream leaders alone: its claim from the role bucket stream's leader (leaderRoleClaims)
+// and its holder's session record from the session bucket stream's leader (leaderHolderSessions).
+// It is the resolution of every decision on a miss that no later read takes back: the publish
+// route's refusal, with nothing kept, of a send whose keep would tell nobody
+// (roleSend.keepTellsNobody), the route's confirmation of any other send's miss before its message
+// is handed to the daemon of the role's stopped Legion agent (roleSend.missConfirmed), and the
+// marked send's resolution before it hands the send off or keeps it (handOffOrKeepRoleSend). A
+// copy of either bucket that is behind answers a live holder as not live, and the cache can pass
+// a live deadline before the resolution judges it, so any other read would refuse a message a
+// live holder can take, or give it to the daemon of a stopped agent while the holder never
+// receives it.
+func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
+	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }
 
 // writeRoleHolderError writes the 404 of a role whose claim has no live holder
@@ -126,8 +193,9 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 // (sessionMayBeLive); and GET /v1/registry/<id> asked with include=unresponsive. The two that
 // may act only on a session answering now pass sessionIsLive: that same lookup asked without
 // include, and a soft claim weighing the holder it found (roleSupersessionVerdict). A
-// role-holder resolution reads its holder through roleHolderSessions.Holder instead, which asks
-// the same two reads in the same order and leaves the judgement to internal/roles.
+// role-holder resolution reads its holder through a roles.SessionLookup of this file
+// (roleHolderSessions, cachedThenLeaderHolderSessions, leaderHolderSessions) instead, which asks
+// the same reads in the order its freshness needs and leaves the judgement to internal/roles.
 //
 // The cache answers when it holds a record accept takes (session.SessionRegistry.Lookup, which
 // judges the record's own age and never its membership of the cache); otherwise the session is
@@ -141,21 +209,22 @@ func writeRoleClaimUnreadable(w http.ResponseWriter, role string, err error) int
 // caught up with.
 //
 // read is session.SessionRegistry.RefreshFromLeader for a caller that takes something away from
-// the session on a miss - both reapers, and a soft claim that takes the holder's role - and
-// Refresh, a direct get, for one that only answers or waits on it. On a replicated bucket a copy
-// that has not applied a registration made a moment ago answers that the session has no record,
-// and the reaper would delete a live session's interest or release its role, and the soft claim
-// take a live holder's role.
+// the session on a miss, and Refresh, a direct get, for one that only answers or waits on it. On a
+// replicated bucket a copy that has not applied a registration made a moment ago answers that the
+// session has no record, and a caller that acts on that miss would act on a live session as if it
+// were gone.
 //
 // nats.ErrKeyNotFound is the answer for a session the bucket holds no record of and for one whose
 // record accept refuses, and the state returned with it says which: session.Gone for the first,
 // and the state the record really carries for the second, so a caller can report what it refused
 // on rather than call every such session gone. Any other error is a read that did not answer, on
 // which nothing is taken from a holder and no send is refused as unaddressed. The bucket read gets
-// bound, derived from ctx, so a lookup, a soft claim, a role send through the publish route and a
-// send that cannot read the bucket answer their 503 inside the deadline their own caller holds.
+// bound, derived from ctx and timed on clk, the caller's clock, so a lookup, a soft claim, a role
+// send through the publish route and a send that cannot read the bucket answer their 503 inside
+// the deadline their own caller holds.
 func liveSessionEntry(
 	ctx context.Context,
+	clk clock.Timeouts,
 	sessions *session.SessionRegistry,
 	sessionID string,
 	bound time.Duration,
@@ -165,7 +234,7 @@ func liveSessionEntry(
 	if entry, state := sessions.Lookup(sessionID); accept(state) {
 		return entry, state, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, bound)
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, bound)
 	defer cancel()
 	entry, err := read(readCtx, sessionID)
 	if err != nil {
@@ -193,12 +262,15 @@ func liveSessionEntry(
 // the predecessor's registration answers that it has no record, and the soft claim would take a
 // live predecessor's role out of the instance that still runs it.
 //
+// A role's holder is read through it too where a resolution's miss is acted on and no later read
+// takes it back (resolveRoleHolderFromLeaders).
+//
 // nats.ErrKeyNotFound is the leader's word that the session is gone, and the caller acts on it;
 // any other error is a read that did not answer, on which nothing is taken from a holder. The read
-// gets bound, derived from ctx, so a route answers its 503 inside the deadline its own caller
-// holds.
-func bucketSessionEntry(ctx context.Context, sessions *session.SessionRegistry, sessionID string, bound time.Duration) (session.SessionEntry, error) {
-	readCtx, cancel := context.WithTimeout(ctx, bound)
+// gets bound, derived from ctx and timed on clk, the caller's clock, so a route answers its 503
+// inside the deadline its own caller holds.
+func bucketSessionEntry(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, sessionID string, bound time.Duration) (session.SessionEntry, error) {
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, bound)
 	defer cancel()
 	return sessions.RefreshFromLeader(readCtx, sessionID)
 }
@@ -360,11 +432,11 @@ func roleOwnSessionVerdict(registry *store.Registry, role string, claim store.Ro
 // The error is non-nil only with roleHolderUnread, a holderSessionUnread naming the read that
 // failed and the session it read. A key the bucket does not hold is that bucket's word that the
 // session is gone, not a failure; every other read failure takes nothing from a holder. Both
-// reads are bounded by roleHolderReadTimeout within ctx, so the route answers inside the budget
-// its own caller holds.
-func roleSupersessionVerdict(ctx context.Context, sessions *session.SessionRegistry, holder, previous, claimantInstanceID string) (roleSupersession, error) {
+// reads are bounded by roleHolderReadTimeout within ctx, timed on clk, so the route answers inside
+// the budget its own caller holds.
+func roleSupersessionVerdict(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, holder, previous, claimantInstanceID string) (roleSupersession, error) {
 	if previous == "" || holder != previous {
-		_, _, err := liveSessionEntry(ctx, sessions, holder, roleHolderReadTimeout, sessionIsLive, sessions.RefreshFromLeader)
+		_, _, err := liveSessionEntry(ctx, clk, sessions, holder, roleHolderReadTimeout, sessionIsLive, sessions.RefreshFromLeader)
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			return roleTakenFromHolder, nil
@@ -374,7 +446,7 @@ func roleSupersessionVerdict(ctx context.Context, sessions *session.SessionRegis
 			return roleStaysWithHolder, nil
 		}
 	}
-	predecessor, err := bucketSessionEntry(ctx, sessions, holder, roleHolderReadTimeout)
+	predecessor, err := bucketSessionEntry(ctx, clk, sessions, holder, roleHolderReadTimeout)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return roleTakenFromHolder, nil
@@ -435,4 +507,24 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // roleLaneClaims) is bounded by its caller's context as well, and so ends at the earlier of the
 // two; the role lane's resolution holds no deadline of its own, so each of its two reads has the
 // whole of this bound.
+//
+// A role path's read times this bound on the clock of the code that makes it
+// (withRoleHolderReadBound, liveSessionEntry, bucketSessionEntry), so a test that asserts the bound
+// moves a clocktest.Fake past it rather than waiting it out:
+//   - a route's on listenerDeps.clock: the session routes' reads (sessionEntryHandler,
+//     writeSessionRegistration), the claim route's (roleSetHandler, claimRefreshProjects,
+//     roleSupersessionVerdict), the role lookup's (roleGetHandler) and a role send's resolutions
+//     and confirmations (roleSend, resolveRoleHolderFromLeaders);
+//   - the delivery paths' on listenerDeliveryHandlerConfig.clock: the role lane's resolution
+//     (roleLaneClaims, roleHolderSessions), a kept-lane handover's resolution and claim read
+//     (cachedThenLeaderHolderSessions, readRoleClaimHolder) and the takeover passes' session read
+//     (sessionLiveNow);
+//   - a reaper's on the clock its caller passes (sessionMayBeLive, roleHolderMayBeLive), which
+//     main.go passes as clock.Real.
+//
+// Three reads under this bound stay on the real clock, and no fake a test sets reaches them: the
+// session list route's, one context.WithTimeout around every read the list makes
+// (sessionsHandler); the handover's read of the principal a session last registered as
+// (recordedPrincipal, under handoverReadBound); and a Legion hand-off's session read
+// (handOffToLegion), which passes clock.Real.
 const roleHolderReadTimeout = 2 * time.Second

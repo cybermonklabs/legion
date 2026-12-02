@@ -4,24 +4,19 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { Agent, DeliveryCapability, Message } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import {
-  bgTransparent,
-  pageComposer,
-  pageFailedText,
-  pageInkText,
-  pageMutedText,
-  pageSend,
-} from "../../../theme/classes";
+import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
-import { composerNameOf } from "../../conversation/useKeptDrafts";
 import { registeredAgent } from "../../refs/agent-registry";
+import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
-import { partyOfAddress } from "../../refs/routes";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -67,7 +62,7 @@ function listedRecipient(agents: readonly Agent[], target: string): Agent | unde
  * box under an entry of a message thread, the one at its foot, and New thread's. It is this
  * part's own field and no `MentionField`, so `@` offers nothing and stores no mention: a message
  * names its agent by its target (R11). Its row of the writing list (`threads-message`
- * in `DISPATCH_WRITING_BOXES`) is not covered for the same reason, so the box draws no hint.
+ * in `DISPATCH_WRITING_BOXES`) is not covered for the same reason.
  *
  * Send writes `POST /api/v1/issues/{key}/messages` through the write store, under this part's own
  * write kind (`threadMessageWrite`), with the words, the message it answers and the thread's
@@ -168,7 +163,7 @@ export function MessageBox({
           }}
           onKeyDown={(event) => {
             if (submitOnModifiedEnter(event)) return;
-            if (event.key === "Escape" && onLeave !== undefined && !event.nativeEvent.isComposing) {
+            if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
               event.stopPropagation();
               onLeave();

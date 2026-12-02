@@ -27,22 +27,29 @@ var (
 	// ErrClosed is the transport failing under a request: the connection closed before the
 	// answer came, or a write to it failed. It is never an acknowledgement and never a refusal.
 	ErrClosed = errors.New("worker stream closed")
+	// ErrNoModelTotals is a read of a launch's model totals on a connection whose hello did not say
+	// that its shim counts them. An older shim would forward the frame to its harness. A stand-in
+	// shim would not answer it. So the read fails at once and writes nothing.
+	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
 // RefusedError is the far side answering a request with a refusal — OMP's `{success:false}`, or
-// a shim's failed adoption, enrollment, token read or workspace read. The connection is
-// fine; the agent said no.
+// a shim's failed adoption, start at the branch, enrollment, token read or workspace read. The
+// connection is fine; the agent said no.
 //
-// A refused prompt is runtime.ErrPromptRefused, a refused adoption runtime.ErrAdoptRefused, and a
-// refused token request runtime.ErrTokenRefused. No other refusal is any of them — a refused
-// negotiation ahead of the prompt, a refused get_state — so the match is on the command rather
-// than an unconditional Unwrap.
+// A refused prompt is runtime.ErrPromptRefused, a refused adoption runtime.ErrAdoptRefused, a
+// refused start at the branch runtime.ErrStartAtRefused, and a refused token request
+// runtime.ErrTokenRefused. No other refusal is any of them — a refused negotiation ahead of the
+// prompt, a refused get_state — so the match is on the command rather than an unconditional
+// Unwrap.
 //
 // Outcome is the member of the closed set (runtime.Outcome) this refusal is, minted here from the
 // frame that carried it, since this is where the daemon reads the far side's answer: a refused
 // prompt is PromptRefusalOutcome of its code, a refused adoption runtime.OutcomeAdoptionRefused
-// whatever its words say (the shim's own answer about a working copy, never a turn's), and every
-// other refusal carries none. Whether it charges a budget is supervise.Charges's alone.
+// whatever its words say (the shim's own answer about a working copy, never a turn's), a refused
+// start at the branch runtime.OutcomeStartAtRefused the same way, and every other refusal carries
+// none. Whether it charges a budget is supervise.Charges's alone, which charges nothing for the
+// start at the branch: it waits for a person's or the architect's act on the branch.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
@@ -60,6 +67,8 @@ func (c *Conn) refusal(command, reason, code string) *RefusedError {
 		refused.Outcome = c.promptRefusal(reason, code)
 	case shimwire.TypeAdoptWorkingCopy:
 		refused.Outcome = runtime.OutcomeAdoptionRefused
+	case shimwire.TypeStartAtBranch:
+		refused.Outcome = runtime.OutcomeStartAtRefused
 	}
 	return refused
 }
@@ -84,6 +93,8 @@ func (e *RefusedError) Is(target error) bool {
 		return e.Command == shimwire.TypePrompt
 	case runtime.ErrAdoptRefused:
 		return e.Command == shimwire.TypeAdoptWorkingCopy
+	case runtime.ErrStartAtRefused:
+		return e.Command == shimwire.TypeStartAtBranch
 	case runtime.ErrTokenRefused:
 		return e.Command == shimwire.TypeAgentSecretsToken
 	}
@@ -160,20 +171,24 @@ const protocolVersion = 2
 // runtime.Conn, which is how everything above the stream holds it.
 //
 // Every request OMP answers is preceded, once per connection, by the protocol negotiation, so a
-// holder of a runtime.Conn never has to know the protocol has versions. Requests are bounded by
-// the caller's context and by the RPC timeout, whichever ends first.
+// holder of a runtime.Conn never has to know the protocol has versions. Each request has one
+// context: the caller's, narrowed by the request's bound where it has one. That context bounds the
+// whole request: its wait for the writer, its write and its wait for the answer.
 type Conn struct {
 	// seq is the order the listener registered the connection in (Sequence).
 	seq uint64
 	// generation is the launch the connection's hello was registered for (Hello.Generation),
 	// which each Answered it reads carries.
 	generation uint64
-	claim      claim.Token
-	nc         net.Conn
-	writer     *shimwire.Writer
-	rpcTimeout time.Duration
-	log        *slog.Logger
-	events     *eventQueue
+	// modelTotals is the hello saying that the shim counts its launch's calls by model, and
+	// answers a read of them (ModelTotals).
+	modelTotals bool
+	claim       claim.Token
+	nc          net.Conn
+	writer      *shimwire.Writer
+	rpcTimeout  time.Duration
+	log         *slog.Logger
+	events      *eventQueue
 
 	mu      sync.Mutex
 	pending map[string]pendingRequest
@@ -251,7 +266,8 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // ErrClosed, runtime.ErrNoAnswer, the context, a refused negotiation — is transport and is not.
 // A wait that runs out after the prompt's frame was written is runtime.ErrPromptUnanswered as
 // well as its own cause: the prompt went out, and Oh My Pi may still run it. A negotiation that
-// times out comes before that write and is not.
+// times out comes before that write and is not. Nor is a bound that runs out while the prompt
+// waits for the writer or is written, since the request's bound covers both (request).
 func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 	if deliveryID == "" {
 		return fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
@@ -261,8 +277,8 @@ func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 	}
 	id := deliveryID + promptIDSeparator + rand.Text()
 	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
-	if errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded) {
-		// request ends with no answer only from its wait, after it wrote the frame.
+	var written *writtenError
+	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
 		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
 	}
 	return err
@@ -424,6 +440,40 @@ func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentit
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAdoptWorkingCopy, answer.FrameType())
 }
 
+// StartAtBranch asks the shim to start its workspace's working copy at the issue's branch, for the
+// issue's next change, and answers what the shim did. The shim runs its fetch and its jj commands
+// within timeout; the answer is awaited for that plus the RPC timeout, the round trip. A shim built
+// before the start forwards it to OMP, whose unknown-command answer is a refusal like the shim's
+// own.
+func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
+	id := rand.Text()
+	frame := shimwire.StartAtBranch{ID: id, Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
+	if err := frame.Validate(); err != nil {
+		return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+	}
+	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
+	if err != nil {
+		return runtime.StartedAt{}, err
+	}
+	switch answer := answer.(type) {
+	case shimwire.StartAtBranchResult:
+		if err := answer.Validate(); err != nil {
+			return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+		}
+		if !answer.OK {
+			return runtime.StartedAt{}, c.refusal(shimwire.TypeStartAtBranch, answer.Error, "")
+		}
+		return runtime.StartedAt{Moved: answer.Moved, From: answer.From, At: answer.At, BehindBase: answer.BehindBase}, nil
+	case shimwire.Response:
+		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
+		// it does not know.
+		if !answer.Success {
+			return runtime.StartedAt{}, c.refusal(shimwire.TypeStartAtBranch, answer.Error, answer.Code)
+		}
+	}
+	return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeStartAtBranch, answer.FrameType())
+}
+
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag on
 // origin holds. The shim runs its two jj reads within timeout; the answer is awaited for that plus
 // the RPC timeout, the round trip. A shim built before the read forwards it to OMP, whose
@@ -508,6 +558,38 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
 }
 
+// ModelTotals reads what the shim counted of its launch's calls, by model, since its harness
+// started. The shim answers the frame itself, so no negotiation goes first. The caller's ctx is
+// the read's one bound, and no RPC timeout bounds its wait for the answer. Its write also ends at
+// the RPC timeout, as every write does. A shim whose hello did not offer its totals fails the read
+// at once, with nothing written (ErrNoModelTotals). A peer that forwards the frame anyway gets
+// OMP's unknown-command refusal.
+func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
+	if !c.modelTotals {
+		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
+	}
+	id := rand.Text()
+	answer, err := c.request(ctx, shimwire.ModelTotals{ID: id}, id, "", 0)
+	if err != nil {
+		return runtime.LaunchTotals{}, err
+	}
+	switch answer := answer.(type) {
+	case shimwire.ModelTotalsResult:
+		if err := answer.Validate(); err != nil {
+			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+		}
+		if !answer.OK {
+			return runtime.LaunchTotals{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeModelTotals, Reason: answer.Error}
+		}
+		return runtime.LaunchTotals{Generation: c.generation, Totals: *answer.Totals}, nil
+	case shimwire.Response:
+		if !answer.Success {
+			return runtime.LaunchTotals{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeModelTotals, Reason: answer.Error}
+		}
+	}
+	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
+}
+
 // call is a request OMP answers with a response to the same command, successful, within the RPC
 // timeout.
 func (c *Conn) call(ctx context.Context, frame shimwire.Frame, id, deliveryID string) (shimwire.Response, error) {
@@ -535,8 +617,17 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id, deliver
 	return response, nil
 }
 
-// request writes frame and waits for the frame that answers id.
+// request writes frame and waits for the frame that answers id. One context bounds the whole
+// request: its wait for the writer, its write and its wait for the answer. That context is the
+// caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
+// alone. A wait for the answer that the context ends is a *writtenError, since only then was the
+// frame written whole.
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID string, bound time.Duration) (shimwire.Frame, error) {
+	if bound > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, bound, runtime.ErrNoAnswer)
+		defer cancel()
+	}
 	answer := make(chan shimwire.Frame, 1)
 	c.mu.Lock()
 	if c.closed {
@@ -556,11 +647,9 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		c.mu.Unlock()
 	}()
 
-	if err := c.write(frame); err != nil {
+	if err := c.writeWithin(ctx, frame); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeoutCause(ctx, bound, runtime.ErrNoAnswer)
-	defer cancel()
 	select {
 	case got := <-answer:
 		return got, nil
@@ -574,12 +663,29 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 		}
 		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
 	case <-ctx.Done():
-		return nil, fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))
+		return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), context.Cause(ctx))}
 	}
 }
 
+// writtenError is a request's failure after its frame was written whole: the context ended the
+// wait for the answer. Its text and chain are its cause's. Prompt reads it, since only a prompt
+// whose frame was written may still run (runtime.ErrPromptUnanswered). The same bound also ends a
+// wait for the writer and a write, so the bound's error alone does not say the frame was written.
+type writtenError struct{ err error }
+
+func (e *writtenError) Error() string { return e.err.Error() }
+
+func (e *writtenError) Unwrap() error { return e.err }
+
+// write writes a frame outside a request. No context bounds it, so the RPC timeout of
+// connWriter.WriteContext bounds its write.
 func (c *Conn) write(frame shimwire.Frame) error {
-	if err := c.writer.WriteFrame(frame); err != nil {
+	return c.writeWithin(context.Background(), frame)
+}
+
+// writeWithin writes frame within ctx: its wait for the writer and its write.
+func (c *Conn) writeWithin(ctx context.Context, frame shimwire.Frame) error {
+	if err := c.writer.WriteFrameContext(ctx, frame); err != nil {
 		return fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), err)
 	}
 	return nil
@@ -645,6 +751,9 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 //
 // A prompt_result whose request id names no delivery is dropped: every prompt this daemon sends
 // carries one (Prompt), so such a frame answers a `prompt` command something else wrote.
+//
+// A launch's last model totals are pushed as FinalTotals. A model_totals_final frame that is not
+// valid is dropped, with one line naming the claim.
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
@@ -715,6 +824,16 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answerShim(frame.ID, frame)
 	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
+	case shimwire.StartAtBranchResult:
+		c.answerShim(frame.ID, frame)
+	case shimwire.ModelTotalsResult:
+		c.answerShim(frame.ID, frame)
+	case shimwire.ModelTotalsFinal:
+		if err := frame.Validate(); err != nil {
+			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)
+			return
+		}
+		c.events.push(FinalTotals{Claim: c.claim, Generation: c.generation, Totals: frame.Totals})
 	}
 }
 
@@ -843,21 +962,61 @@ func (c *Conn) finish() {
 	close(c.done)
 }
 
-// connWriter is the connection as the frame writer sees it. Every write is bounded by the RPC
-// timeout — a shim that stops reading must not hold a request forever — and a write that fails
-// closes the connection: a line written in part leaves the peer mid-frame, and nothing after it
-// could be read as the frame it is. The frame writer makes exactly one Write per frame under its
-// own lock, so the deadline set here is that frame's alone.
+// connWriter is the connection as the frame writer sees it. Every write ends at the RPC timeout
+// at the latest, since a shim that stops reading must not hold the writer. A request's write also
+// ends with the request's context, whichever comes first. A write that fails closes the
+// connection: a line written in part leaves the peer mid-frame, and nothing after it could be
+// read as the frame it is. The frame writer makes exactly one write per frame, while the frame
+// holds the writer's slot, so the deadline set here is that frame's alone.
 type connWriter struct {
 	nc      net.Conn
 	timeout time.Duration
 }
 
-func (w connWriter) Write(p []byte) (int, error) {
+var _ shimwire.ContextWriter = connWriter{}
+
+// aLongTimeAgo is a write deadline already past. Setting it ends a write that waits on the peer.
+var aLongTimeAgo = time.Unix(1, 0)
+
+// WriteContext writes p within the RPC timeout and within ctx, whichever ends first. While p's own
+// bytes are written, a cut is armed on ctx. The cut sets a deadline already past, which ends the
+// blocked write. A cut write returns ctx's cause and closes the connection, as any failed write
+// does. A cut that fires after the write returned is waited for, so its deadline is set before the
+// next frame sets its own. A context that can never end arms no cut.
+func (w connWriter) WriteContext(ctx context.Context, p []byte) (int, error) {
+	if ctx.Err() != nil {
+		return 0, context.Cause(ctx)
+	}
 	if err := w.nc.SetWriteDeadline(time.Now().Add(w.timeout)); err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrClosed, err)
 	}
+	if ctx.Done() == nil {
+		return w.closeOnError(w.nc.Write(p))
+	}
+	cutDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cutDone)
+		_ = w.nc.SetWriteDeadline(aLongTimeAgo)
+	})
 	n, err := w.nc.Write(p)
+	if !stop() {
+		<-cutDone
+		if err != nil {
+			w.nc.Close()
+			return n, fmt.Errorf("%w: the write was cut: %w", ErrClosed, context.Cause(ctx))
+		}
+	}
+	return w.closeOnError(n, err)
+}
+
+// Write writes p within the RPC timeout.
+func (w connWriter) Write(p []byte) (int, error) {
+	return w.WriteContext(context.Background(), p)
+}
+
+// closeOnError closes the connection after a write that failed, since the peer may hold part of a
+// frame.
+func (w connWriter) closeOnError(n int, err error) (int, error) {
 	if err != nil {
 		w.nc.Close()
 		return n, fmt.Errorf("%w: %w", ErrClosed, err)

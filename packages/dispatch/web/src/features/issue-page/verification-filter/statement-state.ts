@@ -40,7 +40,7 @@ import {
  * names reads Passed on its row, and Out of date in its statement's state.
  * The tree's check node holds the same reading (`addChecks`), so this body, the outline's row,
  * the fold's frontier and the filter row's failing count say one word for one check, and it is
- * the word the check's result says of itself (`check-facts.ts`'s `resultFacts`).
+ * the word the check's result says of itself (`check-node-facts.ts`'s `resultFacts`).
  *
  * A statement is a requirement of the issue's spec (`isStatement`) and a check a check of its
  * Verification document (`isCheck`): a `requirement` or `check` block of any other document is a

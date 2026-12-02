@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +15,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,7 +43,7 @@ func TestARemoteChangeRearmsOnlyAnArmedSettlement(t *testing.T) {
 	}
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
 	state := pair.taskA.room(pair.artifactID)
-	settleOf := func() (timer *time.Timer, armed bool, generation uint64) {
+	settleOf := func() (timer clock.Timer, armed bool, generation uint64) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		return state.settle, pair.taskA.isSettleTimerArmed(state.settle), state.roomGeneration
@@ -161,10 +163,14 @@ type gatedAppends struct {
 	waiting atomic.Int32
 }
 
-func newGatedAppends(database *store.Store) *gatedAppends {
+// newGatedAppends is the gate over database's own store, which writes its lines to logger as a
+// store New builds does (PgVersioned.logger); nil writes them where the default logger points.
+func newGatedAppends(database *store.Store, logger *slog.Logger) *gatedAppends {
 	gate := make(chan struct{})
 	close(gate)
-	return &gatedAppends{VersionedStore: NewPgVersioned(database), gate: gate}
+	versioned := NewPgVersioned(database)
+	versioned.logger = logger
+	return &gatedAppends{VersionedStore: versioned, gate: gate}
 }
 
 // wait holds the caller at the gate, counted in waiting while it does.
@@ -208,17 +214,28 @@ func (g *gatedAppends) release() {
 // newGatedServiceInstance is newTestServiceInstance whose room appends pass a gate the test holds.
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
-	gated := newGatedAppends(database)
-	service := New(Deps{
-		Store:       database,
-		Persistence: gated,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
-		Settle:      time.Hour,
-	})
+	return newGatedServiceInstanceTo(t, database, nil)
+}
+
+// newGatedServiceInstanceTo is newGatedServiceInstanceOnClock on the real clock.
+func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *gatedAppends) {
+	t.Helper()
+	return newGatedServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newGatedServiceInstanceOnClock is newGatedServiceInstance writing its lines, and its gated
+// store's, to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes
+// them where the default logger points as each is written, and a nil clock is the real clock. It
+// shuts down through docstest.Shutdown as newTestServiceInstanceOnClock does.
+func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
+	t.Helper()
+	gated := newGatedAppends(database, logger)
+	deps := testServiceDeps(database)
+	deps.Persistence = gated
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

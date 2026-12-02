@@ -96,6 +96,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   last_seen: "when the claim's holder was last seen",
   takeable_at: "when another session may take the claim",
   design_gates: "the design gates",
+  pull_request: "the pull request",
   referenced_by_count: "how many nodes reference each item now",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
@@ -233,10 +234,14 @@ export interface Reading {
  * cut reads at that cut, whatever `--as-of` the call names (decision 6 of dispatch://INFRA-4620),
  * so its cut replaces the call's own. A Dispatch older than the cut names none. A token's cut
  * refuses `dispatch results --at` here, before any other request, as `check.ts` refuses `--at`
- * beside `--as-of` before any request at all.
+ * beside `--as-of` before any request at all. `whoami` is the command's one read of
+ * `GET /api/v1/whoami`, which the pre-send check may have made already (`executeDispatchTool`).
  */
-export async function readAtCut(session: SessionContext): Promise<Reading> {
-  const identity = await session.newClient().whoami();
+export async function readAtCut(
+  session: SessionContext,
+  whoami: () => Promise<WhoamiResponse>
+): Promise<Reading> {
+  const identity = await whoami();
   const tokenCut = identity.kind === "agent" ? (identity.cut ?? null) : null;
   const { tool } = session.input;
   if (
@@ -250,10 +255,15 @@ export async function readAtCut(session: SessionContext): Promise<Reading> {
   return { identity, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
 }
 
-/** `result` with the cut's `Left out at` line before its text, at a cut. */
+/** Keep the historical notice out of machine-readable output. */
 export function withLeftOut(
   result: DispatchToolResult,
-  cut: ReadCut | undefined
+  cut: ReadCut | undefined,
+  wholeJson: boolean
 ): DispatchToolResult {
-  return cut === undefined ? result : { ...result, text: `${cut.line()}\n${result.text}` };
+  if (cut === undefined) return result;
+  const line = cut.line();
+  return wholeJson
+    ? { ...result, warnings: [...(result.warnings ?? []), line] }
+    : { ...result, text: `${line}\n${result.text}` };
 }

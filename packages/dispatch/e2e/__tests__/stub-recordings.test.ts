@@ -215,11 +215,16 @@ ajv.addSchema({ $id: "dispatch", ...document });
 interface ProxyContract {
   prefix: string;
   readable: string;
+  referenceGroup: string;
+  checkRunsGroup: string;
+  checkRunsQuery: string;
+  checkRunsQueries: Record<string, boolean>;
   workflowRunsGroup: string;
   workflowRunsQuery: string;
   workflowRunsCommit: string;
   workflowRunsQueries: Record<string, boolean>;
   errorCodes: string[];
+  checkRuns: Record<string, unknown>;
   workflowRuns: Record<string, unknown>;
 }
 const proxyContract = JSON.parse(
@@ -236,28 +241,46 @@ const proxyContract = JSON.parse(
 
 const githubPrefix = proxyContract.prefix;
 const githubReadable = new RegExp(proxyContract.readable);
+const checkRunsParameter = new RegExp(proxyContract.checkRunsQuery);
 const workflowRunsParameter = new RegExp(proxyContract.workflowRunsQuery);
 
-/** `workflowRunsOfOneCommit` of proxy.go, on the contract's pattern and commit parameter; the
+/** `queryHolds` of proxy.go: whether `query` carries only parameters `allowed` matches, each at
+ *  most once, and carries `required` unless it is empty. An empty query carries none. The
  *  contract carries the proxy's own verdicts on a set of queries, which this is held to below. */
-function workflowRunsOfOneCommit(query: string): boolean {
+function queryHolds(query: string, allowed: RegExp, required: string): boolean {
+  if (query === "") return required === "";
   const seen = new Set<string>();
   for (const parameter of query.split("&")) {
-    const match = workflowRunsParameter.exec(parameter);
+    const match = allowed.exec(parameter);
     if (match === null) return false;
     const name = match.slice(1).find((group) => group !== undefined) ?? "";
     if (seen.has(name)) return false;
     seen.add(name);
   }
-  return seen.has(proxyContract.workflowRunsCommit);
+  return required === "" || seen.has(required);
+}
+
+/** The proxy's rule for a workflow-runs read's query: one commit, by its full sha, and its page. */
+function workflowRunsOfOneCommit(query: string): boolean {
+  return queryHolds(query, workflowRunsParameter, proxyContract.workflowRunsCommit);
+}
+
+/** The proxy's rule for a check-runs read's query: its page alone. */
+function checkRunsByPage(query: string): boolean {
+  return queryHolds(query, checkRunsParameter, "");
 }
 
 /** A JSON schema of exactly the fields the contract lists: "integer" or "string" for a field, a
- *  one-entry list holding an element's fields for a list. */
+ *  one-entry list holding an element's fields for a list, and `{"$nullable": fields}` for a field
+ *  that is null when GitHub gives none. */
 function exactSchema(fields: unknown): Record<string, unknown> {
   if (typeof fields === "string") return { type: fields };
   if (Array.isArray(fields)) return { items: exactSchema(fields[0]), type: "array" };
   const entries = Object.entries(fields as Record<string, unknown>);
+  const [only] = entries;
+  if (entries.length === 1 && only !== undefined && only[0] === "$nullable") {
+    return { oneOf: [{ type: "null" }, exactSchema(only[1])] };
+  }
   return {
     additionalProperties: false,
     properties: Object.fromEntries(entries.map(([name, field]) => [name, exactSchema(field)])),
@@ -267,9 +290,11 @@ function exactSchema(fields: unknown): Record<string, unknown> {
 }
 
 /** What the dashboard reads of each answer the proxy forwards, as a schema of the members it
- *  reads: GitHub's answer passes through whole, so a member the dashboard does not read may be
- *  there or not. A workflow-runs answer is the one the proxy trims, to its `workflowRuns` struct,
- *  so that one is held to exactly the members the struct keeps. */
+ *  reads: a pull request's or issue's answer passes through whole, so a member the dashboard does
+ *  not read may be there or not. A check-runs or workflow-runs answer is held to exactly the
+ *  members the proxy's `checkRuns` or `workflowRuns` struct keeps, the members the dashboard
+ *  reads: the proxy trims both, and the workflow runs' trim also keeps a run's commit message and
+ *  author from the browser. */
 const githubShapes = {
   reference: {
     properties: {
@@ -282,37 +307,7 @@ const githubShapes = {
     required: ["state", "title"],
     type: "object",
   },
-  checkRuns: {
-    properties: {
-      check_runs: {
-        items: {
-          properties: {
-            app: {
-              oneOf: [
-                { type: "null" },
-                { properties: { id: { type: "integer" } }, required: ["id"], type: "object" },
-              ],
-            },
-            check_suite: {
-              oneOf: [
-                { type: "null" },
-                { properties: { id: { type: "integer" } }, required: ["id"], type: "object" },
-              ],
-            },
-            conclusion: { type: ["string", "null"] },
-            id: { type: "integer" },
-            name: { type: "string" },
-            status: { type: "string" },
-          },
-          required: ["id", "name", "status", "conclusion"],
-          type: "object",
-        },
-        type: "array",
-      },
-    },
-    required: ["check_runs"],
-    type: "object",
-  },
+  checkRuns: exactSchema(proxyContract.checkRuns),
   workflowRuns: exactSchema(proxyContract.workflowRuns),
   error: {
     oneOf: [
@@ -335,18 +330,30 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   const match = githubReadable.exec(path);
   expect(match, `${where}: the GitHub proxy forwards no such path`).not.toBeNull();
   if (match === null) return;
+  const query = url.search.slice(1);
   const workflowRuns = match.groups?.[proxyContract.workflowRunsGroup] !== undefined;
+  const checkRuns = match.groups?.[proxyContract.checkRunsGroup] !== undefined;
   if (workflowRuns) {
     expect(
-      workflowRunsOfOneCommit(url.search.slice(1)),
+      workflowRunsOfOneCommit(query),
       `${where}: a workflow-runs read the proxy refuses - its query names no one commit`
     ).toBe(true);
+  } else if (checkRuns) {
+    expect(
+      checkRunsByPage(query),
+      `${where}: a check-runs read the proxy refuses - its query is not its page alone`
+    ).toBe(true);
+  } else {
+    expect(
+      query,
+      `${where}: a pull request or issue read the proxy refuses - it takes no query`
+    ).toBe("");
   }
   const status = entry.response.status;
   let shape: keyof typeof githubShapes;
   if (status !== 200) shape = "error";
   else if (workflowRuns) shape = "workflowRuns";
-  else if (path.endsWith("/check-runs")) shape = "checkRuns";
+  else if (checkRuns) shape = "checkRuns";
   else shape = "reference";
   expect(status === 200 || status >= 400, `${where}: the proxy answers 200 or an error`).toBe(true);
   const body = entry.response.content.text;
@@ -545,24 +552,41 @@ describe("every committed recording answers what the generated contract declares
     ]) {
       expect(githubReadable.test(refused), refused).toBe(false);
     }
-    // The port of `workflowRunsOfOneCommit` gives each verdict the proxy's own gives, as the Go
-    // test wrote them into the contract.
-    const verdicts = Object.entries(proxyContract.workflowRunsQueries);
-    expect(verdicts.length).toBeGreaterThan(0);
-    expect(
-      verdicts.filter(([query, verdict]) => workflowRunsOfOneCommit(query) !== verdict)
-    ).toEqual([]);
-    expect(githubReadable.exec("repos/acme/web/actions/runs")?.groups).toEqual({
-      [proxyContract.workflowRunsGroup]: "actions/runs",
-    });
+    // The ports of the proxy's query rules give each verdict the proxy's own give, as the Go test
+    // wrote them into the contract.
+    for (const [rule, verdicts] of [
+      [workflowRunsOfOneCommit, proxyContract.workflowRunsQueries],
+      [checkRunsByPage, proxyContract.checkRunsQueries],
+    ] as const) {
+      const entries = Object.entries(verdicts);
+      expect(entries.length).toBeGreaterThan(0);
+      expect(entries.filter(([query, verdict]) => rule(query) !== verdict)).toEqual([]);
+    }
+    for (const [path, group] of [
+      ["repos/acme/web/pulls/7", proxyContract.referenceGroup],
+      ["repos/acme/web/commits/0123abc/check-runs", proxyContract.checkRunsGroup],
+      ["repos/acme/web/actions/runs", proxyContract.workflowRunsGroup],
+    ] as const) {
+      const groups = githubReadable.exec(path)?.groups ?? {};
+      expect(
+        Object.keys(groups).filter((name) => groups[name] !== undefined),
+        path
+      ).toEqual([group]);
+    }
     expect(githubValidators.reference({ state: "open", title: "Ship it" })).toBe(true);
     expect(githubValidators.reference({ state: "open" })).toBe(false);
-    expect(
-      githubValidators.checkRuns({
-        check_runs: [{ conclusion: null, id: 1, name: "ci", status: "queued" }],
-      })
-    ).toBe(true);
+    const checkRun = {
+      app: { id: 2 },
+      check_suite: null,
+      conclusion: null,
+      id: 1,
+      name: "ci",
+      status: "queued",
+    };
+    expect(githubValidators.checkRuns({ check_runs: [checkRun] })).toBe(true);
     expect(githubValidators.checkRuns({ check_runs: [{ id: 1, name: "ci" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [{ ...checkRun, html_url: "" }] })).toBe(false);
+    expect(githubValidators.checkRuns({ check_runs: [], total_count: 0 })).toBe(false);
     const run = { check_suite_id: 6, event: "push", name: "CI" };
     expect(githubValidators.workflowRuns({ total_count: 1, workflow_runs: [run] })).toBe(true);
     expect(

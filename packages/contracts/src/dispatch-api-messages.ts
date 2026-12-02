@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
-} from "./dispatch-api-limits";
+} from "./dispatch-api-constants";
+import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
 import {
   carriedBodyFields,
   ReplyBlockSchema,
@@ -138,8 +138,6 @@ export const WrittenMessageEventPayloadSchema = z
 
 export type MessageEventPayload = z.output<typeof WrittenMessageEventPayloadSchema>;
 
-/** What a reader of the bus makes of a `message.*` payload: the fields a renderer shows, each
- *  optional, the author's `kind` an open string, and everything else dropped. */
 export const MessageEventPayloadSchema = z.object({
   id: messageFields.id.optional(),
   body: messageFields.body.optional(),

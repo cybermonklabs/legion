@@ -97,7 +97,7 @@ the `gh` CLI, with gh's own credentials, and holds no token and makes no HTTP re
     harness_case_times.py --run <run id> [--repo <owner/name>] [--job <job id>]...
     harness_case_times.py --from-dir <dir> --jobs-json <file> [--job <job id>]...
 
-`--run` asks gh for the run's jobs and artifacts, a page of 100 at a time, and downloads each
+`--run` asks gh for the run's jobs, 30 a page, and its artifacts, 100 a page, and downloads each
 job's artifact into a temporary directory of its own, which it removes at the end. `--from-dir`
 reads no network: <dir> holds one directory `harness-times-<job id>` per job, each the artifact's
 files, and <file> the jobs payload of the run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/
@@ -117,9 +117,14 @@ import sys
 import tempfile
 
 DEFAULT_REPO = "cybermonklabs/legion"
-# The largest page GitHub gives. Both listings share the REST budget of every agent and job, so a
-# listing stops at the first page short of a full one, or once it holds the total it was told of.
+# The largest page GitHub gives, for the artifacts. Both listings share the REST budget of every
+# agent and job, so a listing stops at the first page short of a full one, or once it holds the
+# total it was told of.
 PAGE = 100
+# The jobs listing's page. GitHub's time to answer a page of jobs grows with the jobs it holds: on
+# 2026-11-28 the jobs of run 46179591750 with filter=all, 488 of them, answered HTTP 502 after 11 s
+# on pages 3, 4 and 5 of 5 at 100 to a page, and each of the 17 pages at 30 answered in 1.5 to 5.8 s.
+JOBS_PAGE = 30
 POOL_STEPS = frozenset(
     {
         "Wait for the script harnesses and judge them",
@@ -141,7 +146,7 @@ STAMP = re.compile(rb"\d+(?:\.\d+)?")
 
 
 class Failure(Exception):
-    """A usage error, or a gh call that failed outright: its reason goes to stderr, and exit 2."""
+    pass
 
 
 def artifact_name(job_id: int) -> str:
@@ -161,12 +166,12 @@ def run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def listing(repo: str, run: int, path: str, key: str) -> list[object]:
-    """Every item of one of the run's listings, `jobs` or `artifacts`, a page at a time."""
     items: list[object] = []
     page = 1
+    query = "filter=all&" if key == "jobs" else ""
+    size = JOBS_PAGE if key == "jobs" else PAGE
     while True:
-        query = "filter=all&" if key == "jobs" else ""
-        endpoint = f"repos/{repo}/actions/runs/{run}/{path}?{query}per_page={PAGE}&page={page}"
+        endpoint = f"repos/{repo}/actions/runs/{run}/{path}?{query}per_page={size}&page={page}"
         done = run_gh(["api", endpoint])
         if done.returncode != 0:
             raise Failure(f"gh api {endpoint} exited {done.returncode}: {last_line(done.stderr)}")
@@ -179,7 +184,7 @@ def listing(repo: str, run: int, path: str, key: str) -> list[object]:
             raise Failure(f"gh api {endpoint} gave no {key} list")
         items.extend(batch)
         total = payload.get("total_count")
-        if len(batch) < PAGE or (isinstance(total, int) and len(items) >= total):
+        if len(batch) < size or (isinstance(total, int) and len(items) >= total):
             return items
         page += 1
 
@@ -202,7 +207,6 @@ def jobs_from_file(path: str) -> list[object]:
 
 
 def checked_jobs(jobs: list[object]) -> list[dict]:
-    """The run's jobs in the payload's order, each once, every one with a whole-number id."""
     seen: set[int] = set()
     out: list[dict] = []
     for job in jobs:
@@ -262,7 +266,6 @@ def whole(data: bytes | None) -> int | None:
 
 
 def number(data: bytes | None) -> float | None:
-    """A number of seconds, or None; a number too large for a float is none."""
     match = NUMBER.fullmatch(data) if data is not None else None
     value = float(match.group(1)) if match else None
     return value if value is not None and math.isfinite(value) else None
@@ -309,7 +312,6 @@ def records(data: bytes, entry: str, started: float) -> tuple[list[tuple[float, 
 
 
 def classify(line: str, head: str | None) -> tuple[str, str, bool] | None:
-    """(name, status, whether it is a head) for a case line, None for any other line."""
     text = line.strip()
     match = CASE_HEAD.match(text)
     if match:
@@ -347,7 +349,6 @@ def entry_rows(job: dict, base: str, entry: str) -> list[dict]:
         return [unknown(job, harness, f"its {entry}.exit is not a whole number")]
 
     def lost(why: str) -> list[dict]:
-        """The harness's one UNKNOWN row, with the exit status its record does hold."""
         return [unknown(job, harness, why, status)]
 
     raw = read_file(f"{base}.ended")
@@ -439,7 +440,6 @@ def job_rows(job: dict, directory: str) -> list[dict]:
 
 
 class RunArtifacts:
-    """The artifacts of a run on GitHub, each downloaded through gh into a directory of ours."""
 
     def __init__(self, repo: str, run: int, scratch: str):
         self.repo, self.run, self.scratch = repo, run, scratch
@@ -466,7 +466,6 @@ class RunArtifacts:
 
 
 class DirArtifacts:
-    """Artifacts already downloaded, one directory `harness-times-<job id>` each under a root."""
 
     def __init__(self, root: str):
         if not os.path.isdir(root):

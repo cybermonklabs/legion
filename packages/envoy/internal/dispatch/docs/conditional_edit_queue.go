@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -26,15 +25,17 @@ const maxQueuedConditionalEdits = 32
 // admission never waits on one of those. The other first keys of the two-key space are the copy
 // locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
 // gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
-// (the api package's testHookLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies) and the boot's repository rename pass's (the store package's
-// repoRenameLockNamespace), none of them this one.
+// (the api package's testHookLockNamespace), a person's marks' (the api package's
+// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
+// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
+// repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
 // edits leaves the queue. It runs on a context of its own, as the request's may be cancelled by
 // then, and a count that does not land only overstates this process's queue until its next write.
+// The bound is armed on the service's clock (Deps.Clock): the real clock in production, and in a
+// test a fake, on which it ends only where the test moves the fake past it.
 const conditionalEditReleaseTimeout = 5 * time.Second
 
 // The statements of the document's queue across processes (doc_conditional_edit_queue, migration
@@ -223,7 +224,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		gate.turn <- struct{}{}
 	}
 	defer s.leaveConditionalGate(artifactID, gate)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
+	ctx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
 	defer gate.write.Unlock()
@@ -237,7 +238,7 @@ func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string,
 		_, err = s.store.Pool.Exec(ctx, conditionalEditQueueWrite, artifactID, s.processID, queued)
 	}
 	if err != nil {
-		slog.Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",
+		s.log().Warn("dispatch: write this process's queued conditional edits of a document; the other processes count the last one written until the next",
 			"artifact_id", artifactID, "queued", queued, "error", err)
 	}
 }

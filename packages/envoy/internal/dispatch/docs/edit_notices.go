@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -111,7 +110,7 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 		if latest != nil {
 			latestKind = latest.Kind
 		}
-		slog.Info("dispatch: a version names no latest editor among the people it lists, so its edit notice names nobody new",
+		s.log().Info("dispatch: a version names no latest editor among the people it lists, so its edit notice names nobody new",
 			"artifact", artifactID, "version", version, "editors", len(editors), "latest_kind", latestKind)
 		return writeExec(ctx, tx, "hold edit notice", holdEditNotice, artifactID, version, editorsJSON, s.editNoticeQuiet)
 	}
@@ -212,6 +211,7 @@ func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Lease:  editNoticeLease,
 		Leases: leases,
+		Logger: s.logger,
 		Wake:   wake,
 		MinGap: schedule.minGap,
 		Pass:   s.editNoticePass,
@@ -225,13 +225,13 @@ func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <
 func (s *Service) editNoticePass(ctx context.Context) time.Time {
 	sent, err := s.sendDueEditNotices(ctx)
 	if sent > 0 {
-		slog.Info("dispatch: sent edit notices", "notices", sent)
+		s.log().Info("dispatch: sent edit notices", "notices", sent)
 	}
 	switch {
 	case ctx.Err() != nil:
 		return time.Time{}
 	case err != nil:
-		slog.Error("dispatch: send edit notices", "error", err)
+		s.log().Error("dispatch: send edit notices", "error", err)
 		return time.Now()
 	}
 	var wait *int64
@@ -239,7 +239,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
-		slog.Error("dispatch: read the next edit notice's due time", "error", err)
+		s.log().Error("dispatch: read the next edit notice's due time", "error", err)
 		return time.Now()
 	}
 	if wait == nil {
@@ -271,7 +271,7 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 		}
 		ok, err := s.sendEditNotice(ctx, id)
 		if err != nil {
-			slog.Error("dispatch: send an edit notice", "artifact", id, "error", err)
+			s.log().Error("dispatch: send an edit notice", "artifact", id, "error", err)
 			continue
 		}
 		if ok {
@@ -409,12 +409,11 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 
 // serverStateOnly reports whether two stored versions differ only in the attributes the server
 // keeps on its typed blocks: an ask's state, who answered it and when, the options selected and
-// the answer's words. Both are compared with those attributes at their defaults
-// (pmdoc.StripServerOwnedAttrs), so a version a person's answer or resolve wrote is no edit of
-// theirs. pmdoc.EqualOutsideServerState is not enough here: it counts the selection and the
-// answer as caller text, which they are for the growth check, so an answer would still send a
-// notice. Block ids are left out too (pmdoc.Node.Equal): a stored version carries only a typed
-// block's id, and each parse mints the others afresh. A list's and a list item's spread is left
+// the answer's words, which a version written while another build serves keeps in step with the
+// ask. Both are compared without those attributes (pmdoc.StripServerOwnedAttrs), so a version a
+// person's answer or resolve wrote is no edit of theirs. Block ids are left out too
+// (pmdoc.Node.Equal): a stored version carries only a typed block's id, and each parse mints the
+// others afresh. A list's and a list item's spread is left
 // out as well, but only of a list whose item holds a typed block (stripListSpread): that is the
 // shape whose reading changed, a document stored before the reader learned to read a blank line
 // inside a typed block in a list item as that item's reading back spread where the live tree is

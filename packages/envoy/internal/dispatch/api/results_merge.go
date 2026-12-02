@@ -13,7 +13,7 @@ import (
 // each branch a check compared with a branch is compared with (mergeOn), whether a result's commit
 // holds it (holds), and whether a set of merged pull request rows can be ordered by when each
 // merged (fillMergeTimes), each over a memo of the read. The store and GitHub reads behind them
-// are delivery's (delivery/merge_holds.go, delivery.Attributor.RefreshPullRequestHead); the bases
+// are delivery's (delivery/merges.go, delivery.Attributor.RefreshPullRequestHead); the bases
 // they make are results_comparison.go's (branchBases, branchesIn) and results_linked.go's
 // (linkedBranchBases).
 

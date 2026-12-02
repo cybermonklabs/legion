@@ -7,12 +7,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -37,9 +37,12 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 		other    = "*.team.registration-log-b"
 		kept     = "notifications.team.registration-log-kept"
 	)
-	var offset atomic.Int64
-	t.Cleanup(registrationLeftOutLogs.isolate(func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }))
+	// The limiter's clock stands still until the row moves it past the window.
+	clk := clocktest.New(time.Now())
+	t.Cleanup(registrationLeftOutLogs.isolate(clk.Now))
 	rig := newSessionConsumerRig(t)
+	// The routes run on the harness's session clock, which no row here moves (onStillClock).
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	// register registers sessionID on topics, fails unless the answer names each of named as not
 	// registered, and answers the registration lines logged meanwhile for sessionID and each topic.
 	register := func(t *testing.T, sessionID string, named []string, topics ...string) map[string]int {
@@ -75,7 +78,7 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 	if got := register(t, second, []string{topic}, topic, kept); got[topic] != 1 {
 		t.Errorf("a second session on %s inside the window logged %d lines, want its own one", topic, got[topic])
 	}
-	offset.Store(int64(registrationLeftOutLogWindow + time.Second))
+	clk.Advance(registrationLeftOutLogWindow + time.Second)
 	if got := register(t, first, []string{topic}, topic, kept); got[topic] != 1 {
 		t.Errorf("past the window, %s's %s logged %d lines, want one again", first, topic, got[topic])
 	}
@@ -88,16 +91,21 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 // control is the row itself, read before the registration: it holds the topic, so the line is
 // about a topic that pass took out.
 func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing.T) {
-	// Serial (listenerTestParallelism): it gives the process's one registration limiter a memory of
-	// its own (registrationLeftOutLogs.isolate), which every registration of the process reads.
+	// Not parallel: it gives the process's one registration limiter a memory of its own
+	// (registrationLeftOutLogs.isolate), which every registration of the process reads.
 	const (
 		leftLine  = "listener left a topic out of the session's consumer filter"
 		sessionID = "ses_registration_log_entry_fails"
 		leftOut   = "*.team.registration-log-entry-fails"
 		kept      = "notifications.team.registration-log-entry-kept"
 	)
-	t.Cleanup(registrationLeftOutLogs.isolate(time.Now))
+	// The limiter's clock stands still, so the one line this row reads is inside the window
+	// however long the machine takes.
+	t.Cleanup(registrationLeftOutLogs.isolate(clocktest.New(time.Now()).Now))
 	rig := newSessionConsumerRig(t)
+	// The routes run on the harness's session clock, which no row here moves (onStillClock): the
+	// 503 is the injected write failure's, never a bound of the route's.
+	onStillClock(rig.deps, rig.harness.sessionClock)
 	// An earlier build's row: it holds a topic the session's consumer filter leaves out, which
 	// this registration's body does not name.
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {

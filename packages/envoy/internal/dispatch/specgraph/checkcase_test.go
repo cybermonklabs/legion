@@ -319,8 +319,9 @@ func (s *checkCase) tieLikeC(id string) {
 }
 
 // codeResults is the case of k, a query or an agent of the code, with C's tie: a pass at runCommit,
-// c1 or c2, and a failing example at c1 that failed, as it must; subject c2, which differs from c1
-// outside the tie.
+// c1 or c2, and a failing example at c2 that failed, as it must; subject c2, which differs from c1
+// outside the tie. The failing example is at the subject because none counts at another commit
+// (R9), so the case asks only where the run counts.
 func (s *checkCase) codeResults(k Check, runCommit string) {
 	s.t.Helper()
 	s.add(k)
@@ -328,19 +329,44 @@ func (s *checkCase) codeResults(k Check, runCommit string) {
 	s.commit("c2", "c1", "docs/x.md")
 	s.Subject.Commit = "c2"
 	s.Results = append(s.Results, Result{Check: k.ID, Kind: ResultRun, Outcome: OutcomePass, Commit: runCommit, At: checkStateRun},
-		Result{Check: k.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, Commit: "c1", At: checkStateRun.Add(5 * time.Minute)})
+		Result{Check: k.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, Commit: "c2", At: checkStateRun.Add(5 * time.Minute)})
 }
 
-// runsAgainAt adds, for each run of the case at a commit, the same run at commit an hour later: CI
-// runs a check's job again at a new commit, and a run of a check of the code counts only at its own
-// commit, while a failing example that the test caught counts there too while no file of the
-// check's tie changed.
+// runsAgainAt adds, for each run of the case at a commit, the same run at commit an hour later,
+// and the fault of each failing example planted again there (faultAgainAt): CI runs a check's job
+// again at a new commit, and nothing of the commit before counts there (R8, R9).
 func (s *checkCase) runsAgainAt(commit string) {
 	for _, r := range slices.Clone(s.Results) {
 		if r.Kind == ResultRun && r.Commit != "" {
 			r.Commit, r.At = commit, r.At.Add(time.Hour)
 			s.Results = append(s.Results, r)
 		}
+	}
+	s.faultAgainAt(commit)
+}
+
+// faultAgainAt adds, for each failing example of the case, the same record at commit an hour
+// later: at each new commit the step plants the fault again, the test runs on it, and only what
+// it finds there counts (R9: "Dispatch carries no failing example to another commit, as it
+// carries no result (R8)"). A row whose subject is a new commit needs it for a check to read true
+// there. A record of a program check of the code moves by its planted_on, one of a program check
+// of production or of the graph by the commit of its test, and one of a query or an agent of the
+// code by its own commit.
+func (s *checkCase) faultAgainAt(commit string) {
+	for _, r := range slices.Clone(s.Results) {
+		if r.Kind != ResultFailingExample {
+			continue
+		}
+		r.At = r.At.Add(time.Hour)
+		switch {
+		case r.PlantedOn != "":
+			r = plantedOn(r, commit)
+		case r.TestCommit != "":
+			r.TestCommit = commit
+		case r.Commit != "":
+			r.Commit = commit
+		}
+		s.Results = append(s.Results, r)
 	}
 }
 

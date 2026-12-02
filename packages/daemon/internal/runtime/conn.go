@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
@@ -39,6 +40,18 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 // fault the measured incident was.
 var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working copy")
 
+// ErrStartAtRefused is the agent's shim answering StartAtBranch with `ok: false`: the working copy
+// could not be started at the issue's branch — a bookmark in conflict, a branch whose commit origin
+// does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
+// failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
+// refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
+// was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
+// step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
+// refusal and for nothing else. supervise.Charges charges its outcome nothing
+// (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
+// bookmark or on the working copy's work, which a charge that fails the claim would not wait for.
+var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
+
 // ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
 // working copy it is about to adopt: supervise's Machine.adopt wraps it around the error its
 // Identity dep gave, and around nothing else. Like a lost frame it is charged nothing
@@ -53,13 +66,15 @@ var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working
 // transport loss, it sends that operator to the wrong side of the daemon.
 var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity could not be minted")
 
-// ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline, the
-// wait the stream gives it once its frame is written. For most requests the deadline is the RPC
-// timeout (worker_rpc_timeout_seconds), the bound the shipped client puts on a request
-// (worker-rpc.ts:407-421). Three carry a longer one of their own: a compaction waits for the bound
-// its caller passes (CompactTimeout), and an adoption of the working copy and a read of the
-// workspace's work wait for the shim's own timeout plus the RPC timeout, the round trip. It is the
-// transport's silence, which is no answer of either kind.
+// ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
+// deadline counts from the request's start, so it also covers the wait for the stream's writer and
+// the write. A deadline that ends before the frame is written writes no frame. For most requests
+// the deadline is the RPC timeout (worker_rpc_timeout_seconds), the bound the shipped client puts
+// on a request (worker-rpc.ts:407-421). Four carry a longer one of their own: a compaction waits
+// for the bound its caller passes (CompactTimeout), and an adoption of the working copy, a read of
+// the workspace's work and a start of the working copy at the issue's branch wait for the shim's
+// own timeout plus the RPC timeout, the round trip. It is the transport's silence, which is no
+// answer of either kind.
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")
 
 // ErrPromptUnanswered is a prompt whose frame the daemon wrote to the worker stream and whose
@@ -87,22 +102,15 @@ func RefusalReason(err error) string {
 // an unknown command. Asking the same shim again changes neither.
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-// WorkspaceWorkTimeout is how long the agent's side is given to read whether its workspace holds
-// work origin does not hold (WorkspaceWorkReader): two jj reads, one of which snapshots the
-// working copy; nothing is packed or pushed. It is the runtimes' budget for the request, not a
-// setting: a read that cannot finish in this long is one the caller is told about rather than one
-// the daemon waits longer for. It is half of the daemon's one-minute sweep, which bounds the
-// sweep's runtime calls, so a jj that runs out of time is answered by the shim's own timeout
-// inside that bound rather than by the caller's deadline.
-const WorkspaceWorkTimeout = 30 * time.Second
-
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
-// whole transcript where every other request on this interface is a frame the far side answers
-// at once. It is a constant rather than a setting for the reason WorkspaceWorkTimeout is one: a
-// compaction that cannot finish in this long is one the caller is told about rather than one the
-// daemon waits longer for. Ten minutes is the ladder's own widest step (supervise's
-// promptRetryMax), so a compaction never outlasts the wait the stuck claim is already in.
+// whole transcript. Every other request on this interface is a frame the far side answers at once,
+// or, for the adoption of the working copy, the read of the workspace's work and the start of the
+// working copy at the issue's branch, a few jj commands the shim runs within the timeout its caller
+// passes (ErrNoAnswer). It is a constant rather than a setting: a compaction that cannot finish in
+// this long is one the caller is told about rather than one the daemon waits longer for. Ten
+// minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
+// outlasts the wait the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
 // Conn is one agent's live connection, as everything above the transport sees it: a way to ask
@@ -134,6 +142,9 @@ type Conn interface {
 	// AdoptWorkingCopy makes the agent's side set the author of its working copy, for a
 	// workspace the daemon cannot reach itself.
 	AdoptWorkingCopy(ctx context.Context, id GitIdentity, timeout time.Duration) error
+	// StartAtBranch makes the agent's side start the working copy of its workspace at the
+	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).
+	StartAtBranch(ctx context.Context, at StartAt, timeout time.Duration) (StartedAt, error)
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
 	// asks for Oh My Pi's `compact`, whose summary request Anthropic refuses for a long Claude
@@ -159,6 +170,11 @@ type Conn interface {
 	// and returns it as the mount holds it now. A shim that cannot is ErrTokenRefused; every other
 	// error is transport.
 	AgentSecretsToken(ctx context.Context) (string, error)
+	// ModelTotals reads what the agent's shim counted of its launch's calls, by model, since its
+	// harness started. ctx bounds the whole read: its wait for the connection's writer, its write
+	// and its wait for the answer. The transport's own write bound can end the write sooner. A
+	// read of a shim that does not count fails at once.
+	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	// Sequence is the order the connection was registered in: one registered later has a larger
 	// sequence, so a caller can tell a connection newer than another.
 	Sequence() uint64
@@ -174,4 +190,11 @@ type Conns interface {
 // ConnState is the agent's answer to `get_state`, reduced to the one field the daemon acts on.
 type ConnState struct {
 	IsStreaming bool
+}
+
+// LaunchTotals is one read of a launch's model totals: the generation of the launch whose
+// connection answered, and what its shim counted.
+type LaunchTotals struct {
+	Generation uint64
+	Totals     shimwire.Totals
 }

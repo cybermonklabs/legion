@@ -6,7 +6,7 @@ import {
   wordsAreAddress,
   wordsFormatting,
   wordsPieceUnder,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-mentions";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { SoftBreaks } from "@legion/proof-editor/headless";
 import type {
@@ -34,7 +34,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
-import { readTextReferences, type TextReference } from "./text-references";
+import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 /** What a single newline inside a paragraph becomes, chosen per parse: `"space"` (the document
@@ -538,15 +538,19 @@ export const markdownClassName =
   "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
- *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own - its
- *  target's current name, or undefined where Dispatch answered that its target does not exist or
- *  exists with no name of its own, where it reads as the words its author wrote (R8) - and
- *  `mention`, what a party's mention of it reads as, undefined where the mention keeps its
- *  author's words. An issue's name is its title alone, which the projection writes after its key
- *  (`standingName`), so a surface that sets the key apart reads the title alone. A reference the
- *  lookup does not answer has not been read yet. */
+ *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its
+ *  address - its target's current name, or undefined where Dispatch answered that its target does
+ *  not exist or exists with no name of its own, where it reads as the words its author wrote
+ *  (R8) - `pointer`, what it reads as where the text points at it by words that are no address
+ *  of it, a bare key or a `#id` (`TextReferenceForm`), and `mention`, what a party's mention of it
+ *  reads as, undefined where the mention keeps its author's words. Only an address reads a post
+ *  as its citation (`useReferenceLabel`), so a `#id` reads the ask it names by its question, and
+ *  `pointer` is `name` for every target but a post. An issue's name is its title alone, which
+ *  the projection writes after its key (`standingName`), so a surface that sets the key apart
+ *  reads the title alone. A reference the lookup does not answer has not been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
+  readonly pointer: string | undefined;
   readonly mention: string | undefined;
 }
 
@@ -557,14 +561,16 @@ export interface ReferenceNameLookup {
   get(reference: string): ReferenceName | undefined;
 }
 
-/** The words `answer` names a reference to `route` by standing on its own: an issue's key and
- *  then its title, as a link to an issue reads (`RefLink`), and any other target's name.
- *  Undefined where it names none. */
+/** The words `answer` names a reference to `route` by standing on its own, as the text wrote
+ *  it (`written`): an issue's key and then its title, as a link to an issue reads (`RefLink`),
+ *  and any other target's name, or where the text points at it by words that are no address of
+ *  it, its `pointer`. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
-  answer: ReferenceName | undefined
+  answer: ReferenceName | undefined,
+  written: TextReferenceForm
 ): string | undefined {
-  const name = answer?.name;
+  const name = written === "address" ? answer?.name : answer?.pointer;
   return name === undefined || route.kind !== "issue" ? name : `${route.key} ${name}`;
 }
 
@@ -651,7 +657,7 @@ export function citedReferences(
   questions: Readonly<Record<string, string>> | undefined
 ): ReadonlySet<string> {
   const cited = new Set<string>();
-  const reading = readTextReferences(markdown, { origin: window.location.origin, questions });
+  const reading = readTextReferences(markdown, { questions });
   for (const found of reading.references) {
     const target = candidateTarget(found, undefined);
     if (target !== undefined) {
@@ -679,10 +685,7 @@ function nameReferences(
   naming: ReferenceNaming,
   references: LineReferences
 ): { words: string; questions: boolean } {
-  const reading = readTextReferences(text, {
-    origin: window.location.origin,
-    questions: naming.questions,
-  });
+  const reading = readTextReferences(text, { questions: naming.questions });
   let words = "";
   let cursor = 0;
   for (const found of reading.references) {
@@ -694,7 +697,7 @@ function nameReferences(
     const name =
       naming.readsNone === true
         ? undefined
-        : standingName(target.route, naming.names.get(target.reference));
+        : standingName(target.route, naming.names.get(target.reference), found.form);
     if (name !== undefined) references.named.push(target.reference);
     const drawn =
       naming.readsNone === true && found.form === "address" && found.text.startsWith("dispatch://")
@@ -725,10 +728,9 @@ function linkDrawn(
   naming: ReferenceNaming,
   references: LineReferences
 ): string | undefined {
-  const origin = window.location.origin;
   const route = wordsAreAddress(words, href)
-    ? referenceRouteFromHref(href, origin)
-    : nodeRouteFromHref(href, origin);
+    ? referenceRouteFromHref(href)
+    : nodeRouteFromHref(href);
   if (route === undefined || !drawnByName(route)) {
     return undefined;
   }
@@ -747,7 +749,7 @@ function linkDrawn(
     return href.startsWith("dispatch://") ? shortForm(route) : undefined;
   }
   const answer = naming.names.get(reference);
-  const name = reads === "mention" ? answer?.mention : standingName(route, answer);
+  const name = reads === "mention" ? answer?.mention : standingName(route, answer, "address");
   if (name !== undefined) references.named.push(reference);
   return name;
 }
@@ -796,6 +798,17 @@ export function linkWordsAt(
   return { formatting: wordsFormatting(pieces), words };
 }
 
+/** The number an item of an ordered list opens on, as a rendered body draws it: the list's
+ *  `order`, 1 where its reading leaves that out (its schema's default), plus the item's place in
+ *  the list (`index`), then a full stop and a space; after `within`, the numbers of the items it
+ *  stands in that no words follow yet, so an item that opens on a list of its own reads both. The
+ *  projection writes it before the first words the item holds (`plainLines`), and so does a line
+ *  read from a reading no engine draws (`issue-page/node-references/references-list.ts`'s
+ *  `blockLine`), by this one rule. */
+export function listItemNumber(order: unknown, index: number, within = ""): string {
+  return `${within}${(typeof order === "number" ? order : 1) + index}. `;
+}
+
 /** The words a parsed document renders, line by line, each line with the references it read:
  *  text as it reads (references named, `nameReferences`), a link as it reads (`linkDrawn`), raw
  *  inline HTML as the literal characters a body shows for it, and every leaf but a hard break a
@@ -803,11 +816,11 @@ export function linkWordsAt(
  *  HTML value - which is where a code block's lines end, and a block of HTML's, which the engine
  *  draws as one `html` node holding all of its lines. A table's row is the exception: it reads as
  *  one line, every boundary or break inside it a space, so its cells read in a row. An item of an
- *  ordered list opens on its number, as a rendered body draws it: the list's `order` and the
- *  item's place in it, written before the first words the item holds, wherever they stand, so
- *  `1. Stand the harness up.` keeps its `1.` and `1. - a` reads `1. a`, never a line of `1.`
- *  alone. A link's words name no reference of their own, as a rendered body links none there,
- *  and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`). */
+ *  ordered list opens on its number (`listItemNumber`), as a rendered body draws it: the list's
+ *  `order` and the item's place in it, written before the first words the item holds, wherever
+ *  they stand, so `1. Stand the harness up.` keeps its `1.` and `1. - a` reads `1. a`, never a
+ *  line of `1.` alone. A link's words name no reference of their own, as a rendered body links
+ *  none there, and a link a hard break cuts is read once, as the one link it is (`linkWordsAt`). */
 function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedText[] {
   const lines: ProjectedText[] = [];
   let words = "";
@@ -891,10 +904,11 @@ function plainLines(doc: ProseMirrorNode, naming: ReferenceNaming): ProjectedTex
         rowEnd = position + node.nodeSize;
       }
       if (node.type.name === "list_item" && parent?.type.name === "ordered_list") {
-        const order = parent.attrs.order;
-        const number = `${(typeof order === "number" ? order : 1) + index}. `;
         const within = numbers !== undefined && position < numbers.end ? numbers.text : "";
-        numbers = { end: position + node.nodeSize, text: `${within}${number}` };
+        numbers = {
+          end: position + node.nodeSize,
+          text: listItemNumber(parent.attrs.order, index, within),
+        };
       }
     } else if (node.isLeaf) {
       words += " ";

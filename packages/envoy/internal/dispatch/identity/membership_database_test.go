@@ -14,45 +14,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain gives the package's Postgres-backed tests a database each (storetest.Main).
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// laggingDatabaseClock opens a pool on database whose now() runs lag behind this process's clock,
-// as a database server's clock may run behind a server process's: a schema of the test's own holds
-// a now() answering pg_catalog.now() - lag, and the pool's search_path names that schema ahead of
-// pg_catalog, so every unqualified now() a statement on the pool runs reads the lagging clock.
-func laggingDatabaseClock(t *testing.T, database *store.Store, lag time.Duration) *store.Pool {
+// fixedDatabaseClock opens a pool whose unqualified now() returns a fixed instant. Its search
+// path puts a schema of the test's own before pg_catalog, so the test can set a database time
+// behind the process clock without letting confirmations age between statements.
+func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *store.Pool {
 	t.Helper()
-	ctx := context.Background()
-	schema := fmt.Sprintf("lagging_clock_%d", time.Now().UnixNano())
+	ctx := testwait.Context(t)
+	const schema = "fixed_clock"
 	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 		create schema %[1]s;
-		create function %[1]s.now() returns timestamptz language sql stable as $$ select pg_catalog.now() - interval '%[2]d microseconds' $$;
-	`, schema, lag.Microseconds())); err != nil {
-		t.Fatalf("make the database's clock lag: %v", err)
+		create function %[1]s.now() returns timestamptz language sql stable as $$ select timestamptz '%[2]s' $$;
+	`, schema, at.UTC().Format(time.RFC3339Nano))); err != nil {
+		t.Fatalf("fix the database's clock: %v", err)
 	}
-	config := database.Pool.Config()
-	config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool on the lagging clock: %v", err)
-	}
-	pool := store.NewPool(opened)
-	t.Cleanup(pool.Close)
-	return pool
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
+	}).Pool
 }
 
-// A confirmation's age is the database's own, and Membership reads no clock of its own: with this
-// process's clock two hours ahead of the database's, a confirmation the database dates a minute
-// short of MembershipMaxAge still stands and asks the issuer nothing, and one it dates a minute
-// past it lapses and is refreshed. A process clock in the reckoning would date the first one two
-// hours older than the database does and refresh it too.
+// A confirmation's age comes from the database. With its clock fixed two hours behind the test's
+// start, a confirmation a minute short of MembershipMaxAge still stands, and one a minute past
+// that age lapses. A process clock would see both as lapsed.
 func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
-	ctx := context.Background()
+	databaseNow := time.Now().Add(-2 * time.Hour)
+	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	pool := laggingDatabaseClock(t, database, 2*time.Hour)
+	pool := fixedDatabaseClock(t, database, databaseNow)
 	people := store.NewPgPeopleStore(pool, testSigningKey, nil)
 	if err := people.SignIn(ctx, memberEmail, "refresh-1"); err != nil {
 		t.Fatalf("sign in: %v", err)

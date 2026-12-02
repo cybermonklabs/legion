@@ -24,6 +24,7 @@ import {
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
+import { printableJson } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import {
@@ -46,6 +47,7 @@ import {
   closeAccount,
   dispatchAnswered,
   refusalWithCode,
+  unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
 } from "./failures";
@@ -59,7 +61,7 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { formatCheckResults } from "./render-results";
+import { formatCheckResults, recorderPhrase } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -278,7 +280,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const reason = optionalString(args, "reason");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
-  const parent = optionalString(args, "parent");
+  const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
   const rankBefore = optionalString(args, "before");
@@ -342,11 +344,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         );
       }
       // The close's PATCH below follows the same rule: only an answer sent before the reason
-      // could be stored proves it was not posted.
+      // could be stored proves it was not posted. An unsettled post is told in these words alone,
+      // which say what it was.
       const told = writeMayHaveLanded(error)
         ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
+      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
       throw withAccount(error, told);
     }
   }
@@ -386,6 +390,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
+      // `--parent ''` clears as `--clear-parent` does: the server clears a parent on JSON null and
+      // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
+      // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
       ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
@@ -421,6 +428,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     const landed = closeAccount(error, closingNote);
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, revisionClause, landed);
+    }
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(error, taken, landed);
     }
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }
@@ -733,12 +743,13 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
+/** Whether a call prints JSON that a program reads without the CLI's own lines. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
+  const { project, json } = args;
+  return (
+    json === true &&
+    (tool === "dispatch_issues" || (tool === "dispatch_results" && project === undefined))
+  );
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
@@ -904,13 +915,23 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     }
     throw error;
   }
+  // Dispatch records the role the session holds on the issue, never one the call names. The
+  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
+  // own paragraph: it says what became of a role the call named, and why a session's result was
+  // stored with no role and what to do about it.
+  const stored = recorded.result;
+  const recorder = `as ${recorderPhrase(stored)}.`;
+  const notice =
+    recorded.role_notice === undefined || recorded.role_notice === ""
+      ? ""
+      : `\n\n${recorded.role_notice}`;
   return {
-    text: `Recorded ${recorded.result.verdict} for check ${recorded.result.check_block_id} of ${recorded.result.check_issue_key} at ${recorded.result.commit_sha}, as ${recorded.result.role}.\n\nPull request body line:\n${recorded.line}`,
+    text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
     details: {
       issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
       line: recorded.line,
     },
   };
@@ -931,9 +952,16 @@ export async function resultsCommand(
   }
   const issue = stringArg(args, "issue");
   const at = optionalString(args, "at");
-  const brief = optionalBoolean(args, "brief") === true;
+  const json = optionalBoolean(args, "json") === true;
   const results = await client.issueResults(issue, at, reading.cut);
   const checks = results.checks ?? [];
+  const details = {
+    issue,
+    checks: checks.length,
+    results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
+  };
+  if (json) return { text: printableJson(JSON.stringify(results, null, 2)), details };
+  const brief = optionalBoolean(args, "brief") === true;
   // A basis omits the issue's own repository. Resolve it only for the two answers that name
   // that repository, once per check owner, including a check inherited from an ancestor.
   const repositories: Record<string, string> = {};
@@ -953,11 +981,7 @@ export async function resultsCommand(
     })
   );
   return {
-    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf }),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
+    text: formatCheckResults(results, { brief, repositories, asOf: reading.cut?.asOf, at }),
+    details,
   };
 }

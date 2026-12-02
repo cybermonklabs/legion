@@ -3056,10 +3056,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
+								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
 									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan)
+									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
 								if statement.generic && project != every {
 									settings = append(settings, searchGenericPlanSetting)
@@ -3182,12 +3182,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					if filter.narrow != nil {
 						filter.narrow(&parameters)
 					}
-					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
-					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
 					if statement.meaning {
 						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
-						settings = searchScanSettings(searchMeaningScan)
-						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
 					}
 					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
 					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)

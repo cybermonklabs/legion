@@ -35,6 +35,7 @@ const edgeGoogleAccount = "example-edge@example-project.iam.gserviceaccount.com"
 // broker with no BROKER_PROJECT_ACCESS_URL answers the same edge listener 503
 // REPOSITORIES_UNKNOWN, so the answers come from the wiring and not from the route alone.
 func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" listener/host-a/*="+listenerAccount)
 	apiAccounts := []string{"BROKER_API_ACCOUNTS=listener=" + listenerAccount}
@@ -66,6 +67,7 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 // off with the one edge listener it read from BROKER_NATS_SERVICES, and answers that edge
 // listener of PRIV its list, asking Dispatch once.
 func TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeRig(t)
 	broker := startBroker(t, brokerOptions{Env: rig.env(rig.access, []string{"BROKER_NATS_SERVICES=edge-listener/edge-a/PRIV=" + edgeListenerAccount})})
 	record := broker.AwaitRecord(t, "NATS auth service", nil)
@@ -86,6 +88,7 @@ func TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService(t *testing.T) {
 // verifier through its own boot, and answers that edge listener's identity token PRIV's list; a
 // Google account no entry names is 403 NOT_AN_EDGE_LISTENER.
 func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
+	t.Parallel()
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	rig := newEdgeRig(t)
@@ -112,6 +115,7 @@ func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
 // (oidc.ErrIssuer), which is the one answer on which the broker hands a token on to its Google
 // verifier, as it does beside one audience.
 func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T) {
+	t.Parallel()
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	rig := newEdgeRig(t)
@@ -180,8 +184,8 @@ func newEdgeRig(t *testing.T) edgeRig {
 	}
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "dispatch-access-token")
-	fakeSecretsFile := filepath.Join(dir, "fake-secrets.json")
-	for path, body := range map[string]string{tokenFile: rig.dispatch.Token + "\n", fakeSecretsFile: `{"secrets": []}`} {
+	memorySecretsFile := filepath.Join(dir, "memory-secrets.json")
+	for path, body := range map[string]string{tokenFile: rig.dispatch.Token + "\n", memorySecretsFile: `{"secrets": []}`} {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +194,8 @@ func newEdgeRig(t *testing.T) edgeRig {
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 	}

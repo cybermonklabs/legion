@@ -7,7 +7,6 @@ import { existsSync, readFileSync } from "node:fs";
 // whatever adopted it to reap it (under load that reap has taken over a second), or a pid a new
 // process has taken since, which /proc tells by its start time.
 
-/** Whether this host has /proc, where a zombie and a reused pid can be told from the process. */
 const PROC = existsSync("/proc/self/stat");
 
 /** The state (`S`, `R`, `Z`...) and the start time, in clock ticks since boot, of the process with
@@ -34,7 +33,6 @@ function oneProcess(pid: number): void {
   }
 }
 
-/** Whether the process with this pid, started at `start` where that is known, is running. */
 function running(pid: number, start: string | undefined): boolean {
   try {
     process.kill(pid, 0);
@@ -47,8 +45,6 @@ function running(pid: number, start: string | undefined): boolean {
   return stat !== undefined && stat.state !== "Z" && (start === undefined || stat.start === start);
 }
 
-/** Whether the process with this pid is running: it exists and, where /proc says so, is not a
- *  zombie. Throws for a pid that names no process. */
 export function processRunning(pid: number): boolean {
   oneProcess(pid);
   return running(pid, undefined);

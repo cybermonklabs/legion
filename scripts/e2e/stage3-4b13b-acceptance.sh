@@ -192,14 +192,15 @@ cleanup() {
   return 0
 }
 # github_cleanup closes every proof PR still open, deletes every proof head branch, and deletes the
-# scratch base. Nothing here touches the smoke main, and nothing runs unless require_proof_human
+# scratch base. A fork's pull request on a proof branch's name is no proof PR (isCrossRepository),
+# and stays open. Nothing here touches the smoke main, and nothing runs unless require_proof_human
 # passed: a refused run's gh acts as someone else.
 github_cleanup() {
   local n b
   [ -n "$proof_human" ] || return 0
   [ -n "${main_sha:-}" ] || return 0
-  for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName \
-    --jq ".[] | select(.headRefName | startswith(\"legion/$project-\")) | .number" 2>/dev/null); do
+  for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,isCrossRepository \
+    --jq ".[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number" 2>/dev/null); do
     gh -R "$repo" pr close "$n" >/dev/null 2>&1 || true
   done
   for b in $(gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref' 2>/dev/null); do
@@ -460,9 +461,9 @@ claim_is() { claim_json "$1" | jq -e "$2" >/dev/null; }
 token_session() { claim_json "$1" | jq -er '.session // empty | select(. != "")'; }
 
 # A sentence of the reminder the phase stall sends (owedReminder in
-# packages/pi-shared/src/phase-stall.ts), which also ends the reminder given when the daemon's
-# answer could not be read (UNREAD_REMINDER). It comes at the end of every turn for as long as the
-# daemon answers that the claim owes work; this check reads the first of them.
+# packages/pi-shared/src/phase-stall.ts), the only reminder it sends: a check that cannot read the
+# daemon's answer reminds no one. It comes at the end of every turn for as long as the daemon
+# answers that the claim owes work; this check reads the first of them.
 followup_needle="This reminder repeats at the end of every turn"
 
 # tool_outcomes FILE: every tool result in an OMP session file, joined to the call that produced it.
@@ -502,12 +503,18 @@ gate_finish() {
   wait_for_phase "$issue" planning
   wait_for_worker "$issue" planner
 }
-pr_open_for() { gh -R "$repo" pr list --head "legion/$1" --state open --json number | jq -e 'length == 1' >/dev/null; }
+# pr_open_for ISSUE holds once legion/ISSUE has one open pull request of the smoke repository's own:
+# a fork's pull request on a branch of that name is not the issue's (isCrossRepository).
+pr_open_for() {
+  gh -R "$repo" pr list --head "legion/$1" --state open --json number,isCrossRepository |
+    jq -e 'map(select(.isCrossRepository == false)) | length == 1' >/dev/null
+}
 # retarget_pr ISSUE: the proof PR moves to the scratch base, so no merge ever reaches smoke main.
 retarget_pr() {
   local issue=$1 n base
   until_true 1200 "$issue implementer pull request" pr_open_for "$issue"
-  n=$(gh -R "$repo" pr list --head "legion/$issue" --state open --json number --jq '.[0].number')
+  n=$(gh -R "$repo" pr list --head "legion/$issue" --state open --json number,isCrossRepository \
+    --jq 'map(select(.isCrossRepository == false)) | .[0].number')
   pr_of[$issue]=$n
   base=$(gh -R "$repo" pr view "$n" --json baseRefName --jq .baseRefName)
   [ "$base" = "$scratch_base" ] || gh -R "$repo" pr edit "$n" --base "$scratch_base" >/dev/null
@@ -571,8 +578,8 @@ instructor() {
       done
     done
     if [ $((tick++ % 4)) = 0 ]; then
-      for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,baseRefName \
-        --jq ".[] | select((.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\" and .baseRefName != \"$merge_base\" and .baseRefName != \"$gate_base\") | .number" 2>/dev/null); do
+      for n in $(gh -R "$repo" pr list --state open --limit 100 --json number,headRefName,baseRefName,isCrossRepository \
+        --jq ".[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\")) and .baseRefName != \"$scratch_base\" and .baseRefName != \"$merge_base\" and .baseRefName != \"$gate_base\") | .number" 2>/dev/null); do
         gh -R "$repo" pr edit "$n" --base "$scratch_base" >/dev/null 2>&1 &&
           printf '%s retargeted %s#%s to %s\n' "$(date -u +%FT%T.%3NZ)" "$repo" "$n" "$scratch_base" >>"$evidence/retargets.log"
       done

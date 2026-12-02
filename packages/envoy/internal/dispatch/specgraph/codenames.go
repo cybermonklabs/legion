@@ -36,23 +36,19 @@ var (
 	packageSymbol = regexp.MustCompile(`^[a-z][a-z0-9]*\.[A-Z][A-Za-z0-9_]*$`)
 )
 
-// productNames are plain names of products that are not code where a sign matches them.
 var productNames = []string{"GitHub", "PostgreSQL", "OpenAI", "JavaScript", "TypeScript", "Kubernetes", "Node.js", "Next.js", "Vue.js"}
 
-// CodeNames is each name of code that text holds, in the order found: first each span in
-// backticks, backticks included, then each word of the rest with a file ending, a slash between two
-// ASCII letters, an ending "()", or an underscore between two ASCII letters or digits, or that has
-// the form of a name in lower camel case (lowerCamel) or of a package and its symbol
-// (packageSymbol), and else each name in the word that has the form of a Go test's name
-// (goTestName). The quotes and brackets of every script around a word, punctuation after it and a
-// possessive "'s" are not part of it, and a product name that productNames lists, such as Node.js,
-// is no code. Any other word of one of these shapes is, a plain word or a product name such as
-// I/O, Three.js or TestFlight included.
 func CodeNames(text string) []string {
-	found := backtickSpan.FindAllString(text, -1)
-	for _, token := range strings.Fields(backtickSpan.ReplaceAllString(text, " ")) {
+	// Each expression runs only on a text or a word that holds a character it must match.
+	var found []string
+	rest := text
+	if strings.Contains(text, "`") { // with no backtick, backtickSpan finds no span and replaces nothing
+		found = backtickSpan.FindAllString(text, -1)
+		rest = backtickSpan.ReplaceAllString(text, " ")
+	}
+	for token := range strings.FieldsSeq(rest) {
 		word := strings.TrimLeftFunc(token, func(r rune) bool { return strings.ContainsRune(`"'<`, r) || quoteOrBracket(r) })
-		if endsWithCall.MatchString(word) {
+		if strings.Contains(word, "(") && endsWithCall.MatchString(word) {
 			found = append(found, strings.TrimRightFunc(word, func(r rune) bool {
 				return strings.ContainsRune(`.,;:!?"'`, r) || unicode.Is(unicode.Pf, r)
 			}))
@@ -63,9 +59,20 @@ func CodeNames(text string) []string {
 		if word == "" || slices.Contains(productNames, word) {
 			continue
 		}
-		if fileEnding.MatchString(word) || slashBetweenLetters.MatchString(word) || underscoreBetween.MatchString(word) ||
-			lowerCamel.MatchString(word) || packageSymbol.MatchString(word) {
+		// fileEnding's (?i) folds ſ and the Kelvin sign into s and k, but no character into its ".".
+		dot := strings.Contains(word, ".")
+		// The capitals of lowerCamel and packageSymbol are the ASCII A-Z, and neither has (?i).
+		capital := hasASCIICapital(word)
+		if dot && fileEnding.MatchString(word) ||
+			strings.Contains(word, "/") && slashBetweenLetters.MatchString(word) ||
+			strings.Contains(word, "_") && underscoreBetween.MatchString(word) ||
+			capital && lowerCamel.MatchString(word) ||
+			dot && capital && packageSymbol.MatchString(word) {
 			found = append(found, word)
+			continue
+		}
+		// Each name is a part of the word, and goTestName holds only a name that starts with Test.
+		if !strings.Contains(word, "Test") {
 			continue
 		}
 		for _, name := range nameRun.FindAllString(word, -1) {
@@ -77,13 +84,19 @@ func CodeNames(text string) []string {
 	return found
 }
 
-// quoteOrBracket reports whether r is a quote or a bracket of any script: an opening or closing
-// quote (Pi, Pf) or an opening or closing bracket (Ps, Pe), such as “ ” « » „ 「 」 ( ).
+func hasASCIICapital(s string) bool {
+	for i := range len(s) {
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
 func quoteOrBracket(r rune) bool {
 	return unicode.In(r, unicode.Pi, unicode.Pf, unicode.Ps, unicode.Pe)
 }
 
-// nameRun is a run of letters, digits and underscores: each other character ends a name.
 var nameRun = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 
 // goTestName reports whether name has the form of the name of a top-level Go test, the one form of

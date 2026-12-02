@@ -21,10 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -51,7 +52,7 @@ func newFixture(t *testing.T) *Service {
 	enr.Chain = enroll.NewChainVerifier(st, testAudience, time.Minute)
 
 	return &Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, secrets.NewLocal()),
+		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
 		Audience: testAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
 	}
@@ -714,7 +715,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 	if swept != nil {
 		t.Fatalf("ExpirePending while a decision holds the record's row lock = %v, want it to commit", swept)
 	}
-	if err := <-decided; !errors.Is(err, ErrLoginExpired) {
+	if err := testwait.Receive(t, "the decision to return once the sweep committed", decided); !errors.Is(err, ErrLoginExpired) {
 		t.Fatalf("ApplyDecision once the sweep committed = %v, want ErrLoginExpired", err)
 	}
 	if state, _, err := svc.recordState(ctx, view.RecordID); err != nil || state != "expired" {
@@ -730,7 +731,7 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 // the waiting operation's result if it returns first (Dispatch's docs tests use the same probe).
 func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like string, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(10*time.Second, 2*time.Millisecond, func() bool {
+	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
@@ -738,13 +739,11 @@ func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like st
 		}
 		var waiting int
 		if err := st.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like $1`, like).Scan(&waiting); err != nil {
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like $1`, like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
-		return waiting > 0
-	}) {
-		t.Fatalf("no statement waiting on a lock matching %s", like)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // TestChainVerificationRefusesADecisionTheBrokerDidNotWrite pins what AuthenticateLauncher's

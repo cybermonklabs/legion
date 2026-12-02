@@ -1,4 +1,4 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -8,9 +8,11 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
-import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/classes";
+import { addressPath, copyAddress } from "../../lib/page-address";
+import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import { selectIssues } from "../project/issues-table-model";
+import { buildProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
@@ -277,7 +279,10 @@ function PriorityShown({
                   <Link
                     className={`mr-3 ${linkText} ${linkHoverText}`}
                     key={project}
-                    to={`/projects/${project}/issues?${selectIssues(new URLSearchParams(), keys, title)}`}
+                    to={addressPath(
+                      buildProjectPath({ kind: "issues", project }),
+                      selectIssues(copyAddress(), keys, title)
+                    )}
                   >
                     Open in {project}
                   </Link>

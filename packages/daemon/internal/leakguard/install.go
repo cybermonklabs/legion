@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/programfile"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -316,7 +318,9 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 	if err != nil {
 		return fmt.Errorf("the pod's launcher could not unpack the check the daemon served: %w", err)
 	}
-	if err := writeMember(filepath.Join(staging, tagFile), strings.NewReader(in.Tag+"\n"), 0o644); err != nil {
+	// The tag is read, never run; programfile.Write writes it as each member is, with os.O_EXCL:
+	// a file a role left at its path, a fifo or a symlink, fails the write rather than being opened.
+	if err := programfile.Write(filepath.Join(staging, tagFile), os.O_EXCL, 0o644, strings.NewReader(in.Tag+"\n")); err != nil {
 		return fmt.Errorf("the installed tag could not be recorded: %w", err)
 	}
 	if err := verifyServed(ctx, in.Start, filepath.Join(staging, checkName), parent); err != nil {
@@ -363,7 +367,7 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 // carries the leak-check directory's own paths, so every member is written at its own path under
 // dir. A member whose path does not stay inside dir and one that is neither a directory nor a
 // regular file fail the unpack rather than being skipped, and no file is written over another
-// (writeMember's O_EXCL): a body holding either is not the body PackTarballManifest makes.
+// (os.O_EXCL): a body holding either is not the body PackTarballManifest makes.
 func unpackServed(body []byte, dir string) (int, error) {
 	zipped, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
@@ -385,14 +389,20 @@ func unpackServed(body []byte, dir string) (int, error) {
 		target := filepath.Join(dir, header.Name)
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := mkdirShared(target); err != nil {
 				return files, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := mkdirShared(filepath.Dir(target)); err != nil {
 				return files, err
 			}
-			if err := writeMember(target, archive, header.FileInfo().Mode().Perm()); err != nil {
+			// verifyServed runs the launcher member as soon as the unpack ends, so
+			// programfile.Write writes each member. os.O_EXCL: a file already at target, a fifo a
+			// plain open would wait on or a symlink it would write through, fails the write at once
+			// rather than being opened. GitHub's tarball carries git archive's modes, made under its
+			// tar.umask of 002: the member keeps the mode umask 022 gave it, the archive's less
+			// group and other write.
+			if err := programfile.Write(target, os.O_EXCL, header.FileInfo().Mode().Perm()&^0o022, archive); err != nil {
 				return files, err
 			}
 			files++
@@ -402,19 +412,20 @@ func unpackServed(body []byte, dir string) (int, error) {
 	}
 }
 
-// writeMember writes content to path as a new file of mode: O_EXCL, so a file already at path,
-// whatever it is — a fifo a plain open would wait on, a symlink a plain open would write through —
-// fails the write at once rather than being opened.
-func writeMember(path string, content io.Reader, mode os.FileMode) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
+// mkdirShared makes target and any missing directory above it, each 0755 whatever the umask: a
+// role's shell may run umask 077, under which mkdir's 0755 lands 0700 and no one else could reach
+// the check's files below it. A file or a link in the way fails at os.Mkdir.
+func mkdirShared(target string) error {
+	if info, err := os.Lstat(target); err == nil && info.IsDir() {
+		return nil
+	}
+	if err := mkdirShared(filepath.Dir(target)); err != nil {
 		return err
 	}
-	if _, err := io.Copy(file, content); err != nil {
-		_ = file.Close()
+	if err := os.Mkdir(target, 0o755); err != nil {
 		return err
 	}
-	return file.Close()
+	return os.Chmod(target, 0o755)
 }
 
 // verifyServed runs the freshly unpacked check once, before anything may use it, in the one shape
@@ -426,31 +437,39 @@ func writeMember(path string, content io.Reader, mode os.FileMode) error {
 // role's own namespaces but in the launcher's, PID 1 of the roles' container, so beyond its
 // environment it can read what that process can: /var/run/legion/roles/*, every role's launcher
 // token, gh directory and private directory. That is accepted because whoever can move a tag of
-// the check already runs code in every role on every write that role makes (plan D10).
+// the check already runs code in every role on every write of that role's that the guard runs
+// over, which is every write but a push that can only write to a local path (plan D10).
 //
-// What is read is what it printed, never its status. Measured at leak-check-v15: `--help` prints
-// the launcher's own usage header — the line naming the shapes this package calls, `check-public-text`
-// and `gh-guard` — and exits 1; a copy whose python file did not land beside the launcher prints
-// `LEAK CHECK ERROR: … is missing, so the check could not start` and exits 2, as does one whose
-// /usr/bin/python3 will not start. So an install that cannot name its own shapes is a failed
-// install, and a check that answers nothing at all is the same failure: this pod would otherwise
-// run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about.
+// What is read is what it printed on standard output, never its status and never its standard
+// error, where a trace of the launcher or of its python can name both shapes for a check that
+// answered nothing. Measured at leak-check-v15: `--help` prints the launcher's own usage header —
+// the line naming the shapes this package calls, `check-public-text` and `gh-guard` — and exits
+// 1; a copy whose python file did not land beside the launcher prints `LEAK CHECK ERROR: … is
+// missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
+// start. Measured on 2026-11-27, `--help` of each tag a deployment pins (leak-check-v15,
+// leak-check-v21, leak-check-v33) printed its usage, both shapes in one line, on standard output
+// and nothing on standard error. So an install that cannot name its own shapes on standard output
+// is a failed install, and a check that answers nothing at all is the same failure: this pod
+// would otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A
+// failure quotes what the check said on standard error first, where a check says why it could not
+// start, and then what it said on standard output.
 func verifyServed(ctx context.Context, start procgroup.Starter, check, parent string) error {
 	cmd := exec.CommandContext(ctx, check, "--help")
 	procgroup.Configure(cmd)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
 	cmd.Dir = parent
-	var printed strings.Builder
-	cmd.Stdout, cmd.Stderr = &printed, &printed
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := procgroup.Err(procgroup.Run(cmd, start))
+	said := stderr.String() + "\n" + stdout.String()
 	// A context that ended killed the run itself, so its end, not the kill, is the cause.
-	if err := cmp.Or(ctx.Err(), procgroup.Said(runErr, printed.String())); err != nil {
+	if err := cmp.Or(ctx.Err(), procgroup.Said(runErr, said)); err != nil {
 		return fmt.Errorf("the served check could not be run: %w", err)
 	}
-	answer := printed.String()
+	answer := stdout.String()
 	for _, shape := range []string{"check-public-text", "gh-guard"} {
 		if !strings.Contains(answer, shape) {
-			return fmt.Errorf("the served check did not answer: its --help names no %s shape: %s", shape, firstLine(answer))
+			return fmt.Errorf("the served check did not answer: its --help names no %s shape: %s", shape, firstLine(said))
 		}
 	}
 	return nil

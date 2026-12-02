@@ -7,7 +7,6 @@ import { existsSync, readFileSync } from "node:fs";
 /** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
 
-/** What the process's own command line says about the runner it is. */
 export interface Runner {
   /** Whether the process is `bun test`, or one of the workers `bun test --parallel` starts. */
   readonly inBunTest: boolean;
@@ -15,7 +14,6 @@ export interface Runner {
   readonly guardMs: number;
 }
 
-/** When a wait gives up, and the words its failure says that with. */
 export interface Deadline {
   /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
   readonly at: number;
@@ -68,7 +66,6 @@ export function psCommandLine(pid: number, ps = "ps"): string[] {
   return run.stdout.toString().trim().split(/\s+/);
 }
 
-/** This process's command line: `/proc/self/cmdline`, or `ps` where the host has no `/proc`. */
 function ownCommandLine(): string[] {
   // `Bun.argv` and `process.argv` hold neither `test` nor `--timeout` under `bun test`: they name
   // the test file being run (measured on Bun 1.4.4).
@@ -116,7 +113,6 @@ export function declareGuard(ms: number): void {
   runner = undefined;
 }
 
-/** The newest mark `./row-deadline` took, on `performance.now()`'s clock. */
 let newestMark: number | undefined;
 
 /**
@@ -156,7 +152,6 @@ interface Alarm {
   readonly reached: Promise<void>;
 }
 
-/** `Atomics.waitAsync` (ES2024)'s result: settled at the call, or a promise of how it ended. */
 type WaitAsyncResult =
   | { readonly async: false; readonly value: string }
   | { readonly async: true; readonly value: Promise<string> };
@@ -172,7 +167,6 @@ const atomics = Atomics as unknown as {
   ) => WaitAsyncResult;
 };
 
-/** An alarm that passes once `ms` of real time have gone by. */
 function alarmAfter(ms: number): Alarm {
   const cell = new Int32Array(new SharedArrayBuffer(4));
   const reached = Promise.withResolvers<void>();
@@ -193,12 +187,8 @@ function alarmAfter(ms: number): Alarm {
   return alarm;
 }
 
-/** The alarm of the newest mark's deadline, armed when the mark was taken; none under
- *  `bun test --timeout 0`. */
 let markAlarm: Alarm | undefined;
 
-/** Records now as the moment Bun last started the guard that the next wait runs under, and arms
- *  that guard's deadline in real time. The previous mark's alarm is woken, so it ends at once. */
 export function markRow(): void {
   rowGuardMs = undefined;
   newestMark = performance.now();

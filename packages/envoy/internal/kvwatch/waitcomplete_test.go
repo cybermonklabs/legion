@@ -61,7 +61,8 @@ func refillingWatcher(t *testing.T, kv bus.KeyValue) (*kvwatch.Watcher, *armed) 
 	arm := &armed{}
 	now := newClock()
 	w := kvwatch.New("test cache", scripted(kv, stallsAfter(0)).handle(), into,
-		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now),
+		kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read to begin", func() bool { return len(into.reads()) == 1 })

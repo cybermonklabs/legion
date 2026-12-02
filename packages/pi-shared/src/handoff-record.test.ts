@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { lstat, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -245,9 +244,11 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
  * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
  * integrating, which the Go daemon has no phase for). Three answers come first: the completion
- * route answers any completion of a done issue from a session working no look
- * `409 CHECK_LOOK_NOT_SERVED` (the `legion` tool never asks this module there), one of an issue it
- * does not record (`unrecorded`) `404 ISSUE_NOT_FOUND`, and the engine answers every architect's
+ * route answers a completion of a done issue that names no check, from a session working no retro
+ * after the close, `409 CHECK_LOOK_NOT_SERVED` (the `legion` tool asks this module there for every
+ * call but the report of that retro, which it posts with a rating, no commit and no record, so the
+ * report the route takes from the retro's agent is no finished role's), one of an issue it does not
+ * record (`unrecorded`) `404 ISSUE_NOT_FOUND`, and the engine answers every architect's
  * `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off. A row that sends
  * nothing makes no request.
  */
@@ -769,12 +770,15 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   const root = await mkdtemp(path.join(tmpdir(), "legion-handoff-record-"));
   scratch.push(root);
   const file = { path: path.join(root, "envoy.json"), error: null } as const;
-  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const requests: Array<{ url: string; authorization: string | null; userAgent: string | null }> =
+    [];
   const answers: Response[] = [];
   const dispatch = (async (input, init) => {
+    const headers = new Headers(init?.headers);
     requests.push({
       url: input.toString(),
-      authorization: new Headers(init?.headers).get("authorization"),
+      authorization: headers.get("authorization"),
+      userAgent: headers.get("user-agent"),
     });
     return answers.shift() ?? Response.json({ error: "unexpected" }, { status: 500 });
   }) as typeof fetch;
@@ -784,7 +788,15 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     DISPATCH_URL: "http://dispatch.test",
     DISPATCH_TOKEN: paneDispatchToken,
   };
-  const latestHandoff = paneLatestHandoff(file, paneEnv, root, "pane-session", dispatch);
+  // The plugin that reads names itself.
+  const latestHandoff = paneLatestHandoff(
+    file,
+    paneEnv,
+    root,
+    "pane-session",
+    "example-plugin/1.2.3",
+    dispatch
+  );
   const report = () =>
     findHandoffReport({ phase: "reviewing", role: "reviewer", env: paneEnv, latestHandoff });
 
@@ -808,6 +820,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     {
       url: "http://dispatch.test/api/v1/issues/LEGION-208/handoffs/review/latest",
       authorization: `Bearer ${paneDispatchToken}`,
+      userAgent: "example-plugin/1.2.3",
     },
   ]);
 
@@ -823,7 +836,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
   );
 
   // A pane whose Dispatch is off says so, and asks nothing.
-  const off = paneLatestHandoff(file, env, root, "pane-session", dispatch);
+  const off = paneLatestHandoff(file, env, root, "pane-session", "example-plugin/1.2.3", dispatch);
   await expect(
     findHandoffReport({ phase: "reviewing", role: "reviewer", env, latestHandoff: off })
   ).rejects.toThrow(
@@ -873,7 +886,14 @@ test("a pane whose Dispatch is the broker's reads the record under its own sessi
     AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile,
   };
   try {
-    const latest = paneLatestHandoff(file, paneEnv, root, "pane-session", dispatch);
+    const latest = paneLatestHandoff(
+      file,
+      paneEnv,
+      root,
+      "pane-session",
+      "example-plugin/1.2.3",
+      dispatch
+    );
     await latest("LEGION-208", "review");
   } finally {
     broker.stop(true);
@@ -896,43 +916,21 @@ const withoutJj = skipWithout("jj");
 restoreEnvironment(versionControlNames);
 
 /**
- * A stand-in shared public leak check under `root`, whose path {@link isolatedHome} names: a
- * script that reads its standard input, as the real check does, so nothing is left in a pipe when
- * it exits, and clears the write it was asked about. It answers what a passing check answers, and
- * nothing else.
- *
- * The first of the two rows below pushes, and a push runs under whatever `git` is first on
- * `PATH`. In an issue pod that is Legion's wrapper (`/opt/legion/bin/git`), which points a push at
- * a hook that runs the leak guard, and the guard refuses a push it can resolve no shared check
- * for. With no check named, that push stops with `LEAK CHECK SETUP ERROR` and the row fails
- * before it tests anything, while the same row passes on a runner whose git has no such wrapper.
- * The stand-in makes the two one run.
- */
-function passingLeakCheck(root: string): string {
-  const check = path.join(root, "public-leak-check.sh");
-  writeFileSync(check, "#!/bin/sh\ncat >/dev/null 2>&1\nexit 0\n", { mode: 0o700 });
-  return check;
-}
-
-/**
  * The environment this file's real jj and git run in, and the one it puts on the test process: the
  * shared isolation fixture over a home under `root`, so neither the developer's
  * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result. It
  * reaches the test process too, because `pathJj` — the code under test — starts jj with the
  * process's own environment.
  *
- * The leak check is named for the children alone, not put on this process: it is a file under
- * `root`, which this file's own cleanup removes, and a name left on the process would outlive it
- * for whatever test file runs next.
+ * Its children are named no shared public leak check. In an issue pod the `git` first on `PATH` is
+ * Legion's wrapper, whose pre-push hook runs the leak guard, and that hook clears a push that can
+ * only write to a local path: the rows' pushes go to the bare `origin.git` under `root`, so they
+ * pass there as they do on a runner whose git has no such wrapper.
  */
 function isolatedHome(root: string): Record<string, string> {
   const isolated = versionControlEnvironment(path.join(root, "home"));
   Object.assign(process.env, isolated);
-  return {
-    PATH: process.env.PATH ?? "",
-    ...isolated,
-    PUBLIC_LEAK_CHECK: passingLeakCheck(root),
-  };
+  return { PATH: process.env.PATH ?? "", ...isolated };
 }
 
 /** Runs `program` in `cwd` with the test's own environment, failing on a non-zero exit. */

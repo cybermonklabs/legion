@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,7 +22,7 @@ import (
 // (Config.WorkspaceDir).
 func textEngine() *Engine {
 	engine := stepEngine(nil)
-	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string { return "/work/" + key }
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository, _ claim.Role) string { return "/work/" + key }
 	return engine
 }
 
@@ -100,9 +101,9 @@ func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) strin
 // The task each agent of an owner's plan is told opens with its working copy line, then, after a
 // line break, its continue line, then names its task and its step in it, each step of the task in
 // order and the report of each earlier step, and, last of what the task composes, the task's text
-// inside a fence, which only the reviewer's two sentences of the review round follow: the reviewer
-// of the task `implementer reviewer` reads the implementer's report. The retro and the merger,
-// which run no step, are told the task and its steps, and read the runs of the steps from
+// inside a fence. In this walk, the reviewer's two round sentences follow the fence, and the
+// reviewer of the task `implementer reviewer` reads the implementer's report. The retro and the
+// merger, which run no step, are told the task and its steps, and read the runs of the steps from
 // Dispatch. The retro is told the task's text last too, as a step is, and the merger is told none.
 func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
@@ -295,7 +296,7 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	w := Walk{Stored: true, Task: "a", Text: "Build the widget.", Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, w, rows)
+	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +330,7 @@ func TestEachTaskLabelIsALineTheTaskWrites(t *testing.T) {
 	for p, owners := range map[phase.Phase]string{phase.Retro: ownersText(w.Text), phase.Merging: ""} {
 		after := issue
 		after.Phase = p
-		at, err := standingText(after, func(string, ghrepo.Repository) string { return "/work" }, w, rows)
+		at, err := standingText(after, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +361,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	w := Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
-	at, err := standingText(issue, func(string, ghrepo.Repository) string { return "/work" }, w, rows)
+	at, err := standingText(issue, func(string, ghrepo.Repository, claim.Role) string { return "/work" }, w, rows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +420,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"
 	const now = "Build the widget, and its manual."
-	dir := func(string, ghrepo.Repository) string { return "/work" }
+	dir := func(string, ghrepo.Repository, claim.Role) string { return "/work" }
 	steps := []record.PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	walk := func(text string) Walk {
 		return Walk{Stored: true, Task: "a", Text: text, Steps: steps, Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}}
@@ -541,6 +542,129 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	}
 	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
+	}
+}
+
+// Check c-text-parent, its table test. A start task the daemon sends ends with the owner's part
+// and, on its last line, the sentences the daemon adds after the text. Each row composes a start
+// task with the daemon's own code, with "Text one" in the block of its task: (1) an implementer's
+// of an issue with no Dispatch child; (2) a parent's testing start (withBaseMergeRun); (3) a
+// parent's resume in testing (ResumeTask); (4) a parent's held start of implementing back from
+// awaiting_children with a child that merged during the wait (returnTask); (5) a reviewer's start
+// with its round's sentences (namingTheReviewRound); and (6) a parent's held start of testing back
+// from awaiting_children after its own pull request merged during the wait (returnTask, then
+// withBaseMergeRun), whose last line holds both sentences. The rewrite at the send (WithTaskText)
+// gives each the text "Text two" in place of "Text one" and changes nothing else, so each sentence
+// after the text stays, in its order.
+func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
+	t.Parallel()
+	const one, two = "Text one", "Text two"
+	const oldText, newText = "\n" + one + "\n", "\n" + two + "\n"
+	const merged = " These Dispatch children of " + cwParent + " merged during the wait: " + cwChild + " (pull request #43)."
+
+	for _, tc := range []struct {
+		name      string
+		role      claim.Role
+		parent    bool
+		wantAfter string
+		compose   func(*testing.T, *pgxpool.Pool, *Engine, string, string) string
+	}{
+		{name: "implementer without a child", role: claim.RoleImplementer},
+		{name: "parent testing start", role: claim.RoleTester, parent: true, wantAfter: " " + baseMergeRun},
+		{
+			name: "parent testing resume", role: claim.RoleTester, parent: true, wantAfter: " " + baseMergeRun,
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
+				return phaseResumeTask(t, pool, engine, key)
+			},
+		},
+		{
+			name: "parent returning from awaiting_children", role: claim.RoleImplementer, parent: true,
+			wantAfter: merged,
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, start string) string {
+				stepChild(t, pool, cwChild, phase.Done, nil)
+				seedChildPR(t, pool, record.PullRequestMerged)
+				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
+				var work string
+				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					var err error
+					work, err = engine.returnTask(ctx, tx, held, issue, Standing{}, nil, false)
+					return err
+				})
+				return work
+			},
+		},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
+		{
+			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
+			wantAfter: merged + " " + baseMergeRun,
+			compose: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, _ string) string {
+				stepChild(t, pool, cwChild, phase.Done, nil)
+				seedChildPR(t, pool, record.PullRequestMerged)
+				var work string
+				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+					row, err := engine.phaseRow(ctx, tx, issue.Key, claim.RoleTester)
+					if err != nil {
+						return err
+					}
+					// The hold keeps the task the tester was given for its entry, before decorations
+					// (entryWork, record.PhaseRow.Given), not the task sent to the tester with its
+					// base-merge sentence.
+					start, ok := row.GivenFor(issue.Generation)
+					if !ok {
+						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, row.Entry)
+					}
+					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
+					pr := &record.PullRequest{State: record.PullRequestMerged}
+					returned, err := engine.returnTask(ctx, tx, held, issue, Standing{}, pr, false)
+					if err != nil {
+						return err
+					}
+					work, err = engine.withBaseMergeRun(ctx, tx, issue, returned)
+					return err
+				})
+				return work
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine, _ := loggedEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "version 1", apply(planID(key, gen, 1),
+				ownersPlan(t, key, gen, 1, givenTask(t, one, "implementer", "tester", "reviewer"))))
+			if tc.parent {
+				mirrorChild(t, pool, cwChild, key, "done", 1)
+			}
+			move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
+			// The tester and reviewer starts go through enter, which adds withBaseMergeRun
+			// and namingTheReviewRound to their stored tasks.
+			if tc.role == claim.RoleTester || tc.role == claim.RoleReviewer {
+				move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+			}
+			if tc.role == claim.RoleReviewer {
+				move(t, pool, engine, key, TriggerTesterPassed, "", record.PhaseRow{})
+			}
+			start := lastStart(t, pool, key, tc.role)
+			if tc.compose != nil {
+				start = tc.compose(t, pool, engine, key, start)
+			}
+			_, after, found := strings.Cut(start, oldText+"```\n")
+			if !found {
+				t.Fatalf("start task %q has no fenced %q", start, oldText)
+			}
+			if after != tc.wantAfter {
+				t.Fatalf("line after the closing fence = %q, want %q", after, tc.wantAfter)
+			}
+			if !HoldsTaskText(start) {
+				t.Error("HoldsTaskText rejects the start's owner text")
+			}
+			want := strings.Replace(start, oldText, newText, 1)
+			if got := WithTaskText(start, two); got != want {
+				t.Errorf("WithTaskText = %q,\nwant %q", got, want)
+			}
+		})
 	}
 }
 

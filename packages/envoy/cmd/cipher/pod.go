@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // defaultPodTokenFile is where a Legion pod and a hand-launched session pod both mount their
@@ -224,7 +225,7 @@ func enrolPod(service, tokenFile, out string, projects podProjects, base ciphera
 		if !exists(filepath.Join(out, keyFile)) {
 			return
 		}
-		if err := writeFileAtomic(filepath.Join(out, enrollmentErrorFile), []byte(line+"\n"), 0o600); err != nil {
+		if err := writeFileAtomic(filepath.Join(out, enrollmentErrorFile), []byte(line+"\n")); err != nil {
 			fmt.Fprintf(stderr, "%s --pod: record that refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
 		}
 	}
@@ -281,7 +282,7 @@ func enrolPod(service, tokenFile, out string, projects podProjects, base ciphera
 			return 1
 		}
 	}
-	if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte(enrollmentID+"\n"), 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte(enrollmentID+"\n")); err != nil {
 		refuse(fmt.Sprintf("%s --pod: write %s in %s: %v", prefix, enrollmentFile, outDir, redact.File(err)))
 		return 1
 	}
@@ -298,10 +299,10 @@ func enrolPod(service, tokenFile, out string, projects podProjects, base ciphera
 	// that enrolled into a directory named by --out alone would otherwise be handed a command
 	// that exits 1, finding no broker identity for this process (or, on a machine the broker
 	// accepts on its own identity, acting as that machine rather than as this pod). Both words
-	// are shell-quoted (shellWord), so the line pastes as it reads whatever the directory and
+	// are shell-quoted (shellword.Word), so the line pastes as it reads whatever the directory and
 	// the token file are named.
 	fmt.Fprintf(stderr, "%s --pod: enrolled; keep this lease alive with: AGENT_SECRETS_KEY_DIR=%s agent-secrets renew --pod-token-file %s\n",
-		prefix, shellWord(out), shellWord(tokenFile))
+		prefix, shellword.Word(out), shellword.Word(tokenFile))
 	// The enrollment is the broker's, so it prints as the broker's address lets its answer print
 	// (cipheraddr.Address.Words); the file above keeps it as it came.
 	fmt.Fprintln(stdout, idWords(base, enrollmentID))
@@ -405,7 +406,7 @@ func enrollSessionKey(dir string) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(path, pemBytes, 0o600); err != nil {
+	if err := writeFileAtomic(path, pemBytes); err != nil {
 		return nil, fmt.Errorf("write %s: %w", outKeyFile, redact.File(err))
 	}
 	return key, nil

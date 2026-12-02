@@ -218,7 +218,7 @@ port_answers() {
 # (another user's process) or whose process ended during the walk is none of the answer; any other
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
-  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback
+  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
   local -a holders=() entries=()
   [ -r /proc/net/tcp ] || {
     echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
@@ -254,10 +254,14 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  # `|| exit` keeps find's status and keeps a caller's ERR trap (`set -E`) from firing inside the
-  # substitution for the unreadable entries every walk meets.
-  mapfile -t holders < <(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit)
-  wait "$!" || status=$?
+  # The holders are read through a command substitution, whose status bash gives as find's; a
+  # process substitution's status read with `wait "$!"` is not (procs_naming, lib/process-tree.sh).
+  # `|| exit "$?"` keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the
+  # unreadable entries every walk meets. It names the status, since inside an EXIT trap a bare
+  # `exit` exits with the status from before the trap.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
   # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell

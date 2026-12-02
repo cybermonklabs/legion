@@ -113,7 +113,8 @@ const COUNT = { size: 76, min: 76, numeric: true } as const;
  *  the four counts have no filter, and their headers no filter control; a count's column is as
  *  narrow as its numbers, which stand at its right edge under its header's words, two lines of
  *  them where they need it (`numeric`). The newest event's words take two lines as well, beside
- *  its filter, over a time that takes one (`wrap`), in 104 px, and while the table is sorted by
+ *  its filter (`wrap`), in 104 px, over a time that takes one line where it fits and wraps
+ *  between its words where it does not, and while the table is sorted by
  *  it the column widens to what the header needs with its sort arrow beside the words, 116 px
  *  at 1280 (`LayoutColumns.wrappedHeaders`), so the arrow stays clear of the filter. A phone
  *  draws the place and the title alone, which take its box (`PRIORITY_PHONE_HIDDEN`), and the
@@ -155,9 +156,21 @@ export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
 ];
 
 export const PRIORITY_COLUMNS_BY_ID = columnsById(PRIORITY_COLUMNS);
+
+/** The priorities table's own words for its rows, which the table core reads and never
+ *  invents: the attribute a row carries holding its priority's id, the one naming the group it
+ *  sits in, and the one on the link opening the row follows, its title's link to the priority's
+ *  page. A priority is no issue, so none of them is the issue table's. */
+export const PRIORITY_ROW_ATTRIBUTE = "data-priority-row";
+export const PRIORITY_GROUP_ATTRIBUTE = "data-priority-group";
+export const PRIORITY_LINK_ATTRIBUTE = "data-priority-link";
+
 /** The priorities table's layout: the order and the title pinned, and the title filling a
  *  desktop box with what the other shown columns leave (`fills`), so nothing scrolls sideways. */
-export const PRIORITY_LAYOUT = { ...tableLayout(PRIORITY_COLUMNS, "title"), fills: "title" };
+export const PRIORITY_LAYOUT = {
+  ...tableLayout(PRIORITY_COLUMNS, "title", PRIORITY_ROW_ATTRIBUTE),
+  fills: "title",
+};
 /** What a phone's box hides, whatever the reader shows: every column but the place and the
  *  title, whose cell names what the others hold there. */
 export const PRIORITY_PHONE_HIDDEN = phoneHidden(PRIORITY_COLUMNS);

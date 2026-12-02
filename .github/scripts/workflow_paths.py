@@ -2,10 +2,11 @@
 them: a walk of the repository's files, a path glob as a regex, an ordered pattern list where `!`
 negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
 YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
-keys, and a loader that refuses a file holding one. And what a Docker build's context holds: a
-`.dockerignore` read as Docker reads it, and the instructions of a Dockerfile, the sources and the
-destination of a COPY or ADD, and the bind mounts of a RUN, each read one way for each check that
-reads them.
+keys, a loader that refuses a file holding one, and the composed-node readers (mapping_get,
+scalar) that rules 5, 6 and 7 of check-workflow-files.sh use. Rule 10 (bun_test_steps.py)
+imports those readers itself. And what a Docker build's context holds: a `.dockerignore` read
+as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
+or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
 check-image-trigger-paths.sh, check-image-build-inputs.sh and check-ci-filters.sh (through
 ci_filter_coverage.py) import it from the repository they check, running
@@ -25,6 +26,32 @@ import yaml
 
 # Directories a walk never enters: version control and installed dependencies.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor"}
+# The checks main's ruleset requires, by check run name: the one list every checker reads them
+# from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
+# sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
+# pull_request_target workflow reports it.
+REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
+# check's own id posts it on a pull request's head
+# (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
+# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
+# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
+# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# evaluates no name for a job it skips, so every other run posts the expression's text and never
+# the check's name, a skip hands no event a passing required check, and a run no merge group
+# started carries no check of the required name. Those two jobs are the only ones that may carry
+# the check's name (check-workflow-files.sh, rule 9), and check-workflow-secrets.py reads the head's
+# workflow from here.
+MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
+MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
+SCHEDULE_IF = "github.event_name == 'schedule'"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+
+
+def merge_group_check_name(check: str) -> str:
+    """The one `name:` the ci.yaml job of a MERGE_GROUP_CHECKS check carries."""
+    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
+            f"'{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:
@@ -77,8 +104,6 @@ def glob_regex(pattern: str) -> re.Pattern:
 
 
 def dockerignore_filter(path: str | None):
-    """True for a context path the .dockerignore drops: a pattern matches the path or a
-    directory above it, and a later `!` line takes it back."""
     if path is None:
         return lambda _: False
     rules = []
@@ -123,8 +148,7 @@ def docker_lines(text: str) -> list[str]:
 
 
 class DockerfileUnreadable(ValueError):
-    """An instruction of a Dockerfile whose operands a check cannot read; the message says how to
-    write it so a check can."""
+    pass
 
 
 # The white space that ends the word of a Dockerfile instruction: BuildKit's reWhitespace
@@ -134,8 +158,6 @@ INSTRUCTION_WORD_END = re.compile(r"[\t\v\f\r ]+")
 
 
 def _command(instruction: str) -> tuple[str, str]:
-    """(command in upper case, arguments) of one instruction, split as BuildKit's splitCommand
-    splits it (INSTRUCTION_WORD_END)."""
     command, *arguments = INSTRUCTION_WORD_END.split(instruction.strip(), maxsplit=1)
     return command.upper(), "".join(arguments).strip()
 
@@ -164,11 +186,6 @@ def dockerfile_instructions(text: str) -> Iterator[tuple[int, str, str]]:
 
 
 def copy_operands(arguments: str) -> tuple[list[str], str] | None:
-    """(context sources, destination) of a COPY or ADD from its arguments, in its JSON form or its
-    plain form; None for one that reads another stage or an image (`--from`). A URL or a git
-    address is no source of the context. Raises DockerfileUnreadable for malformed JSON, quotes a
-    shell could not read, no source and destination, and a heredoc source, whose content no file of
-    the context holds."""
     if arguments.startswith("["):
         try:
             entries = json.loads(arguments)
@@ -205,11 +222,6 @@ def copy_operands(arguments: str) -> tuple[list[str], str] | None:
 
 
 def bind_mounts(arguments: str) -> list[tuple[str, str | None]]:
-    """(source, target) of each bind mount of a RUN, from its arguments, that reads the context: a
-    `--mount=` of type bind, which is the type when it names none, and with no `from=`. Its source
-    is `source` or `src`, the whole context when it names neither; its target is `target`, `dst` or
-    `destination`, None when it names none. Raises DockerfileUnreadable for quotes a shell could not
-    read."""
     try:
         words = shlex.split(arguments)
     except ValueError as error:
@@ -334,6 +346,23 @@ def written_key(name: yaml.ScalarNode) -> str | None:
     """A key as js-yaml compares it: its text exactly, and a merge key not at all, since js-yaml
     lets a mapping hold any number of `<<` keys (lib/loader.js, storeMappingPair)."""
     return None if name.tag == MERGE_TAG else name.value
+
+
+def mapping_get(node: object, key: str) -> object:
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    for name, value in node.value:
+        if isinstance(name, yaml.ScalarNode) and name.value == key:
+            return value
+    return None
+
+
+def scalar(node: object) -> str | None:
+    return node.value.strip() if isinstance(node, yaml.ScalarNode) else None
+
+
+def one_line(text: object) -> str:
+    return " ".join(str(text).split())
 
 
 class UniqueKeyLoader(yaml.SafeLoader):

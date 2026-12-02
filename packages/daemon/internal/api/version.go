@@ -1,5 +1,26 @@
 package api
 
+// DaemonAPIFloor is the floor: the oldest daemon contract whose issue pods this daemon can still
+// run roles in. Each issue pod records the contract of the daemon that made it
+// (`internal/runtime/sandbox`'s `contractAnnotation`, DaemonAPIVersion()), and the drift read gives
+// a pod recorded below the floor the floor kind (`runtime.DriftFloor`), which breaks, so the
+// daemon opens an update round over it at once, paced by `pod_update_max_open_rounds` and
+// `pod_update_rounds_per_minute`. A pod recorded above this daemon's own contract, after a pin
+// moved back, gets no floor kind. The rule for raising it is the floor rule in this file's header
+// below.
+//
+// It is the number this build gives the entry of the reviewer's own clone
+// (reviewerOwnCloneContract): a pod an older daemon made runs a role-init that makes no reviewer's
+// clone, so a reviewer starts only in a pod at or above that entry, and every pod below it takes
+// one paced round. No number is written here: the build numbers the entry (entryNumber).
+func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
+
+// DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
+// (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
+// and counts as made here. It stands for every daemon before the record, so the move onto that
+// release replaced no pod, and a floor raised above it replaces every such pod. It never moves.
+const DaemonAPIFirstFloor = 293
+
 // This file is the history of DaemonAPIVersion (contracts.go), the contract this daemon speaks
 // with the Legion plugin (@sjawhar/pi-legion): the claim, credential, workflow, controller and
 // state shapes the plugin's client parses
@@ -44,6 +65,19 @@ package api
 // Under `settings` the rule covers only the top-level keys a supported reader types (answers.go's
 // `typedSettings`): a settings key no reader types needs no band, stand-in or contract number,
 // only its row in settings_test.go's classification and the fixture values the field walk asks for.
+//
+// Floor rule: DaemonAPIFloor, above, is the oldest contract whose issue pods this daemon can still
+// run roles in, and DaemonAPIFirstFloor the contract every pod made before the record counts as
+// made at: the first floor stands for every daemon before that change. A pod keeps working on
+// the image and settings it was made with for its whole life, however old, until a release of it
+// (the idle release, a close); only a kind of drift that breaks it, or a record below the floor,
+// gets it an update round. So a change raises the floor, to its own contract, when a pod made by
+// an older daemon can no longer run a role under this one: for example a break in that pod's
+// launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi
+// loading this daemon's plugin pair. It does so by naming its own entry in DaemonAPIFloor
+// (entryNumber of the entry's constant), never a number. A change that breaks a pod of a daemon
+// before the record raises the floor above the first floor. Every pod below the floor then takes
+// one paced round.
 //
 // 8: secrets broker enrollment -- AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR on an enrolled pod's worker
 // container, and the shim's hello2.
@@ -348,8 +382,9 @@ package api
 // workspace was lost. The controller's pod loses its init container with them, since the sessions
 // directory it made is gone. `runtime.kubernetes.session_store` must name a store that keeps
 // sessions in a database, `postgres` or `cloudsql-iam` — an omitted key is the same refusal as an
-// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod and the
-// next launch's resume would fail on the missing file, retiring the claim after three failures. A
+// explicit `pvc` — since a session kept as a file on the pod's disk would die with the pod, and the
+// next launch would find no session to resume, so the claim would start a fresh agent without that
+// conversation (internal/supervise's startFresh). A
 // daemon before 37 sets `LEGION_EXPECT_ISSUE_VOLUME=true` on a pod whose `workspace-init` from
 // this commit knows neither that name nor exit 3, so a lost disk is
 // provisioned afresh and reported as provisioned, and that daemon resumes a role onto a session

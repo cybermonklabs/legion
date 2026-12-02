@@ -236,15 +236,17 @@ func (ts *testServer) auditRows(t *testing.T, period grantLogPeriod) []auditRow 
 	return out
 }
 
-// closeGrantLogPeriod moves every row the flow wrote into a period that ended two days ago and
-// answers that period. A period's end must be at least an hour before now for the route to read
-// it, and the flow's rows were written now, so the test moves them rather than waiting an hour:
-// what it is about is which rows the route answers, not the clock.
+// closeGrantLogPeriod dates every audit row written after it in a period that ended two days ago,
+// and answers that period. A period's end must be at least an hour before now for the route to
+// read it, and the flow's rows are written now. audit is only appended to (migration 0054), so the
+// test moves no row: before the flow writes anything, it sets the default of audit.at in this
+// test's own database to that instant, and every row the broker writes takes it. What the test is
+// about is which rows the route answers, not the clock.
 func closeGrantLogPeriod(t *testing.T, ts *testServer) grantLogPeriod {
 	t.Helper()
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-	if _, err := ts.Store.Pool.Exec(context.Background(), `update audit set at = $1`, at); err != nil {
-		t.Fatalf("move the flow's audit rows into a closed period: %v", err)
+	if _, err := ts.Store.Pool.Exec(context.Background(), fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, at.Format(time.RFC3339))); err != nil {
+		t.Fatalf("date the flow's audit rows in a closed period: %v", err)
 	}
 	return grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}
 }
@@ -274,11 +276,12 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
 // read nothing here at all.
 func TestGrantLog(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, reviewToken, listenerToken := newGrantLogServer(t)
-	flow := driveGrantLogFlow(t, ts)
 	period := closeGrantLogPeriod(t, ts)
+	flow := driveGrantLogFlow(t, ts)
 	table := ts.auditRows(t, period)
 
 	status, body := ts.grantLog(t, reviewToken, period.params())
@@ -620,6 +623,7 @@ const grantLogPage = 1000
 // statement, and tracing it needs a pool of the test's own; the route's own answer over HTTP,
 // its paging included, is TestGrantLog's.
 func TestGrantLogPagesByPrimaryKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	databaseURL := storetest.URL(t)
 	plain, err := testpool.NewPool(ctx, databaseURL)

@@ -80,7 +80,8 @@ function recordingFetch(status: number, body: unknown): typeof fetch & { readonl
 test("a person's review goes through Cipher's proxy with the placeholder and no proof", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
-  const review = await client.reviewArtifact("artifact-1", 3, { state: "approved" });
+  const actor = { kind: "session" as const, id: "the-existing-session" };
+  const review = await client.reviewArtifact("artifact-1", 3, { state: "approved", actor });
   expect(review as unknown).toEqual(REVIEW);
   expect(fetchImpl.sent).toHaveLength(1);
   const [sent] = fetchImpl.sent;
@@ -93,7 +94,7 @@ test("a person's review goes through Cipher's proxy with the placeholder and no 
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
-  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved" });
+  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
 });
 
 test("a credential with no approve route sends the review as before, with its own headers", async () => {
@@ -348,7 +349,9 @@ test("the proxy's answer after the review may have reached Dispatch leaves the r
   const keys = new Set(
     fetchImpl.sent.map((sent) => new Headers(sent.init.headers).get("Idempotency-Key"))
   );
-  expect([...keys]).toEqual([unsettled.key]);
+  // A keyed write carries its key (DispatchWriteUnsettledError).
+  expect(unsettled.key).toBeString();
+  expect([...keys]).toEqual([unsettled.key ?? null]);
   expect(fetchImpl.sent.length).toBeGreaterThan(1);
   expect(unsettled.message).toContain("Cipher's proxy");
   expect(unsettled.message).not.toContain("Dispatch URL");

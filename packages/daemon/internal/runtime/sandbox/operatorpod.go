@@ -100,19 +100,18 @@ func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, and each
-// launch secret's `<NAME>_FILE` pointer), the pod baseline, the two names this runtime composes
-// for each role out of the operator's own value (roleOperatorEnv: the settings overlays, which are
-// hand-added here since `composed` deliberately leaves them out, and every name of `composed`, the
-// spend attributes alone today), and the operator's own pod env. The exchange identity's two
-// variables (exchangeOwned) are the runtime's only where exchange carries that identity
-// (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them, and the
-// operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER (brokerOwned)
-// is the runtime's in the same way, only under ExchangeAndBroker, where the deployment sets
-// dispatch_token_broker: a deployment that does not keeps the name the operator's, as it was
-// before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) is named beside the
-// session store's variables though nothing of Legion's sets it: from the pinned Oh My Pi on it
-// replaces the config root the agent directory and a session's path key sit under, so it is
-// refused like them. The first setter of a name is the one named.
+// launch secret's `<NAME>_FILE` pointer), the pod baseline, the names this runtime composes for
+// each role out of the operator's own value (roleOperatorEnv builds each value; composed holds the
+// names, each with the text that names its setter here), and the operator's own pod env. The
+// exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
+// that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
+// and the operator's pod env may, as it could before the key existed. DISPATCH_TOKEN_BROKER
+// (brokerOwned) is the runtime's in the same way, only under ExchangeAndBroker, where the
+// deployment sets dispatch_token_broker: a deployment that does not keeps the name the
+// operator's, as it was before the setting existed. OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable)
+// is named beside the session store's variables though nothing of Legion's sets it: from the
+// pinned Oh My Pi on it replaces the config root the agent directory and a session's path key sit
+// under, so it is refused like them. The first setter of a name is the one named.
 func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[string]setter {
 	set := map[string]setter{}
 	add := func(name, who string, operatorMay bool) {
@@ -134,16 +133,12 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)
-	// The composed names are this runtime's to compose as well, from the operator's own value and
-	// the launch's issue and role (runtime.SpendResourceAttributes, roleOperatorEnv): the operator
-	// writes the attributes its whole deployment is billed under, and the runtime writes the
-	// launch's after them, so a pod's attributes name the issue it serves. A provider key of
-	// such a name would be exported over a value every role's agent already starts with. The names
-	// come from the registry (composed) rather than from a list here, so a second one is covered
-	// by this refusal the day it is added rather than left for an operator's pod to write over;
-	// composed holds the spend attributes alone today, which is what the text names.
+	// The operator sets each composed name in the pod's env (roleOperatorEnv builds the value a
+	// role is told from it), and a provider key of that name would be exported over the value
+	// every role's agent starts with. The names and their texts come from composed, so a name
+	// added there is refused the day it is added.
 	for _, name := range slices.Sorted(maps.Keys(composed)) {
-		add(name, "the runtime composes in every pod from the operator's own attributes and the launch's issue and role", true)
+		add(name, composed[name], true)
 	}
 	for _, name := range slices.Sorted(maps.Keys(runtimeOwned)) {
 		add(name, "Legion's runtime sets in every pod", false)
@@ -174,11 +169,6 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	for _, v := range podsafety.Variables() {
 		add(v.Name, "the pod baseline sets, and "+v.Reserved, false)
 	}
-	// The settings overlays are this runtime's to compose, from the operator's own pod env and the
-	// role's own files (roleOperatorEnv): the operator sets the pod's value, which is where its own
-	// overlays come from, but a provider key of that name would be exported over a value every
-	// role's agent already starts with.
-	add(settingsOverlays, "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)", true)
 	for name := range pod.Env {
 		add(name, "runtime.kubernetes.pod.env sets", true)
 	}
@@ -190,7 +180,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // launch sets would reach the agent's container twice, and one that places Oh My Pi's sessions
 // would move them off the store Legion resumes them from; a volume name would be in the pod twice;
 // a persistent_volume_claim naming one of Legion's own claims (legionClaim) would hand every pod an
-// issue's workspace or a repository cache;
+// issue's workspace, an issue pod's test cluster or a repository cache;
 // a mount at, under, or above a path Legion mounts, the image owns (imageOwnedPaths), or a tool
 // runs from hides it or is hidden by it; and a mount at, under, or above xdgStateHome
 // (/home/legion/.local/state), the path Legion reserves in the image's home directory: no role's
@@ -295,21 +285,31 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		if name == ompsessions.DSNFileName {
 			return fmt.Errorf("provider_keys names %s, the file the providers volume mounts the session database's URL as (runtime.kubernetes.session_store): two of the volume's items would share that path", name)
 		}
+		shown, pointer := name, name+"_FILE"
+		if redact.TokenShaped(name) {
+			shown, pointer = tokenVariable, "(its name and _FILE)"
+		}
 		if s, set := variables[name]; set {
-			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", name, s.who)
+			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", shown, s.who)
 		}
 		if s, set := variables[name+"_FILE"]; set {
-			return fmt.Errorf("provider_keys names %s, whose pointer %s_FILE %s: the shim skips a key whose pointer the pod sets", name, name, s.who)
+			return fmt.Errorf("provider_keys names %s, whose pointer %s %s: the shim skips a key whose pointer the pod sets", shown, pointer, s.who)
 		}
 		if key := providerKeys[name]; slices.Contains(providersSecrets, key) {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", name, key, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", shown, key, key, shown)
 		}
 		if key := providerKeys[name]; key == sessionDSNKey {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", name, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
 	}
 	return nil
 }
+
+// tokenVariable stands for a provider_keys variable that holds a token's run (redact.TokenShaped) in
+// CheckPod's refusals. providerVarName takes capitals, so an upper-case token pasted where the
+// variable goes, such as an access key's id, passes the loader. The runtime holds the variables as a
+// map, in no order of the file's, so it has no entry to name such a variable by.
+const tokenVariable = "a variable that holds a token's run"
 
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.
 func overlaps(a, b string) bool {
@@ -342,20 +342,24 @@ func throughImageLinks(mount, guarded string, related func(mount, guarded string
 
 // legionClaim reports whether claim is named as the volume claims Legion's pods and Sandboxes make
 // or made are: an issue pod's own disk, the generic ephemeral volume the kubelet names for its pod
-// and its volume (`legion-…-issue`, issuePod.disk); the controller's, which its Sandbox still owns
+// and its volume (`legion-…-issue`, issuePod.disk); the disk of its own an issue pod keeps its
+// test database on where runtime.kubernetes.test_postgres_disk sizes one, named the same way for
+// the testPGVolume volume (`legion-…-testpg`); the controller's, which its Sandbox still owns
 // (IssueClaimName, `issue-legion-…`); a repository cache's (cacheClaimName, `cache-legion-…`); or a
 // tree's from the earlier layout legion-v10.0.0 kept (`tree-legion-…`, every clone, workspace and
-// session file of a tree). Every pod mounting such a claim would read and write that workspace or
-// that cache, so an operator volume naming one is refused. The pod's own disk is named the other
-// way round from the Sandbox-owned claims — the volume's name is the suffix, not the prefix — so it
-// needs a rule of its own rather than a fourth prefix.
+// session file of a tree). Every pod mounting such a claim would read and write that workspace,
+// that test cluster or that cache, so an operator volume naming one is refused; a test cluster
+// mounted into every issue pod is one pod's, whose `postgresql.auto.conf` that pod's launcher
+// loads outside every role's namespace. The pod's own disks are named the other way round from
+// the Sandbox-owned claims — the volume's name is the suffix, not the prefix — so they need a rule
+// of their own rather than more prefixes.
 func legionClaim(claim string) bool {
 	for _, prefix := range []string{issueVolume + "-legion-", cacheVolume + "-legion-", "tree-legion-"} {
 		if strings.HasPrefix(claim, prefix) {
 			return true
 		}
 	}
-	return strings.HasPrefix(claim, "legion-") && strings.HasSuffix(claim, "-"+issueVolume)
+	return strings.HasPrefix(claim, "legion-") && (strings.HasSuffix(claim, "-"+issueVolume) || strings.HasSuffix(claim, "-"+testPGVolume))
 }
 
 // dashboardShown is a refused DISPATCH_PUBLIC_URL as the refusal prints it: quoted whole when it can

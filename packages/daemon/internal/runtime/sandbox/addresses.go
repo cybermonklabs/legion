@@ -1,12 +1,14 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,16 +70,26 @@ type recordedAddress struct {
 // environmentAddresses are what a generation of role carries in its environment that a daemon
 // restarted under another configuration would hand otherwise: handedAddresses but the stream its
 // launcher dials, and, for the controller, the project's Slack channels (slackChannelsVariable),
-// so a changed list relaunches it, resuming its session, as a moved address does. enrolled is the
-// one enrollment decision for the generation (Runtime.enrollsIn), which decides its
-// AGENT_SECRETS_URL exactly as it decides the two variables mainEnvironment sets.
+// so a changed list relaunches it, resuming its session, as a moved address does. The controller's
+// also hold the project's watched workflows (watchedWorkflowsAddress), which no variable carries:
+// its plugin reads them from its registration's answer, which a generation is given once, so a
+// changed list relaunches it the same way and the new generation's registration answers the new
+// list. enrolled is the one enrollment decision for the generation (Runtime.enrollsIn), which
+// decides its AGENT_SECRETS_URL exactly as it decides the two variables mainEnvironment sets.
 func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedAddress {
 	addresses := slices.DeleteFunc(r.handedAddresses(enrolled), func(a handedAddress) bool { return a.name == connectFlag })
 	if role == claim.RoleController {
-		addresses = append(addresses, handedAddress{slackChannelsVariable, r.slackChannelsValue()})
+		addresses = append(addresses,
+			handedAddress{slackChannelsVariable, r.slackChannelsValue()},
+			handedAddress{watchedWorkflowsAddress, r.controllerWatchedWorkflows})
 	}
 	return addresses
 }
+
+// watchedWorkflowsAddress names the project's watched workflows in the controller's address
+// record. It is no variable, though the record's field is named `variable`: the runtime sets
+// nothing of the list in any environment.
+const watchedWorkflowsAddress = "watched_workflows"
 
 // slackChannelsValue is LEGION_SLACK_CHANNELS as the controller is told it: the project's channels,
 // comma-joined, "" for none.
@@ -85,13 +97,37 @@ func (r *Runtime) slackChannelsValue() string {
 	return strings.Join(r.controllerSlackChannels, ",")
 }
 
+// watchedWorkflowsValue is the project's watched workflows as the controller's address record
+// holds them: each entry `<owner>/<repo>/<file>@<event>,<event>` with its events sorted, the
+// entries sorted by owner, repository and file, each compared as the file spells it, and
+// space-joined; "" for none. Owner and repository keep their case, since Envoy names a run's topic
+// with GitHub's spelling and a respelled entry subscribes another topic. One list written in
+// another order is one value, so it relaunches nothing. configureProber computes it once, from
+// Options.ControllerWatchedWorkflows.
+func watchedWorkflowsValue(workflows []WatchedWorkflow) string {
+	entries := slices.Clone(workflows)
+	slices.SortFunc(entries, func(a, b WatchedWorkflow) int {
+		return cmp.Or(
+			strings.Compare(a.Repository.Owner(), b.Repository.Owner()),
+			strings.Compare(a.Repository.Name(), b.Repository.Name()),
+			strings.Compare(a.File, b.File),
+		)
+	})
+	written := make([]string, len(entries))
+	for i, entry := range entries {
+		written[i] = entry.Repository.String() + "/" + entry.File + "@" + strings.Join(slices.Sorted(slices.Values(entry.Events)), ",")
+	}
+	return strings.Join(written, " ")
+}
+
 // addressName is how an address handed now is named in a record and an observation's detail. The
-// channel list is no URL and no credential, so it is named as it is, "(none)" when empty.
+// channel list and the watched workflows are no URL and no credential, so each is named as it is,
+// "(none)" when empty.
 func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
-	case slackChannelsVariable:
+	case slackChannelsVariable, watchedWorkflowsAddress:
 		if a.value == "" {
 			return "(none)"
 		}
@@ -188,7 +224,10 @@ func describeMoved(moved []movedAddress) string {
 // its update round. A Sandbox with no record of role, or a record of another generation, has
 // nothing to compare: a generation started before records existed is never read as stale for want
 // of one. A record that cannot be read is an error, which proves nothing about the generation's
-// addresses: evaluate reads it as stale, and the relaunch that follows writes a fresh one.
+// addresses: evaluate reads it as stale, and the relaunch that follows writes a fresh one. A
+// record without the watched workflows was written by a daemon before the list, which gave its
+// controller none: it moved nothing while the project watches none, so an upgrade relaunches no
+// controller for a list it does not need, and moved once the project watches one.
 //
 // dispatchToken is, from the same read, whether the generation's start carried DISPATCH_TOKEN
 // (recordedDispatchToken), which no comparison here reads: a generation with no record of its
@@ -208,6 +247,8 @@ func (r *Runtime) movedEnvironment(s *sandbox, pod *corev1.Pod, role claim.Role,
 	for _, a := range r.environmentAddresses(role, r.enrollsIn(&pod.Spec, role)) {
 		i := slices.IndexFunc(record.Addresses, func(held recordedAddress) bool { return held.Variable == a.name })
 		switch {
+		case i < 0 && a.name == watchedWorkflowsAddress && a.value == "":
+			// A record from before the list, and no list now: the controller was given none.
 		case i < 0:
 			moved = append(moved, movedAddress{a.name, "(unrecorded)", r.addressName(a)})
 		case record.Addresses[i].SHA256 != addressDigest(a.value):
@@ -405,18 +446,19 @@ func carriesExchangeIdentity(pod corev1.PodSpec, broker *AgentSecrets) bool {
 // ending every process in it.
 //
 // Where a round covers the pod (roundCovers), everything else a running pod cannot be changed to
-// carry is drift, not a moved address (driftedInPod, podShapeDrift): its worker can be asked to
-// do the steps of an update message first (supervise.UpdateTask), and an update round asks it
-// before the pod is replaced.
+// carry is drift, not a moved address (driftedInPod, podShapeDrift): a kind of it the pod's roles
+// keep working under drains, and the pod keeps working until a release of it; a kind that breaks
+// opens an update round, which asks its workers to do the steps of an update message first
+// (supervise.UpdateTask) before the pod is replaced.
 //
 // A pod no round covers holds every facet here, driftedInPod's five included. No round is ever
 // opened over such a pod — PodDrift answers nothing for it — so a facet that was neither a moved
-// address nor a round's would leave its role in the pod it was created in for ever, with nothing
+// address nor drift would leave its role in the pod it was created in for ever, with nothing
 // saying so: today that is the project controller's pod, which has nobody in it to task and no
 // issue disk to protect, and so keeps the replacement it has always had, at the next launch into
 // it. The rest of such a pod's drift, the shape its template was built from, is its launch's too
-// (relaunch, shapeDrift), so a round covers every drift of a pod or a launch covers every drift of
-// it, and no drifted pod is left to neither.
+// (relaunch, shapeDrift), so the drift of an issue pod is read by the round decision and every
+// drift of the controller's pod by its launch, and no drifted pod is left to neither.
 func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 	var moved []movedAddress
 	if layout, ok := movedLayout(pod); ok {
@@ -431,40 +473,72 @@ func (r *Runtime) movedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
 	return moved
 }
 
-// driftedInPod is what pod holds, for role, that a pod created now is not handed and whose
-// replacement is an update round's business rather than a launch's: the operator's volume and
-// mount holding every named role's overlays and the overlays of every arm the project declares
-// in role's container
-// (movedRoleOverlays), the secrets broker's enrollment its next generation is started against
-// (movedEnrollment), the exchange identity it is told of (movedExchangeIdentity), the whole session
-// store it was created under (movedSessionStore), and the gh directories its gh volume projects
-// (movedGhDirs). Each is fixed for the
-// pod's life, so the pod must be replaced for the role to run as one launched now — but each
-// leaves the workers already in the pod running and able to reach this daemon, so each is a
-// reason to open a round (PodDrift) and ask them to do the steps of its update message
-// (supervise.UpdateTask), where replacing the pod under them would end every turn in it and take
-// the issue's disk with it. The two facets whose worker cannot be reached at all are movedInPod's
-// and are never a round's — and for a pod no round covers (roundCovers), the project controller's
-// today, so are these five: no round is opened over such a pod, so movedInPod holds every facet
-// there and its launch replaces it, as it always did.
+// driftedInPod is what pod holds, for role, that a pod created now is not handed and that is no
+// moved address: the operator's volume and mount holding every named role's overlays and the
+// overlays of every arm the project declares in role's container (movedRoleOverlays), the secrets
+// broker's enrollment its next generation is started against (movedEnrollment), the exchange
+// identity it is told of (movedExchangeIdentity), the whole session store it was created under
+// (movedSessionStore), and the gh directories its gh volume projects (movedGhDirs). Each is fixed
+// for the pod's life, and each leaves the workers already in the pod running and able to reach
+// this daemon. In a pod a round covers each is drift of its own kind (driftedFacets, PodDrift):
+// the daemon opens a round for the kinds that break and keeps the pod for the kinds that drain,
+// where a launch starts its role as the pod was built (keptBy) — for the overlays, with the
+// entries the pod was made with that it can be shown to hold (keptOverlays).
+// The two facets whose worker cannot be reached at all are movedInPod's and are never a round's —
+// and for a pod no round covers (roundCovers), the project controller's today, so are these five:
+// no round is opened over such a pod, so movedInPod holds every facet there and its launch
+// replaces it, as it always did.
 func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress {
-	var moved []movedAddress
-	if overlays, ok := r.movedRoleOverlays(pod.Spec, role); ok {
-		moved = append(moved, overlays)
+	facets := r.driftedFacets(pod, role)
+	if len(facets) == 0 {
+		return nil
 	}
-	if enrollment, ok := r.movedEnrollment(pod, role); ok {
-		moved = append(moved, enrollment)
-	}
-	if exchange, ok := r.movedExchangeIdentity(pod); ok {
-		moved = append(moved, exchange)
-	}
-	if store, ok := r.movedSessionStore(pod); ok {
-		moved = append(moved, store)
-	}
-	if dirs, ok := r.movedGhDirs(pod, role); ok {
-		moved = append(moved, dirs)
+	moved := make([]movedAddress, len(facets))
+	for i, facet := range facets {
+		moved[i] = facet.moved
 	}
 	return moved
+}
+
+// driftedFacet is one facet driftedInPod reads, with the kind of drift it is (runtime.DriftKind).
+type driftedFacet struct {
+	kind  runtime.DriftKind
+	moved movedAddress
+}
+
+// driftedFacets is driftedInPod's reading with each facet's kind, in driftedInPod's order. The
+// exchange identity's kind is decided here, for role: it breaks (runtime.DriftExchangeIdentity)
+// only where a launch of role into the pod is refused until a round replaces it — the deployment
+// sets dispatch_token_broker, names no dispatch_token_transition_file, and the pod carries no
+// identity the exchange trades for role (awaitsPodRound over tradesIn, the condition
+// dispatchCredential refuses on) — since a round that kept such a pod would leave a claim that
+// waits on it, where it is the issue's only claim, with no way to run again
+// (runtime.ErrAwaitingPodRound). Any other drift of it drains
+// (runtime.DriftExchangeIdentityServed): a token of another lifetime still trades
+// (carriesExchangeIdentity), and where the identity is missing and no launch is refused, a role
+// keeps the credential it had or carries the transition token.
+func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role) []driftedFacet {
+	var facets []driftedFacet
+	if overlays, ok := r.movedRoleOverlays(pod.Spec, role); ok {
+		facets = append(facets, driftedFacet{runtime.DriftRoleOverlays, overlays})
+	}
+	if enrollment, ok := r.movedEnrollment(pod, role); ok {
+		facets = append(facets, driftedFacet{runtime.DriftEnrollment, enrollment})
+	}
+	if exchange, ok := r.movedExchangeIdentity(pod); ok {
+		kind := runtime.DriftExchangeIdentityServed
+		if r.awaitsPodRound(r.tradesIn(&pod.Spec, role)) {
+			kind = runtime.DriftExchangeIdentity
+		}
+		facets = append(facets, driftedFacet{kind, exchange})
+	}
+	if store, ok := r.movedSessionStore(pod); ok {
+		facets = append(facets, driftedFacet{runtime.DriftSessionStore, store})
+	}
+	if dirs, kind, ok := r.movedGhDirsOfKind(pod, role); ok {
+		facets = append(facets, driftedFacet{kind, dirs})
+	}
+	return facets
 }
 
 // movedGhDirs is the owner directories a pod created now would project (r.gitHubDirs,
@@ -528,10 +602,20 @@ func (r *Runtime) driftedInPod(pod *corev1.Pod, role claim.Role) []movedAddress 
 // deleting its disk for. The daemon's set comes sorted (Options.GitHubDirs), and the pod's is
 // sorted here, so each is searched and named in one order.
 func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
+	moved, _, ok := r.movedGhDirsOfKind(pod, role)
+	return moved, ok
+}
+
+// movedGhDirsOfKind is movedGhDirs with the kind of drift each of its three reasons is: the two
+// layouts from before contract 152 break (runtime.DriftGhRepositoryDir, runtime.DriftGhNoPairs),
+// since the pod's wrappers answer a moved repository with the wrong token and its pushes fail, and
+// an owner the daemon newly serves and the pod lacks drains (runtime.DriftGhOwner), since every
+// repository the pod already works keeps its token.
+func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(ghVolume, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
 	held := projected.dirs
 	slices.Sort(held)
@@ -542,25 +626,32 @@ func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, b
 	// installation. The names ghOwnerDirs drops are exactly those.
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
 		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
-			handed: "the owner directories alone"}, true
+			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
 	}
 	// A pod launched with no directory at all projects no Secret and so no pairs file either,
 	// and a launch now would hand it the same empty directory: it is compared for its owner
 	// directories alone, below.
 	if projected.secret && !projected.pairs {
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
-			handed: "the same directories beside the configured renames the wrappers route by"}, true
+			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	repo, _ := fetchRepository(pod)
-	served := ghOwnerDirs(r.gitHubDirs(repo, podAppRoles(podKindFor(role))))
+	apps, err := podAppRoles(r.deploymentApps, podKindFor(role))
+	if err != nil {
+		// No pod reaches this: podKindFor's kinds hold Legion's roles alone, which AppRoleFor
+		// answers whatever the deployment defines. Were one to, the error would be the daemon's
+		// own and not the pod's, read alike for every pod of the kind, so it moves no pod.
+		return movedAddress{}, "", false
+	}
+	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {
 		_, found := slices.BinarySearch(owned, dir)
 		return !found
 	})
 	if !lacking {
-		return movedAddress{}, false
+		return movedAddress{}, "", false
 	}
-	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, true
+	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
 // ghProjection is what one role's gh volume of a pod projects, read off its items, which are
@@ -600,27 +691,35 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	return projected, true
 }
 
-// podAppRoles are the GitHub Apps a pod of kind holds a bundle of, each named once
-// (appauth.AppRoleFor): both of them for an issue pod, whose six roles run as one or the other,
-// and the review App alone for the project controller's. It is what the record of the
-// directories a mint found GitHub refuses is read for (movedGhDirs, appauth.LeftOut).
-func podAppRoles(kind podKind) []appauth.AppRole {
+// podAppRoles are the GitHub Apps a pod of kind holds a bundle of under deployed, the roles the
+// deployment defines, each named once (appauth.AppRoleFor): both of them for an issue pod, whose
+// six roles run as one or the other, and the review App alone for the project controller's. It is
+// what the record of the directories a mint found GitHub refuses is read for (movedGhDirs,
+// appauth.LeftOut). A role of kind that acts as no App is AppRoleFor's error.
+func podAppRoles(deployed appauth.DeploymentApps, kind podKind) ([]appauth.AppRole, error) {
 	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
 	for _, role := range kind.roles() {
-		if app := appauth.AppRoleFor(role); !slices.Contains(apps, app) {
+		app, err := appauth.AppRoleFor(role, deployed)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(apps, app) {
 			apps = append(apps, app)
 		}
 	}
-	return apps
+	return apps, nil
 }
 
-// PodAppRoles is podAppRoles of the pod role runs in (podKindFor): both Apps for a workflow role,
-// whose issue pod projects the directories every role's bundle holds and no more (gitHubBundles,
-// volumes), and the review App alone for the project controller. A role's container holds only
-// the directories of that projection, so a caller that says which owners a role's token reaches
-// in a pod of this runtime reads them for these Apps together (internal/daemon's plan.appOwners),
-// as the drift check does (movedGhDirs).
-func PodAppRoles(role claim.Role) []appauth.AppRole { return podAppRoles(podKindFor(role)) }
+// PodAppRoles is podAppRoles of the pod role runs in (podKindFor) under a deployment that defines
+// deployed: both Apps for a workflow role, whose issue pod projects the directories every role's
+// bundle holds and no more (gitHubBundles, volumes), and the review App alone for the project
+// controller. A role's container holds only the directories of that projection, so a caller that
+// says which owners a role's token reaches in a pod of this runtime reads them for these Apps
+// together (internal/daemon's plan.appOwners), as the drift check does (movedGhDirs). A role of
+// the pod that acts as no App is AppRoleFor's error.
+func PodAppRoles(role claim.Role, deployed appauth.DeploymentApps) ([]appauth.AppRole, error) {
+	return podAppRoles(deployed, podKindFor(role))
+}
 
 // ghOwnerDirs is the owner directories of a gh directory set, in the order they come: the names
 // holding no slash, where a repository's directory a pod launched before INFRA-2543 projects is
@@ -655,15 +754,19 @@ func ghDirsName(dirs []string) string {
 // not the deepest mount at or above the file in that container as a role sees it (an issue pod's
 // HomeMountsDir view mapped back to the image's home): another volume, sub_path or mount path, a
 // mount that hides it there or none at all, or a volume of that name filled from another ConfigMap
-// or Secret, or projecting other items (movedOverlay). Every role of the pod reports the same
-// move, as for the secrets broker's enrollment, so the whole pod is replaced at the boot's
-// re-adoption of any role running in it, or, with none running, at the first launch into it; a
-// named role's next generation is started with the file in its PI_CONFIG_FILES (roleOperatorEnv),
-// on which its Oh My Pi would refuse to start in the old pod — unless the launch keeps that pod,
-// which starts the role with the overlays the pod does hold (heldRoleOverlays).
+// or Secret, or projecting other items (movedOverlay). It is the drift of a role's overlays
+// (runtime.DriftRoleOverlays, driftedFacets), and every role of the pod reports the same move, as
+// for the secrets broker's enrollment. In an issue pod, which a round covers, it drains: no round
+// opens for it and no launch replaces the pod, a launch that keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptOverlays), and the file reaches
+// the issue's next pod. In the controller's pod, which no round covers, it is a moved address
+// (movedInPod): the pod is replaced at the boot's re-adoption of the controller running in it, or,
+// with none running, at the first launch into it, and the controller's next generation is started
+// with the file in its PI_CONFIG_FILES (roleOperatorEnv).
 //
-// It is asked of a running pod's spec and of a Sandbox's stored pod template alike: the template
-// is the pod's own build, which is what a launch that keeps the pod reads.
+// It reads a running pod's spec. What a launch that keeps a pod tells its role is read from the
+// pod's stored template by the held test (overlayHolding) instead, which compares nothing with the
+// configuration's mounts.
 func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedAddress, bool) {
 	if len(r.roleConfigFiles) == 0 && len(r.variantFiles) == 0 {
 		return movedAddress{}, false
@@ -689,17 +792,12 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 		for _, variant := range r.experimentVariants {
 			for _, file := range variant.ConfigFiles {
 				if held, want, moved := r.movedOverlay(seen, pod.Volumes, file); moved {
-					// The key the operator wrote these overlays under, carried on the arm
-					// (runtime.Variant.ConfigFilesField): the experiment's own
-					// `…experiments.<name>.variants.<arm>.config_files` for an arm of the
-					// `experiments` key, so a drift names a key an operator can find in the
-					// file. The `memory` block's own arm (runtime.Variant.MemoryBlock) is named
-					// as it was before any experiment was declared, memoryOverlayField.
-					field := variant.ConfigFilesField
-					if variant.MemoryBlock {
-						field = memoryOverlayField
-					}
-					return movedAddress{where: field + " " + file, held: held, handed: want}, true
+					// The key the operator wrote these overlays under (armOverlaysField): the
+					// experiment's own `…experiments.<name>.variants.<arm>.config_files` for an
+					// arm of the `experiments` key, so a drift names a key an operator can find in
+					// the file, and for the `memory` block's own arm the name it had before any
+					// experiment was declared, memoryOverlayField.
+					return movedAddress{where: armOverlaysField(variant) + " " + file, held: held, handed: want}, true
 				}
 			}
 		}
@@ -711,37 +809,6 @@ func (r *Runtime) movedRoleOverlays(pod corev1.PodSpec, role claim.Role) (movedA
 // block's own overlays names it (movedRoleOverlays): the key an operator reads in the daemon's
 // configuration, which names no project, since a daemon runs one.
 const memoryOverlayField = "memory.config_files"
-
-// heldRoleOverlays are the overlays role_config_files names for role (Options.RoleConfigFiles) and
-// the overlays of every arm the project declares (Options.ExperimentVariants), each in that
-// order, that the pod
-// spec's own container for role holds: each file the pod carries where a pod created now would
-// (movedOverlay), none of the ones it was built too early to carry. ok is false when the spec has
-// no container for role at all, where nothing can be said of what the pod holds.
-//
-// It is what a launch that keeps a live pod builds that role's PI_CONFIG_FILES from, read from the
-// pod's stored template (relaunch's keptBy, roleOperatorEnv): Oh My Pi refuses to start on an
-// entry that is not there, so a role started in a drifted pod against the configuration as it now
-// reads would never register and never answer the round that is to replace that pod. A pod built
-// before an arm's overlays were mounted holds none of them, and a role of a unit recorded in that
-// arm is told none of them — it runs in neither arm until the round replaces the pod, which
-// launch.overlays logs.
-func (r *Runtime) heldRoleOverlays(pod corev1.PodSpec, role claim.Role) (own, variants []string, ok bool) {
-	seen, ok := roleMounts(pod, role)
-	if !ok {
-		return nil, nil, false
-	}
-	held := func(files []string) []string {
-		var kept []string
-		for _, file := range files {
-			if _, _, moved := r.movedOverlay(seen, pod.Volumes, file); !moved {
-				kept = append(kept, file)
-			}
-		}
-		return kept
-	}
-	return held(r.roleConfigFiles[role]), held(r.variantFiles), true
-}
 
 // carriesEnrollment is whether the pod spec carries the secrets broker's enrollment for role: the
 // projected token volume, which holds the broker's audience token, and role's own key volume,
@@ -798,6 +865,9 @@ func roleMounts(pod corev1.PodSpec, role claim.Role) ([]corev1.VolumeMount, bool
 // compared, so the fields the API server defaults on a stored volume never read as a move. A file
 // no operator mount holds is never moved: the daemon has no mount to compare it by, and a
 // configuration naming one is refused before the runtime is built (config's checkRoleConfigMount).
+// Its one caller is the drift, movedRoleOverlays: a moved file is not a file the pod lacks, since
+// a volume whose items or sub_path changed may still hold it, and what a kept pod's role is told
+// is the held test's (overlayHolding).
 func (r *Runtime) movedOverlay(seen []corev1.VolumeMount, volumes []corev1.Volume, file string) (held, want string, moved bool) {
 	holder := holderMount(r.pod.VolumeMounts, file)
 	if holder == nil {
@@ -839,6 +909,227 @@ func holderMount(mounts []corev1.VolumeMount, file string) *corev1.VolumeMount {
 		}
 	}
 	return holder
+}
+
+// overlayHold is what a kept pod's stored template shows of one overlay entry (overlayHolding):
+// that the pod holds a file there, that it holds none, or that the template cannot say; and, for
+// an entry no mount of the pod is at or above, whether the configuration mounts it.
+type overlayHold int
+
+const (
+	// overlayUnseen is an entry whose file is there or not by what the kubelet, a disk or the node
+	// held when the pod was set up, which no field of the template records. It is the zero hold,
+	// so an answer the held test has not decided is never read as a file the pod holds.
+	overlayUnseen overlayHold = iota
+	// overlayHeld is an entry the pod surely holds a file at: the kubelet starts no container of
+	// the pod without it.
+	overlayHeld
+	// overlayAbsent is an entry the pod surely holds no file at: the volume that holds the path
+	// writes nothing there, or is a directory there.
+	overlayAbsent
+	// overlayImageFile is an entry no mount of the pod is at or above, and none of the operator's
+	// mounts (runtime.kubernetes.pod volume_mounts) either: a file of the image, which neither the
+	// pod nor the configuration mounts.
+	overlayImageFile
+	// overlayMountedSince is an entry no mount of the pod is at or above while one of the
+	// operator's mounts is: the configuration mounts it and the pod does not, so it was mounted
+	// since the pod was made.
+	overlayMountedSince
+)
+
+// overlayAnswer is the held test's answer for one overlay entry of a kept pod (overlayHolding),
+// and what told decides from. volume is the volume the deepest mount of the pod at or above the
+// entry names, which the reason an absent entry is left out names; "" where no mount of the pod
+// is at or above it (overlayImageFile, overlayMountedSince).
+type overlayAnswer struct {
+	hold   overlayHold
+	volume string
+}
+
+// overlayHolding is the held test: whether a kept pod whose container's mounts are seen, as a role
+// sees them (roleMounts), over volumes, its template's volumes, holds a file at the overlay entry
+// file. It reads that template alone, no configured volume, item or subPath, and makes no API
+// call: the configuration may have changed since the pod was made, and a ConfigMap or Secret as
+// the cluster holds it now says nothing of what the kubelet found when it set the pod up. The
+// operator's mounts are read only where no mount of the pod is at or above the entry, to tell a
+// file of the image from an entry mounted since (overlayImageFile, overlayMountedSince).
+//
+// The deepest mount of the pod at or above the entry decides, as the kernel resolves the path
+// (holderMount): a deeper mount hides a shallower one, and a mount below the entry holds nothing
+// at it. The entry's path in that mount's volume is the mount's subPath joined with the rest of
+// the entry below the mount path, and an item's path is compared with it cleaned. A mount that
+// names a volume the template does not declare, or that takes its subPath from the pod's
+// variables (subPathExpr), reaches what the template does not say, so it is unseen. Every other
+// mount answers by its volume (volumeHolds).
+//
+// The entry is read as the path it names, cleaned, wherever it is looked up: in the pod's mounts,
+// the operator's and the volume. Oh My Pi opens it as the kernel resolves it, so a doubled slash or
+// a `.` part names the clean path's file; and every mount path is clean (Legion's own are
+// constants, and config's readPodMounts refuses an operator's unclean mount_path), so the clean
+// entry finds the mount the kernel does, where the entry as written may find none. The entry a
+// launch tells or leaves out stays as the operator wrote it: only this test reads it cleaned.
+func (r *Runtime) overlayHolding(seen []corev1.VolumeMount, volumes []corev1.Volume, file string) overlayAnswer {
+	file = path.Clean(file)
+	mount := holderMount(seen, file)
+	if mount == nil {
+		if holderMount(r.pod.VolumeMounts, file) == nil {
+			return overlayAnswer{hold: overlayImageFile}
+		}
+		return overlayAnswer{hold: overlayMountedSince}
+	}
+	answer := overlayAnswer{volume: mount.Name}
+	at := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == mount.Name })
+	if at < 0 || mount.SubPathExpr != "" {
+		return answer
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(file, mount.MountPath), "/")
+	answer.hold = volumeHolds(volumes[at].VolumeSource, path.Clean(path.Join(mount.SubPath, rest)))
+	return answer
+}
+
+// volumeHolds is what a volume of source holds at at, a cleaned path in the volume, "." for its
+// root.
+//
+// At the root, which a whole volume mounted at the entry itself reaches, a hostPath of type File
+// or FileOrCreate holds a file, since the kubelet requires a file there or makes one before the
+// container starts; a hostPath with no type set is whatever the node holds at its path, unseen;
+// every other volume, and a hostPath of any other type, is a directory or no regular file there,
+// absent.
+//
+// Below the root:
+//   - A ConfigMap or Secret holds what its items list (itemsHold).
+//   - A projected volume holds what its sources write (projectionHolds).
+//   - A downwardAPI volume holds a file at each of its items' paths; elsewhere it is unseen.
+//   - A hostPath of type File or FileOrCreate is a file, which holds nothing below it: absent.
+//   - Everything else — a claim, an NFS export, an emptyDir, the issue's ephemeral disk, a
+//     hostPath of any other type, and any other source, csi, image or gitRepo among them, and
+//     every source a later Kubernetes adds — holds whatever was written to it, which no field of
+//     the template records: unseen.
+func volumeHolds(source corev1.VolumeSource, at string) overlayHold {
+	var hostPath corev1.HostPathType
+	if source.HostPath != nil && source.HostPath.Type != nil {
+		hostPath = *source.HostPath.Type
+	}
+	hostFile := source.HostPath != nil && (hostPath == corev1.HostPathFile || hostPath == corev1.HostPathFileOrCreate)
+	if at == "." {
+		switch {
+		case hostFile:
+			return overlayHeld
+		case source.HostPath != nil && hostPath == corev1.HostPathUnset:
+			return overlayUnseen
+		}
+		return overlayAbsent
+	}
+	switch {
+	case source.ConfigMap != nil:
+		return itemsHold(source.ConfigMap.Items, source.ConfigMap.Optional, at)
+	case source.Secret != nil:
+		return itemsHold(source.Secret.Items, source.Secret.Optional, at)
+	case source.Projected != nil:
+		return projectionHolds(source.Projected.Sources, at)
+	case source.DownwardAPI != nil && downwardItemAt(source.DownwardAPI.Items, at):
+		return overlayHeld
+	case hostFile:
+		return overlayAbsent
+	}
+	return overlayUnseen
+}
+
+// itemsHold is what a ConfigMap or Secret, a volume or a projected source, holds at at, a cleaned
+// path in the volume, by its items and whether it is optional. The kubelet writes the listed items
+// alone, so an unlisted path, a directory of item paths among them, holds no file: absent. It sets
+// up a source that is not optional only where the object and each key it lists exist, so a listed
+// path of one is held; an optional source may lack a listed key, or the whole object, so a listed
+// path of one is unseen. A source with no items holds whatever keys the object had when the pod was
+// set up, which the template does not record: unseen, optional or not.
+func itemsHold(items []corev1.KeyToPath, optional *bool, at string) overlayHold {
+	if len(items) == 0 {
+		return overlayUnseen
+	}
+	if !slices.ContainsFunc(items, func(item corev1.KeyToPath) bool { return path.Clean(item.Path) == at }) {
+		return overlayAbsent
+	}
+	if optional != nil && *optional {
+		return overlayUnseen
+	}
+	return overlayHeld
+}
+
+// downwardItemAt is whether a downwardAPI item of items writes its file at at, a cleaned path in
+// the volume. The kubelet writes every item, so one at the path is a file the pod holds.
+func downwardItemAt(items []corev1.DownwardAPIVolumeFile, at string) bool {
+	return slices.ContainsFunc(items, func(item corev1.DownwardAPIVolumeFile) bool { return path.Clean(item.Path) == at })
+}
+
+// projectionHolds is what a projected volume of sources holds at at, a cleaned path in the volume:
+// held where any source surely writes the path, else unseen where any source may write it, else
+// absent, since one source writing the file is enough for it to be there. A ConfigMap or Secret
+// source holds what its items list (itemsHold); the kubelet writes a serviceAccountToken, a
+// clusterTrustBundle and each downwardAPI item at its own path when it sets the volume up, before
+// any container of the pod starts, so each is held there. A podCertificate source may write its
+// three paths, though nothing here counts it as surely written, and a source of a kind this daemon
+// does not read may write any path: each is unseen where it may write the entry's.
+func projectionHolds(sources []corev1.VolumeProjection, at string) overlayHold {
+	hold := overlayAbsent
+	for _, source := range sources {
+		switch sourceHolds(source, at) {
+		case overlayHeld:
+			return overlayHeld
+		case overlayUnseen:
+			hold = overlayUnseen
+		}
+	}
+	return hold
+}
+
+// sourceHolds is what one source of a projected volume holds at at, a cleaned path in the volume
+// (projectionHolds).
+func sourceHolds(source corev1.VolumeProjection, at string) overlayHold {
+	writes := func(paths ...string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return p != "" && path.Clean(p) == at })
+	}
+	switch {
+	case source.ConfigMap != nil:
+		return itemsHold(source.ConfigMap.Items, source.ConfigMap.Optional, at)
+	case source.Secret != nil:
+		return itemsHold(source.Secret.Items, source.Secret.Optional, at)
+	case source.ServiceAccountToken != nil && writes(source.ServiceAccountToken.Path),
+		source.ClusterTrustBundle != nil && writes(source.ClusterTrustBundle.Path),
+		source.DownwardAPI != nil && downwardItemAt(source.DownwardAPI.Items, at):
+		return overlayHeld
+	case source.ServiceAccountToken != nil, source.ClusterTrustBundle != nil, source.DownwardAPI != nil:
+		return overlayAbsent
+	case source.PodCertificate != nil:
+		if writes(source.PodCertificate.CredentialBundlePath, source.PodCertificate.KeyPath, source.PodCertificate.CertificateChainPath) {
+			return overlayUnseen
+		}
+		return overlayAbsent
+	}
+	return overlayUnseen
+}
+
+// told is whether a role started in the kept pod is told the overlay entry this answer is for, in
+// its PI_CONFIG_FILES, given whether the pod's record holds the entry (inRecord), and why where it
+// is left out. Oh My Pi refuses to start on an entry that is not there, so a role is told only what
+// the pod can be shown to hold: a held entry always, and an absent one never. An unseen entry, and
+// one mounted since the pod was made, is told only where the pod's record says the pod was made
+// with it. A file of the image is one this daemon has no mount to read it by, and it is told as
+// written, as a launch that builds its pod tells it.
+func (a overlayAnswer) told(inRecord bool) (told bool, why string) {
+	switch a.hold {
+	case overlayHeld, overlayImageFile:
+		return true, ""
+	case overlayAbsent:
+		return false, "volume " + a.volume + " projects no item at it"
+	case overlayMountedSince:
+		why = "no mount of the pod holds it, while the configuration mounts it"
+	default:
+		why = "the daemon cannot see it and the pod's record does not hold it"
+	}
+	if inRecord {
+		return true, ""
+	}
+	return false, why
 }
 
 // volumeFillName names what the volume called name among volumes is filled from, by the fields
@@ -928,9 +1219,9 @@ func sessionStoreInPod(spec *corev1.PodSpec) string {
 // the writer audience too where the pod carries them, so each still names a store of its own
 // (sessionStoreName).
 //
-// It is asked of a running pod's spec and of a Sandbox's stored pod template alike, as
-// movedRoleOverlays is: the template is the pod's own build, which is what a launch that keeps
-// the pod reads to tell its role the URL file that pod can actually give it (keptBy, keptPod).
+// It is asked of a running pod's spec (sessionStoreInPod) and of a Sandbox's stored pod template
+// alike: the template is the pod's own build, which is what a launch that keeps the pod reads to
+// tell its role the URL file that pod can actually give it (keptBy, keptPod).
 func heldSessionStore(pod corev1.PodSpec) (ompsessions.StoreKind, string, []string) {
 	for _, volume := range pod.Volumes {
 		if volume.Name != providersVolume || volume.Secret == nil {
