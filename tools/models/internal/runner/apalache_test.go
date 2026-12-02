@@ -728,9 +728,12 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := modeltools.Tools(ctx, root, true, io.Discard)
+	// The installer names the tool it could not find or fetch on its standard error, which the
+	// failure carries, since "exited 1" alone names none.
+	var installer bytes.Buffer
+	settings, err := modeltools.Tools(ctx, root, true, &installer)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the pinned tools in MODELS_TOOLS_DIR: %v; the installer printed:\n%s", err, installer.String())
 	}
 	catalog, err := manifest.Load(ctx, root)
 	if err != nil {

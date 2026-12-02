@@ -9,12 +9,13 @@ name: CI job lint
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# This job runs on every non-draft run, gated by no filter of its own; two of its subjects are
+# This job runs on every non-draft run, gated by no filter of its own; three of its subjects are
 # gated all the same. The two notices steps and the release-path check read `go_notices`, an
-# output of its own, and the tools module's integration tests read `quality_tools` out of
-# `matched-filters`, the changes job's list of the filters that matched
-# (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates): a step of a called workflow
-# cannot read `needs.changes.outputs.<name>`, so ci.yaml hands this file both.
+# output of its own, and the tools module's integration tests read `quality_tools`, and the models
+# runner's Apalache server test `apalache_server`, out of `matched-filters`, the changes job's list
+# of the filters that matched (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates): a
+# step of a called workflow cannot read `needs.changes.outputs.<name>`, so ci.yaml hands this file
+# both.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -45,8 +46,10 @@ on:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.matched_filters`: the paths filter's
           list of the filters that matched, as JSON (`["go_notices","quality_tools"]`), or `all`
-          on a run that selects every job and on one whose filters fell open. The two steps that
-          run the tools module's integration tests below run when `quality_tools` is in it.
+          on a run that selects every job and on one whose filters fell open. The step that runs
+          the tools module's integration tests below runs when `quality_tools` is in it, the two
+          that install the model tools and run the Apalache server test when `apalache_server`
+          is, and the gotestsum install before them when either is.
         type: string
         required: true
 
@@ -287,11 +290,11 @@ jobs:
           a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
           xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
 
-      # The go test below runs under .github/scripts/go-test.sh, so the gotestsum it runs is
-      # installed first, behind that step's own filter: a run the filter leaves the test out of
-      # needs no gotestsum.
+      # The go tests below run under .github/scripts/go-test.sh, so the gotestsum they run is
+      # installed first, behind their own filters: a run the filters leave both tests out of needs
+      # no gotestsum.
       - name: Install gotestsum
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"')
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"') || contains(inputs.matched-filters, '"apalache_server"')
         uses: ./.github/actions/install-gotestsum
 
       # The tools module's integration tests (tools/quality/internal/tools): each puts one tool of
@@ -315,13 +318,42 @@ jobs:
         run: ../.github/scripts/go-test.sh go test -count=1 -run '^(TestIntegrationCommandKeepsAllOfBunsOutputAtExit|TestIntegrationDepcruise|TestIntegrationDockerMountReadsARootHoldingAColon|TestIntegrationGolangci|TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt|TestIntegrationKnip|TestIntegrationMarkdownlint|TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig|TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral|TestIntegrationNpmToolsInstallsOnceIntoTheCache|TestIntegrationRyl|TestIntegrationRylPathWithGlobCharactersIsLiteral|TestIntegrationShellCheck|TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone|TestIntegrationSqruff|TestIntegrationTsc)$' ./quality/internal/tools/...
         working-directory: tools
 
-      # Keep the go test events of the one go test step above, including on failure. Its filter
-      # cannot be named here - a condition that reads the list of matched filters is that one
-      # shape whole (rule 23 of .github/scripts/check-ci-filters.sh) - so this asks the step
-      # itself whether it ran.
+      # The pinned Quint, its Rust evaluator, the Java runtime and Apalache, for the test below,
+      # behind its filter. The action writes their settings into $GITHUB_ENV and Quint's directory
+      # into $GITHUB_PATH, so it comes after the job's pinned go test above and before no go
+      # command but the quality report's build, which reads none of those names.
+      # why: .github/ci-notes/ci.md#the-apalache-server-test-in-the-lint-job
+      - name: Install the pinned Quint, Java runtime and Apalache
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"apalache_server"')
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+
+      # The models runner's one Apalache server, held byte for byte to a server per transpile over
+      # each exhaustive entry of the repository's Quint models at ci. The test skips unless
+      # MODELS_JAVA=1, which only this step sets, so text-checks' step of the module leaves it out
+      # by name; MODELS_TOOLS_DIR names where the step above installed the tools, so the test's own
+      # install finds them. The -run is built in .github/scripts/ci_job_reads.py from
+      # APALACHE_SERVER_TESTS, the list text-checks' -skip is built from too, and the two names are
+      # exported on the script's first line, not set in an env:, as that file says. Behind a filter
+      # of its own (.github/ci-gates/lint.apalache_server.py), read out of the list of the filters
+      # that matched, as this file's header says.
+      # why: .github/ci-notes/ci.md#the-apalache-server-test-in-the-lint-job
+      - id: apalache-server
+        name: Test the models runner's one Apalache server against a server per transpile
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"apalache_server"')
+        run: |
+          export MODELS_JAVA=1 MODELS_TOOLS_DIR="$RUNNER_TEMP/model-tools"
+          ../.github/scripts/go-test.sh go test -count=1 -run '^(TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile)$' ./models/internal/runner/
+        working-directory: tools
+
+      # Keep the go test events of the two go test steps above, including on failure. Their
+      # filters cannot be named here - a condition that reads the list of matched filters is that
+      # one shape whole (rule 23 of .github/scripts/check-ci-filters.sh) - so this asks the steps
+      # themselves whether either ran.
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
-        if: always() && steps.quality-tools.outcome != 'skipped'
+        if: always() && (steps.quality-tools.outcome != 'skipped' || steps.apalache-server.outcome != 'skipped')
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}

@@ -2847,17 +2847,60 @@ reason only when tools/quality, the root configuration their fixtures copy or th
 npm tools' pins read change. The lint job's `if:` tests no filter, so the filter is the step's
 alone: ci.yaml hands the job the list of the filters that matched and the step reads its own out
 of it, as the test job's steps do
-(.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates). Its `go test` is the job's only
-one, so .github/actions/install-gotestsum runs before it behind the same filter and
-.github/actions/go-test-events-upload after it. That upload reads the step's own `outcome`
-instead of the filter: a condition that names the list of matched filters is that one shape
-whole, and `always() && (…)` is not it (rule 23 of .github/scripts/check-ci-filters.sh).
+(.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates). Its `go test` and the Apalache
+server test's (the section below) are the job's only ones, so .github/actions/install-gotestsum
+runs before them behind their two filters and .github/actions/go-test-events-upload after them.
+That upload reads the two steps' own `outcome` instead of the filters: a condition that names the
+list of matched filters is that one shape whole, and `always() && (…)` is not it (rule 23 of
+.github/scripts/check-ci-filters.sh).
 
 The report sheds the four tools that read a whole tree (golangci-lint, tsc, dependency-cruiser and
 Knip) when the lint job waited more than 5 minutes for its runner, which it reads from its own
 job's record, and says so in their rows. The repository variable `QUALITY_REPORT=off` (Settings,
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
+
+## The Apalache server test in the lint job
+
+The lint job's step "Test the models runner's one Apalache server against a server per transpile"
+runs one test of tools/models/internal/runner,
+`tools/models/internal/runner/apalache_test.go#TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile`:
+`go test -count=1 -run` of its name, APALACHE_SERVER_TESTS in .github/scripts/ci_job_reads.py, in
+`tools`, under .github/scripts/go-test.sh. It transpiles each exhaustive entry of the repository's
+Quint models at `ci` to TLA+ with a server of its own per transpile, as the runner did before it
+kept one server for the run, and then on the run's one server, one transpile after another and all
+at once, and fails when the bytes differ or when more than one server started. It is the one test
+that puts that server to the real Quint and Apalache: the runner's other tests of it start fake
+servers. It skips unless `MODELS_JAVA=1`, so text-checks' step of the tools module leaves it out
+with a `-skip` of the same name, built from the same list.
+
+The step before it, "Install the pinned Quint, Java runtime and Apalache", runs
+.github/actions/install-model-tools with `java: 'true'`: Quint and its Rust evaluator, the Temurin
+Java runtime and Apalache, each from its row of .github/ci-tools.yaml and held to that row's
+digest, into `$RUNNER_TEMP/model-tools`. The test step exports `MODELS_JAVA=1` and
+`MODELS_TOOLS_DIR`, naming that directory, on its script's first line, and the test's own install
+(`tools/models/internal/modeltools/install.go#Tools`) runs the same installer there, finds each
+row installed from the same digest and fetches nothing. The two names are exported in the script
+rather than set in the step's `env:`: check-ci-filters.sh reads the env of every step of a job
+when it reads a script the job runs (`.github/scripts/ci_filter_coverage.py#around_job`), and a
+name there outside that file's ENV_ALLOWED would make the go commands of the go-notices job's two
+scripts count as reading every Go file. The install writes the tools' settings into `$GITHUB_ENV`
+and Quint's directory into `$GITHUB_PATH`, so the two steps come after the job's one pinned go
+test, the integration tests' step, and before no go command but the quality report's build, which
+reads none of those names. A tool the install cannot fetch fails the install step, whose log names
+its row, and the test step then does not run; a tool the test's own install cannot find or fetch
+fails the test with what the installer printed, which names it.
+
+Both steps run behind a filter of their own, `apalache_server`
+(.github/ci-gates/lint.apalache_server.py), which each reads out of the list of the filters that
+matched, as the integration tests' step reads `quality_tools`: when they run they download the
+Java runtime and Apalache and start Apalache, and the test can fail for a real reason only when
+the models tool (tools/models), the repository's models and their manifest (tests/models), the
+paths that manifest names, which the test's load of it validates (tests/models/reads.txt lists
+them), the install action, or the pins and the fetch it reads (.github/ci-tools.yaml and
+.github/scripts/ci-tools.sh) change. The lint job already starts on every change, so the two steps
+add no runner allocation and no queue wait, which a job of their own would, as the section above
+weighs for the integration tests.
 
 ## The go-notices job beside lint
 

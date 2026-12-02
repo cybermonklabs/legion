@@ -194,6 +194,10 @@ variables:
   LOADTEST_REPLAY_BUNDLE:
     class: tool
     why: The production bundle the three bundle benchmarks of loadtest (BenchmarkRequestBodiesBundle, BenchmarkReplayEditsBundle, BenchmarkPlanHistoryBundle) read, which the person running them hands them.
+  MODELS_JAVA:
+    class: set
+    jobs: [lint]
+    why: The word that TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile of tools/models/internal/runner is to run the pinned Quint and Apalache rather than skip; lint's step "Test the models runner's one Apalache server against a server per transpile" exports it, with MODELS_TOOLS_DIR naming where the step before it installed those tools and the Java runtime.
   PLAYWRIGHT_BASE_URL:
     class: opt-out
     why: A run against a deployed https Dispatch sets it, and the plain-HTTP rows skip there; no job sets it, and dispatch-browser runs those rows.

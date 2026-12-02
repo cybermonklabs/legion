@@ -439,10 +439,13 @@ def install_gotestsum(job, workflow=""):
     )
 
 
-def install_model_tools(job, workflow=""):
+def install_model_tools(job, workflow="", step="Install pinned Quint for model replay"):
+    """The install-model-tools action's reads, cited at the job's step that uses it: envoy-go's leg 6
+    installs Quint alone, and the lint job's Apalache server test the Java runtime and Apalache too."""
     return reads(
-        (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
-        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
+        (".github/actions/install-model-tools/**", at(job, step, workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the pins of the rows it "
+                                  "installs: Quint and its evaluator, and with --java the Java runtime and Apalache"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
     )
 
@@ -2752,7 +2755,8 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py), and the lint
 # job runs its integration tests, behind a filter of their own, in a third
-# (.github/ci-gates/lint.quality_tools.py).
+# (.github/ci-gates/lint.quality_tools.py), and the models runner's Apalache server test, behind
+# another, in a fourth (.github/ci-gates/lint.apalache_server.py).
 TOOLS_TEST_STEP = "Test the tools module"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
@@ -2802,9 +2806,32 @@ QUALITY_TOOLS_PACKAGE = "./quality/internal/tools/..."
 QUALITY_TOOLS_STEP = "Test each tool of the quality report against the real program at its pin"
 QUALITY_TOOLS_PATTERN = names_pattern(QUALITY_TOOLS_TESTS)
 QUALITY_TOOLS_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run {QUALITY_TOOLS_PATTERN} {QUALITY_TOOLS_PACKAGE}")
+
+# The lint job's run of the models runner's Apalache server test, APALACHE_SERVER_TESTS: it holds
+# the run's one Apalache server to a server per transpile, byte for byte, over each exhaustive
+# entry of the repository's Quint models at ci, with the pinned Quint and Apalache. It skips
+# unless MODELS_JAVA=1, which this step alone sets, beside MODELS_TOOLS_DIR, the directory the
+# step before it installs the tools into (`.github/actions/install-model-tools/action.yml#tools_dir`),
+# so the test's own install (`tools/models/internal/modeltools/install.go#Tools`) finds them there.
+# Both are exported on the script's first line rather than set in the step's env: a name outside
+# ci_filter_coverage.py's ENV_ALLOWED there would make every other go command of the job count as
+# unreduced (around_job), and the step reader of check-test-reach.sh takes no `$` in a
+# `NAME=value` before the command. Without MODELS_JAVA the test skips, so text-checks' step of the
+# module leaves it out with a -skip of the same name, beside QUALITY_TOOLS_TESTS, and both step
+# texts are built from this one list, as the integration tests' are.
+APALACHE_SERVER_TESTS = ["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]
+APALACHE_SERVER_JOB = "lint"
+APALACHE_SERVER_SOURCE = f"{QUALITY_TOOLS_MODULE}/models/internal/runner"
+APALACHE_SERVER_PACKAGE = "./models/internal/runner/"
+APALACHE_SERVER_INSTALL_STEP = "Install the pinned Quint, Java runtime and Apalache"
+APALACHE_SERVER_STEP = "Test the models runner's one Apalache server against a server per transpile"
+APALACHE_SERVER_SCRIPT = ('export MODELS_JAVA=1 MODELS_TOOLS_DIR="$RUNNER_TEMP/model-tools"\n'
+                          + under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -run {names_pattern(APALACHE_SERVER_TESTS)} "
+                                                               f"{APALACHE_SERVER_PACKAGE}"))
 # text-checks' step of the tools module: every test of every package of it but the integration
-# tests above.
-TOOLS_TEST_SCRIPT = under_runner(QUALITY_TOOLS_MODULE, f"go test -count=1 -skip {QUALITY_TOOLS_PATTERN} ./...")
+# tests and the Apalache server test above.
+TOOLS_TEST_SCRIPT = under_runner(QUALITY_TOOLS_MODULE,
+                                 f"go test -count=1 -skip {names_pattern(QUALITY_TOOLS_TESTS + APALACHE_SERVER_TESTS)} ./...")
 
 
 def hold_quality_tools_tests():
@@ -2844,6 +2871,27 @@ def hold_quality_tools_tests():
 hold_quality_tools_tests()
 
 
+def hold_apalache_server_tests():
+    """Refuse an APALACHE_SERVER_TESTS name that no file of tools/models/internal/runner declares as
+    a test `go test` runs, in a file the two steps' runner (ubuntu-24.04-arm, arm64) compiles with
+    no -tags (declared_tests, as hold_quality_tools_tests() reads it). A renamed test would match
+    nothing in the lint step's -run, which passes green, and text-checks' -skip would skip nothing,
+    where the test skips without MODELS_JAVA: the two steps would go on saying the test runs where
+    it runs in no step."""
+    files = declared_tests(QUALITY_TOOLS_MODULE, [APALACHE_SERVER_SOURCE], APALACHE_SERVER_TESTS, (ARM64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(APALACHE_SERVER_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"APALACHE_SERVER_TESTS names {gone}, which no file of {APALACHE_SERVER_SOURCE} that the "
+                         f"runner's linux/arm64 build compiles declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the lint step's -run "
+                         f"matches nothing of that name and text-checks' -skip skips nothing. Follow the rename, or "
+                         f"take the name out")
+
+
+hold_apalache_server_tests()
+
+
 def quality_tools_reads():
     """What the integration-test step reads beside its go command's closure and the //ci:reads
     lines of the test files that closure compiles (the root .sqruff, .golangci.yml,
@@ -2858,6 +2906,24 @@ def quality_tools_reads():
                      "`tools/quality/internal/tools/tsc_test.go#TestNpmTypeScriptIsTheRootLockfiles` holds the npm "
                      "tools' typescript pin to"),
     ) + go_test_runner(QUALITY_TOOLS_JOB)
+
+
+def apalache_server_reads():
+    """What the Apalache server test's step reads beside its go command's closure, whose files
+    carry no //ci: line: the models tool's whole tree, the repository manifest and the Quint models
+    the test transpiles, the paths the manifest's load validates, the install of the pinned Quint,
+    Java runtime and Apalache, which the test's own install then finds in place, and the runner the
+    step's go test runs under."""
+    test = "`tools/models/internal/runner/apalache_test.go#TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile`"
+    return reads(
+        ("tools/models/**", f"{at(APALACHE_SERVER_JOB, APALACHE_SERVER_STEP)}: the models tool's own files, whose "
+                            "runner keeps the one Apalache server the test holds to a server per transpile"),
+        ("tests/models/**", f"{test} loads the repository manifest and transpiles each exhaustive entry of its Quint "
+                            "models at ci"),
+    ) + model_validation_reads(f"{test} loads the repository manifest, and "
+                               "`tools/models/internal/manifest/manifest.go#load` validates the paths it names") \
+      + install_model_tools(APALACHE_SERVER_JOB, step=APALACHE_SERVER_INSTALL_STEP) \
+      + go_test_runner(APALACHE_SERVER_JOB)
 
 
 # The claim model's job: the mention sender's claim model and the test of the rules it restates,

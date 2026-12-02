@@ -108,11 +108,15 @@ jobs:
       # real linter need QUALITY_REQUIRE_TOOLS=1, which no step of this job sets, and fail on GitHub
       # Actions without it, so the -skip leaves them out by name; the lint job runs those behind a
       # filter of their own (.github/ci-gates/lint.quality_tools.py), and the report's own run
-      # there reads the real tools on every pull request. The -skip is built in
-      # .github/scripts/ci_job_reads.py from QUALITY_TOOLS_TESTS, the list the lint step's -run
-      # is built from too, and check-ci-filters.sh refuses this step when its run: is not that text.
+      # there reads the real tools on every pull request. The -skip leaves out the models runner's
+      # Apalache server test by name too: it needs MODELS_JAVA=1 and the pinned Quint and Apalache,
+      # which no step of this job gives it, and skips without them, and the lint job runs it behind
+      # a filter of its own (.github/ci-gates/lint.apalache_server.py). The -skip is built in
+      # .github/scripts/ci_job_reads.py from QUALITY_TOOLS_TESTS and APALACHE_SERVER_TESTS, the
+      # lists the two lint steps' -run are built from, and check-ci-filters.sh refuses this step
+      # when its run: is not that text.
       - name: Test the tools module
-        run: ../.github/scripts/go-test.sh go test -count=1 -skip '^(TestIntegrationCommandKeepsAllOfBunsOutputAtExit|TestIntegrationDepcruise|TestIntegrationDockerMountReadsARootHoldingAColon|TestIntegrationGolangci|TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt|TestIntegrationKnip|TestIntegrationMarkdownlint|TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig|TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral|TestIntegrationNpmToolsInstallsOnceIntoTheCache|TestIntegrationRyl|TestIntegrationRylPathWithGlobCharactersIsLiteral|TestIntegrationShellCheck|TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone|TestIntegrationSqruff|TestIntegrationTsc)$' ./...
+        run: ../.github/scripts/go-test.sh go test -count=1 -skip '^(TestIntegrationCommandKeepsAllOfBunsOutputAtExit|TestIntegrationDepcruise|TestIntegrationDockerMountReadsARootHoldingAColon|TestIntegrationGolangci|TestIntegrationGolangciRunsPastAnUnreadFileAndNamesIt|TestIntegrationKnip|TestIntegrationMarkdownlint|TestIntegrationMarkdownlintIgnoresTheHeadsOwnConfig|TestIntegrationMarkdownlintPathWithGlobCharactersIsLiteral|TestIntegrationNpmToolsInstallsOnceIntoTheCache|TestIntegrationRyl|TestIntegrationRylPathWithGlobCharactersIsLiteral|TestIntegrationShellCheck|TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone|TestIntegrationSqruff|TestIntegrationTsc|TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile)$' ./...
         working-directory: tools
       # The tests of the API's static source checks read the module's source and
       # open no database, so they run here rather than in the job that carries Postgres for that
