@@ -5,6 +5,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // GET /api/v2/issues/{key}/references pages each of the read's lists in the envelope, as
@@ -24,9 +27,16 @@ import (
 // shares, and the page's own ETag answers 304. A new version of a document on members' first page
 // moves that page's ETag and leaves the second page's: an ETag that hashed the page's place in its
 // list and not its rows would keep both. With no relation the read is of members.
+//
+// The server runs on a clock that stands still (clocktest.New), as the closure bound's own tests'
+// server does: boundedClosure reads the read's start and what is left of its 2 s bound
+// (referencesClosureBound) on that clock, so the bound is each statement's statement_timeout, and
+// no wall time a loaded machine spends between the statements uses it up. The bound's own tests
+// hold it (TestIssueReferencesRefuseAtTheClosureBound,
+// TestIssueReferencesRefuseWhenALaterStatementReachesTheBound).
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _ := blockIndexHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.New(time.Now())})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
