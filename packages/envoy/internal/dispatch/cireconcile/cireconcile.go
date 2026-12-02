@@ -203,19 +203,23 @@ type Reconciler struct {
 	// or it holds no check run and no suite that holds it (waits.go). markedAt is the newest time
 	// a listener's webhook wrote the mark of a record the bucket holds (cistore's
 	// State.WebhookAt), as this process's reads of the bucket's marks found it (readMarks), which
-	// keeps the pass beside a listener that marks records for MarkWindow (besideMarks); and
+	// keeps the pass beside a listener that marks records for MarkWindow (besideMarks);
 	// markCursor is where the last of those reads that succeeded ended, past which the next one
-	// goes on. clearOwed says the stamps of the open heads are to be cleared at the next pass beside
-	// the older listener (unstampOpenHeads): a read found a new mark less than MarkWindow old, so a
-	// listener that marks records ran and some process may have stamped heads beside it, or a read
-	// had to read the bucket whole since MarkWindow, so this process cannot tell what ran before
-	// then. Only a read that succeeded owes it, so a process none of whose reads has succeeded
-	// clears nothing. The stamps are in the database every process shares, so what owes a clear is
-	// what the bucket shows and not what this process did. Only Pass touches them.
-	headWaits  map[headKey]headWait
-	markedAt   time.Time
-	markCursor cistore.MarksCursor
-	clearOwed  bool
+	// goes on; marksTriedAt is when this process last tried a read of the marks, failed or not
+	// (followsLastRead); and marksUnbroken says that this process has tried a read of the marks in
+	// every period since its last read that succeeded. clearOwed says the stamps of the open heads
+	// are to be cleared at the next pass beside the older listener (unstampOpenHeads): a pass of
+	// this process ran beside a listener that marks records, or a read of the marks that succeeded
+	// read the bucket whole or came after a period, since this process's last read that succeeded,
+	// in which it tried no read, so another process may have stamped heads beside such a listener.
+	// The stamps are in the database every process shares, so a clear is owed by what another
+	// process may have done too, and not only by what this one did. Only Pass touches them.
+	headWaits     map[headKey]headWait
+	markedAt      time.Time
+	markCursor    cistore.MarksCursor
+	marksTriedAt  time.Time
+	marksUnbroken bool
+	clearOwed     bool
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). Only Pass touches

@@ -31,12 +31,14 @@ import "time"
 //     Dispatch for no read, a held head whose end webhook was lost reaches its record only through
 //     the pass's own read, and only an overflowed record carries its head (carriesHead). The pass
 //     that listed every open pull request read every open head at each pass, so the pass reads
-//     such a head again at its next pass: it waits on nothing but a failed read's retry, and the
-//     read of the unread heads takes first those the pass has not read, the newest event first,
-//     and then those it read longest ago (unreadHeadsQuery). As it begins beside the older
-//     listener while the reads of the marks owe a clear, the pass leaves every open head unread
-//     again (unstampOpenHeads), so the round reaches the heads stamped beside a listener that marks
-//     records too. That round is bound by each pass's own bound and by RequestPace, about what the
+//     such a head again in its round: the read of the unread heads takes first those the pass has
+//     not read, the newest event first, and then those it read longest ago (unreadHeadsQuery). A
+//     head whose read failed waits the failed read's retry and then rejoins the round as read at
+//     its failed read, so it is read again after every head read before it, as the listing pass
+//     reached such a head only in its next round. As it begins beside the older listener while a
+//     clear is owed, the pass leaves every open head unread again (unstampOpenHeads), so the round
+//     reaches the heads stamped beside a listener that marks records too. That round is bound by
+//     each pass's own bound and by RequestPace, about what the
 //     listing pass spent: some 200 heads a pass, so some 2,700 open heads in about 70 minutes.
 //
 // Beside a listener that marks records, a head is stamped once a read, or the pass's look before

@@ -252,3 +252,64 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 		t.Fatalf("the held head's record is %+v, want it holding the run's end", record)
 	}
 }
+
+// A process that has cleared the stamps beside the older listener clears them again after its own
+// passes beside a listener that marks records: those passes owe the clear, since no read of the
+// process after them reads the bucket whole or comes after a period it missed. Process P runs a
+// pass beside a listener that writes no mark, which clears the stamps once. The listener moves to
+// one that marks records: it marks the record of a head held on a run GitHub has not finished,
+// and P's next pass stamps that head with no GitHub read. The listener is then rolled back and
+// writes that record again without the mark; GitHub finishes the run, and its completion webhook
+// is lost. P runs a pass every Interval. The passes in the hour after the mark run beside a
+// listener that marks records and clear nothing; the first pass past that hour runs beside the
+// older listener, leaves every open head unread again, reads the held head's check runs, and the
+// head settles green. The control is a clear owed by the reads of the marks alone, under which P
+// clears nothing after the rollback and no pass reads the held head again.
+func TestAProcessThatClearedBesideTheOlderListenerClearsAgainAfterItsPassesBesideAMarkingListener(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	advance := h.clockAt(time.Now())
+	const unstampLine = "ci reconcile reads every open head again: it runs beside a listener that marks no record"
+	h.pass()
+	if cleared := len(h.lines(unstampLine)); cleared != 1 {
+		t.Fatalf("P's first pass beside a listener that writes no mark cleared the stamps %d times, want once", cleared)
+	}
+
+	h.listHead()
+	settlements := h.subscribe()
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "cleared-marks-1")
+	advance(Interval)
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
+		t.Fatalf("beside a listener that marks records P left the held head at %q, want it stamped at %q", read, headSHA)
+	}
+
+	h.rewriteAsTheOlderListener()
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
+
+	for elapsed := 2 * Interval; ; elapsed += Interval {
+		if elapsed > time.Hour+2*Interval {
+			t.Fatalf("no pass of P ran beside the older listener in the %s after the mark", elapsed)
+		}
+		advance(Interval)
+		h.pass()
+		if h.passLine()["listener_marks"] == false {
+			break
+		}
+		if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 || len(h.lines(unstampLine)) != 1 {
+			t.Fatalf("P's pass %s after its first, beside a listener that marks records, read the held head's check runs %d times and cleared the stamps %d times, want neither",
+				elapsed, len(asked), len(h.lines(unstampLine))-1)
+		}
+	}
+	if cleared := len(h.lines(unstampLine)); cleared != 2 {
+		t.Fatalf("P cleared the stamps %d times in all, want twice: its passes beside a listener that marks records owe a clear once that listener is rolled back", cleared)
+	}
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) == 0 {
+		t.Fatal("P's first pass beside the rolled-back listener read no check run of the head it stamped beside the listener that marked records: " +
+			"the server reads again each head stamped beside the listener that marked records")
+	}
+	if settled := h.settlement(settlements, "after P's pass that found the run ended"); settled.Passed.Count != 1 {
+		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
