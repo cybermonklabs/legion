@@ -208,6 +208,13 @@ var settingsEmitted = map[string]string{
 	"Hook.Every":                                     "hooks[].every",
 	"Hook.Roles":                                     "hooks[].roles",
 	"Hook.PromptFile":                                "hooks[].prompt_file (the path alone, never the words the file holds)",
+	"Config.Roles":                                   "roles (a list in the file's order, each with its name)",
+	"Config.RoleTypes":                               "role_types",
+	"Role.Name":                                      "roles[].name (the mapping key the role is defined under)",
+	"Role.Type":                                      "roles[].type",
+	"Role.PromptFile":                                "roles[].prompt_file (the path alone, never the words the file holds)",
+	"Role.Model":                                     "roles[].model (the key `roles.<name>.model` where the model holds a token's run)",
+	"Role.GitHubApp":                                 "roles[].github_app (`review` where the file names none)",
 }
 
 // settingsExcluded is every config field SettingsOf leaves out, by `<Type>.<Field>`, and why: a
@@ -255,6 +262,7 @@ var settingsExcluded = map[string]string{
 	"Variant.MemoryBlock":                "derived: whether the arm is the `memory` block's rather than the `experiments` key's, set by config.Project.ExperimentsDeclared, which the settings already tell by carrying the block under `memory` and the key under `experiments`",
 	"Config.Revision":                    "not a setting: the commit this binary was built from, which `legion start` sets from cmd/legion's link-time revision and no legion.yaml key names",
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
@@ -366,13 +374,16 @@ var settingsForbiddenKeys = []string{
 var settingsPathKeys = map[string]string{
 	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
+	"settings.roles[].prompt_file":     "the file of the deployment's own words for a role of the deployment, its own prose for its agents, carried as a path exactly as a hook's `prompt_file` is",
 }
 
-// The maximal kubernetes file resolves to a settings block whose top-level, runtime.kubernetes and
-// github_apps.implement key sets are exactly the modelled ones, whose bytes carry none of the
-// planted secrets, sources, paths or pod pieces, no credential-shaped key and no null.
+// The maximal kubernetes file, with a role of the deployment and a type of its own appended,
+// resolves to a settings block whose top-level, runtime.kubernetes and github_apps.implement key
+// sets are exactly the modelled ones, whose bytes carry none of the planted secrets, sources, paths
+// or pod pieces, no credential-shaped key and no null.
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
-	settings := SettingsOf(settingsFixtureConfig(t))
+	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+
+		"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\nrole_types: [security]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -394,7 +405,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks",
+		"hooks", "roles", "role_types",
 	}
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
@@ -435,6 +446,25 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
 		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
 	})
+	// The role rides as one entry of a list in the file's order, with its name, and its prompt
+	// file as the loader resolved it beside the file; the type rides as the file writes it.
+	var roles []json.RawMessage
+	if err := json.Unmarshal(top["roles"], &roles); err != nil || len(roles) != 1 {
+		t.Fatalf("settings.roles = %s (%v), want one role", top["roles"], err)
+	}
+	role := keysOf(t, roles[0])
+	assertKeys(t, "settings.roles[0]", role, []string{"name", "type", "model", "github_app", "prompt_file"})
+	for key, want := range map[string]string{"name": `"checker"`, "type": `"testing"`, "model": `"checker-model"`, "github_app": `"review"`} {
+		if got := string(role[key]); got != want {
+			t.Errorf("settings.roles[0].%s = %s, want %s", key, got, want)
+		}
+	}
+	if got := string(role["prompt_file"]); !strings.HasSuffix(got, `/checker.md"`) || !strings.HasPrefix(got, `"/`) {
+		t.Errorf("settings.roles[0].prompt_file = %s, want the absolute path of checker.md beside the file", got)
+	}
+	if got := string(top["role_types"]); got != `["security"]` {
+		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
+	}
 
 	// (c) Nothing planted reaches the wire, and no key of a credential's shape does either.
 	for _, planted := range settingsFixturePlanted {
@@ -745,6 +775,37 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	for _, token := range pasted {
 		if bytes.Contains(bytes.ToLower(encoded), []byte(strings.ToLower(token))) {
 			t.Errorf("the settings hold the variable pasted from a token: %s", encoded)
+		}
+	}
+}
+
+// The settings show a role's model as written, and a model that holds a token's run in any case
+// (redact.TokenShaped) as its key `roles.<name>.model` alone: the loader takes any string there,
+// a credential pasted where the model goes among them, and the state route serves the settings to
+// any caller. The bytes hold no 8-character piece of either token. The tokens are made up, and
+// joined so that no scanner of this file reads one.
+func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
+	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
+	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+
+		"  checker: {type: testing, prompt_file: checker.md, model: "+pasted[0]+"}\n"+
+		"  audit: {type: testing, prompt_file: audit.md, model: "+pasted[1]+"}\n"+
+		"  critic: {type: review, prompt_file: critic.md, model: critic-model}\n"))
+	var models []string
+	for _, role := range settings.Roles {
+		models = append(models, role.Model)
+	}
+	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(models, want) {
+		t.Errorf("settings.roles[].model = %q, want %q", models, want)
+	}
+	encoded, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, token := range pasted {
+		for i := 0; i+8 <= len(token); i++ {
+			if bytes.Contains(encoded, []byte(token[i:i+8])) {
+				t.Fatalf("the settings hold %q of a model pasted from a token: %s", token[i:i+8], encoded)
+			}
 		}
 	}
 }

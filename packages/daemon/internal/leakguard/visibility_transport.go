@@ -63,26 +63,30 @@ var ghTransportFailures = []string{
 }
 
 // ghTransportFailure is the transport failure that gh's REST read of slug reports, where gh exited
-// with status after it printed printed, and nil for any other outcome. It is one only where all of
-// these hold:
+// with status after it printed stdout on its standard output and stderr on its standard error,
+// and nil for any other outcome. It is one only where all of these hold:
 //
 //   - gh exited non-zero;
-//   - gh printed exactly one line, `Get "https://api.github.com/repos/<slug>": <cause>`, the form
-//     of Go's error for the request itself (net/url's Error), naming this read's own URL. So gh
-//     printed no status line, and GitHub sent no response: with --include, gh prints the status
-//     line of every response, an error response included, on a line of its own;
+//   - gh printed nothing on standard output, so no status line, and GitHub sent no response: with
+//     --include, gh prints the status line of every response there, an error response included;
+//   - gh printed exactly one line on standard error, `Get "https://api.github.com/repos/<slug>":
+//     <cause>`, the form of Go's error for the request itself (net/url's Error), naming this
+//     read's own URL;
 //   - and the cause ends with one of ghTransportFailures.
 //
-// gh 2.98.0 printed exactly that line, and exited 1, for a TLS handshake that never finished, for
-// a connection reset after the proxy's tunnel opened, and for a proxy that refused the connection
-// (measured on 2026-11-18 through a local proxy). Every other outcome stays what it was: a GitHub
-// error body, a 404, a 403 that is not a rate limit, a malformed answer, a refusal by `legion gh`,
-// and a failed DNS lookup, which gh prints as `error connecting to api.github.com`.
-func ghTransportFailure(status int, printed, slug string) *transportError {
-	if status == 0 {
+// gh 2.98.0 printed exactly that line on standard error, nothing on standard output, and exited 1,
+// for a TLS handshake that never finished, for a connection reset after the proxy's tunnel opened,
+// and for a proxy that refused the connection (measured on 2026-11-18 through a local proxy, and
+// the last again on 2026-11-27, testdata/gh-rest-read/transport). Every other outcome stays what it
+// was: a GitHub error body, a 404, a 403 that is not a rate limit, a malformed answer, a refusal by
+// `legion gh`, and a failed DNS lookup, which gh prints as `error connecting to api.github.com`. A
+// debug line gh wrote beside that line would make it no transport failure, which is why the REST
+// read runs with GH_DEBUG empty (ghReadEnv).
+func ghTransportFailure(status int, stdout, stderr, slug string) *transportError {
+	if status == 0 || strings.TrimSpace(stdout) != "" {
 		return nil
 	}
-	line := strings.TrimSpace(printed)
+	line := strings.TrimSpace(stderr)
 	if strings.ContainsAny(line, "\r\n") {
 		return nil
 	}
@@ -145,22 +149,24 @@ func stoppedByItsOwnBound(ctx context.Context, err error) (*stoppedError, bool) 
 }
 
 // ghStoppedByItsBound is the transport failure of a gh REST read that the guard's own bound
-// (ghReadContext) stopped: err is run's error, printed what gh printed before the stop, and ctx the
-// caller's context. It is one only where the stop was the guard's own bound (stoppedByItsOwnBound)
-// and where gh printed no status line, so GitHub sent no response. Anything else is nil: a stop by
-// the caller's deadline or by its cancel stays the error it is, since no bound is left for another
-// read, and so does a gh that heard GitHub's status line and then hung.
-func ghStoppedByItsBound(ctx context.Context, err error, printed string) *transportError {
+// (ghReadContext) stopped: err is run's error, stdout and stderr what gh printed on its standard
+// output and on its standard error before the stop, and ctx the caller's context. It is one only
+// where the stop was the guard's own bound (stoppedByItsOwnBound) and where gh printed no status
+// line on standard output, so GitHub sent no response. It names the stop and what gh said on
+// standard error. Anything else is nil: a stop by the caller's deadline or by its cancel stays the
+// error it is, since no bound is left for another read, and so does a gh that heard GitHub's
+// status line and then hung.
+func ghStoppedByItsBound(ctx context.Context, err error, stdout, stderr string) *transportError {
 	stopped, own := stoppedByItsOwnBound(ctx, err)
 	if !own {
 		return nil
 	}
-	if httpStatus, _ := responseHeaders(printed); httpStatus != 0 {
+	if httpStatus, _ := responseHeaders(stdout); httpStatus != 0 {
 		return nil
 	}
 	message := stopped.Error()
-	if line := strings.TrimSpace(printed); line != "" {
-		message += ": " + line
+	if said := strings.TrimSpace(stderr); said != "" {
+		message += ": " + said
 	}
 	return &transportError{program: "gh", said: message}
 }
@@ -298,15 +304,17 @@ func (g *Guard) curlMissing() error {
 //
 // The token goes to curl on its standard input, as the `Authorization` header that `--header @-`
 // reads, and never in its argv, which any process of the machine can read. curl keeps of the
-// caller's environment only what TokenChildKeeps keeps for source, which holds neither GH_TOKEN
-// nor GITHUB_TOKEN, no trust store, so the CAs curl trusts are the system's own, no SSLKEYLOGFILE,
-// a file OpenSSL writes the connection's TLS keys to, and no name a later curl learns to read. A
-// proxy the caller names then sees only the TLS tunnel curl opens through it, with one exception:
-// for the caller's own token inside an `agent-secrets` command, curl keeps the secrets broker's
-// airlock proxy, which reads inside that TLS session to swap the caller's placeholder for the real
-// token, where the machine's store trusts it. The predicate is made from the one base environment
-// Guard.command reads for this child, since whether curl keeps ALL_PROXY depends on what
-// HTTPS_PROXY names. curl runs in a process group of its own (Guard.run), which the end of ctx
+// caller's environment only what TokenChildKeeps keeps for source and token, which holds neither
+// GH_TOKEN nor GITHUB_TOKEN, no SSLKEYLOGFILE, a file OpenSSL writes the connection's TLS keys to,
+// no name a later curl learns to read, and no trust store, so the CAs curl trusts are the system's
+// own. A proxy the caller names then sees only the TLS tunnel curl opens through it, with two
+// exceptions, both inside an `agent-secrets` command: for the caller's own token, curl keeps the
+// secrets broker's airlock proxy, which reads inside that TLS session to swap the caller's
+// placeholder for the real token, where the machine's store trusts it; and for a gh directory's
+// token that is the airlock's placeholder, curl keeps that proxy and the airlock's bundle
+// (SSL_CERT_FILE), by which it verifies the airlock. The predicate is made from the one base
+// environment Guard.command reads for this child, since whether curl keeps ALL_PROXY depends on
+// what HTTPS_PROXY names. curl runs in a process group of its own (Guard.run), which the end of ctx
 // stops whole, with anything curl started. Its options are these:
 //
 //   - `-q`, first as curl requires, so curl reads no .curlrc, and `--no-netrc`, so it reads no
@@ -349,7 +357,7 @@ func (g *Guard) CurlGet(ctx context.Context, path, token string, source TokenSou
 			"--globoff", "--proto", "=https", "--max-time", strconv.FormatFloat(maxTime.Seconds(), 'f', 1, 64),
 			"--header", "@-", "--header", "Accept: application/vnd.github+json", "--header", "X-GitHub-Api-Version: 2022-11-28",
 			gitHubAPI + "/" + path},
-		inherit: func(base []string) func(name, value string) bool { return TokenChildKeeps(base, source) },
+		inherit: func(base []string) func(name, value string) bool { return TokenChildKeeps(base, source, token) },
 		stdin:   strings.NewReader("Authorization: Bearer " + token + "\n"),
 		stderr:  &stderr,
 	})
@@ -398,14 +406,16 @@ func (r CurlResponse) Unreached() error {
 }
 
 // TokenSource is whose GitHub token a program carries: one `legion gh` runs gh with, or the
-// guard's curl read. It decides whether the program keeps the secrets broker's airlock proxy
-// (TokenChildKeeps).
+// guard's curl read. With the token itself, it decides whether the program keeps the secrets
+// broker's airlock proxy and the airlock's bundle (TokenChildKeeps).
 type TokenSource int
 
 const (
 	// DirectoryToken is the token of a gh directory, which gh sends from GH_CONFIG_DIR and `gh
-	// auth git-credential` answers: in a pod, Legion's own installation token from the bundle.
-	// No airlock rule swaps it.
+	// auth git-credential` answers: in a pod, Legion's own installation token from the bundle,
+	// which no airlock rule swaps. A daemon run inside an `agent-secrets` command, as the Claude
+	// Code test deployment runs one (scripts/e2e/claude-backend-tmux.sh), writes the airlock's
+	// placeholder there instead, which TokenChildKeeps tells by the token's own text.
 	DirectoryToken TokenSource = iota
 	// CallersToken is the caller's own GH_TOKEN or GITHUB_TOKEN, which gh sends in place of any
 	// directory's token. Under `agent-secrets GH_TOKEN -- command` it is the airlock's placeholder.
@@ -425,8 +435,8 @@ func TokenOf(environ []string) TokenSource {
 }
 
 // TokenChildKeeps is which entries of environ, each a variable's name and its value, a program
-// that carries the GitHub token of source keeps. Those programs are gh, which `legion gh` runs,
-// and the guard's curl read. It keeps what any program needs to run (PATH, HOME, TMPDIR), the
+// that carries token, the GitHub token of source, keeps. Those programs are gh, which `legion gh`
+// runs, and the guard's curl read. It keeps what any program needs to run (PATH, HOME, TMPDIR), the
 // terminal (TERM), the locale and time zone (LANG and the LC_ names, TZ), and the proxy variables
 // in both cases (HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY), which the daemon hands a pane or a
 // pod as its route out (runtime/tmux's paneEnvAllowList, the guard's own ls-remote): gh and curl
@@ -445,34 +455,61 @@ func TokenOf(environ []string) TokenSource {
 // grant binds, GitHub's among them for a GitHub secret, to put the real value in place of NAME's
 // placeholder. Its URL's user is cipheraddr.AirlockProxyUser (cipheraddr.NamesAirlockProxy), a
 // convention of agent-secrets' and no proof of whose proxy it is: a caller can write a URL with
-// that user too, and then loses that proxy here. What is kept depends on source:
+// that user too, and then loses that proxy here. What is kept depends on source and token:
 //
-//   - For a gh directory's token, where HTTPS_PROXY or https_proxy names the airlock, no variable
-//     that names the airlock is kept, and neither is ALL_PROXY or all_proxy. Where the machine's
-//     store does not hold the airlock's roots, and agent-secrets writes a trust bundle the
-//     program is not given, the program cannot verify the airlock, so every call through it
-//     failed, the guard's visibility read of a push's target among them; where the store does
-//     hold them, the airlock would read that token. Without the airlock curl would fall back to
-//     ALL_PROXY, checked against the NO_PROXY agent-secrets rewrote to send GitHub to the
-//     airlock, which is a route the caller's own NO_PROXY may have kept GitHub off. So the
-//     program connects to GitHub directly, or through an https proxy variable that names another
-//     proxy. Where the deployment's only route out was a proxy, in HTTPS_PROXY, which
-//     agent-secrets replaced, or in ALL_PROXY, which this leaves out, the call fails on its
-//     connection.
-//   - For the caller's own token everything above is kept, the airlock's proxy included. The
-//     token is the caller's, and under `agent-secrets GH_TOKEN` it is the airlock's placeholder,
-//     which only the airlock swaps for the real token; a placeholder sent past it is a token
-//     GitHub refuses. Such a read works where the machine's store holds the airlock's roots,
-//     where agent-secrets writes no trust bundle, and fails verifying the airlock where it does
-//     not, as it did before a directory's token left the airlock out.
+//   - For a gh directory's token that is no placeholder of the airlock's, where HTTPS_PROXY or
+//     https_proxy names the airlock, no variable that names the airlock is kept, and neither is
+//     ALL_PROXY or all_proxy. Where the machine's store does not hold the airlock's roots, and
+//     agent-secrets writes a trust bundle the program is not given, the program cannot verify the
+//     airlock, so every call through it failed, the guard's visibility read of a push's target
+//     among them; where the store does hold them, the airlock would read that token. Without the
+//     airlock curl would fall back to ALL_PROXY, checked against the NO_PROXY agent-secrets
+//     rewrote to send GitHub to the airlock, which is a route the caller's own NO_PROXY may have
+//     kept GitHub off. So the program connects to GitHub directly, or through an https proxy
+//     variable that names another proxy. Where the deployment's only route out was a proxy, in
+//     HTTPS_PROXY, which agent-secrets replaced, or in ALL_PROXY, which this leaves out, the call
+//     fails on its connection.
+//   - For a gh directory's token that is the airlock's placeholder (it starts with
+//     placeholderPrefix), where HTTPS_PROXY or https_proxy names the airlock, everything the
+//     first paragraph names is kept, the airlock's proxy included, and SSL_CERT_FILE too. A
+//     daemon run inside an `agent-secrets` command hands its roles such directories. Only the
+//     airlock swaps a placeholder for the real token, and a placeholder sent past it is a token
+//     GitHub refuses with 401, so the program must reach GitHub through the airlock and verify
+//     the airlock's certificate, which an authority of agent-secrets' own signs, whose bundle
+//     agent-secrets names in SSL_CERT_FILE. gh and curl each verify the airlock with
+//     SSL_CERT_FILE alone (measured on 2026-12-01 through a real airlock: curl 8.14.1 on OpenSSL
+//     3.5.9 and gh were answered with it, and failed verifying the airlock without it), so no
+//     other trust store is kept. A placeholder gives a proxy nothing, so the reason no trust
+//     store is kept for any other token, a proxy that would read the token, has no hold here,
+//     and the proxy that reads inside the tunnel is the one the token is meant for. ALL_PROXY and
+//     all_proxy are kept, as for the caller's own token: with the airlock in an https proxy
+//     variable, curl reads ALL_PROXY for no https URL, and gh never reads it, so it routes none of
+//     these programs' requests. Where no proxy variable names the airlock, a placeholder keeps
+//     what every other directory token keeps: there is no airlock to reach, and SSL_CERT_FILE
+//     then names no airlock's bundle.
+//   - For the caller's own token everything the first paragraph names is kept, the airlock's
+//     proxy included, and no trust store. The token is the caller's, and under `agent-secrets
+//     GH_TOKEN` it is the airlock's placeholder, which only the airlock swaps for the real token;
+//     a placeholder sent past it is a token GitHub refuses. Such a read works where the machine's
+//     store holds the airlock's roots, where agent-secrets writes no trust bundle, and fails
+//     verifying the airlock where it does not, as it did before a directory's token left the
+//     airlock out. token is not read for it: the placeholder rule above is a gh directory's, and
+//     the caller's own token keeps what it kept before that rule, a placeholder or not.
 //
 // The predicate takes the name and the value apart, so a predicate of the earlier shape, which
-// took a name or a whole entry, does not compile in its place.
-func TokenChildKeeps(environ []string, source TokenSource) func(name, value string) bool {
+// took a name or a whole entry, does not compile in its place. token is the token's own text,
+// never a word of the caller's for it, so no caller can hand a token that is no placeholder the
+// airlock's bundle; an empty token, as a caller that could not read one passes, is no placeholder.
+func TokenChildKeeps(environ []string, source TokenSource, token string) func(name, value string) bool {
 	airlocked := source == DirectoryToken &&
 		(cipheraddr.NamesAirlockProxy(value(environ, "HTTPS_PROXY")) || cipheraddr.NamesAirlockProxy(value(environ, "https_proxy")))
+	// Where placeholder is false, the predicate below is the one every token had before the
+	// placeholder rule, case for case.
+	placeholder := airlocked && strings.HasPrefix(token, placeholderPrefix)
 	return func(name, val string) bool {
 		switch {
+		case placeholder:
+			return tokenChildNames[name] || name == "SSL_CERT_FILE"
 		case !tokenChildNames[name]:
 			return false
 		case !airlocked:
@@ -494,6 +531,13 @@ var tokenChildNames = map[string]bool{
 	"HTTPS_PROXY": true, "https_proxy": true, "HTTP_PROXY": true, "http_proxy": true,
 	"ALL_PROXY": true, "all_proxy": true, "NO_PROXY": true, "no_proxy": true,
 }
+
+// placeholderPrefix opens every placeholder the secrets broker hands a command in place of a value
+// its airlock holds back: packages/envoy/internal/cipher/placeholder's Prefix, which this module
+// cannot import (Go's internal-package rule), so it is written again here, and
+// TestTheAirlocksPlaceholderPrefixIsTheBrokersOwn holds the two to one text. TokenChildKeeps tells
+// a gh directory's placeholder by it.
+const placeholderPrefix = "agent-secrets-placeholder-"
 
 // curlTransportExits are curl's exit statuses for a read that got no answer (the EXIT CODES of
 // curl's manual): 5 and 6, a proxy or a host whose name did not resolve; 7, no connection; 28, the
