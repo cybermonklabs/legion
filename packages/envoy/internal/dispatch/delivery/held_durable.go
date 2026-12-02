@@ -51,8 +51,6 @@ const (
 	intakeHoldMargin = 2 * time.Second
 )
 
-// intakeHoldName names the hold a process delivers from durable under. Its token records what the
-// next holder needs (intakeHoldToken).
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
 
 // intakeHoldToken is what an intake's hold records as its token:
@@ -74,7 +72,6 @@ type intakeHoldToken struct {
 	start   uint64
 }
 
-// intakeHoldTokenStart separates an intake hold token's subject from its start.
 const intakeHoldTokenStart = " start="
 
 func (t intakeHoldToken) String() string {
@@ -84,7 +81,6 @@ func (t intakeHoldToken) String() string {
 	return t.subject + intakeHoldTokenStart + strconv.FormatUint(t.start, 10)
 }
 
-// parseIntakeHoldToken reads the token a hold's row records (intakeHoldToken).
 func parseIntakeHoldToken(token string) intakeHoldToken {
 	subject, start, found := strings.Cut(token, intakeHoldTokenStart)
 	if !found {
