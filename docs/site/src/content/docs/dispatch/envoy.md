@@ -332,17 +332,23 @@ the holder's inbox, and it counts as delivered once the stream has stored it, so
 restarts or loses its connection gets the forward once when it is back. No session answers a
 receipt for one.
 Dispatch can ask for a keep time of its own on a role publish and on a send it marks with a role:
-`keep_for`, a Go duration such as `3h`, at most 3 hours. The listener takes that field from
-Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone, and answers `403` naming it to
-every other caller, and to every caller of a listener that names no Dispatch principal. A value
-that does not parse, is not positive or is past 3 hours, a publish to a topic that is not a role's,
-a send with no role, and a request that also sets `keep: false` or `connected_only: true` are
-refused `400` naming `keep_for`. When no live session holds the role and no Legion daemon takes
-the message, the listener keeps it for that time though it names no `source_session`, and answers
-`202` with `kept_until` at the end of that time. A session that holds the role live before then
-is handed the message. When the time ends with no session taking it, the listener stores an
-expiry notice for Dispatch with the message's dedupe key and the keep time (below), and sends no
-dead letter. A request with no `keep_for` keeps the message for one hour, as before.
+`keep_for`, a Go duration such as `3h` or `90m`, a whole number of minutes from 1 minute to 3
+hours. The listener takes that field from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`)
+alone, and answers `403` naming it to every other caller, and to every caller of a listener that
+names no Dispatch principal. A publish to a topic that is not a role's and a send with no role are
+refused `400` naming `keep_for`, and so is a value that does not parse, is not a whole number of
+minutes, or is below 1 minute or above 3 hours, whose refusal names both bounds. When no live
+session holds the role and no Legion daemon takes the message, the listener keeps it for that time
+though it names no `source_session`, and answers `202` with `kept_until` at the end of that time; a
+marked send whose role's claim names the target while the target is not live is kept the same way.
+Each keep time has a kept lane of its own, `notifications.envoy.kept.for.<minutes>.role.<role>`,
+so a message ends at its own end and never waits behind one kept for longer. A session that holds
+the role live before then is handed the message, and a session that takes the role from it before
+it read the message is handed it in turn, with the same keep time. When the time ends with no
+session taking it, the listener stores an expiry notice for Dispatch with the send's own dedupe
+key and the keep time (below), and sends no dead letter. A repeat of the send's key while its
+message is kept stores nothing new and names the first `kept_until`. A request with no `keep_for`
+keeps the message for one hour, as before.
 A role publish can also set `connected_only: true`, as a send can: when no live session takes the
 publish, it is refused `409`, with nothing handed off and nothing kept.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
@@ -1078,20 +1084,17 @@ such as through a NATS outage. That answer is "try again", never an empty list: 
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
-`GET /v1/interests/?subject=<subject>` lists only the interests whose topics match the subject in
-either name form, stopped sessions included, each matching session once with all its topics. It
-answers the same `refilling` `503` as the whole list, and an edge listener refuses it as it refuses
-the whole list.
-
-`GET /v1/interests/?topic=<subject>` lists only the interests that follow one subject, each with
-only its topics that match the subject, in the spelling the session stored them. A topic matches
-when it, or its other name form, matches the subject as NATS matches a subscription, so a session
-that follows an issue's old form and one that follows its project form both answer.
-`GET /v1/interests/<session_id>?topic=<subject>` answers one session's row with its topics
-narrowed the same way, and `topics` is `[]` when none matches. `topic` names one literal subject:
-an empty topic, a topic with a `*` or `>` token, and a request that names both `topic` and
-`subject` are refused `400`. The list answers the same `refilling` `503` as the whole list, and
-an edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
+`GET /v1/interests/?subject=<subject>` lists only the interests that follow the subject, stopped
+sessions included, each with only its topics that match the subject, in the spelling the session
+stored them, and leaves out an interest with none. A topic matches when it, or its other name
+form, matches the subject as given, as NATS matches a subscription: the rule by which a message
+published on that subject is delivered. So `notifications.dispatch.issue.TEST.>`, which follows
+every issue of project `TEST` in the project form, matches
+`notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
+`GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
+narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
+both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
 alone, with the topics of its token's projects alone, before the narrowing.
 
 Give the listener about 30 seconds to stop after `SIGTERM`. It stops taking requests, lets

@@ -2,18 +2,23 @@ kind: Added
 body: |-
   `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, at most 200 distinct ids
   (`listenerwire.MaxSessionQueryIDs`); more are refused `400` naming the bound and `ids`.
-  `GET /v1/interests/?topic=<subject>` lists only the interests that follow one literal subject,
-  each with only its matching topics, and `GET /v1/interests/<session_id>?topic=<subject>` narrows
-  one session's topics the same way. Both keep the whole list's refusals and the edge listener's
-  project scope, and a request without them answers as before.
+  `GET /v1/interests/?subject=<subject>` now answers each interest with only its topics that match
+  the subject, by the rule of live delivery, and leaves out an interest with none;
+  `GET /v1/interests/<session_id>?subject=<subject>` narrows one session's topics the same way.
+  Both keep the whole list's refusals and the edge listener's project scope, and a request with no
+  `ids`, or with no or an empty `subject`, answers as before.
 
-  A role publish and a send marked with a role take `keep_for`, a keep time of at most 3 hours,
-  from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone; every other caller is
-  refused `403` naming the field. With no live holder the listener keeps the message for that time,
+  A role publish and a send marked with a role take `keep_for`, a whole number of minutes from 1
+  minute to 3 hours, from Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) alone; every
+  other caller is refused `403` naming the field. With no live holder the listener keeps the message
+  for that time on a kept lane of its keep time (`notifications.envoy.kept.for.<minutes>.role.<role>`),
   answers `202` with `kept_until`, and at the end of the keep stores an expiry notice for Dispatch
-  with the message's dedupe key and `keep_for`. A role publish also takes `connected_only`, refused
-  `409` with nothing kept when no live session holds the role. A request without these fields keeps
-  the one-hour keep of before.
+  with the message's dedupe key and `keep_for`. The kept copy, each frame stored for a holder and
+  each takeover's copy carry the keep time and the send's key in the headers `Envoy-Keep-For` and
+  `Envoy-Keep-Key`. A role publish also takes `connected_only`, refused `409` with nothing kept when
+  no live session holds the role. A request without these fields keeps the one-hour keep of before,
+  on the role's one kept lane. Dispatch sends `keep_for` only once every shared listener runs this
+  build: an earlier listener copies a frame in a takeover without its keep time.
 time: 2026-12-02T03:23:36Z
 custom:
     Issue: INFRA-7346
