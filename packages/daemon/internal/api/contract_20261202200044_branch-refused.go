@@ -1,6 +1,6 @@
 package api
 
-// 20261127213144 branch-refused: `GET /legion/v1/state` and `GET
+// 20261202200044 branch-refused: `GET /legion/v1/state` and `GET
 // /legion/v1/issues/{key}/record` serve each issue whose branch row was refused for good — the
 // create or the move of its branch refused in a way a retry meets again, so the row ended rather
 // than retried — at the generation it stands in with `branchRefused` (`api.BranchRefusedView`):
@@ -12,7 +12,7 @@ package api
 // optional and each word as a string, and a kind a later daemon adds is read rather than refused.
 // The record of a refusal is the table `branch_refusals` of migration
 // `20261202160500_branch_refusals`, which is no part of this number.
-const branchRefusedContract = 20261127213144
+const branchRefusedContract = 20261202200044
 
 func init() {
 	registerEntry(contractEntry{
