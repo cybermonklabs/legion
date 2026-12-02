@@ -69,7 +69,7 @@ func serveWebhookRoutes(t *testing.T, env map[string]string) (string, *slowBodyP
 		mux.Handle(hook.path, gate)
 	}
 	publisher := &slowBodyPublisher{}
-	openWebhooks(gate, hooks, publisher, nil)
+	openWebhooks(gate, hooks, publisher, nil, nil)
 	server := newHTTPServer(mux)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })

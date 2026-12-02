@@ -277,6 +277,7 @@ on:
       - 'packages/envoy/internal/legionagents/**'
       - 'packages/envoy/internal/legionrole/**'
       - 'packages/envoy/internal/logging/**'
+      - 'packages/envoy/internal/mergestate/**'
       - 'packages/envoy/internal/metrics/**'
       - 'packages/envoy/internal/oauthrefusal/**'
       - 'packages/envoy/internal/oidc/*'

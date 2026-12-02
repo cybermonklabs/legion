@@ -840,12 +840,21 @@ const maxInstallationRepositories = 2000
 // every five minutes.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
 	return c.installationRepos.get(ctx, installationID, func(ctx context.Context) ([]string, error) {
-		token, err := c.Token(ctx, installationID)
-		if err != nil {
-			return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
-		}
-		return listInstallationRepositories(ctx, c, token)
+		return c.ReadInstallationRepositoriesByID(ctx, installationID)
 	})
+}
+
+// ReadInstallationRepositoriesByID reads GitHub's current repository list without using or
+// replacing its TTL cache. One-shot topic discovery must not settle from a cached subset.
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
+	}
+	return listInstallationRepositories(ctx, c, token)
 }
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {

@@ -55,6 +55,8 @@ const (
 	KnownSessionBucket = "envoy_known_sessions"
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
 	CIStateBucket = "envoy_ci_state"
+	// MergeStateBucket retains merge notification identities separately from expiring CI state.
+	MergeStateBucket = "envoy_merge_state"
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -108,7 +110,7 @@ const (
 // ListenerBuckets loop (listenerGrant) says where what that widens is written down.
 // Each call returns a fresh slice, so no caller changes another's list.
 func ListenerBuckets() []string {
-	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, DPoPProofBucket}
+	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
 // LastSeenPrefix begins each session's last-seen record in LastSeenBucket. The listener's grant

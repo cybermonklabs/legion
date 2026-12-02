@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/session"
@@ -902,7 +903,7 @@ func dependencyUnavailable(dependency string, err error) string {
 // main registers the paths: the routes answer 503 until they are.
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, *cistore.Store) http.Handler
+	handler func(webhook.Publisher, *cistore.Store, webhook.MergeStateObserver) http.Handler
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
@@ -924,12 +925,16 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter) []webho
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.ReviewerAppID, github.VerdictAppID, publisher, ciStore, bodies)
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
+			var options []webhook.GitHubOption
+			if mergeState != nil {
+				options = append(options, webhook.WithMergeState(mergeState))
+			}
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.ReviewerAppID, github.VerdictAppID, publisher, ciStore, bodies, options...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store, _ webhook.MergeStateObserver) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies)
 		}})
 	}
@@ -950,14 +955,14 @@ func newHTTPServer(handler http.Handler) *http.Server {
 	}
 }
 
-// openWebhooks builds the webhook routes over the publisher they publish through and the CI store
-// (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
-// else, not even the interest and session caches /v1 waits on, and GitHub does not redeliver a
-// delivery refused while they warm.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, ciStore *cistore.Store) {
+// openWebhooks builds the webhook routes over the publisher they publish through, the CI store
+// (nil without the GitHub route) and the merge-state requester (nil without it) and opens the
+// webhook gate onto them. A webhook waits on nothing else, not even the interest and session caches
+// /v1 waits on, and GitHub does not redeliver a delivery refused while they warm.
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, ciStore))
+		routes.Handle(hook.path, hook.handler(publisher, ciStore, mergeState))
 	}
 	gate.open(routes)
 }
@@ -1426,7 +1431,23 @@ func runListener(credentialWait time.Duration) {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, hooks, publisher, ciStore)
+	// The merge-state path (internal/mergestate): with the GitHub route, the listener owes a read of
+	// each pull request with a subscriber when a delivery pushes its head or its base, scans for new
+	// subscribers, and publishes each conflict Dispatch's reader confirmed, on
+	// pr.<n>.merge_state. Its retained identities live in the dedicated merge-state bucket.
+	var mergeState *mergestate.Listener
+	mergeStateSubs := &mergeStateSubscribers{renames: renames}
+	var mergeStateObserver webhook.MergeStateObserver
+	if ciStore != nil {
+		mergeState = &mergestate.Listener{
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Subscribers: mergeStateSubs,
+			Publisher:   publisher,
+			Log:         logger.Slog(),
+		}
+		mergeStateObserver = &mergeStateReadiness{}
+	}
+	openWebhooks(webhookGate, hooks, publisher, ciStore, mergeStateObserver)
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
@@ -1436,6 +1457,7 @@ func runListener(credentialWait time.Duration) {
 	if err != nil {
 		log.Fatal(err)
 	}
+	mergeStateSubs.set(registry)
 
 	// Wait for both of the registry's views before accepting NATS messages or HTTP requests.
 	// Without this gate, real events that arrive in the warm-up window get "no matching interests"
@@ -2024,11 +2046,16 @@ func runListener(credentialWait time.Duration) {
 	// 5s). The loop runs a pass only on a one-second tick by which a cached record changed or fell
 	// due. It publishes through the same publisher the webhook routes do: a settlement is a GitHub
 	// envelope like any other, and a subscriber of a renamed repository's former name waits on its
-	// checks as much as on its comments.
+	// checks as much as on its comments. Beside it the merge-state loop publishes each conflict
+	// Dispatch's reader confirmed (every 5 s) and scans the interests for a subscribed pull request
+	// with no record or a session its event never reached (every 30 s).
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, 1*time.Second, ciLegacyHeld, logger)
+		go mergeStateObserver.(*mergeStateReadiness).run(summaryCtx, mergeState, func(ctx context.Context) error {
+			return mergestate.Open(ctx, client, cfg.NATSReplicas)
+		}, logger.Slog())
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the one

@@ -71,7 +71,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		BodyBudget: webhook.DefaultBodyBudget,
 	}, nil)
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, ciStore)
+	openWebhooks(gate, hooks, client, ciStore, nil)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)

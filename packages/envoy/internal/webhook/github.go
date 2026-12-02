@@ -48,6 +48,26 @@ type CIRecorder interface {
 	RecordSuite(context.Context, contracts.CIObservation) error
 }
 
+// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it: the
+// merge-state requester (mergestate.Listener.Observe), which owes a read of a pull request with a
+// subscriber when a push reaches its head or its base. An error fails the delivery, as a CI
+// record's does, so GitHub's redelivery sends it again.
+type MergeStateObserver interface {
+	Observe(ctx context.Context, event string, body map[string]any) error
+}
+
+// GitHubOption configures GitHubHandler.
+type GitHubOption func(*githubOptions)
+
+type githubOptions struct {
+	mergeState MergeStateObserver
+}
+
+// WithMergeState tells observer of each delivery the route published (MergeStateObserver).
+func WithMergeState(observer MergeStateObserver) GitHubOption {
+	return func(o *githubOptions) { o.mergeState = observer }
+}
+
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
 // 25 MB ("Payloads are capped at 25 MB", docs.github.com/en/webhooks/webhook-events-and-payloads,
 // "Payload cap"), read as MiB so no delivery GitHub sends is refused. A push of a thousand commits
@@ -95,8 +115,13 @@ var (
 // bodies, the listener's one body budget. reviewerAppID is the App whose verdict check runs the CI
 // record takes (contracts.ReviewerVerdictDecision), and verdictAppID the App whose own check suites
 // it leaves out (contracts.VerdictAppsOwnSuite), none when empty. Each handler remembers the failed
-// deliveries it has logged (failedDeliveries).
-func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+// deliveries it has logged (failedDeliveries). WithMergeState tells the merge-state requester of
+// each delivery it published.
+func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, options ...GitHubOption) http.HandlerFunc {
+	var opts githubOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -220,6 +245,15 @@ func GitHubHandler(secret, mentionTrigger, reviewerAppID, verdictAppID string, p
 		// published twice too, for its default-branch copy, and mentions nobody.
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
+		}
+		// A pull_request or push delivery owes a merge-state read once it is published; a failed
+		// record fails the delivery, and its redelivery publishes nothing twice (the stream keeps
+		// one copy of a delivery's envelope) and records the read again.
+		if opts.mergeState != nil {
+			if err := opts.mergeState.Observe(answer, event, payload); err != nil {
+				failures.deliveryFailed(w, delivery, "github merge state record", err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

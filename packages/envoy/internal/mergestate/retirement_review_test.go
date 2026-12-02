@@ -1,0 +1,127 @@
+package mergestate
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+)
+
+func seedRetirementRecord(t *testing.T, listener *Listener, b *memBucket) {
+	t.Helper()
+	r := confirmedRecord(time.Unix(100, 0))
+	if _, _, err := update(b, testPR, true, func(current *Record) error { *current = r; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func observeRetirementClose(t *testing.T, listener *Listener, merged bool) {
+	t.Helper()
+	body := pullRequestBody("closed", "closed", "main")
+	body["pull_request"].(map[string]any)["merged"] = merged
+	if err := listener.Observe(context.Background(), "pull_request", body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewClosedTransientStateCompactsOnlyAfterObservedCloseBound(t *testing.T) {
+	now := time.Unix(100, 0)
+	listener, b, _ := newTestListener(staticSubscribers{})
+	listener.Now = func() time.Time { return now }
+	seedRetirementRecord(t, listener, b)
+	observeRetirementClose(t, listener, false)
+	for _, age := range []time.Duration{0, 60*24*time.Hour - time.Millisecond} {
+		now = time.Unix(100, 0).Add(age)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		if _, kept := readRecord(t, b, testPR); !kept {
+			t.Fatalf("closed identity was deleted after only %s", age)
+		}
+	}
+	now = time.Unix(100, 0).Add(60 * 24 * time.Hour)
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if r, kept := readRecord(t, b, testPR); !kept || r.ClosedAt != 0 || r.Owed || len(r.Delivered["h"]) != 1 {
+		t.Fatalf("closed compaction lost sent identity or kept transient work: kept=%t record=%+v", kept, r)
+	}
+}
+
+func TestReviewMergedIdentityIsDeletedAndNotRescannedWhileSubscribed(t *testing.T) {
+	listener, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	listener.Now = func() time.Time { return time.Unix(100, 0) }
+	seedRetirementRecord(t, listener, b)
+	observeRetirementClose(t, listener, true)
+	for range 2 {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		if _, kept := readRecord(t, b, testPR); kept {
+			t.Fatal("a merged pull request retains or recreates its identity record")
+		}
+	}
+}
+
+func TestReviewAnOpenIdentityNeverExpires(t *testing.T) {
+	listener, b, _ := newTestListener(staticSubscribers{})
+	listener.Now = func() time.Time { return time.Unix(100, 0).Add(3650 * 24 * time.Hour) }
+	seedRetirementRecord(t, listener, b)
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := readRecord(t, b, testPR); !kept {
+		t.Fatal("an open pull request lost its identity")
+	}
+}
+
+type retirementRaceBucket struct {
+	Bucket
+	beforeRetire func()
+}
+
+func (b *retirementRaceBucket) retire() {
+	if f := b.beforeRetire; f != nil {
+		b.beforeRetire = nil
+		f()
+	}
+}
+
+func (b *retirementRaceBucket) Delete(key string, revision uint64) error {
+	b.retire()
+	return b.Bucket.Delete(key, revision)
+}
+
+func (b *retirementRaceBucket) Update(key string, value []byte, revision uint64) (uint64, error) {
+	b.retire()
+	return b.Bucket.Update(key, value, revision)
+}
+
+func TestReviewObservedReopenWinsAgainstClosedCompaction(t *testing.T) {
+	now := time.Unix(100, 0)
+	subs := staticSubscribers{}
+	listener, b, _ := newTestListener(subs)
+	listener.Now = func() time.Time { return now }
+	seedRetirementRecord(t, listener, b)
+	observeRetirementClose(t, listener, false)
+	now = now.Add(60 * 24 * time.Hour)
+	subs[testPR] = []string{"s1"}
+	race := &retirementRaceBucket{Bucket: b}
+	race.beforeRetire = func() {
+		if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener.Bucket = race
+	if err := listener.Scan(); err != nil && !errors.Is(err, nats.ErrKeyRevisionMismatch) {
+		t.Fatal(err)
+	}
+	if race.beforeRetire != nil {
+		t.Fatal("the control never reached the compare-and-swap compaction race")
+	}
+	if r, kept := readRecord(t, b, testPR); !kept || !r.Owed {
+		t.Fatalf("the observed reopen lost its record: kept=%t record=%+v", kept, r)
+	}
+}

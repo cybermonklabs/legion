@@ -1,0 +1,11 @@
+# delete-open-identity: retire an open PR and lose sent identity; violates onceWithinDuplicateWindow.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -664,6 +664,6 @@
+ 
+   action prune(i: str): bool = all {
+     rec.get(i).kept, inflight.get(i).length() == 0,
+-    rec.get(i).merged or rec.get(i).closeAge == 2,
++    true,
+     val closedExpired = not(rec.get(i).merged) and rec.get(i).closeAge == 2
+     all {

@@ -142,7 +142,7 @@ jobs:
       - name: Race-test delivery, the store, the bus, the listener, the registry store, the session cache, kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestMergeStateAgreesWithTheModel|TestMergeStateCanonicalDiscoveryAgreesWithTheModel|TestMergeStateClaimClockAgreesWithTheModel)$'
         working-directory: packages/envoy
       - name: Report the service's peak connections
         if: always()

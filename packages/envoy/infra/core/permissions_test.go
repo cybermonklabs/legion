@@ -88,6 +88,15 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>",
 	"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>",
 	"$JS.FC.KV_envoy_ci_state.>",
+	"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+	"$JS.API.STREAM.CREATE.KV_envoy_merge_state",
+	"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
+	"$JS.API.DIRECT.GET.KV_envoy_merge_state.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+	"$KV.envoy_merge_state.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+	"$JS.FC.KV_envoy_merge_state.>",
 	"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 	"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
 	"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -130,7 +139,7 @@ var sessionConsumerPublish = []string{
 
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
 // calls.
-var listenerPublish = append(append([]string{}, listenerBasePublish...), sessionConsumerPublish...)
+var listenerPublish = append(append(append([]string{}, listenerBasePublish...), "$JS.API.STREAM.PURGE.KV_envoy_merge_state"), sessionConsumerPublish...)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
