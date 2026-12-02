@@ -189,7 +189,8 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
-	// taskTakeContract is zero in production until K4 sets the first contract that takes tasks.
+	// taskTakeContract is zero in production until a later release sets the first plugin
+	// contract that takes tasks.
 	// Tests of the bucket and take path supply a non-zero contract.
 	taskTakeContract int
 	// Zero uses the regular watch interval and delete-marker lifetime.

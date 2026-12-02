@@ -424,10 +424,10 @@ func (m *Machine) armReportWait() {
 // not come within R5's second bound of the decision that left the take waiting for it. The task is
 // taken back with the note of a cut turn (reportMissed), and what waited runs as the claim stands
 // (settleThenAfterTurn, afterTurn): the operator's held stop, the held suspension's stop, the held
-// replacement, or the stale-plugin relaunch, which then take nothing back; with nothing held, the
-// offer of the task (offerPending) writes its value again under its number, as the retake it is,
-// and the worker takes it again. Nothing is charged: a worker whose text was dropped did nothing
-// wrong. A bound that finds a turn running, the report come or the take out of its reach does
+// replacement, or the stale-plugin relaunch, which then take nothing back. With nothing held,
+// offer writes the value again under the same number as a retake, and the worker takes it again.
+// Nothing is charged: a worker whose text was dropped did nothing wrong. A bound that finds a
+// turn running, the report come or the take out of its reach does
 // nothing (reportBounded), so it never takes back a take whose own turn is running; that turn's
 // end arms it again. A claim being compacted runs the work at the compaction's end
 // (compactEnded). A take-back the store refused is tried again at the probe interval.

@@ -10,23 +10,12 @@ import (
 // The claim's value in the task bucket (dispatch://INFRA-2811): the record writes it under the
 // pending task's number (writeValue, putValue) and deletes it once the record owes that task no
 // more (deleteValue, dropPending), writes it again where the worker asked at the latest revision
-// and the task is free to take (offerPending), compares it with the bucket at the daemon's boot
+// and the task is free to take (offer), compares it with the bucket at the daemon's boot
 // and at each change its watch hands over (valueRead), records the newest revision the worker
 // reports seeing (taskSeen), and reads it for a worker that registers or asks (CurrentTask). The
 // take of the task the value names is take.go's.
 
-// TaskValues is the task bucket as a machine writes it: one value per claim, keyed on the claim's
-// token, naming the number of the task the record owes it. The daemon's implementation is the
-// legion_tasks bucket on NATS (internal/daemon's task bucket); a fake stands in for it in tests.
-//
-// A write answers the bucket's epoch and the revision the write made, which the claim records as
-// the daemon's own last write (Claim.TaskWrittenRevision). A write and a delete are writes of the
-// machine's own, made under the machine's lock and the claim-write bound alone (writeBucket): the
-// bucket is no store of the pool, so the wait for a connection a claim write is also given has
-// nothing to count here. A read takes neither, since it is made for a worker that registers or
-// asks and copies no claim (CurrentTask).
-
-// revision is the revision of the write that put the value in the bucket.
+// revision returns the bucket epoch and revision of the write that put v there.
 func (v TaskValue) revision() TaskRevision {
 	return TaskRevision{Epoch: v.Epoch, Revision: v.Revision}
 }
@@ -88,9 +77,9 @@ func (TaskValueRead) isEvent()   {}
 
 // The causes a write of the claim's value is logged under (valueWrittenLine), beside TaskValueBoot
 // and TaskValueRepair: the task's first queue (queue), the end of a hold that refused a take
-// (offerPending), a task taken back in this same process that can be taken again (offerPending,
+// (offer), a task taken back in this same process that can be taken again (offer,
 // Machine.rewrite), a task whose take this same process failed to decide or record, once the task
-// is free to take again (offerPending, Machine.rewrite), and the first bound passing over a value
+// is free to take again (offer, Machine.rewrite), and the first bound passing over a value
 // nobody reported seeing, or one whose seen report this daemon read from the store
 // (takeBoundOver).
 const (
@@ -104,18 +93,17 @@ const (
 // The causes a delete of the claim's value is logged under (valueDeletedLine): a task finished
 // (finishTask), a task the record dropped (dropPending: a phase the issue left, an older daemon's
 // ask of an update round, a root task that names nothing any more), a phase task a daemon
-// suspension ended (settle), a round's ask a retirement dropped (retire), and the task of a phase
-// the workflow stopped under its worker (RetireStoppedTask). A value the record owes nothing is
-// deleted under the cause of the read that found it (valueRead).
+// suspension ended (settle), and the task of a phase the workflow stopped under its worker
+// (RetireStoppedTask). A value the record owes nothing is deleted under the cause of the read
+// that found it (valueRead).
 const (
 	valueDeletedFinished  = "finished"
 	valueDeletedDropped   = "dropped"
 	valueDeletedSuspended = "suspended"
-	valueDeletedRetired   = "retired"
 	valueDeletedStopped   = "stopped"
 )
 
-// offerPending writes the claim's value again under its pending task's number where the worker
+// offer writes the claim's value again under its pending task's number where the worker
 // asked at the latest revision the daemon wrote and the task is free to take now: the worker
 // asks once per revision, so a value its take was refused at — by a hold, or because the daemon
 // failed to decide or record the take (undecided) — or one whose take a provider error, the
@@ -143,11 +131,9 @@ const (
 // whose takeable reads nothing of the store — one of no phase — would go round a value write, a
 // take and a failed answer at every sweep for as long as the store is away. The write is made at
 // the first chance after the owed write lands, which the next decision's repair makes.
-func (m *Machine) offerPending(ctx context.Context) error { return m.offer(ctx, false) }
-
-// offer is offerPending, told whether this decision has already asked the record whether it still
-// owes the pending task and was told that it does (owed: queue's own drop test, dropUnowed), so
-// takeable does not ask the record that again: nothing between the two asks changes the answer.
+//
+// owed says the queue already checked that the record still owes the pending task (dropUnowed).
+// In that case takeable skips the same check: nothing between the two reads changes the answer.
 func (m *Machine) offer(ctx context.Context, owed bool) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -194,8 +180,7 @@ type valueRewrite struct {
 
 // writeValue writes the claim's value under the pending task's number and records the write as
 // the daemon's own last (Claim.TaskWrittenRevision). A write the bucket refuses fails nothing of
-// the decision: it is logged, and made again at the claim's next chance (valueUnwritten,
-// offerPending).
+// the decision: it is logged, and made again at the claim's next chance (valueUnwritten, offer).
 func (m *Machine) writeValue(ctx context.Context, cause string) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -249,7 +234,7 @@ func (c Claim) finishedLastTask() bool {
 
 // deleteValue deletes the claim's value: the record no longer owes the task it named. A delete
 // the bucket refuses is logged and marked (valueUndeleted), and made again at the claim's next
-// chance while the record still owes it no task (offerPending, deleteAgain): the daemon's own
+// chance while the record still owes it no task (offer, deleteAgain): the daemon's own
 // watch of the bucket leaves a value that is its own last write alone (valueRead), so nothing
 // else would delete it before the claim's next task or the daemon's next boot, and every new
 // holder of the role would be handed it meanwhile.
@@ -275,7 +260,7 @@ type valueDelete struct {
 }
 
 // deleteAgain makes the delete of the claim's value the bucket refused, where one is marked
-// (valueUndeleted). It is called only while the record owes the claim no task (offerPending): a
+// (valueUndeleted). It is called only while the record owes the claim no task (offer): a
 // task queued since the refused delete has its own value in the bucket, which this must not
 // delete, and that task ends in a delete of its own, which replaces the mark either way. Any value
 // the bucket holds while the record owes nothing is one the record has dropped (R1).
@@ -332,7 +317,7 @@ func taskSeen(m *Machine, ctx context.Context, ev Event) error {
 //     at the boot, a task the record owes again after a take accepted at its latest revision —
 //     a provider error's wait or a compaction the restart cut off took it back — is written once,
 //     since its worker asks once per revision and has asked at this one (owedAgainAfterTake). A
-//     take that revision's hold refused is written at that hold's end instead (offerPending), and
+//     take that revision's hold refused is written at that hold's end instead (offer), and
 //     a value still unseen or seen and not asked about is left as it stands;
 //   - a claim the record owes nothing has the value the bucket holds deleted, unless it is the
 //     daemon's own last write, whose delete is already on its way; at the boot, whatever it is,

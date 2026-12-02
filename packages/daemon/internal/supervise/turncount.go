@@ -301,7 +301,7 @@ const backlogCutLine = "supervise: the shim's hello does not say its backlog is 
 // and a trim of it can drop a whole turn, start and end. What the machine read off the frames it
 // saw then stops standing for the turns that ran. This is the one list of what the supervisor does
 // with such a hello (shimwire.Hello2.BacklogWhole and internal/api's task-take entry,
-// `contract_20261125171504_task-take.go`, point here):
+// `contract_20261202160649_task-take.go`, point here):
 //
 //   - the count of the process's turns is lost (turnCount.lose), and the hello marks it as cut
 //     (turnCount.cut). Kept, it would be short by every turn the backlog dropped whole, so the turn

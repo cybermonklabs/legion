@@ -183,17 +183,9 @@ func TestTakeRepeatedAfterItsTurnStartedIsAnsweredTheSameAndRecordsNothing(t *te
 	}
 }
 
-// A report the worker sends again to a daemon that restarted between the take's turn's end and
-// the report reaches its task. For a claim whose plugin names no number — the one claim an
-// end-frame bound watches (TakesNoTask) — the bound a restored ready or idle claim waits on
-// for that turn runs from the worker's first act after the start, not from the start, so the time
-// no daemon served the worker is no time its report had. A report of a provider error then takes
-// the task to the ladder, rather than finding it finished by a bound that ran first; and a worker
-// that comes back with a hello and no report has the bound run from that hello. (The harness's
-// plugin contract is below TaskTakeContract.)
-//
-// The negative control is the bound armed at the machine's build again (NewMachine): it passes
-// while the worker is still away, and the task is finished before its report lands.
+// A take-capable plugin resends a numbered provider-error report after a daemon restart.
+// The restored claim still owes the report after two RPC bounds without worker activity.
+// The report takes the task back for the provider-error ladder instead of finding it finished.
 func TestTurnOutcomeSentAgainToARestartedDaemonReachesItsTask(t *testing.T) {
 	t.Run("a provider error's report takes the task to the ladder", func(t *testing.T) {
 		h := newTakeHarness(t)

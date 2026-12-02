@@ -11,7 +11,7 @@ import (
 // A turn that was not the take's and that OpenAI refused for cyber policy fails the claim under
 // CauseCyberPolicy, whatever status the report carries, and nothing is given to the session again,
 // however long the claim waits: not the task the daemon queued while that turn ran, which the
-// worker would otherwise take at the turn's end (offerPending), and not a task delivered after it.
+// worker would otherwise take at the turn's end (offer), and not a task delivered after it.
 // The report is the daemon's one record of such a turn. Without the class on the report, a
 // statusless or 503 refusal fails nothing, and the queued task is taken at the turn's end.
 func TestAPluginTurnRefusedForCyberPolicyFailsTheClaimAndNothingIsTakenAgain(t *testing.T) {

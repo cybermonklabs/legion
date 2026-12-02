@@ -40,7 +40,7 @@ func (m *Machine) startTakesTurn(ctx context.Context) error {
 // lands (decision 8 of dispatch://INFRA-2811).
 //
 // A finish says the take's turn ran with no provider error (a report of one goes to the ladder,
-// providerErrored, never here), so it makes final what the take credited of news of the approved
+// takeProviderErrored, never here), so it makes final what the take credited of news of the approved
 // design: the delivery is marked so (Delivery.Ran) and written before it retires, and that write
 // folds the copy into the told rows (the claim store's settleDesignNews), so the retirement, which
 // ends the row's credit with the row, ends nothing of it. A write of the mark that fails is a
@@ -131,24 +131,11 @@ func (m *Machine) armEndFrameBound(id string) {
 }
 
 // armEndFrameBoundUnlessArmed arms the end-frame bound (armEndFrameBound) only where none stands,
-// so a bound armed already keeps its time (compactEnded, armFinishAtAct).
+// so a bound armed already keeps its time (compactEnded).
 func (m *Machine) armEndFrameBoundUnlessArmed(id string) {
 	if _, armed := m.timers[TimerFinish]; !armed {
 		m.armEndFrameBound(id)
 	}
-}
-
-// armFinishAtAct arms an owed finish at the worker's first act, not during a daemon outage.
-func (m *Machine) armFinishAtAct() {
-	if !m.finishAtAct || m.awaitsAct {
-		return
-	}
-	m.finishAtAct = false
-	p := m.claim.Pending
-	if p == nil || !m.takesTurnRan() || (m.claim.State != StateReady && m.claim.State != StateIdle) {
-		return
-	}
-	m.armEndFrameBoundUnlessArmed(p.ID)
 }
 
 // retireTask retires a numbered task. A failed write leaves the task pending

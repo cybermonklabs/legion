@@ -14,7 +14,7 @@ import (
 //
 // The first wait is for a take of a value the worker reported seeing: the claim is ready or idle,
 // no hold stands, its latest written revision is the one the worker reported seen, and no take
-// came at it. When Timeouts.Take passes the worker is charged (chargePrompt, why naming WaitTake).
+// came at it. When Timeouts.Take passes the worker is charged (chargeTake, why naming WaitTake).
 // A latest revision nobody reported seeing charges nobody, since what failed is the relay and
 // not the worker: the value is written again under the same number once per first bound for as
 // long as the claim's agent is up, and the claim is listed as unseen (ClaimView.UnseenTask). Both
@@ -22,7 +22,7 @@ import (
 //
 // The second wait is for a turn to start after an accepted take. When Timeouts.TurnStart passes
 // the worker is charged (why naming WaitTurnStart) and the task taken back under its number; the
-// value is written again once it can be taken again, as a retake (offerPending).
+// value is written again once it can be taken again, as a retake (offer).
 // For a cost-cap drop, the plugin sends a refusal as soon as the host rejects the text.
 // The plugin asks for no next take until the daemon answers that report. Once the daemon
 // applies the report, the take goes to the provider-error ladder and the second wait stops
@@ -50,7 +50,7 @@ import (
 // its turn, and no bound runs over a turn.
 // A first wait over a value nobody reported seeing is the relay's, charges nobody, and runs on.
 
-// The waits a charge names (chargePrompt): the wait attribute of its line, and the word the why of
+// The waits a charge names (chargeTake): the wait attribute of its line, and the word the why of
 // each of R5's two begins with.
 const (
 	// WaitTake is R5's first wait: a value the worker reported seeing that it asked no take of.
@@ -80,10 +80,9 @@ type UnseenTaskValue struct {
 }
 
 // actOf is whether ev is an act of the claim's worker: what a daemon start's waits wait for
-// before they are armed (Machine.awaitsAct), and the end-frame bound such a start left to the
-// worker (Machine.finishAtAct). The shim's hello is one, the reconnect hello included; so are its
-// registration, its ready, a seen report, a take, a turn frame and a turn's report. An act alone
-// arms that end-frame bound and the first wait over a value nobody reported seeing. The waits that
+// before they are armed (Machine.awaitsAct). The shim's hello is one, the reconnect hello
+// included; so are its registration, its ready, a seen report, a take, a turn frame and a turn's
+// report. An act alone arms the first wait over a value nobody reported seeing. The waits that
 // charge — the first over a value the worker saw, and the second — wait as well for the
 // connection's view to be whole (connview.go), which after a daemon start is the agent's answer
 // to the ask the shim's hello makes over a pending task, or a turn frame: so no wait that charges
@@ -280,7 +279,7 @@ func takeBoundOver(m *Machine, ctx context.Context, _ Event) error {
 // turnStartBoundOver is the second bound passing (TimerTurnStart): the take of the pending task
 // was accepted and no turn started. The worker is charged, and the task is taken back under its
 // number, so the next take of it is decided afresh; where the charge left the process in place,
-// the value is written again (offerPending, which logs it as the retake it is), since the worker
+// the value is written again (offer, which logs it as the retake it is), since the worker
 // asked at the revision it holds. A charge that retired the process leaves the value to the
 // relaunched worker, whose registration reads it. Work that waited behind the take after a report
 // put it back — a held suspension, a held stale-plugin relaunch — runs once the take is taken back

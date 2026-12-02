@@ -15,7 +15,7 @@ import (
 // next take of the number is decided afresh and its text composed
 // again with whatever note the cause left (Delivery.message); the end of the task's turn is no
 // longer awaited. The take state the claim recorded stays, which is how the end of the cause's
-// hold knows the worker asked at this revision and writes the value again (offerPending), and the
+// hold knows the worker asked at this revision and writes the value again (offer), and the
 // machine remembers the number (Machine.rewrite), so that write is logged as the retake it is.
 //
 // What the take told and, for a take whose turn had not started, the handshake's confirmation go
@@ -239,10 +239,7 @@ func (m *Machine) dropTake(d *Delivery, inTurn, outOfMemory bool) (cut bool) {
 
 // putTakeAndClaim records a take change that already stands in memory.
 func (m *Machine) putTakeAndClaim(ctx context.Context) error {
-	method := "PutClaimAndDelivery"
-	if len(m.owedStops()) > 0 {
-		method = "PauseStopped"
-	}
+	method := m.pendingWriteMethod()
 	m.carryTakeBack(true)
 	return m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx)))
 }

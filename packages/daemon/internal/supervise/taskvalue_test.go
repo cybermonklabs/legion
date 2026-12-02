@@ -180,9 +180,9 @@ func TestTakeWhoseDecisionFailedIsWrittenAgainForTheWorkerToAsk(t *testing.T) {
 // task's value does not outlive it until the claim's next task or the daemon's next boot (R1).
 // A task queued meanwhile has its own value in the bucket, which that chance must not delete.
 //
-// The negative controls are the delete made again nowhere (offerPending with no deleteAgain):
+// The negative controls are the delete made again nowhere (offer with no deleteAgain):
 // the finished task's value stands after the next chance; and the delete made again whatever
-// the record owes (deleteAgain before offerPending's check of the pending task): the new task's
+// the record owes (deleteAgain before offer's check of the pending task): the new task's
 // value is deleted.
 func TestTaskValueDeleteTheBucketRefusedIsMadeAgainAtTheNextChance(t *testing.T) {
 	t.Run("the delete is made again at the next chance", func(t *testing.T) {
@@ -237,7 +237,7 @@ func TestTaskValueDeleteTheBucketRefusedIsMadeAgainAtTheNextChance(t *testing.T)
 // and a failed answer at every sweep for as long as the store is away. The value is written once
 // the owed write lands, and the take at that revision is accepted.
 //
-// The negative control is the rewrite made whatever the claim owes (offerPending with no check
+// The negative control is the rewrite made whatever the claim owes (offer with no check
 // of the owed write): the first sweep of the outage writes the value again.
 func TestTakeFailedOnTheStoreIsWrittenAgainOnlyOnceTheOwedWriteLands(t *testing.T) {
 	h := newTakeHarness(t)

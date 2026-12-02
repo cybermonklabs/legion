@@ -249,7 +249,7 @@ func TestTakeDropTestRunsWhenANewerTaskArrives(t *testing.T) {
 // writes the value again under the owed task's number, as it did when it read the phase twice.
 //
 // The negative control is the queue's refusal ending the hold as every other caller does
-// (offerPending): the decision reads the phase twice.
+// (offer): the decision reads the phase twice.
 func TestTakeDropTestReadsTheRecordOnceWhenANewerTaskWaitsBehindAnOwedOne(t *testing.T) {
 	reads, inTurn := 0, true
 	h := newTakeHarness(t)
@@ -1032,9 +1032,8 @@ var (
 		Phase: phase.Implementing, Generation: stoppedRun, Entry: stoppedEntry + 1}
 )
 
-// stoppedPhaseHarness is a ready claim on the current plugin, so only the report naming a take's
-// number finishes its task (TakesNoTask), whose issue stands in the phase its tasks are queued for
-// (Deps.PhaseHolds), with every take the test's own (manualTakes).
+// stoppedPhaseHarness starts a ready claim on a take-capable plugin. Its issue stands in the
+// phase its tasks are queued for (Deps.PhaseHolds), and the test sends each take (manualTakes).
 func stoppedPhaseHarness(t *testing.T) *takeHarness {
 	t.Helper()
 	h := newTakeHarnessOf(t, queuedClaim(), currentPlugin, func(d *Deps) {

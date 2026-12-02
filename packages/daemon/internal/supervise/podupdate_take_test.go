@@ -159,7 +159,7 @@ func TestTakeBackOfAnAskKeepsItsRound(t *testing.T) {
 // leaves the store holding the dead pod's ask, exactly as a daemon that died between the two
 // writes does — fails the take it was made in, which its worker never sends again, so the take is
 // recorded refused at its revision (undecided) and the sweep's observation makes the drop again
-// where it asks takeable as the take did (offerPending), after a restart too. The claim's next
+// where it asks takeable as the take did (offer), after a restart too. The claim's next
 // task is taken behind it.
 func TestTakeOfAnAskOfARoundTheClaimLeftIsDroppedAndItsValueDeleted(t *testing.T) {
 	const task = "review the pull request"

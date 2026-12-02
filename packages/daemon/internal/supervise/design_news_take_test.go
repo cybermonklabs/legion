@@ -44,7 +44,7 @@ func TestAProviderErrorEndsTheCreditOfATakeCarryingNewsAndItsRetakeCarriesItAgai
 		t.Fatalf("the take after the ladder's wait = %+v, want %s answered the news again, ending %q", retake, first.DeliveryID, queuedTask)
 	}
 	// Asked at the first take, at the ladder's end, which decides the take before it writes the
-	// value again (offerPending, takeable), and at the retake.
+	// value again (offer, takeable), and at the retake.
 	if len(answer.asked) != 3 {
 		t.Fatalf("DesignNews was asked %d times, want three times: the retake renders the news again", len(answer.asked))
 	}

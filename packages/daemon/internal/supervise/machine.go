@@ -1250,6 +1250,14 @@ type Timeouts struct {
 }
 
 // TaskValues is the store of numbered task values, keyed by claim token.
+// It holds one value per claim, naming the task the record owes it. The daemon uses the
+// legion_tasks bucket on NATS; tests can supply a fake.
+//
+// Write returns the bucket's epoch and the revision it wrote, which the claim records as
+// its last write (Claim.TaskWrittenRevision). The machine writes and deletes under its lock
+// and the claim-write bound (writeBucket), without acquiring a database connection.
+// Read takes neither the lock nor the write bound: CurrentTask reads for a worker that
+// registers or asks, without copying a claim.
 type TaskValues interface {
 	Write(ctx context.Context, token claim.Token, number uint64) (epoch string, revision uint64, err error)
 	Delete(ctx context.Context, token claim.Token) error
@@ -1969,7 +1977,6 @@ type Machine struct {
 	secondFor        time.Time
 	awaitsAct        bool
 	finishOwed       bool
-	finishAtAct      bool
 	restoredTake     bool
 	restoredHandoff  bool
 	admittedByAnswer bool
@@ -2564,7 +2571,6 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
-	m.staleForEnd = false
 	if m.deps.TaskTakeContract != 0 && c.Locator != nil {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
@@ -3754,7 +3760,6 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.endRefreshLane()
-	m.armFinishAtAct()
 	m.armWaits()
 	m.endPodPark()
 	m.endPodLoad()

@@ -86,7 +86,7 @@ func callerSession(caller claim.Caller, m *supervise.Machine) string {
 	if agent, ok := caller.(claim.AgentCaller); ok {
 		return agent.SessionID
 	}
-	return m.View().Session
+	return m.Published().Session
 }
 
 // Task routes leave staleness to the machine: it refuses a take with a named hold, but can

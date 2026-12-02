@@ -314,7 +314,6 @@ var rebuildFields = map[string]string{
 	"secondFor":              built + ": discard the old second wait",
 	"awaitsAct":              built + ": the restored claim determines whether the worker must act",
 	"finishOwed":             built + ": forget the refused finish; the row supplies the durable report",
-	"finishAtAct":            built + ": discard the old deferred finish timer",
 	"restoredTake":           built + ": whether the pending take came from the store",
 	"restoredHandoff":        built + ": the stored claim cannot restore the old compaction",
 	"admittedByAnswer":       built + ": the old turn-start answer is no longer held",

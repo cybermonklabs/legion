@@ -104,7 +104,7 @@ const (
 	// TakeOutcomeAccepted is a take the claim's worker may run: the answer carries the text.
 	TakeOutcomeAccepted TakeOutcome = "accepted"
 	// TakeOutcomeRefused is a take a hold refused: the answer names it, and the value is written
-	// again once no hold stands (offerPending).
+	// again once no hold stands (offer).
 	TakeOutcomeRefused TakeOutcome = "refused"
 	// TakeOutcomeDropped is a take of a task the record no longer owes the claim: its value is
 	// deleted.
@@ -202,7 +202,7 @@ const takeUndecidedLine = "supervise: a take could not be decided or recorded; i
 const finishedByReport = "report"
 
 // The causes a take-back is logged under (takenBackLine): a provider error's turn
-// (providerErrored), and a retirement and a suspension that keep the task (retire, suspended,
+// (takeProviderErrored), and a retirement and a suspension that keep the task (retire, suspended,
 // takeBackUnstarted). The second wait's take-back is logged under its wait's name
 // (WaitTurnStart), and a death's or a forced stop's under the sentence its own Warn line gives
 // (interrupted). A compaction takes no take back: it is Oh My Pi's handoff, which aborts no turn
@@ -384,7 +384,7 @@ func (m *Machine) refuseTake(ctx context.Context, take RequestTake, hold string)
 // taskRefusal, CLAIM_WRITE_FAILED), and no worker sends a take again after an answer that carries
 // a code: the plugin and the bridge ask again only at a newer revision of the value (departure 7
 // of dispatch://INFRA-2811). The record still owes the task, so the take is recorded refused at
-// its revision, as a hold's refusal is, and the write a refused take waits on (offerPending)
+// its revision, as a hold's refusal is, and the write a refused take waits on (offer)
 // writes the value again under its number where the task is free to take: at the claim's next
 // chance, the sweep's observation at the latest, once the store answers the reads takeable makes.
 // That newer revision is the worker's signal to ask again. Neither of R5's waits charges the
@@ -543,7 +543,7 @@ func takeInTurn(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // takeNotReady is a take reaching a claim whose agent has not said it is ready: refused
-// not-ready, and written again at the ready (finishReady, offerPending).
+// not-ready, and written again at the ready (finishReady, offer).
 func takeNotReady(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestTake)
 	if m.answeredFromRecord(request) {
@@ -593,11 +593,11 @@ func adoptedTooLate(m *Machine, ctx context.Context, ev Event) error {
 
 // refusedAdoption is a take whose adoption of the working copy failed. It is recorded on the
 // delivery (Delivery.SendFailures and its two companions), and only some failures cost budget: a
-// refused adoption is the shim's own answer about this workspace and is charged (chargePrompt), so
+// refused adoption is the shim's own answer about this workspace and is charged (chargeTake), so
 // it cannot repeat without bound — the third charge retires the process — while a role identity
 // the daemon could not mint and a transport that lost the call are no answer at all and charge
 // nothing. The take is refused with the adoption's hold either way; the value is written again
-// once no hold stands, at the next sweep, hello or ready (offerPending).
+// once no hold stands, at the next sweep, hello or ready (offer).
 //
 // The text is the far side's own — a refused adoption carries the wedged command's whole stderr —
 // so the delivery holds it, in memory as in the store, as the daemon keeps any far side's error
@@ -733,7 +733,6 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 	*p = taken
 	c.Pending = p
 	m.claim = c
-	m.unsaved = false
 	m.wroteCarried()
 	m.settleOwedWrite(ctx, method)
 	m.recorded(ctx, nil)
@@ -758,7 +757,7 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 
 // takeable decides whether the pending task, which no take has been accepted for, may be taken
 // now: the name of the hold that stands, a drop the record made here, or neither. Both a take
-// (takePending) and the hold's end (offerPending) ask it, so a value is written again exactly
+// (takePending) and the hold's end (offer) ask it, so a value is written again exactly
 // where a take would be accepted. owed says the decision has already asked the record whether it
 // owes the task and was told it does (queue's dropUnowed), so the three drops are not asked again.
 //
@@ -860,7 +859,7 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 	// E's t-e-54): a claim the boot could not suspend, its stop refused, keeps its live process, and
 	// a task it took would put that process to work under another claim's session, or one no claim
 	// holds (review round 12 of #4220). The task waits, untaken and charged nothing, and the next
-	// hold's end asks again (offerPending, at every sweep among them), so an operator's settle of
+	// hold's end asks again (offer, at every sweep among them), so an operator's settle of
 	// the name writes the value for the worker to take. A store that does not answer lets nothing
 	// be taken either. For a claim holding its session this asks the store once per session
 	// (Machine.heldNames).
@@ -876,7 +875,8 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 		}
 		return HoldSessionNotHeld, false, nil
 	}
-	if m.asksRoot(*p) {
+	asksRoot := m.asksRoot(*p)
+	if asksRoot {
 		hears, err := m.rootHears(ctx, *p)
 		if err != nil {
 			return "", false, err
@@ -886,17 +886,10 @@ func (m *Machine) takeable(ctx context.Context, owed bool) (hold string, dropped
 				"task", p.Number, "issue", m.claim.Issue, "run", p.Generation)
 			return HoldRootHears, false, nil
 		}
-		taken, err := m.currentRootTask(ctx)
-		if err != nil {
-			return "", !taken, err
-		}
-		if !taken {
-			return "", true, m.queueRelaunch(ctx)
-		}
-	} else if len(p.Resume) > 0 {
-		// A resume task is written at its take, wherever that take is decided: one on a daemon
-		// that wires no answer to RootHears is still written from the record first
-		// (currentRootTask), since the text it was queued with holds no resume (Delivery.Resume).
+	}
+	if asksRoot || len(p.Resume) > 0 {
+		// Resume text is rendered from the record at each take, even where the daemon wires
+		// no RootHears answer. The queued text holds no resume (Delivery.Resume).
 		taken, err := m.currentRootTask(ctx)
 		if err != nil {
 			return "", !taken, err
@@ -1009,7 +1002,7 @@ func (m *Machine) dropUnowedTake(ctx context.Context, p *Delivery, drop taskDrop
 // project is paused no task is taken by any role but the controller (decision 8 of
 // dispatch://INFRA-3759's plan), so the task stays pending, decided nothing about and dropped for
 // nothing, and the resume's event writes its value again once the pause is over (resumePause,
-// offerPending); a worker that answered its round is about to lose its process, and so is one
+// offer); a worker that answered its round is about to lose its process, and so is one
 // whose launch waits its turn, and a task started there would be retired as served at a turn it
 // never finished; a stale plugin's every call is refused, so a task taken there buys a model turn
 // nothing can come of and puts the claim in a turn, which postpones the relaunch it is waiting
@@ -1125,10 +1118,11 @@ func (m *Machine) resetTakeBuild() {
 	m.rewrite, m.valueUnwritten, m.valueWrittenAt, m.valueUndeleted = valueRewrite{}, false, time.Time{}, valueDelete{}
 	m.seenFromStore, m.unseenListed = false, false
 	m.firstFor, m.secondFor, m.awaitsAct = firstWait{}, time.Time{}, false
-	m.finishOwed, m.finishAtAct, m.restoredTake, m.restoredHandoff = false, false, false, false
+	m.finishOwed, m.restoredTake, m.restoredHandoff = false, false, false
 	m.admittedByAnswer, m.connSeen, m.closedAt, m.helloAsked, m.turnUnseen = false, viewWhole, time.Time{}, false, false
 	m.turns, m.turnsTask = turnCount{}, 0
 	m.askTurn, m.askedAt, m.askTrigger = false, time.Time{}, ""
 	m.heldStop, m.heldStopBy, m.heldReplacement = false, "", nil
 	m.handoff, m.reportedAhead, m.ladderOwed = nil, aheadReport{}, nil
+	m.staleForEnd = false
 }

@@ -6,7 +6,7 @@ import (
 
 // A take sent while the claim is in a turn is refused in-turn: the worker's host is busy, and a
 // task taken into it would run behind whatever that turn is doing. The refusal is recorded at the
-// value's revision, so the end of the turn writes the value again (offerPending), and the take
+// value's revision, so the end of the turn writes the value again (offer), and the take
 // after it is accepted.
 func TestTakeIsRefusedInTurnAndTheTurnsEndWritesTheValueAgain(t *testing.T) {
 	h := newTakeHarness(t)
