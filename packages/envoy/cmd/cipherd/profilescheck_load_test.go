@@ -78,9 +78,11 @@ func gcloudList(t *testing.T, store []memory.Secret) string {
 // subject the load refuses (a profile, or a stored secret served by its own name) and the reason;
 // the row first holds the load to that refusal, then the check, given the same file and the
 // store's tags, to exit 1 naming the subject, the load's reason and the load's detail, and no
-// reason but that row's for the subject. The rows of a profile whose source the load does not
-// serve are one for each state of that source the store's tags show (Profiles.SourceMissingFault):
-// refused, a profile, and absent; the fourth, a source waiting for its value, is
+// other reason for the subject. The Slack profile's block fails both the source type and the
+// kind's ways, so the check reports a second fault of the same reason. The rows of a profile
+// whose source the load does not serve are one for each state of that source the store's tags
+// show (Profiles.SourceMissingFault): refused, a profile, and absent; the fourth, a source
+// waiting for its value, is
 // TestProfilesCheckReadsASourceWaitingForItsValueAsServed's. Four rows are of a dotted name, whose
 // id in the store's list holds an underscore for the name's dot (readStoreTags): a stored secret
 // and a profile of it owned by the person their namespace names, and a stored secret and a profile
@@ -91,6 +93,7 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 	t.Parallel()
 	narrowed := map[string]string{policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}
 	const appBlock = `"github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}`
+	const googleBlock = `"google": {"scopes": ["devstorage.read_only"]}`
 	for _, c := range []struct {
 		name     string
 		profiles []string
@@ -122,6 +125,19 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 			[]string{`{"name": "TOKEN", "proxy": "gcp"}`},
 			[]memory.Secret{stored("TOKEN", nil)},
 			"TOKEN", "", policy.ReasonProxyWay,
+		},
+		{
+			"a GitHub block behind a kind with no mint way",
+			[]string{`{"name": "SLACK_BOT", ` + appBlock + `}`},
+			[]memory.Secret{policytest.Proxied(policytest.Secret("SLACK_BOT", "alice@example.com", policy.TierAgent, "value"), "slack")},
+			"SLACK_BOT", "", policy.ReasonProfileBlockMismatch,
+		},
+		{
+			"a Google block on a Google login source",
+			[]string{`{"name": "GOOGLE_LOGIN", ` + googleBlock + `}`},
+			[]memory.Secret{policytest.Proxied(policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent,
+				policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "gcp")},
+			"GOOGLE_LOGIN", "", policy.ReasonProfileBlockMismatch,
 		},
 		{
 			"no max-grant under a kind that caps a grant",
@@ -266,8 +282,12 @@ func TestProfilesCheckRefusesWhatTheLoadRefusesOfANameBehindTheProxy(t *testing.
 					reasons = append(reasons, reason)
 				}
 			}
-			if !slices.Equal(reasons, []string{c.reason}) {
-				t.Fatalf("the check refuses %s for %q; want %s alone", subject, reasons, c.reason)
+			wantReasons := []string{c.reason}
+			if c.profile == "SLACK_BOT" {
+				wantReasons = append(wantReasons, policy.ReasonProfileBlockMismatch)
+			}
+			if !slices.Equal(reasons, wantReasons) {
+				t.Fatalf("the check refuses %s for %q; want %q", subject, reasons, wantReasons)
 			}
 		})
 	}

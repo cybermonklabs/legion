@@ -14,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // twoProfiles is a profiles file the broker would serve: two kinds, one of them with headers of
@@ -160,6 +162,81 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 			t.Errorf("a file that declares no namespace prints %q; want no namespace line", line)
 		}
 	}
+}
+
+// TestTheProfilesCheckHoldsTheLimitsAtTheMint checks that the verdict profile's GitHub limits
+// are reported apart from the kind's allow, and that a service block is refused if the kind
+// cannot mint or the source cannot mint a credential with those limits.
+func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
+	t.Parallel()
+	const file = `{"namespaces": ["legion"], "kinds": [
+  {"name": "github", "hosts": ["api.github.com"], "ways": ["swap", "mint"], "allow": [{"method": "GET", "pathPrefix": "/repos/"}]},
+  {"name": "slack", "hosts": ["slack.com"], "ways": ["swap"]},
+  {"name": "gcp", "hosts": ["*.googleapis.com"], "ways": ["mint"]}
+], "profiles": [
+  {"name": "github.legion.verdict", "source": "github.legion",
+   "github": {"accounts": ["acme"], "permissions": {"checks": "write", "metadata": "read"}, "value": "token"}},
+  %s
+]}`
+	const googleBlock = `"google": {"scopes": ["devstorage.read_only"]}`
+	github := policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	github.Tags[policy.TagGitHubOwners] = "acme"
+	slack := policytest.Secret("SLACK_BOT", "alice@example.com", policy.TierAgent, "value")
+	login := policytest.TypeSecret("GOOGLE_LOGIN", "alice@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
+	account := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	account.Tags[policy.TagScopes] = "devstorage.read_only"
+	tags := gcloudList(t, []memory.Secret{
+		policytest.Proxied(github, "github"), policytest.Proxied(slack, "slack"),
+		policytest.Proxied(login, "gcp"), policytest.Proxied(account, "gcp"),
+	})
+
+	t.Run("the GitHub block and kind allow are separate", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "SLACK_BOT"}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit %d, stderr %q; want exit 0 and no stderr", code, stderr)
+		}
+		lines := strings.Split(stdout, "\n")
+		for _, want := range []string{
+			`profile "github.legion.verdict": github.accounts acme`,
+			`profile "github.legion.verdict": github.permissions checks write`,
+			`profile "github.legion.verdict": github.permissions metadata read`,
+			`profile "github.legion.verdict": github.value token`,
+			`profile "github.legion.verdict": allow none`,
+		} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("report is missing %q", want)
+			}
+		}
+		if want := `kind "github": allow GET /repos/`; !slices.Contains(lines, want) || strings.Count(stdout, "GET /repos/") != 1 {
+			t.Errorf("report should mention GET /repos/ only on the kind's line %q", want)
+		}
+	})
+	t.Run("a Slack profile with a GitHub block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "SLACK_BOT", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		namesKindAndWays := slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+			return strings.Contains(line, `profile "SLACK_BOT": profile-block-mismatch:`) &&
+				strings.Contains(line, "kind slack") && strings.Contains(line, "ways (swap)")
+		})
+		if code != 1 || stdout != "" || !namesKindAndWays {
+			t.Fatalf("exit %d, stderr %q; want exit 1, no report and a block mismatch naming the slack kind and its swap way", code, stderr)
+		}
+	})
+	t.Run("a Google login profile with a Google block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "GOOGLE_LOGIN", `+googleBlock+`}`))
+		code, stdout, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, `profile "GOOGLE_LOGIN": profile-block-mismatch: a google block on a google-login source`) {
+			t.Fatalf("exit %d, stderr %q; want exit 1, no report and a block mismatch naming the google-login source type", code, stderr)
+		}
+	})
+	t.Run("a Google service account profile with a Google block", func(t *testing.T) {
+		path := profilesFile(t, fmt.Sprintf(file, `{"name": "GOOGLE_ACCOUNT", `+googleBlock+`}`))
+		code, _, stderr := runCheck(t, path, "--secrets-json", tags)
+		if code != 0 || stderr != "" {
+			t.Fatalf("exit %d, stderr %q; want exit 0 and no stderr", code, stderr)
+		}
+	})
 }
 
 // everyField is a profiles file that sets every field a kind and a profile have: one kind that

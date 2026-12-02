@@ -516,6 +516,8 @@ func ProfileKind(p *Profile, sourceTag string) string {
 // tags were not read: then each fault a tag decides is left out, and a profile with no proxy
 // string, whose kind is its source's tag, is held to no kind at all. The faults:
 //
+//   - its github or google block does not fit its source's type (ReasonProfileBlockMismatch),
+//     which the load checks before its rules at the proxy (blockMismatch);
 //   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
 //     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
@@ -526,6 +528,8 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - the kind it is behind is no kind of p (ReasonProxyKindUnknown); no fault follows. The load
 //     never meets it: ParseProfiles holds a proxy string to the file's kinds, and the load refuses
 //     a source whose tag names none (SecretOfTags);
+//   - it has a github or google block, and the kind's ways do not hold mint
+//     (ReasonProfileBlockMismatch);
 //   - its source's type takes a way the kind's ways do not hold (WayOf, ReasonProxyWay);
 //   - its grant cap, its own maxGrant over its source's max-grant, is not within the kind's
 //     max_grant (ReasonProxyMaxGrant); with source nil it is weighed only when profile sets a
@@ -546,9 +550,13 @@ func ProfileKind(p *Profile, sourceTag string) string {
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
-	var tag string
+	var tag, sourceType string
 	if source != nil {
 		tag = source.Proxy
+		sourceType = source.Type()
+		if why := blockTypeMismatch(profile, sourceType); why != "" {
+			fault(ReasonProfileBlockMismatch, why)
+		}
 	}
 	if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
 		fault(ReasonProxyKindConflict, fmt.Sprintf("the profile's proxy string names the kind %s, and its source %s's %s tag names %s", profile.ProxyKind, profile.Source, TagProxy, tag))
@@ -557,8 +565,8 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	if name == "" {
 		switch {
 		case source == nil:
-		case scopedOnlyByProxy(source.Type()):
-			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("a %s source's credential is scoped only by Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", kindOf(source.Type()), profile.Source, TagProxy))
+		case scopedOnlyByProxy(sourceType):
+			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("a %s source's credential is scoped only by Cipher's proxy, and neither its source %s's %s tag nor the profile's proxy string names a kind", kindOf(sourceType), profile.Source, TagProxy))
 		case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp:
 			fault(ReasonProfileSourceNotProxied, fmt.Sprintf("only Cipher's proxy puts the App's JSON Web Token into a call, and neither its source %s's %s tag nor the profile's proxy string names a kind", profile.Source, TagProxy))
 		case profile.Allow != nil:
@@ -571,9 +579,12 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		fault(ReasonProxyKindUnknown, fmt.Sprintf("it is behind the kind %q, which is no kind of the profiles file", name))
 		return faults
 	}
+	if (profile.GitHub != nil || profile.Google != nil) && !slices.Contains(kind.Ways, proxyrules.WayMint) {
+		fault(ReasonProfileBlockMismatch, fmt.Sprintf("a service block needs the mint way, which the kind %s's ways (%s) do not hold", kind.Name, strings.Join(kind.Ways, ", ")))
+	}
 	if source != nil {
-		if way, ok := WayOf(*kind, source.Type()); !ok {
-			fault(ReasonProxyWay, wayRefusal(*kind, source.Type(), way))
+		if way, ok := WayOf(*kind, sourceType); !ok {
+			fault(ReasonProxyWay, wayRefusal(*kind, sourceType, way))
 		}
 	}
 	if grantCap := profile.MaxGrant; grantCap != 0 || source != nil {
@@ -699,6 +710,19 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 	return waits && pending.SupersededBy == profile.Source
 }
 
+// blockTypeMismatch says why a service block does not fit the source's type, or returns "".
+// A github block needs a source that serves GitHub tokens, and a google block needs a
+// google-service-account source. Both the load and profiles check can decide this from the type.
+func blockTypeMismatch(profile *Profile, sourceType string) string {
+	switch {
+	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
+		return "a github block on a " + kindOf(sourceType) + " source"
+	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
+		return "a google block on a " + kindOf(sourceType) + " source"
+	}
+	return ""
+}
+
 // blockMismatch says how profile's github or google block does not fit source, and is "" when
 // it fits: a github block is the block of a source released as GitHub installation tokens
 // (ServesGitHubTokens), which must have one, on accounts the source's github-owners names, and its
@@ -707,9 +731,10 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 // names, so a profile narrows the account's scopes and never widens them.
 func blockMismatch(profile *Profile, source Secret) string {
 	sourceType := source.Type()
+	if why := blockTypeMismatch(profile, sourceType); why != "" {
+		return why
+	}
 	switch {
-	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
-		return "a github block on a " + kindOf(sourceType) + " source"
 	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
 		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
 	case profile.GitHub != nil:
@@ -724,9 +749,6 @@ func blockMismatch(profile *Profile, source Secret) string {
 	}
 	if profile.Google == nil {
 		return ""
-	}
-	if sourceType != TypeGoogleServiceAccount {
-		return "a google block on a " + kindOf(sourceType) + " source"
 	}
 	if source.Scopes == "" {
 		return "google.scopes on a source with no scopes tag, which names no scope a profile may take"
