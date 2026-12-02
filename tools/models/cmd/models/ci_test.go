@@ -36,11 +36,11 @@ func ciRepo(t *testing.T, catalog string) string {
 func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	root := ciRepo(t, ciCatalog())
 	for _, depth := range []string{"ci", "deep"} {
-		quint := `{"id":"lock","kind":"quint","java":false,"lean":false,"fuzz":false,"postgres":false,"bun":false}`
+		quint := `{"id":"lock","model":"lock","leg":"","kind":"quint","java":false,"lean":false,"fuzz":false,"postgres":false,"bun":false}`
 		if depth == "ci" {
 			quint = strings.Replace(quint, `"java":false`, `"java":true`, 1)
 		}
-		const lean = `{"id":"lean","kind":"lean","java":false,"lean":true,"fuzz":true,"postgres":true,"bun":false}`
+		const lean = `{"id":"lean","model":"lean","leg":"","kind":"lean","java":false,"lean":true,"fuzz":true,"postgres":true,"bun":false}`
 		out := "[" + quint + "," + lean + "]\n"
 		command(t, root, []string{"select", "--depth", depth, "--model", "lean", "--model", "lock"}, 0, out, "")
 		command(t, root, []string{"select", "--depth", depth, "--all"}, 0, out, "")
@@ -80,13 +80,14 @@ esac
 `)
 	args := []string{"select", "--depth", "ci", "--changed-since", "base"}
 	t.Setenv("MATCH", "yes")
-	command(t, root, args, 0, "[{\"id\":\"lock\",\"kind\":\"quint\",\"java\":true,\"lean\":false,\"fuzz\":false,\"postgres\":false,\"bun\":false}]\n", "")
+	command(t, root, args, 0, "[{\"id\":\"lock\",\"model\":\"lock\",\"leg\":\"\",\"kind\":\"quint\",\"java\":true,\"lean\":false,\"fuzz\":false,\"postgres\":false,\"bun\":false}]\n", "")
 	t.Setenv("MATCH", "no")
 	command(t, root, args, 0, "[]\n", "")
 }
 
 func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
-	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s"}`, 1)
+	// The deadline counts the entry's transpile and the fault tree's, 10s each, with the checks.
+	catalog := strings.Replace(ciCatalog(), `"heap":"1G"`, `"heap":"1G","timeouts":{"hold":"2m","witness":"50s500ms","fault":"30s","transpile":"10s"}`, 1)
 	catalog = strings.Replace(catalog, `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"reached","kind":"witness"}`, 1)
 	catalog = strings.Replace(catalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
 	root := ciRepo(t, catalog)
@@ -121,7 +122,7 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 	pod := template["spec"].(object)
 	container := pod["containers"].([]any)[0].(object)
 	if job["apiVersion"] != "batch/v1" || job["kind"] != "Job" || job["metadata"].(object)["generateName"] != "model-lock-" ||
-		spec["activeDeadlineSeconds"] != 2001.0 || pod["activeDeadlineSeconds"] != 2001.0 || pod["automountServiceAccountToken"] != false ||
+		spec["activeDeadlineSeconds"] != 2021.0 || pod["activeDeadlineSeconds"] != 2021.0 || pod["automountServiceAccountToken"] != false ||
 		pod["serviceAccountName"] != nil || pod["nodeSelector"].(object)["pool"] != "build" || pod["runtimeClassName"] != "gvisor" ||
 		template["metadata"].(object)["labels"].(object)["purpose"] != "verify" || container["image"] != buildjob.Image ||
 		!slices.Equal(container["args"].([]any), []any{sha, "lock", "ci"}) || container["env"].([]any)[0].(object)["value"] != "1" {

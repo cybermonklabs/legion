@@ -18,7 +18,8 @@
   },
   "files": [
     "dist",
-    "agents"
+    "agents",
+    "preload"
   ],
   "scripts": {
     "build": "bun build extensions/legion.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils",
@@ -27,7 +28,7 @@
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "analyze:patterns": "bun scripts/analyze-patterns.ts",
     "test": "bun test --parallel=4 --timings=test-timings.json",
-    "lint": "bunx biome lint extensions/ src/"
+    "lint": "bunx biome lint extensions/ src/ preload/"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

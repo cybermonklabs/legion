@@ -76,8 +76,7 @@ export const realStackReasons: Record<string, string> = {
   "artifact-dry-run.e2e.ts":
     "runs the real `dispatch artifact` with `--dry-run` and without against the server over every text an upload refuses for the text alone, and compares the two answers with what the server stored",
   "artifacts.e2e.ts": "uploads, version compare, document sockets and a 503 refetch",
-  "ask-blocks.e2e.ts":
-    "decision answers the server records, and pastes in the live document editor",
+  "ask-blocks.e2e.ts": "decision answers the server records",
   "ask-concurrent-edit.e2e.ts": "two editors crossing in one `/ws/doc` room",
   "ask-part-references.e2e.ts": "the reference and backlink index the server builds from the write",
   "asked-of-cli.e2e.ts":

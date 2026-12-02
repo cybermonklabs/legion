@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Block,
+  bunOptionsPath,
   type Cleanup,
   call,
   deleteRelayCapturingStreams,
@@ -486,13 +487,9 @@ async function startRolePane(): Promise<RolePane> {
   // it first loads: loaded as an extension, the record came after the host had loaded it, and a
   // plugin's timer armed through it never reached the record. A module of no effect but the
   // record, which only this case hands the pane.
-  const timerRecordPreload = Bun.resolveSync(
-    "@legion/test-fixtures/timer-record-preload",
-    import.meta.dir
+  const timerRecordPreload = bunOptionsPath(
+    Bun.resolveSync("@legion/test-fixtures/timer-record-preload", import.meta.dir)
   );
-  if (/\s/.test(timerRecordPreload)) {
-    throw new Error(`BUN_OPTIONS cannot carry the preload's path ${timerRecordPreload}`);
-  }
   const rpc = spawnRpc(
     binary,
     {
