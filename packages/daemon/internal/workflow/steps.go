@@ -178,21 +178,9 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
 // the retro it had (retroAtClose), a retro after a close included.
 // Until W6 the fix's check and the role beside it are variadic, so callers of both shapes
-// compile; any other count or type panics.
+// compile; any other count or type panics (startStepFixCheck).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixStart ...any) error {
-	var fixCheck string
-	switch len(fixStart) {
-	case 0:
-	case 2:
-		var ok1, ok2 bool
-		fixCheck, ok1 = fixStart[0].(string)
-		_, ok2 = fixStart[1].(claim.Role)
-		if !ok1 || !ok2 {
-			panic(fmt.Sprintf("startStep: want (ctx, tx, issue, step, agent) or (ctx, tx, issue, step, agent, string, claim.Role), got (%T, %T)", fixStart[0], fixStart[1]))
-		}
-	default:
-		panic(fmt.Sprintf("startStep: want 0 or 2 extra args (string, claim.Role), got %d", len(fixStart)))
-	}
+	fixCheck := startStepFixCheck(fixStart...)
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
@@ -223,6 +211,31 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, write)
+}
+
+// startStepFixCheck reads the fix's check of startStep's variadic arguments: none, for a start
+// beside no fix as #6589's callers make it, or the check and the role beside it. The role is a
+// claim.Role, or a string where the caller passes untyped constants ("", "" for none), which
+// reach the variadic as strings, as W7's retro after a close does. Any other count or type panics
+// naming both shapes.
+func startStepFixCheck(fixStart ...any) string {
+	switch len(fixStart) {
+	case 0:
+		return ""
+	case 2:
+		fixCheck, ok := fixStart[0].(string)
+		switch fixStart[1].(type) {
+		case claim.Role, string:
+		default:
+			ok = false
+		}
+		if !ok {
+			panic(fmt.Sprintf("startStep: want (ctx, tx, issue, step, agent) or (ctx, tx, issue, step, agent, string, claim.Role), got (%T, %T)", fixStart[0], fixStart[1]))
+		}
+		return fixCheck
+	default:
+		panic(fmt.Sprintf("startStep: want 0 or 2 extra args (string, claim.Role), got %d", len(fixStart)))
+	}
 }
 
 // endStep writes the end of the run of the step before stands in (record.StandsAt, so a held issue
