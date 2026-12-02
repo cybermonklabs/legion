@@ -2179,11 +2179,14 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 // (AnnounceDocumentRooms) did not reach this one (errRoomLayoutMoved) - so a settlement of it would
 // version and index the room over fragments that are not the room's, and only a load reads the
 // room's layout; or live's document moved into its issue's room, so the room takes nothing more
-// (ErrRoomMoved). The settlement has written nothing, and its caller has rolled its transaction
-// back, which releases the document's advisory lock that the close below needs. It closes the room
+// (ErrRoomMoved). The settlement has written nothing. For a replaced history or a moved document
+// its caller has rolled its transaction back, which releases the document's advisory lock that the
+// close below needs; for a stale layout, which the settlement refuses before it takes that lock, its
+// caller rolls back once this has returned, so the issue's owner lock that transaction holds keeps
+// the room's writers waiting until the close has returned (reloadMovedLayout). It closes the room
 // as the catch-up does for the same case (roomCatchUps.closeReplaced) and arms the settlement
 // again: its timer loads the document at the head, over the room's layout, and settles every
-// update, and doc_settlements_pending, which the rollback kept, says the work is owed should this
+// update, and doc_settlements_pending, which the rollback keeps, says the work is owed should this
 // process stop first.
 //
 // A room this process is still writing is not closed, since the close would take that write's

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A write to an issue that comes right after another upload added a document to the issue's room,
+  such as one of several uploads of the issue's plan at once, is no longer answered
+  `503 DOC_SERVICE_UNAVAILABLE`. The room's settlement, finding the room loaded over the documents
+  from before that upload, closes the room so it loads again over the new ones; it now makes that
+  close while it still holds the issue's lock, so a write that comes meanwhile waits a moment for
+  the close and then succeeds. Before, the settlement let the lock go first, and a write that
+  reached the room while the close ran was refused.
+time: 2026-12-02T18:32:22Z
+custom:
+    Issue: INFRA-1253

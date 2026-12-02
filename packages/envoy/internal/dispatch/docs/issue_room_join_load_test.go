@@ -18,15 +18,16 @@ import (
 // room for a room still loading (GetDoc), so the commit's close (closeJoinedRooms) finds none,
 // closes nothing, and the commit answers its writer. The room is then resident over the layout
 // without the joined document. The settlement whose warm-up made that load finds the layout stale
-// under its lock and reserves the room's close (errRoomLayoutMoved, reloadReplacedRoom), and every
-// write that comes while that close runs is refused (errRoomReloading): the writer's next write
-// is refused, which TestAJoinsCommitWaitsOutACloseReservedOnItsRoom says must not happen.
+// under its lock and closes the room itself, holding the issue's owner lock until that close has
+// returned (errRoomLayoutMoved, reloadMovedLayout), so the writer's next write waits for a close
+// the commit owed and left undone.
 //
 // The race is held open with the service's own hooks, not hoped for: the warm-up load is held
 // right after it read the room's layout (admissionRendered, which onLoadDocument runs after its
 // issue read and before ygo publishes the room) while the join commits, and a close the
-// settlement reserves is held (afterRoomCloseReserved) while the writer writes. No catch-up moves
-// the room's generation in between: this service registers no room sync, so no follower runs.
+// settlement reserves is held (afterRoomCloseReserved), so one it reserves once the commit has
+// answered is seen before anything waits for it. No catch-up moves the room's generation in
+// between: this service registers no room sync, so no follower runs.
 func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -80,7 +81,7 @@ func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 	committed := make(chan error, 1)
 	go func() { committed <- ledger.Commit(ctx) }()
 	var commitErr error
-	answered := false
+	answered, waitedOut := false, false
 	select {
 	case commitErr = <-committed:
 		answered = true
@@ -94,6 +95,7 @@ func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 			// A close reserved before the commit answered is one the commit waits out
 			// (awaitReservedClose), so it is let go here and the commit's answer awaited.
 			releaseClose()
+			waitedOut = true
 			select {
 			case commitErr = <-committed:
 			case <-time.After(roomWait(t)):
@@ -107,20 +109,24 @@ func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 		t.Fatalf("commit the join: %v", commitErr)
 	}
 
-	// The commit has answered its writer. The settlement goes on until it reserves a close or ends,
-	// and the writer's next write comes then, while a reserved close is held.
+	// The commit has answered its writer. The settlement goes on until it reserves a close or ends:
+	// a close it reserves from here, rather than the one the commit waited out, is that of a room
+	// the commit left loaded over the layout from before the join.
 	select {
 	case <-reserved:
+		if !waitedOut {
+			releaseClose()
+			t.Fatal("the join's commit answered and left its settlement to close the issue room loaded over the layout from before the join")
+		}
 	case <-settled:
 	case <-time.After(roomWait(t)):
 		t.Fatal("the settlement neither reserved a close nor ended")
 	}
 	_, writeErr := joinedReplaceText(service, joined, "Joined words, written again.\n", model.Actor{Kind: "user", ID: "alice"})
-	releaseClose()
 	select {
 	case <-settled:
 	case <-time.After(roomWait(t)):
-		t.Fatal("the settlement did not end once its reserved close was let go")
+		t.Fatal("the settlement did not end")
 	}
 	if writeErr != nil {
 		t.Fatalf("the writer's next write after the join's commit: %v", writeErr)
@@ -133,16 +139,17 @@ func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 // join's transaction committed holds a layout without the joined document, and a load that begins
 // after the commit looked for a load under way (awaitRoomLoad) is no load the commit waits for or
 // closes. Were it to take that read, it would publish the room over the layout from before the
-// join, the room's settlement would find that layout stale and reserve the room's close
-// (errRoomLayoutMoved, reloadReplacedRoom), and the writer's next write would be refused
-// (errRoomReloading). So a load that begins after the commit reads the layout itself, and the room
-// it publishes holds the joined document. That holds whether the admission recorded its read before
-// the commit or after it: ServeHTTP reads the issue some statements before it records the read.
+// join, the room's settlement would find that layout stale and close the room itself, holding the
+// issue's owner lock until that close returned (errRoomLayoutMoved, reloadMovedLayout), and the
+// writer's next write would wait for it. So a load that begins after the commit reads the layout
+// itself, and the room it publishes holds the joined document. That holds whether the admission
+// recorded its read before the commit or after it: ServeHTTP reads the issue some statements
+// before it records the read.
 //
 // The load is the room's settlement's warm-up: whatever loads the room takes the read an admission
 // holds on its record. The room's layout is read the moment the warm-up has published it
-// (afterSettleWarm), and a close the settlement reserves is held (afterRoomCloseReserved) while the
-// writer writes, as in TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt.
+// (afterSettleWarm), and a close the settlement reserves is held (afterRoomCloseReserved), as in
+// TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt.
 func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocument(t *testing.T) {
 	for _, order := range []struct {
 		name          string
@@ -217,16 +224,20 @@ func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocum
 			}()
 			select {
 			case <-reserved:
+				// The close of a room published over the layout from before the join, which the
+				// published layout below names too: it is let go, so the write after it waits for
+				// nothing held here.
+				releaseClose()
+				t.Error("the room's settlement reserved the close of the issue room it found loaded over the layout from before the join")
 			case <-settled:
 			case <-time.After(roomWait(t)):
 				t.Fatal("the settlement neither reserved a close nor ended")
 			}
 			_, writeErr := joinedReplaceText(service, joined, "Joined words, written again.\n", model.Actor{Kind: "user", ID: "alice"})
-			releaseClose()
 			select {
 			case <-settled:
 			case <-time.After(roomWait(t)):
-				t.Fatal("the settlement did not end once its reserved close was let go")
+				t.Fatal("the settlement did not end")
 			}
 			if writeErr != nil {
 				t.Errorf("the writer's next write after the join's commit: %v", writeErr)
@@ -245,12 +256,13 @@ func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocum
 // after the commit: the transaction is durable, so the close is owed whatever the caller's context
 // says (closeJoinedRooms). The race is TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt's - the
 // settlement's warm-up load of the room is held right after it read the layout from before the
-// join, while the join commits, and a close the settlement reserves is held while the writer
-// writes - and the caller's context ends once the join's document_rooms row is durable, while the
-// commit waits for that load. Were that wait to end with the caller's context, the commit would
-// find no room to close (ygo answers none for a room still loading), the load would publish the
-// room over the layout without the joined document, its settlement would reserve the room's close
-// (errRoomLayoutMoved), and the writer's next write would be refused (errRoomReloading).
+// join, while the join commits, and a close the settlement reserves is held - and the caller's
+// context ends once the join's document_rooms row is durable, while the commit waits for that load.
+// Were that wait to end with the caller's context, the commit would find no room to close (ygo
+// answers none for a room still loading), the load would publish the room over the layout without
+// the joined document, and its settlement would close the room itself, holding the issue's owner
+// lock until that close returned (errRoomLayoutMoved, reloadMovedLayout), so the writer's next
+// write would wait for it.
 //
 // Every settlement of the room is also held right after its warm-up (afterSettleWarm) until the
 // commit has answered, so no close of a settlement's own (reloadReplacedRoom) can close the room
@@ -361,16 +373,17 @@ func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
 
 	select {
 	case <-reserved:
+		releaseClose()
+		t.Fatal("the join's commit answered after its caller went away and left its settlement to close the issue room loaded over the layout from before the join")
 	case <-settled:
 	case <-time.After(roomWait(t)):
 		t.Fatal("the settlement neither reserved a close nor ended")
 	}
 	_, writeErr := joinedReplaceText(service, joined, "Joined words, written again.\n", model.Actor{Kind: "user", ID: "alice"})
-	releaseClose()
 	select {
 	case <-settled:
 	case <-time.After(roomWait(t)):
-		t.Fatal("the settlement did not end once its reserved close was let go")
+		t.Fatal("the settlement did not end")
 	}
 	if writeErr != nil {
 		t.Fatalf("the writer's next write after a join whose caller went away right after its commit: %v", writeErr)

@@ -991,8 +991,8 @@ func seedJoinedDocument(t *testing.T, service *Service, room issueRoom, slug, ma
 // document to a converted issue, which writes the document's document_rooms row first - changes the
 // room's layout, and its commit closes this process's instance of the room, loaded over the
 // documents before it, before the writer answers: the writer's next write loads the room over the
-// new layout rather than meeting that instance's close, which a settlement that found the layout
-// stale makes (errRoomLayoutMoved) and which refuses every write it meets (errRoomReloading). No
+// new layout rather than waiting for that instance's close, which a settlement that found the
+// layout stale makes holding the issue's owner lock (errRoomLayoutMoved, reloadMovedLayout). No
 // notice of the join reaches this process here (the join announces nothing), so the close is the
 // commit's own.
 func TestADocumentSeededIntoAResidentIssueRoomClosesTheRoomAtItsCommit(t *testing.T) {
@@ -1020,11 +1020,11 @@ func TestADocumentSeededIntoAResidentIssueRoomClosesTheRoomAtItsCommit(t *testin
 	}
 }
 
-// A settlement that read the issue room's documents once a join's transaction committed finds
-// the layout of the instance it settles stale and reserves that instance's close
-// (reserveRoomCloseLocked), which refuses every write until it returns (errRoomReloading). The
-// join's commit, which closes that instance itself, waits the reservation out before the writer
-// answers, so the writer's next write is not refused.
+// A close reserved on an issue room's instance (reserveRoomCloseLocked) that its maker makes holding
+// no lock of the issue, as the close of a room whose stored history was replaced is made, refuses
+// every write until it returns (errRoomReloading). The commit of a join into that room, which
+// closes that instance itself, waits such a reservation out before the writer answers, so the
+// writer's next write is not refused.
 func TestAJoinsCommitWaitsOutACloseReservedOnItsRoom(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -1085,6 +1085,85 @@ func TestAJoinsCommitWaitsOutACloseReservedOnItsRoom(t *testing.T) {
 	<-closed
 	if _, err := joinedReplaceText(service, joined, "Joined words, written again.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("the next write to the joined document: %v", err)
+	}
+}
+
+// The settlement of an issue room loaded over the documents before a join, run once the join has
+// committed and before the join's own close of the room (closeJoinedRooms), finds the layout stale
+// and closes the room (errRoomLayoutMoved, reloadReplacedRoom). It makes that close holding the
+// issue's owner lock (reloadMovedLayout), so a write to the issue that comes while the close runs
+// waits for that lock and then writes the room the close left: it never meets the close's
+// reservation, which refuses the writer slot (errRoomReloading) and answers 503. That is the order
+// uploads to one issue at once meet: one upload's join commits, the room's settlement, queued on
+// the issue's lock, takes it, and the next upload, queued behind the settlement, writes the room
+// while the first upload's own close of it runs only after its commit let the lock go.
+//
+// The join is written by SQL and announces nothing (joinIssueRoom), so nothing of this process
+// closes the room but its settlement, whose close is held once reserved (afterRoomCloseReserved)
+// while the write comes. The close is let go once the write has answered, as the refusal answers
+// it, or waits on an owner lock (storetest.AwaitOwnerLockWaiter).
+func TestAWriteWaitsOutTheCloseASettlementMakesOfAnIssueRoomLoadedBeforeAJoin(t *testing.T) {
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	// No settlement timer of the room fires during the test: the settlement is the test's own.
+	service.settle = time.Hour
+	room := createIssueRoom(t, database, 1)
+	peer := connectPeer(t, server.URL, room.tree, "alice")
+	if err := peer.WaitForText(fragmentMarkdown(room.plan), planSeed, roomWait(t)); err != nil {
+		t.Fatal(err)
+	}
+	joined := joinIssueRoom(t, database, room, "notes")
+
+	reserved, letClose := make(chan struct{}), make(chan struct{})
+	var reservedOnce sync.Once
+	service.afterRoomCloseReserved = func(closing string) {
+		if closing != room.tree {
+			return
+		}
+		reservedOnce.Do(func() { close(reserved) })
+		<-letClose
+	}
+	releaseClose := sync.OnceFunc(func() { close(letClose) })
+	testcleanup.Add(t, releaseClose)
+
+	state := service.lockState(room.tree)
+	generation := state.roomGeneration
+	service.unlockState(room.tree, state)
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		service.settleRoom(room.tree, generation)
+	}()
+	select {
+	case <-reserved:
+	case <-settled:
+		t.Fatal("the settlement of the issue room loaded before the join ended without reserving the room's close, so nothing here is tested")
+	case <-time.After(roomWait(t)):
+		t.Fatal("the settlement of the issue room loaded before the join never reserved the room's close")
+	}
+
+	written := make(chan error, 1)
+	go func() {
+		_, err := joinedReplaceText(service, joined, "Joined words.\n", model.Actor{Kind: "user", ID: "alice"})
+		written <- err
+	}()
+	writeErr, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the write to the joined document", written)
+	releaseClose()
+	if answered {
+		t.Fatalf("a write to the issue room answered %v while the room's settlement closed the room it found loaded over the documents before a join, without waiting for that close", writeErr)
+	}
+	select {
+	case writeErr = <-written:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the write to the issue room did not answer once the settlement's close had returned")
+	}
+	if writeErr != nil {
+		t.Fatalf("the write to the issue room once the settlement's close of the room loaded before the join had returned: %v", writeErr)
+	}
+	select {
+	case <-settled:
+	case <-time.After(roomWait(t)):
+		t.Fatal("the settlement did not end once its close was let go")
 	}
 }
 

@@ -1340,10 +1340,11 @@ func (l *Ledger) takeFills() []string {
 // loaded before the commit holds a layout without it (layoutOf). It is closed before the writer
 // answers, as every other process closes its own on the join's notice (documentRoomsMoved), so the
 // writer's next write loads the room over the new layout. Left open, the instance's own
-// settlement finds its layout stale and closes it (errRoomLayoutMoved, reloadReplacedRoom), and
-// every write that meets that close is refused (errRoomReloading). A settlement that read the
-// room's documents once this commit released the issue's row may have reserved that close before
-// this one ran, so the reservation is waited out too (awaitReservedClose).
+// settlement finds its layout stale and closes it, holding the issue's owner lock until the close
+// has returned (errRoomLayoutMoved, reloadMovedLayout), so every write of the issue waits for that
+// close. A close reserved on the room when this commit looks - that settlement's, or one of a room
+// whose stored history was replaced, which refuses every write that meets it (errRoomReloading) -
+// is waited out too (awaitReservedClose).
 //
 // A load of the room under way at the commit may have read the layout before it, and ygo reports
 // a room still loading as absent (Server.GetDoc), so the look below would close nothing and the

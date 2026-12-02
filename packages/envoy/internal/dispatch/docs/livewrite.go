@@ -427,7 +427,10 @@ func refuseRetiredFragment(ctx context.Context, tx pgx.Tx, target liveTarget) er
 // write. The transaction does not wait for that close, whose persistence flush takes the
 // document's advisory lock (awaitRoomRecovery says why no transaction waits for such work): it
 // fails with ErrServiceUnavailable, as on a failed room, and its caller retries once the room has
-// reloaded.
+// reloaded. No transaction meets the close a settlement reserves of an issue room loaded over other
+// documents than the room holds: the settlement makes that close holding the issue's owner lock,
+// which the transaction takes before it comes here (joinLiveWrite), and lets the lock go only once
+// the close has returned (reloadMovedLayout), so the transaction waits for the lock instead.
 //
 // Taking the slot moves the room's generation, which ends a settlement already running or about to
 // run: one whose timer fired whose settleRoomWithin has not yet read the generation, or one past

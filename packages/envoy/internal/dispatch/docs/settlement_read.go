@@ -36,7 +36,7 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 //
 // It is given both of the settlement's contexts: ctx carries this settlement's ledger, cursor and
 // transaction, and is what every read here runs under; parent is the lifetime the reload of a room
-// whose stored history was replaced is given, once this transaction has been rolled back.
+// this settlement refuses is given (reload).
 func (st *settlement) readLocked(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	// An issue room is settled over the fragments its instance loaded (layout), and those are the
@@ -45,16 +45,17 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// row, stand until this settlement commits. A join whose notice did not reach this process
 	// (AnnounceDocumentRooms) leaves the instance on fragments that are not the room's, and a
 	// settlement over them would read no edit of the joined fragment and its pass would remove the
-	// joined document's blocks. So such a room writes nothing: the transaction rolls back and the
-	// room is closed for a load that reads the room's layout, as a room on a replaced history is
-	// (reloadReplacedRoom). A room that is its own document holds no layout and reads none.
+	// joined document's blocks. So such a room writes nothing: the room is closed for a load that
+	// reads the room's layout, as a room on a replaced history is (reloadReplacedRoom), and the
+	// transaction rolls back once that close has returned (reloadMovedLayout). A room that is its
+	// own document holds no layout and reads none.
 	if st.owner.Kind == "tree" {
 		layout, err := readRoomLayout(ctx, tx, room)
 		if err != nil {
 			return settleDone, st.stoppedShort(err)
 		}
 		if !slices.Equal(layout, st.layout) {
-			return st.reloadRefused(ctx, parent, fmt.Errorf("%w: room %s loaded the fragments of %d documents, and its %d documents now are not those",
+			return st.reloadMovedLayout(ctx, parent, fmt.Errorf("%w: room %s loaded the fragments of %d documents, and its %d documents now are not those",
 				errRoomLayoutMoved, room, len(st.layout), len(layout)))
 		}
 	}
@@ -185,10 +186,40 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 
 // reloadRefused ends a settlement that refusal refuses before it writes anything: the transaction
 // rolls back, which keeps doc_settlements_pending and releases the document's advisory lock the
-// room's close needs, and the room is closed and reloaded under parent (reloadReplacedRoom), or,
-// once parent has ended, the settlement stops short with refusal.
+// room's close needs, and then the room is closed and reloaded (reload).
 func (st *settlement) reloadRefused(ctx, parent context.Context, refusal error) (settleStep, settleOutcome) {
 	_ = st.tx.Rollback(ctx)
+	return st.reload(parent, refusal)
+}
+
+// reloadMovedLayout ends a settlement of an issue room loaded over other documents than the room
+// holds (errRoomLayoutMoved) as reloadRefused does, but closes the room before the transaction
+// rolls back, so the issue's owner lock the transaction holds is held until the close has
+// returned. Every writer of the room takes that lock before the room's writer slot
+// (joinLiveWrite), so a write that comes while the close runs waits for the lock and then meets
+// the room the close left, never the close's reservation (errRoomReloading). That write is the
+// common one: a join commits, the room's settlement that loaded the room before the join and
+// waited for the issue's lock takes it, and the issue's next writer waits behind that settlement,
+// while the join's own close of the room (closeJoinedRooms) runs only after its commit has let the
+// lock go.
+//
+// Holding the lock across the close waits for nothing that waits for it. The refusal comes before
+// the settlement takes the document's advisory lock (lockSettlementCursor), so the transaction
+// holds the owner lock alone, and no transaction id. The close takes no owner lock: its flush and
+// compaction take the document's advisory lock on pools of their own (Pool.RoomAppends,
+// Pool.Compaction), and every transaction that holds that lock took the issue's owner lock first
+// (lockDocumentRoom), so none holds it now; the durable writers that take it alone take no owner
+// lock either. A settlement that a closed browser's departure runs (settleLastPeer) is not waited
+// for: ygo's close waits for the browser's read loop, which ends before its disconnect hook runs.
+func (st *settlement) reloadMovedLayout(ctx, parent context.Context, refusal error) (settleStep, settleOutcome) {
+	step, outcome := st.reload(parent, refusal)
+	_ = st.tx.Rollback(ctx)
+	return step, outcome
+}
+
+// reload closes and reloads the room of a settlement refusal refused, under parent
+// (reloadReplacedRoom), or, once parent has ended, stops the settlement short with refusal.
+func (st *settlement) reload(parent context.Context, refusal error) (settleStep, settleOutcome) {
 	if parent.Err() != nil {
 		return settleDone, st.stoppedShort(refusal)
 	}
