@@ -1,0 +1,546 @@
+package testdb
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// SlotConnections is what one slot of a server's budget stands for: one test at work on a test
+// database, 20 connections. Merge-group run 46794168303 of 2026-12-02, sampled every 2 s from
+// pg_stat_activity as the race-api job samples, measured it: envoy-go-race-api's legs at
+// -parallel 8 peaked at 128, 117 and 126 client backends, about 15 a test ((128 - 5) / 8), and 20
+// leaves a margin; envoy-go leg 3 (cmd/dispatch with up to 8 Dispatch processes beside
+// internal/dispatch/legion and 30 more packages under -p 4) peaked at 205. A Dispatch process
+// that cmd/dispatch starts is one slot too, as one api test is one Dispatch server on a test
+// database, not store.ConnectionsPerProcess's 120; each leg's sampler prints its peak against
+// max_connections, which is what watches that count.
+const SlotConnections = 20
+
+// OtherClients is the connections no test binary makes that the slot count leaves for: CI's
+// connection sampler and its health check's pg_isready.
+const OtherClients = 2
+
+// TestsAtWork is the most tests a binary counts at work when its command line names no
+// -test.parallel: go test's default is GOMAXPROCS, which on a many-core box would make every
+// binary take every slot. internal/dispatch/api's apiTestParallelism is 8 for the same reason.
+const TestsAtWork = 8
+
+const (
+	// SlotsEnv names a slot count in place of the server's: a positive integer.
+	SlotsEnv = "DISPATCH_TEST_SLOTS"
+	// SlotHolderEnv is the pid of the binary that holds slots, which it sets for its copies: a
+	// test binary it runs inherits it and takes none (copyOf).
+	SlotHolderEnv = "DISPATCH_TEST_SLOT_HOLDER"
+)
+
+// Slots is what TakeSlots took.
+type Slots struct {
+	Took, Of  int    // slots held, and the slot count of the server
+	Tests     int    // the binary's -test.parallel after the take
+	Processes int    // the Dispatch processes the binary may run at once after the take
+	Copy      bool   // a copy of a binary that holds slots: it took none
+	Dir       string // the directory of the server's slot files
+}
+
+// slotsTaken is TakeSlots's one answer in this process.
+var slotsTaken struct {
+	once  sync.Once
+	slots Slots
+	err   error
+}
+
+// heldSlots are the slot files this process took, kept for the life of the process and never
+// unlocked: an os.File no variable refers to is closed by its finalizer, which would drop its
+// lock while the binary's tests still run. The kernel drops every lock when the process ends,
+// however it ends, which is what frees a crashed or killed binary's slots.
+var heldSlots []*os.File
+
+// TakeSlots takes this test binary's slots of the budget of the server adminURL names
+// (DISPATCH_TEST_DATABASE_URL's value), for a binary that runs, beside its tests, up to processes
+// Dispatch server processes at once and can run with no fewer than fewest (0 and 0 for every
+// binary but cmd/dispatch's, 8 and 3 there). It parses the command line where nothing has
+// (flag.Parse), so a TestMain sets its own flag defaults before calling it. It is called once per
+// process, from TestMain before m.Run; a second call answers the first's result.
+//
+// Every test binary on a machine shares its server's budget: the slot count, the server's
+// connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot files in one
+// directory per server, os.TempDir()/dispatch-test-slots/<system_identifier>, each held by a
+// flock of the binary that took it. A binary asks for a slot for each test at work
+// (-test.parallel, at most TestsAtWork where the command line names none: testsAtWork), one for
+// its harness, and one for each Dispatch process; takeSlotsIn takes them, waits while the budget
+// is spent, and lowers -test.parallel and the processes where it takes fewer.
+//
+// A failure names the server by its host and port only, since adminURL carries a credential. The
+// caller prints the error and exits 1 without running its tests; TakeSlots itself prints only its
+// waiting and took lines, to stderr.
+func TakeSlots(adminURL string, processes, fewest int) (Slots, error) {
+	slotsTaken.once.Do(func() { slotsTaken.slots, slotsTaken.err = takeSlots(adminURL, processes, fewest) })
+	return slotsTaken.slots, slotsTaken.err
+}
+
+// takeSlots is TakeSlots's one take.
+func takeSlots(adminURL string, processes, fewest int) (Slots, error) {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	tests, err := testsAtWork(os.Args[1:])
+	if err != nil {
+		return Slots{}, err
+	}
+	override, err := slotsOverride()
+	if err != nil {
+		return Slots{}, err
+	}
+	// url.Parse's error quotes the URL, which carries a credential, so the text is fixed.
+	server, err := url.Parse(adminURL)
+	if err != nil || server.Host == "" {
+		return Slots{}, errors.New("testdb: DISPATCH_TEST_DATABASE_URL is not a URL naming a Postgres server's host")
+	}
+	count, id, err := serverSlots(*server)
+	if err != nil {
+		return Slots{}, err
+	}
+	if override > 0 {
+		count = override
+	}
+	dir := filepath.Join(os.TempDir(), "dispatch-test-slots", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Slots{}, fmt.Errorf("testdb: make the directory of the test connection slots: %w", err)
+	}
+	return takeSlotsIn(dir, server.Host, count, need{tests: tests, processes: processes, fewest: fewest}, os.Stderr)
+}
+
+// testsAtWork is the binary's tests at work at once: -test.parallel's value where the command
+// line, args, names the flag, and otherwise that value but at most TestsAtWork, which it then sets
+// as the flag's value so testing runs no more at once.
+func testsAtWork(args []string) (int, error) {
+	parallel := flag.Lookup("test.parallel")
+	if parallel == nil {
+		return 0, errors.New("testdb: TakeSlots runs in a test binary, and this process has no -test.parallel flag")
+	}
+	tests, err := strconv.Atoi(parallel.Value.String())
+	if err != nil {
+		return 0, fmt.Errorf("testdb: read -test.parallel: %w", err)
+	}
+	if namesParallel(args) || tests <= TestsAtWork {
+		return tests, nil
+	}
+	if err := flag.Set("test.parallel", strconv.Itoa(TestsAtWork)); err != nil {
+		return 0, fmt.Errorf("testdb: set -test.parallel to %d: %w", TestsAtWork, err)
+	}
+	return TestsAtWork, nil
+}
+
+// namesParallel reports whether args, a test binary's command line, name -test.parallel, with one
+// dash or two, its value after an equals sign or in the next argument. The flag package reads no
+// flag past "--".
+func namesParallel(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		name, isFlag := strings.CutPrefix(arg, "-")
+		if !isFlag {
+			continue
+		}
+		name, _, _ = strings.Cut(strings.TrimPrefix(name, "-"), "=")
+		if name == "test.parallel" {
+			return true
+		}
+	}
+	return false
+}
+
+// slotsOverride is SlotsEnv's slot count, 0 where the variable is unset, and an error naming the
+// variable and its value where that is not a positive integer.
+func slotsOverride() (int, error) {
+	value, set := os.LookupEnv(SlotsEnv)
+	if !set {
+		return 0, nil
+	}
+	count, err := strconv.Atoi(value)
+	if err != nil || count < 1 {
+		return 0, fmt.Errorf("testdb: %s=%q is not a positive integer", SlotsEnv, value)
+	}
+	return count, nil
+}
+
+// serverSlots reads the slot count of server and its system identifier, which names its slot
+// directory, over one connection to its postgres database, closed before any wait. The count is
+// max_connections less superuser_reserved_connections, reserved_connections and OtherClients,
+// over SlotConnections, and at least 1: 49 for CI's max_connections 1000. reserved_connections is
+// PostgreSQL 16's; a server before it knows no such setting (SQLSTATE 42704) and reserves none.
+// pg_control_system() needs no superuser. The connect is bounded as a TestMain's are
+// (WithConnectEnd with testwait.MainGiveUpAt), and the reads by the same end.
+func serverSlots(server url.URL) (int, string, error) {
+	end, bounded := testwait.MainGiveUpAt()
+	admin, err := WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
+	if err != nil {
+		return 0, "", err
+	}
+	ctx := context.Background()
+	if bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, TimeoutUntil(end))
+		defer cancel()
+	}
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return 0, "", fmt.Errorf("testdb: connect to the Postgres server at %s to read its connection budget: %w", server.Host, err)
+	}
+	defer conn.Close(context.Background())
+	var settings [3]int
+	for i, name := range []string{"max_connections", "superuser_reserved_connections", "reserved_connections"} {
+		var value string
+		err := conn.QueryRow(ctx, "show "+name).Scan(&value)
+		var pgErr *pgconn.PgError
+		if name == "reserved_connections" && errors.As(err, &pgErr) && pgErr.Code == "42704" {
+			continue
+		}
+		if err == nil {
+			settings[i], err = strconv.Atoi(value)
+		}
+		if err != nil {
+			return 0, "", fmt.Errorf("testdb: read %s on %s: %w", name, server.Host, err)
+		}
+	}
+	var id string
+	if err := conn.QueryRow(ctx, "select system_identifier::text from pg_control_system()").Scan(&id); err != nil {
+		return 0, "", fmt.Errorf("testdb: read the system identifier of %s: %w", server.Host, err)
+	}
+	return max(1, (settings[0]-settings[1]-settings[2]-OtherClients)/SlotConnections), id, nil
+}
+
+// need is what one binary asks of a server's budget: its tests at work at once, the Dispatch
+// server processes it runs beside them at once, and the fewest of those it can run with.
+type need struct{ tests, processes, fewest int }
+
+// slots is the slots n asks for: one for each test, one for the binary's harness (its template
+// connection, its admin pool and its copies), and one for each Dispatch process.
+func (n need) slots() int { return n.tests + 1 + n.processes }
+
+// takeSlotsIn is TakeSlots's take of a binary of need n, of the count slots of dir, the slot
+// directory of the server named server (its host:port, which the lines print); it writes its
+// lines to w.
+//
+// A copy of a binary that holds slots takes none and waits for none (copyOf). Every other binary
+// takes k, n's slots but at most count: it locks dir's gate, then slot-0 .. slot-<count-1> until it
+// holds k, each with LOCK_EX|LOCK_NB and, while one is held elsewhere, again at testwait's pace
+// until testwait.InHelper's bound; it writes its pid and name into each file it locks, frees the
+// gate once it holds k, and keeps its slots until it ends (heldSlots). There is no deadlock: a
+// binary waits only before its take is done, never while it holds the slots of a finished take,
+// and only the gate's holder waits while it holds slots, for slots that binaries free as they end.
+//
+// With k below n's slots it runs fewer: tests' = max(1, tests*(k-1)/(slots-1)), set as
+// -test.parallel, and processes' = max(fewest, processes*(k-1)/(slots-1)). So a binary with no
+// processes uses at most its slots, and at a slot count of 1 binaries run one after the other.
+// cmd/dispatch's floor, fewest, is the one case a binary can run past its slots: it runs fewest
+// processes beside a test however few slots it took.
+//
+// At the bound it frees what it took and answers InHelper's error and who holds the slots. It
+// answers any other failure, of a file or a lock, with an error naming it.
+func takeSlotsIn(dir, server string, count int, n need, w io.Writer) (Slots, error) {
+	started := time.Now()
+	holders, err := slotHolders(dir)
+	if err != nil {
+		return Slots{}, err
+	}
+	if holder, ok := copyOf(holders); ok {
+		fmt.Fprintf(w, "testdb: a copy of pid %d, which holds slots on %s: taking none\n", holder, server)
+		return Slots{Of: count, Tests: n.tests, Processes: n.processes, Copy: true, Dir: dir}, nil
+	}
+	k := min(n.slots(), count)
+	take, err := openTake(dir, count, k)
+	if err != nil {
+		return Slots{}, err
+	}
+	what := fmt.Sprintf("%d of %d test connection slots on %s in %s", k, count, server, dir)
+	var failed error
+	waiting := false
+	err = testwait.InHelper("testdb.TakeSlots", what, func() bool {
+		done, err := take.try()
+		if err != nil {
+			failed = err
+			return true
+		}
+		if !done && !waiting {
+			waiting = true
+			fmt.Fprintf(w, "testdb: waiting for %s; %s\n", what, take.waitingOn())
+		}
+		return done
+	})
+	if err != nil {
+		return Slots{}, take.giveUp(err, true)
+	}
+	if failed != nil {
+		return Slots{}, take.giveUp(failed, false)
+	}
+	tests, processes := n.tests, n.processes
+	if k < n.slots() {
+		tests = max(1, n.tests*(k-1)/(n.slots()-1))
+		processes = min(n.processes, max(n.fewest, n.processes*(k-1)/(n.slots()-1)))
+	}
+	line := fmt.Sprintf("testdb: took %d of %d test connection slots on %s after %s", k, count, server, time.Since(started).Round(time.Millisecond))
+	if tests < n.tests {
+		if err := flag.Set("test.parallel", strconv.Itoa(tests)); err != nil {
+			return Slots{}, take.giveUp(fmt.Errorf("testdb: set -test.parallel to %d: %w", tests, err), false)
+		}
+		line += fmt.Sprintf("; -test.parallel %d -> %d", n.tests, tests)
+	}
+	if processes < n.processes {
+		line += fmt.Sprintf("; Dispatch processes %d -> %d", n.processes, processes)
+	}
+	if err := os.Setenv(SlotHolderEnv, strconv.Itoa(os.Getpid())); err != nil {
+		return Slots{}, take.giveUp(fmt.Errorf("testdb: set %s: %w", SlotHolderEnv, err), false)
+	}
+	take.keep()
+	fmt.Fprintln(w, line)
+	return Slots{Took: k, Of: count, Tests: tests, Processes: processes, Dir: dir}, nil
+}
+
+// take is one binary's take of slots in progress: dir's gate, whether it holds it, and the slots
+// of count it holds, until it holds k.
+type take struct {
+	dir      string
+	count, k int
+	gate     *os.File
+	gated    bool
+	slots    []*os.File
+	has      []bool // has[i]: slot-<i> is among slots
+	owner    []byte // what the take writes into each file it locks (ownerLine)
+}
+
+// openTake opens dir's gate, made where it is missing, for a take of k of count slots.
+func openTake(dir string, count, k int) (*take, error) {
+	gate, err := os.OpenFile(filepath.Join(dir, "gate"), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("testdb: open the gate of the test connection slots: %w", err)
+	}
+	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(os.Args[0]))
+	return &take{dir: dir, count: count, k: k, gate: gate, has: make([]bool, count), owner: []byte(owner)}, nil
+}
+
+// try is one try of the take: it locks the gate where it does not hold it yet, then each free
+// slot until it holds k, and reports whether it does.
+func (t *take) try() (bool, error) {
+	if !t.gated {
+		locked, err := tryLock(t.gate)
+		if err != nil || !locked {
+			return false, err
+		}
+		t.gated = true
+		if err := own(t.gate, t.owner); err != nil {
+			return false, err
+		}
+	}
+	for i := 0; i < t.count && len(t.slots) < t.k; i++ {
+		if t.has[i] {
+			continue
+		}
+		slot, err := os.OpenFile(filepath.Join(t.dir, "slot-"+strconv.Itoa(i)), os.O_RDWR|os.O_CREATE, 0o644)
+		if err != nil {
+			return false, fmt.Errorf("testdb: open a test connection slot: %w", err)
+		}
+		locked, err := tryLock(slot)
+		if err != nil || !locked {
+			slot.Close()
+			if err != nil {
+				return false, err
+			}
+			continue
+		}
+		// Kept before the write, so a write that fails leaves it for giveUp to close.
+		t.slots, t.has[i] = append(t.slots, slot), true
+		if err := own(slot, t.owner); err != nil {
+			return false, err
+		}
+	}
+	return len(t.slots) == t.k, nil
+}
+
+// waitingOn is who holds the slots the take waits for (heldBy), and the gate's holder where the
+// take does not hold the gate and the holder's line in it reads.
+func (t *take) waitingOn() string {
+	text := heldBy(t.dir)
+	if !t.gated {
+		if pid, name, ok := readOwner(t.gate); ok {
+			text += fmt.Sprintf("; the gate held by pid %d (%s)", pid, name)
+		}
+	}
+	return text
+}
+
+// giveUp ends a take that failed with err, and answers err: it frees the slots the take holds,
+// then, where the wait reached its bound (waited), adds who holds the slots it waited for, and
+// frees the gate.
+func (t *take) giveUp(err error, waited bool) error {
+	for _, slot := range t.slots {
+		slot.Close()
+	}
+	t.slots = nil
+	if waited {
+		err = fmt.Errorf("%w; %s", err, t.waitingOn())
+	}
+	t.gate.Close()
+	return err
+}
+
+// keep ends a take that holds its k slots: it frees the gate and keeps the slots locked for the
+// life of the process (heldSlots).
+func (t *take) keep() {
+	_ = unix.Flock(int(t.gate.Fd()), unix.LOCK_UN)
+	t.gate.Close()
+	heldSlots = append(heldSlots, t.slots...)
+}
+
+// tryLock takes LOCK_EX|LOCK_NB on file, and reports whether it did: false where another open
+// file description holds a lock on the file.
+func tryLock(file *os.File) (bool, error) {
+	err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("testdb: lock %s: %w", file.Name(), err)
+	}
+	return true, nil
+}
+
+// own writes owner into file, which this process has just locked, in place of what its last
+// holder wrote. It writes before it truncates, so a reader sees the last holder's line or this
+// one's first, never an empty file (readOwner reads the first line).
+func own(file *os.File, owner []byte) error {
+	if _, err := file.WriteAt(owner, 0); err != nil {
+		return fmt.Errorf("testdb: write the holder of %s: %w", file.Name(), err)
+	}
+	if err := file.Truncate(int64(len(owner))); err != nil {
+		return fmt.Errorf("testdb: write the holder of %s: %w", file.Name(), err)
+	}
+	return nil
+}
+
+// readOwner is the pid and name the first line of file names ("<pid> <name>"), and false where
+// that line names none.
+func readOwner(file *os.File) (int, string, bool) {
+	buf := make([]byte, 512)
+	n, err := file.ReadAt(buf, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, "", false
+	}
+	line, _, _ := strings.Cut(string(buf[:n]), "\n")
+	pidText, name, ok := strings.Cut(line, " ")
+	pid, err := strconv.Atoi(pidText)
+	if !ok || err != nil || pid <= 0 {
+		return 0, "", false
+	}
+	return pid, name, true
+}
+
+// holder is a binary that holds slots of a directory right now: its pid, its name, and how many
+// slots it holds.
+type holder struct {
+	pid   int
+	name  string
+	slots int
+}
+
+// slotHolders is the binaries that hold slot files of dir right now, in pid order. A file's holder
+// is the pid its content names, where a LOCK_EX|LOCK_NB flock on a new descriptor of the file
+// fails because a lock is held on it; a file no lock is held on is held by nobody, whatever it
+// names, so a binary that ended, or a process that has since been given its pid, holds nothing.
+func slotHolders(dir string) ([]holder, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("testdb: read the test connection slots: %w", err)
+	}
+	var holders []holder
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "slot-") {
+			continue
+		}
+		pid, name, ok := lockedBy(filepath.Join(dir, entry.Name()))
+		if !ok {
+			continue
+		}
+		i := slices.IndexFunc(holders, func(h holder) bool { return h.pid == pid })
+		if i < 0 {
+			holders = append(holders, holder{pid: pid, name: name})
+			i = len(holders) - 1
+		}
+		holders[i].slots++
+	}
+	slices.SortFunc(holders, func(a, b holder) int { return cmp.Compare(a.pid, b.pid) })
+	return holders, nil
+}
+
+// lockedBy is the pid and name the slot file at path names, where a lock is held on it right now.
+// A probe lock that it takes, on a file no lock is held on, it releases and closes at once.
+func lockedBy(path string) (int, string, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, "", false
+	}
+	defer file.Close()
+	locked, err := tryLock(file)
+	if err != nil {
+		return 0, "", false
+	}
+	if locked {
+		_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)
+		return 0, "", false
+	}
+	return readOwner(file)
+}
+
+// heldBy says who holds dir's slots right now (slotHolders), by pid in pid order:
+// "held by pid <p> (<name>) x<slots>, …", or "held by nobody yet".
+func heldBy(dir string) string {
+	holders, err := slotHolders(dir)
+	if err != nil {
+		return err.Error()
+	}
+	if len(holders) == 0 {
+		return "held by nobody yet"
+	}
+	parts := make([]string, len(holders))
+	for i, h := range holders {
+		parts[i] = fmt.Sprintf("pid %d (%s) x%d", h.pid, h.name, h.slots)
+	}
+	return "held by " + strings.Join(parts, ", ")
+}
+
+// copyOf is the pid of the binary this one is a copy of, which takes no slots: the pid
+// SlotHolderEnv names, where that is another process and holds slots of the directory right now
+// (holders), or else this process's parent, where it holds them. A variable left over from a
+// binary that ended, or naming a pid the system has given another process, holds no lock, so it
+// exempts nothing.
+func copyOf(holders []holder) (int, bool) {
+	holds := func(pid int) bool {
+		return slices.ContainsFunc(holders, func(h holder) bool { return h.pid == pid })
+	}
+	if pid, err := strconv.Atoi(os.Getenv(SlotHolderEnv)); err == nil && pid != os.Getpid() && holds(pid) {
+		return pid, true
+	}
+	if parent := os.Getppid(); holds(parent) {
+		return parent, true
+	}
+	return 0, false
+}
