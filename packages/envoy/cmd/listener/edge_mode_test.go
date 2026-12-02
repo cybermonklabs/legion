@@ -514,6 +514,31 @@ func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	}
 }
 
+// An edge listener refuses to start beside ENVOY_LEGION_DAEMON_PRINCIPALS, in either principal
+// shape, naming the variable and not a principal's own refusal: the edge admits a broker token
+// alone, so no daemon's identity token reaches its delete route. A value of white space alone
+// names no daemon, and the edge starts.
+func TestAnEdgeRefusesToStartBesideALegionDaemonsPrincipal(t *testing.T) {
+	t.Parallel()
+	projects := edgeTestProjects(t)
+	broker := []string{
+		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
+		"ENVOY_PUBLIC_URL=https://edge.example",
+	}
+	for _, entry := range []string{"system:serviceaccount:legion:example-daemon=PRIV", "daemon@example.iam.gserviceaccount.com=PRIV"} {
+		env := append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS="+entry)
+		err := validateEdgeMode(projects, env)
+		want := "ENVOY_LEGION_DAEMON_PRINCIPALS set beside ENVOY_EDGE_PROJECTS="
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("an edge listener of %v with ENVOY_LEGION_DAEMON_PRINCIPALS=%s: %v, want the edge's refusal beginning %q", projects, entry, err, want)
+		}
+	}
+	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS= ")); err != nil {
+		t.Fatalf("an edge listener whose ENVOY_LEGION_DAEMON_PRINCIPALS is white space alone: %v, want it to start", err)
+	}
+}
+
 // A registration the edge refuses names exactly the topics it refuses, as the
 // registration carried them, so the client drops those and registers the rest again; the allowed
 // topic beside them is named nowhere, and nothing of the registration is stored.

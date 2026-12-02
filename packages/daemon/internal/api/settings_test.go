@@ -230,6 +230,7 @@ var settingsExcluded = map[string]string{
 	"ProviderKey.File":                   "the path of a file holding a credential",
 	"Config.OperatorTokenFile":           "the path of a file holding a credential",
 	"Config.EnvoyTokenFile":              "the path of a file holding a credential",
+	"Config.EnvoyDaemonTokenFile":        "the path of a file holding a credential: the daemon's own platform identity token, which its clean stop of a role's session presents",
 	"Config.NatsNkeySeedFile":            "the path of a file holding a credential",
 	"Config.NatsDaemonNkeySeedFile":      "the path of a file holding a credential",
 	"Config.NatsDaemonServiceTokenFile":  "the path of a file holding a credential",

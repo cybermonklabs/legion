@@ -954,7 +954,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, strings.TrimSpace(body.SourceSession)); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, strings.TrimSpace(body.SourceSession)); refusal != nil {
 			refusal.refuse(w, record, "source_session")
 			return
 		}
@@ -1261,7 +1261,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 // A request presenting a broker access token may remove only the registration of the session
 // that token names, and is refused 403 for any other (sessionNotBound): this route acts as the
 // session it names. The Claude Code /clear handoff still deregisters its predecessor, since it
-// does so while it is still that session.
+// does so while it is still that session. A Legion daemon's own principal
+// (ENVOY_LEGION_DAEMON_PRINCIPALS, legionDaemonPrincipals) removes, on this route alone, the
+// registration of a session whose every project the view answers public or that daemon serves.
 //
 // A delete that removed an entry this listener's cache held moves the session's known-session
 // record on, keeping its topics (session.KnownSessions.TouchWithin, which writes whatever the
@@ -1281,7 +1283,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, sessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, d.legionDaemons.stops(r), sessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -1505,7 +1507,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, strings.TrimSpace(request.SourceSession)); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, strings.TrimSpace(request.SourceSession)); refusal != nil {
 			refusal.refuse(w, record, "source_session")
 			return
 		}
@@ -2293,7 +2295,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			// /v1/interests/unsubscribe, the route every client hands a role back through,
 			// is scoped to the process that asks and cannot; closing this one needs a
 			// credential naming the process rather than the session.
-			if refusal := sessionNotBound(r, logger, sessions, view, dispatchPrincipal, sessionID); refusal != nil {
+			if refusal := sessionNotBound(r, logger, sessions, view, dispatchPrincipal, nil, sessionID); refusal != nil {
 				refusal.write(w, "session_id")
 				return
 			}
@@ -2516,7 +2518,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -3741,7 +3743,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
@@ -4229,7 +4231,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, body.SessionID); refusal != nil {
+		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, body.SessionID); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}

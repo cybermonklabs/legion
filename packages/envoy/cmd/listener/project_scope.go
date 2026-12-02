@@ -1041,10 +1041,13 @@ func registeringProjects(r *http.Request) []string {
 // The variables an edge listener refuses to start beside: each admits a caller by something other
 // than a broker token, or serves a route the edge does not. ENVOY_DISPATCH_PRINCIPAL is among
 // them: it names the one identity-token caller whose send may carry a role mark (sendHandler), and
-// Dispatch sends through a shared listener, as no session of the edge sends as Dispatch.
+// Dispatch sends through a shared listener, as no session of the edge sends as Dispatch. So is
+// ENVOY_LEGION_DAEMON_PRINCIPALS: it names the identity-token callers whose clean stop removes a
+// session's registration (legionDaemonPrincipals), and the edge admits no identity token.
 var edgeRefusedSettings = []string{
 	"ENVOY_API_TOKEN",
 	"ENVOY_DISPATCH_PRINCIPAL",
+	"ENVOY_LEGION_DAEMON_PRINCIPALS",
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
 	"ENVOY_SLACK_SIGNING_SECRET",
@@ -1056,10 +1059,11 @@ var edgeRefusedSettings = []string{
 const edgeRefusedPrefix = "ENVOY_OIDC_"
 
 // validateEdgeMode is the edge's start rule: an edge listener, one serving edgeProjects, refuses
-// to start beside the shared token, any ENVOY_OIDC_* setting, ENVOY_DISPATCH_PRINCIPAL, the
-// webhooks or a webhook secret, or with the broker-token settings incomplete or unset, since it
-// admits a broker token alone; each refusal names the variable. environ is the process's
-// environment as os.Environ writes it. A listener serving no project is not checked.
+// to start beside the shared token, any ENVOY_OIDC_* setting, ENVOY_DISPATCH_PRINCIPAL,
+// ENVOY_LEGION_DAEMON_PRINCIPALS, the webhooks or a webhook secret, or with the broker-token
+// settings incomplete or unset, since it admits a broker token alone; each refusal names the
+// variable. environ is the process's environment as os.Environ writes it. A listener serving no
+// project is not checked.
 func validateEdgeMode(edgeProjects []string, environ []string) error {
 	if len(edgeProjects) == 0 {
 		return nil

@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -547,6 +548,21 @@ func principalActsAsAnySession(r *http.Request, dispatchPrincipal string) bool {
 	return dispatchPrincipal != "" && verifiedPrincipal(r) == dispatchPrincipal
 }
 
+// legionDaemonPrincipals are the Legion daemons' own principals (ENVOY_LEGION_DAEMON_PRINCIPALS,
+// resolveListenerLegionDaemonPrincipals), each with the projects that daemon serves. A daemon's
+// clean stop of a role's session (DELETE /v1/sessions/<session>, the daemon's notify.DeleteSession)
+// is the backstop for a role whose process ended without removing its own registration, and
+// carries no broker token: the daemon presents a token of its own platform identity there.
+type legionDaemonPrincipals map[string][]string
+
+// stops is the projects whose sessions r's verified identity principal (verifiedPrincipal) may
+// remove the registration of without that session's broker token, whatever view answers them: the
+// projects of a Legion daemon's own principal, and none for every other request. Only the delete
+// route asks it; on every other route a daemon's principal is any caller with no broker token.
+func (d legionDaemonPrincipals) stops(r *http.Request) []string {
+	return d[verifiedPrincipal(r)]
+}
+
 // sessionNotBound is the refusal a write that acts as session gets from the credential the
 // request presented, and nil where it acts as that session. A broker token acts only as the
 // session it names (brokerSessionNotBound). A request with no broker token - the shared token, a
@@ -589,10 +605,18 @@ func principalActsAsAnySession(r *http.Request, dispatchPrincipal string) bool {
 // client_instance_id that DELETE carries decides something else and keeps deciding it: which
 // client instance's registration under that one session id may be removed.
 //
+// daemonProjects are the projects a request with no broker token acts as a session of whatever
+// view answers them: on DELETE /v1/sessions/<session>, the projects of the Legion daemon's own
+// principal the request proved (legionDaemonPrincipals.stops), so a daemon's clean stop removes
+// the registration of a session whose every project view answers public or that daemon serves,
+// and a registration listing another closing, private or unknown project is refused as any other
+// caller's is. Every other route passes none, so there a daemon's principal is any caller with no
+// broker token.
+//
 // An empty session is no refusal: the body names no session, so the request acts as none, and
 // nothing is recorded under another session's name. The two message routes alone allow that, and
 // what they produce is an envelope with no source session.
-func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal, sessionID string) *sessionRefusal {
+func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal string, daemonProjects []string, sessionID string) *sessionRefusal {
 	if _, proven := brokerCaller(r); proven {
 		if refusal := brokerSessionNotBound(r, logger, sessionID); refusal != "" {
 			return &sessionRefusal{message: refusal}
@@ -629,6 +653,9 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.
 	}
 	unknownProject := ""
 	for _, project := range entry.Projects {
+		if slices.Contains(daemonProjects, project) {
+			continue
+		}
 		switch answers.project(project).state {
 		case projectPublic:
 			continue

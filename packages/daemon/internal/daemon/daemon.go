@@ -2556,7 +2556,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], log),
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"], cfg.EnvoyDaemonTokenFile, log),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.secrets["ENVOY_TOKEN"]),
 		Clock:                     p.clock,
 		Log:                       log,
@@ -2643,7 +2643,10 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // a message to a released role raises the wake that brings it back rather than being stored for
 // a session nothing reads (the role claim stays until the listener's reaper frees it,
 // notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's
-// notices go through (notify.New), beside controller.NewProber, on the same base URL and bearer.
+// notices go through (notify.New), beside controller.NewProber, on the same base URL and bearer,
+// except that the delete presents the token of the daemon's own platform identity in
+// daemonTokenFile (`envoy_daemon_token_file`), read again at each stop, where the configuration
+// names one (notify.HTTPPublisher.StopsAs): no launch carries that file or its token.
 //
 // The machine calls it inside its own decision, under its lock, so the read and the delete run on
 // a goroutine of their own, on a context of their own that only cleanSessionStopBudget ends (send):
@@ -2677,11 +2680,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL, token string, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL, token, daemonTokenFile string, log *slog.Logger) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: notify.New(envoyURL, token), log: log}
+	stop := sessionStop{sessions: notify.New(envoyURL, token).StopsAs(daemonTokenFile), log: log}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()

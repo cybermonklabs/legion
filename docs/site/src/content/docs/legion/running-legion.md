@@ -967,6 +967,18 @@ What each part is for:
   of the token
   ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration)
   in docs/kubernetes.md).
+- **`envoy_daemon_token_file`** (optional) names the file of a token of the daemon's own platform
+  identity: a projected ServiceAccount token for the listener's `ENVOY_OIDC_AUDIENCE`, or a Google
+  identity token for its `ENVOY_OIDC_GOOGLE_AUDIENCE`. The daemon's clean stop of a role's session
+  presents it in place of the `envoy_token_file` bearer, and reads the file again at each stop;
+  every other call to the listener keeps the bearer. Name the same identity, with the projects the
+  daemon serves, in the listener's `ENVOY_LEGION_DAEMON_PRINCIPALS`, and the stop removes the
+  registration of a session of a closing or private project of them. Without either setting that
+  stop is refused `403 session_token_required` and logged at WARN. No pod receives the token: the
+  loader refuses the key when it names a file a launch carries (`envoy_token_file`,
+  `nats_nkey_seed_file`, the private-name rule file, `dispatch_token_file`,
+  `dispatch_token_transition_file`, a provider key's file). The daemon's identity must also be one
+  no pod's token proves, so `envoy_token_file` must not hold a token of it.
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that

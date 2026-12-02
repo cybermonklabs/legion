@@ -115,6 +115,11 @@ type listenerDeps struct {
 	// (resolveListenerDispatchPrincipal): the one caller whose send may carry a role mark
 	// (sendHandler). Empty names nobody, and every send carrying one is refused.
 	dispatchPrincipal string
+	// legionDaemons is ENVOY_LEGION_DAEMON_PRINCIPALS, each Legion daemon's own verified principal
+	// with the projects it serves (resolveListenerLegionDaemonPrincipals): the callers whose clean
+	// stop removes the registration of a session of those projects (deleteSessionHandler). nil
+	// names none.
+	legionDaemons legionDaemonPrincipals
 	// relaySockets is an edge listener's relay sockets (relay_socket.go), nil on every other
 	// listener, which answers the socket's path 404 (relaySocketRoute).
 	relaySockets *relaySockets
@@ -1190,9 +1195,13 @@ func runListener(credentialWait time.Duration) {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Dispatch's own principal is read beside the bearers it is proved by, so a value no
-	// credential this listener takes could prove refuses the start.
+	// Dispatch's own principal and each Legion daemon's are read beside the bearers they are
+	// proved by, so a value no credential this listener takes could prove refuses the start.
 	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	legionDaemons, err := resolveListenerLegionDaemonPrincipals(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1246,6 +1255,7 @@ func runListener(credentialWait time.Duration) {
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
 	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	logger.Info("listener Legion daemon stops: " + describeListenerLegionDaemonPrincipals(legionDaemons))
 	// The operator's limit on the messages each agent session sends, read beside the API auth
 	// settings so a value it refuses stops the start before the listener connects to NATS, and
 	// stated in one line either way (sender_limit.go).
@@ -1941,6 +1951,7 @@ func runListener(credentialWait time.Duration) {
 		sendsToUnresponsive: sendsToUnresponsive,
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
+		legionDaemons:       legionDaemons,
 		relaySockets:        sockets,
 		repositories:        repositories,
 	}

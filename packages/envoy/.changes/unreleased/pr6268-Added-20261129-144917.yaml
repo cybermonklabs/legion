@@ -39,6 +39,12 @@ body: |-
   registration lists a closing, private or unknown project is refused `403`
   with reason `session_token_required`, and a repeated publish or send answers a closing or private
   project's stored copy whole only to a broker token that sees the project.
+  A Legion daemon's own principal, named in `ENVOY_LEGION_DAEMON_PRINCIPALS` as
+  `<principal>=<PROJECT>[,<PROJECT>…]` entries separated by spaces, removes with
+  `DELETE /v1/sessions/<session>` the registration of a session whose every project is public or
+  one of that principal's, so the daemon's clean stop of a role's session reaches its own closing
+  or private projects; on every other route it is any caller with no broker token. An entry whose
+  principal no identity pair admits, or whose project is no project key, refuses the start.
 time: 2026-11-29T14:49:17Z
 custom:
     Issue: pr6268

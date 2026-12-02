@@ -13,9 +13,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
@@ -187,13 +189,28 @@ type Publisher interface {
 type HTTPPublisher struct {
 	baseURL string
 	token   string
-	client  *http.Client
+	// stopTokenFile is `envoy_daemon_token_file`, the file of a token of the daemon's own platform
+	// identity that DeleteSession presents in token's place, "" for none (StopsAs).
+	stopTokenFile string
+	client        *http.Client
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
 // (`envoy_token_file`), sent on every publish; "" sends none, for a listener that requires none.
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
+}
+
+// StopsAs has p's DeleteSession present the token in file, `envoy_daemon_token_file`, in place of
+// p's own bearer, and answers p. That token is of the daemon's own platform identity (a projected
+// ServiceAccount token, or a Google identity token), which the listener's
+// ENVOY_LEGION_DAEMON_PRINCIPALS names with the projects the daemon serves, so the listener
+// removes the registration of a session of a closing or private project for this daemon's stop
+// and for no pane's. The file is read again before each stop, since such a token rotates. Every
+// other call keeps p's bearer, and "" leaves DeleteSession on it too.
+func (p *HTTPPublisher) StopsAs(file string) *HTTPPublisher {
+	p.stopTokenFile = file
+	return p
 }
 
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
@@ -619,8 +636,14 @@ type DeleteConditions struct {
 // registry that holds no record for the session answers 404: it is already gone, which is the
 // outcome asked for, so that is no failure.
 //
-// The two conditions it carries, and why neither alone would do, are on DeleteConditions.
+// The two conditions it carries, and why neither alone would do, are on DeleteConditions. It
+// presents the daemon's own token where StopsAs named its file (stopToken), and p's bearer
+// otherwise; a token file that cannot be read sends no stop.
 func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, conditions DeleteConditions) (SessionDeleted, error) {
+	token, err := p.stopToken()
+	if err != nil {
+		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, err)
+	}
 	target := fmt.Sprintf("%s/v1/sessions/%s?if_not_registered_after=%d",
 		p.baseURL, url.PathEscape(session), conditions.NotRegisteredAfter.UnixMilli())
 	if conditions.ClientInstanceID != "" {
@@ -630,8 +653,8 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	if err != nil {
 		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
@@ -659,4 +682,25 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	}
 	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, response.Status, excerpt(body, cut))
+}
+
+// stopToken is the bearer DeleteSession presents: the token in stopTokenFile, read at this call,
+// where StopsAs named one, and p's own bearer otherwise. The file is read as the daemon reads every
+// secret's pointer (config.ReadSecretPointer, which this package sits below): its contents
+// trimmed, and a file that is missing, unreadable or blank a failure naming the key, never a
+// fallback to p's bearer, which the listener refuses for a session of a closing or private
+// project. The token never appears in an error.
+func (p *HTTPPublisher) stopToken() (string, error) {
+	if p.stopTokenFile == "" {
+		return p.token, nil
+	}
+	contents, err := os.ReadFile(p.stopTokenFile)
+	if err != nil {
+		return "", fmt.Errorf("envoy_daemon_token_file names a file that could not be read: %w", fileerr.Err(err))
+	}
+	token := strings.TrimSpace(string(contents))
+	if token == "" {
+		return "", fmt.Errorf("envoy_daemon_token_file names %s, which is empty", p.stopTokenFile)
+	}
+	return token, nil
 }

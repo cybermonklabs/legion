@@ -243,6 +243,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
+			Name: "envoy_daemon_token_file", Default: "none: the daemon's clean stop of a role's session presents the `envoy_token_file` bearer", RequiredBy: "no",
+			Description: "The file holding a token of the daemon's own platform identity — a projected Kubernetes ServiceAccount token for the listener's `ENVOY_OIDC_AUDIENCE`, or a Google identity token for its `ENVOY_OIDC_GOOGLE_AUDIENCE` — which the daemon's clean stop of a role's session alone presents to the Envoy listener, read afresh at each stop; the listener's `ENVOY_LEGION_DAEMON_PRINCIPALS` names that identity with the projects the daemon serves, so the stop removes the registration of a session of a closing or private project of them. No pod receives it, and a file a launch carries is refused.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyDaemonTokenFile = v }),
+		},
+		{
 			Name: "nats_urls", Default: "none: the daemon reads no notification stream", RequiredBy: "when runtime is kubernetes: every pod's Envoy client connects to NATS, and when `dispatch_url` is configured: the workflow's intake reads Envoy's notification stream",
 			Description: "The NATS URLs the daemon and every pod's Envoy client connect to, in order and each once; the daemon reads Dispatch's issue events and each repository's GitHub events from the notification stream they carry.",
 			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NatsURLs = v }),
