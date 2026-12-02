@@ -89,7 +89,7 @@ const TONES = {
 } as const;
 
 /** Whose colours the card draws (`TONES`): `main`'s, as every surface of today's pages draws
- *  it, or the new issue page's (dispatch://INFRA-3940 R13). */
+ *  it, or the new issue page's. */
 export type CardPalette = keyof typeof TONES;
 
 /** One statement a decision shaped, by the tie the decision holds to it. */
@@ -119,7 +119,7 @@ export interface CardDecisionChange {
 }
 
 /**
- * A decision as the card draws it (R19, R20): the card's own shape, so each read a caller holds
+ * A decision as the card draws it: the card's own shape, so each read a caller holds
  * hands it its fields through an adapter (`adapters.ts`). Every field the card can draw that a
  * read may lack is optional, so a read that gains it hands it on with no change of the card.
  */
@@ -161,7 +161,7 @@ export interface DecisionText {
   readonly tree?: DisplayTree;
 }
 
-/** Draws the decision's text. Each surface hands the card a renderer of its own (R21). */
+/** Draws the decision's text. Each surface hands the card a renderer of its own. */
 export type DecisionTextRenderer = (text: DecisionText) => ReactNode;
 
 /** Where the card's links go, which the caller knows and the decision does not. */
@@ -204,7 +204,7 @@ export interface CardHeading {
 }
 
 export interface DecisionCardProps {
-  /** R20's setting: on, the card draws the author and the level word the read holds. */
+  /** The author setting: on, the card draws the author and the level word the read holds. */
   readonly authorLine: boolean;
   /** Change, on a decision that waits for review; none where the caller writes none. */
   readonly change?: CardChangeAct;
@@ -301,11 +301,10 @@ function StatementLink({
 }
 
 /**
- * The decision card (dispatch://INFRA-5702/spec#b-r-decision-card): one agent decision, or a
- * person's, on every surface that draws one. Its parts, in order: root R34's row - a bullet, the
- * heading, and at the right end of that line the kind, the author where the setting is on, and
- * the time; the text whole, through the caller's renderer; the level of uncertainty and its
- * reason; the statements it shaped, each by its first line as a link, with "Changed since" and
+ * The decision card: one agent decision, or a person's, on every surface that draws one. Its
+ * parts, in order: the first line - a bullet, the heading, the kind, the author where the setting
+ * is on, and the time; the text whole, through the caller's renderer; the level of uncertainty and
+ * its reason; the statements it shaped, each by its first line as a link, with "Changed since" and
  * "out of date" where they apply; "The ask it answers" for each ask a person's decision answers;
  * the state word; and Keep and Change on a decision that waits for review. Its root carries
  * `data-decision-card`.
@@ -313,8 +312,7 @@ function StatementLink({
  * It writes nothing of its own: Keep and Change call the acts its caller hands it, so a caller
  * hands it another write with no change of the card. It reads nothing of its own: a statement's
  * words are its caller's (`StatementLink`). It imports neither `DecisionActions` nor
- * `RowText` (R21), and no file under `features/issue-page/` (R22). The caller draws the frame
- * around it.
+ * `RowText`, and no file under `features/issue-page/`. The caller draws the frame around it.
  */
 export function DecisionCard({
   authorLine,

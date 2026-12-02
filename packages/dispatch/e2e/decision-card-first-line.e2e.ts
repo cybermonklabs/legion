@@ -1,14 +1,14 @@
 /** The decision card's first line, read across the window's widths on each surface that draws an
- *  agent's decision (dispatch://INFRA-6749): from 32rem of card the heading stands beside the end
+ *  agent's decision: from 32rem of card the heading stands beside the end
  *  (the kind, the author where the surface draws one, and the time) only where it keeps 20rem,
  *  and otherwise takes the whole row with the end on the next line from its left edge; under
- *  32rem the line is main's, the heading on its own line and the end under it. These
+ *  32rem the heading stands on its own line and the end under it. These
  *  rows need the real server: the decision's tie to the statement it shapes is the server's to
  *  index (`awaitDecisions` waits for it), and Dashboard draws the decision only because the
  *  server reads it as waiting on the reader's review, as the Decisions tab and the comments margin
  *  draw it from the server's decisions read. */
 
-// DOM contract (INFRA-6749, over INFRA-5702's decision card):
+// DOM contract:
 //
 // - The card's root is `[data-decision-card]`, the container its rule reads
 //   (`@container/decision-card`). Its first child is the bullet column, 18 px and a gap of 8 px,
@@ -76,7 +76,7 @@ const SWEEP: readonly number[] = [
   1920,
 ];
 
-/** Which main this run's server is, read once per worker (R27). */
+/** Which main this run's server is, read once per worker. */
 const thisMain = mainOfThisRun();
 test.use({ signedIn: READER });
 
@@ -307,7 +307,7 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
       `${said}: the end starts left of the heading's right edge`
     ).toBeGreaterThanOrEqual(read.heading.right - 1);
   } else {
-    // Under the heading from 32rem of card, and main's line under 32rem: the same three facts.
+    // Under the heading from 32rem of card, and under 32rem: the same three facts.
     expect(
       Math.abs(heading - row),
       `${said}: the heading does not take the whole row`
@@ -438,8 +438,7 @@ async function stepAtRow(
   );
 }
 
-/** Today's Dashboard of the seeded issue, and the decision's card in its list of what waits,
- *  whose end names the decision's kind and the seed's author. */
+/** Today's Dashboard of the seeded issue, and the decision's card in its list of what waits. */
 async function dashboardToday(page: Page, seeded: Seeded): Promise<Locator> {
   await page.goto(`/issues/${seeded.key}/dashboard`);
   const panel = page.locator("#issue-dashboard-panel");
@@ -462,11 +461,9 @@ async function decisionOnDashboard(root: Locator, seeded: Seeded): Promise<Locat
   return card;
 }
 
-/** Widens the comments margin's column to its widest, 60 % of the window, by its separator's
- *  ArrowLeft: until `aria-valuenow` reaches `aria-valuemax`, one step at a time, each step's
- *  width waited for. The margin reads its widest in its own render, which a resize of the window
- *  does not cause, so a first press renders it again at the window's width before the two values
- *  are read. */
+/** The margin reads its widest in its own render, which a resize of the window does not cause,
+ *  so a first press renders it again at the window's width before `aria-valuenow` and
+ *  `aria-valuemax` are read. */
 async function widenMargin(page: Page, at: string): Promise<void> {
   const handle = marginResizeHandle(page);
   await expect(handle, `${at}: the margin draws no Resize margin separator`).toBeVisible();
@@ -510,11 +507,8 @@ async function openReviewPanel(page: Page, at: string): Promise<void> {
   );
 }
 
-// On Dashboard the end reads "Agent's decision · Author unknown" and the time on this main,
-// because the read Dashboard draws names no author. Beside it, main's heading kept only what the
-// end left (`flex-1` against an end that does not shrink), 242 px of a 546 px row. Each width
-// must give the heading 20rem beside the end, or the whole row with the end under it, on today's
-// Dashboard and on the new page's.
+// Each width must give the heading 20rem beside the end, or the whole row with the end under it,
+// on today's Dashboard and on the new page's.
 // SLOW(>=2s): seed a decision the server indexes, then read Dashboard at 26 widths on two pages.
 test("on Dashboard the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
@@ -565,7 +559,7 @@ test("on today's Decisions tab the decision card's heading and end share one lin
 
 // The comments margin is the card's narrowest surface at its default 384 px; widened to its
 // widest, 60 % of the window, it gives the card more than 512 px from 1280 px up, and its sheet
-// under 1280 px gives the card the window less its padding. Each width must keep the rule there.
+// under 1280 px gives the card the window less its padding.
 // SLOW(>=2s): seed a decision the server indexes, then widen the margin and read it at 26 widths.
 test("in today's comments margin the decision card's heading keeps 20rem beside its end, or takes the row", async ({
   page,
@@ -592,7 +586,7 @@ test("in today's comments margin the decision card's heading keeps 20rem beside 
   });
 });
 
-// A phone's card is under 32rem, where the line is main's: the heading on a line of its own and
+// A phone's card is under 32rem, where the heading stands on a line of its own and
 // the end under it from its left edge, each part of the end whole. WebKit, the engine iOS Safari
 // lays the card out in, runs it too (`webkit-iphone`).
 // SLOW(>=2s): seed a decision the server indexes, then load Dashboard, which waits on every read.
