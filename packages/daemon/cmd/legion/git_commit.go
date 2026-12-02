@@ -305,7 +305,7 @@ func stashSource(f commitFile, path string, readStdin, onStandardInput bool, rou
 	case onStandardInput:
 	case route == stashOnStandardInput:
 		stash.gitPath = "/dev/stdin"
-	default: // stashThroughDescriptor: readFile makes no such stash on stashNone.
+	default:
 		if _, err := unix.FcntlInt(file.Fd(), unix.F_SETFD, 0); err != nil {
 			file.Close()
 			return "", readDeclined, nil, fmt.Errorf("keep the text git can no longer read open for git: %w", err)

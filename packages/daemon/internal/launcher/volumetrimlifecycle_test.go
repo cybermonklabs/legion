@@ -396,7 +396,7 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
 	const (
-		step    = 2 * time.Second        // the trimmer's clock at each of its readings
+		step    = 2 * time.Second
 		stopAt  = 10                     // the reading the stop arrives at: the sweep's start, the used-path set's, then the listing's eighth
 		listing = 150 * time.Millisecond // the wall clock each reading of the listing costs once the stop has arrived
 	)
@@ -478,14 +478,14 @@ func TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInside
 func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace(t *testing.T) {
 	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
 	// launcher reads to tell whether it is the container's first process.
-	const blockAt = 3 // the target of the second walk the stop arrives in
+	const blockAt = 3
 	grace := shim.DefaultStopGrace
 	f := newTrimFixture(t, 10) // forty entries, four points: the first sweep leaves 86%, still at the high mark
 	f.useVolume(f.modelled(90))
 	f.setSettings(trimSettings())
 
 	var armed atomic.Bool
-	var blocked string // the name of the target the walk blocks in, written before walking closes
+	var blocked string
 	walking, release := make(chan struct{}), make(chan struct{})
 	releaseWalk := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseWalk)
@@ -527,7 +527,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 
 	f.clock.advance(volumeWalkInterval + time.Minute)
 	armed.Store(true)
-	f.tickUntil("the sweep ended") // the walk is held at its third target until the container stops
+	f.tickUntil("the sweep ended")
 	awaitClosed(t, walking, "the second sweep's size walk to reach its third target")
 
 	stoppedAt := time.Now()
@@ -829,7 +829,7 @@ func TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport(t *
 	f := newTrimFixture(t, 25) // a hundred entries: the first sweep ends on its budget and leaves the rest
 	f.useVolume(func(call int) volumeUsage {
 		if call == 1 {
-			return usageAt(90) // the interval reading that starts the first sweep
+			return usageAt(90)
 		}
 		// Every reading after it: still above the high mark, so the interval after the first
 		// sweep starts a second one, and two points below the first, so the first sweep freed
@@ -947,7 +947,7 @@ func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testi
 			ackPod(pod, trimSettings())
 			trim := trims.await()
 
-			f.tickUntil("the sweep ended") // the walk is held at its first directory until the case releases it
+			f.tickUntil("the sweep ended")
 			awaitClosed(t, walking, "the size walk the report is built from")
 
 			// The daemon goes away with the report half made, and its answer to the redial is
