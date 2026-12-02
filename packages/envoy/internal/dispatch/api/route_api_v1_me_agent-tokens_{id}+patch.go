@@ -16,11 +16,12 @@ var _ = declareRoute(routeDecl{
 		"A personal token cannot edit a token whose current list includes a project the caller cannot see (400 TOKEN_PROJECTS_INPUT). " +
 		"That refusal names no project. A supplied key the caller cannot see gets the same refusal as a nonexistent key. " +
 		"Only a key supplied in the request can appear in a project refusal. A token of another person's, or none, is 404 NOT_FOUND.",
-	Handler:     (*server).updateAgentToken,
-	Successor:   successorIs(http.MethodPatch, "/me/agent-tokens/{id}"),
-	WriteClass:  scopeSession,
-	ID:          &idRoute{Reason: "a personal agent token id"},
-	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
+	Handler:           (*server).updateAgentToken,
+	CreatesCredential: true,
+	Successor:         successorIs(http.MethodPatch, "/me/agent-tokens/{id}"),
+	WriteClass:        scopeSession,
+	ID:                &idRoute{Reason: "a personal agent token id"},
+	OAuthScopes:       routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.AgentToken{}, Request: updateAgentTokenScopesInput{},
 	},

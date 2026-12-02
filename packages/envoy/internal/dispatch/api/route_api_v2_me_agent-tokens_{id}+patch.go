@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
+		CreatesCredential: true,
 		Description: "Replace the scopes, project list, or both of one of the caller's personal agent tokens " +
 			"({scopes?, projects?}). Omit a field to keep its value. With neither field the response is 400 " +
 			"TOKEN_SCOPES_INPUT. A read-only token can change its projects but not its scopes. A set that names read " +
