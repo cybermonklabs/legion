@@ -193,13 +193,35 @@ func (c IdleClaim) SuspensionHolds() bool {
 	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
+// StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
+// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
+// the place of the run's task where that place is a step (plan_tasks.running_kind 'step'),
+// whatever the task's state, since a task keeps its place when it is stopped, held, done or left;
+// and the empty string where the run has no plan rows or the task's place is no step: no act yet
+// (a task that has not started, or that stopped before its first step), its retro or its merge.
+// It reads the run's one task: plan.Supported refuses a plan of more than one task (its
+// manyTasks), so the subquery finds one row at most. A release that runs a second task of an issue
+// changes this read with it, since a second row would fail every statement that embeds it.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the issue's own
+// record (record's issueColumns, record.Issue.StepRole), the value each write of an issue
+// records in issues.observed_step_role (record.Postgres.PutIssue), and the idle view
+// (store's readIdleView, IdleView.StepRole).
+func StepRoleSQL(key, generation string) string {
+	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+		and s.task = t.task and s.position = t.position
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'), '')`
+}
+
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, and the issue's own
 // place in the workflow, which is all the rule reads of where the issue stands (R20 of
 // dispatch://INFRA-3320: the daemon acts on each issue's own status, whatever stands above it).
 // Found is false for an issue the record does not hold under the daemon's own project, which is
 // no pod of the workflow's to release: a record another project's daemon keeps of the issue on a
-// shared database is not this daemon's (store.readIdleView).
+// shared database is not this daemon's (store.readIdleView). StepRole is the role StepRoleSQL
+// reads, read with the issue, as the issue's own record reads it (record.Issue.StepRole). At step
+// it names the worker of the issue's open phase, which no phase names.
 //
 // Tree and TreeGeneration are the tree the issue's record stores and that tree root's generation
 // (the issue's own where the root is not recorded), which the release's rows carry because the
@@ -215,6 +237,7 @@ type IdleView struct {
 	TreeGeneration uint64
 	Found          bool
 	Phase          phase.Phase
+	StepRole       claim.Role
 	Status         string
 	Generation     uint64
 	// AwaitingPerson is whether the issue itself waits on a person (phase awaiting_person) and

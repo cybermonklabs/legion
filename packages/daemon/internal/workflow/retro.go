@@ -321,8 +321,8 @@ func (e *Engine) spareRetroAgent(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // spareRole adds the role of agent's claim token to spared, once.
 func spareRole(spared []claim.Role, agent claim.Token) []claim.Role {
-	if role, ok := agent.Role(); ok && !slices.Contains(spared, role) {
-		spared = append(spared, role)
+	if slot, ok := agent.Slot(); ok && !slices.Contains(spared, claim.Role(slot)) {
+		spared = append(spared, claim.Role(slot))
 	}
 	return spared
 }
@@ -336,8 +336,8 @@ func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || open == nil {
 		return false, err
 	}
-	agent, ok := open.Agent.Role()
-	return ok && agent == role, nil
+	agent, ok := open.Agent.Slot()
+	return ok && agent == claim.Agent(role), nil
 }
 
 // retroReported takes the report of a retro after a close (intake.RetroReport, which the
@@ -498,7 +498,8 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	checking := check != nil && check.Open()
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
-	if role, ok := ended.Agent.Role(); ok && !(checking && check.Role == role) {
+	slot, ok := ended.Agent.Slot()
+	if role := claim.Role(slot); ok && !(checking && check.Role == role) {
 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "issue_close", Tree: issue.Tree, Role: role,
 			Generation: issue.Generation, Reason: reason}); err != nil {
 			return err

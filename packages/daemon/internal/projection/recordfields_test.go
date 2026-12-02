@@ -225,6 +225,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		SeenSeq:      90,
 		HeldSessionWrites: []record.HeldSessionWrite{{Session: "ses_planner_LEGION-501", Status: "done", Seq: 87,
 			At: projectedAt.Add(-3 * time.Hour)}},
+		StepRole: "checker",
 		// A person's claim a release left. Its instant is in a zone other than UTC, so the view's
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,

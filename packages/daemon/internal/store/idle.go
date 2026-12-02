@@ -962,6 +962,12 @@ func (s *Store) idleRecordsOf() IdleRecords {
 	return nil
 }
 
+// idleIssueSQL is readIdleView's read of the issue.
+var idleIssueSQL = `select i.tree, i.phase, i.status, i.generation,
+		coalesce((select root.generation from issues root where root.key = i.tree), i.generation),
+		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, ` + retroOpenOnIssue + `, ` + pods.StepRoleSQL("i.key", "i.generation") + `
+		from issues i where i.key = $1 and lower(i.project) = $2`
+
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is
 // the project token, as the claims hold it, records the record's half of the view (IdleRecords),
 // nil to read none of it, and gateRoots the reader of the gate roots a retro's wake holds
@@ -979,19 +985,17 @@ func (s *Store) idleRecordsOf() IdleRecords {
 // stored tree and its root's generation are read only for the rows the release before requires
 // (pods.IdleView.TreeGeneration), the issue's own generation where that root is not recorded.
 // Whether a retro after a close holds the pod (pods.IdleView.RetroHolds, retroHoldsPod) is read
-// with the issue's row (retroOpenOnIssue) and, where no retro of the issue's own is open, over the
-// retros whose chain can name the issue (takesRetroWake), so an issue with no record reads no
-// retro's.
+// with the issue's row (retroOpenOnIssue, idleIssueSQL) and, where no retro of the issue's own is
+// open, over the retros whose chain can name the issue (takesRetroWake), so an issue with no
+// record reads no retro's; and the role of the step the issue's task stands at is read in the same
+// statement (pods.IdleView.StepRole, over the issue's own key and generation).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, gateRoots GateRoots) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, treeGeneration int64
-	var issuePhase string
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation,
-		coalesce((select root.generation from issues root where root.key = i.tree), i.generation),
-		i.phase = 'awaiting_person', i.awaiting_answered_at is not null, `+retroOpenOnIssue+`
-		from issues i where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+	var issuePhase, stepRole string
+	err := tx.QueryRow(ctx, idleIssueSQL, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &treeGeneration,
-		&view.AwaitingPerson, &view.Answered, &view.RetroHolds)
+		&view.AwaitingPerson, &view.Answered, &view.RetroHolds, &stepRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -1005,6 +1009,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Found = true
 	view.Phase = phase.Phase(issuePhase)
+	view.StepRole = claim.Role(stepRole)
 	view.Generation, view.TreeGeneration = uint64(issueGeneration), uint64(treeGeneration)
 
 	claims, err := tx.Query(ctx, `select c.role, c.state, c.plugin_contract,
