@@ -122,7 +122,7 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // `person` or `approve` turn it away (gateRouteScopes).
 //
 // A caller that names a service and no person under the project scope named and names no project
-// is an account entry's that names no person and no project (cipher/exchange's Set.Pod): its
+// is an account entry's that names no person and no project (cipher/identity/kubernetes's AccountEntry): its
 // service is the account, system:serviceaccount:<namespace>:<name>, and its writes are recorded
 // under that account, as the session the token names acting for that service and for no person
 // (model.Actor.Service). writeNeedsASignedInPerson lets it write, since there is somebody to

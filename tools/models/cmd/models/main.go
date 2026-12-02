@@ -1,41 +1,72 @@
-// Command models validates and lists the repository's formal models and installs their pinned tools.
+// Command models checks the repository's formal models with pinned tools.
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/modeltools"
+	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-func main() { os.Exit(execute("", os.Args[1:], os.Stdout, os.Stderr)) }
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	status := executeContext(ctx, "", os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(status)
+}
 
 type usageError struct{ error }
 
 func execute(dir string, args []string, stdout, stderr io.Writer) int {
+	return executeContext(context.Background(), dir, args, stdout, stderr)
+}
+
+func executeContext(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(dir, stdout, stderr)
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
+	ctxErr := ctx.Err()
 	var manifestErr *manifest.Error
 	var usage usageError
+	var selectionErr *selection.Error
+	var runStatus runExit
 	switch {
+	case ctxErr != nil:
+		if err != nil && !errors.Is(err, ctxErr) && !errors.As(err, &usage) && !errors.As(err, &runStatus) {
+			fmt.Fprintf(stderr, "models: %v\n", err)
+		}
+		fmt.Fprintln(stderr, "models: interrupted")
+		return 1
 	case err == nil:
 		return 0
-	case errors.As(err, &manifestErr):
+	case errors.As(err, &manifestErr), errors.As(err, &selectionErr):
 		fmt.Fprintln(stderr, err)
 		return 2
 	case errors.As(err, &usage):
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return 2
+	case errors.As(err, &runStatus):
+		return int(runStatus)
 	default:
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return 1
 	}
+}
+
+func repoRoot(dir string) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+	return manifest.Root(".")
 }
 
 func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
@@ -57,19 +88,22 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 	var asJSON, java bool
 	command := func(name, description string, run func(*cobra.Command, string) error) *cobra.Command {
 		return &cobra.Command{Use: name, Short: description, Args: root.Args, RunE: func(cmd *cobra.Command, _ []string) error {
-			repo := dir
-			if repo == "" {
-				var err error
-				repo, err = manifest.Root(".")
-				if err != nil {
-					return err
-				}
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
+			repo, err := repoRoot(dir)
+			if err != nil {
+				return err
 			}
 			return run(cmd, repo)
 		}}
 	}
 	validate := command("validate", "Validate the model manifest", func(cmd *cobra.Command, repo string) error {
-		m, err := manifest.Load(cmd.Context(), repo)
+		ctx := cmd.Context()
+		m, err := manifest.Load(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}
@@ -77,7 +111,11 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		return err
 	})
 	list := command("list", "List models and their settings", func(cmd *cobra.Command, repo string) error {
-		m, err := manifest.Load(cmd.Context(), repo)
+		ctx := cmd.Context()
+		m, err := manifest.Load(ctx, repo)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return err
 		}
@@ -96,6 +134,6 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		_, err = io.WriteString(stdout, data)
 		return err
 	})
-	root.AddCommand(validate, list, tools, reads)
+	root.AddCommand(validate, list, tools, reads, newRun(dir, stdout, stderr))
 	return root
 }
