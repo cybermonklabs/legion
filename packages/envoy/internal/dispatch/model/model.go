@@ -124,6 +124,10 @@ type Credential struct {
 	// TokenID and TokenName name a personal token, and are empty for every other credential.
 	TokenID   string
 	TokenName string
+	// TokenExpiresAt is a personal token's expires_at, in UTC, and the zero time for every other
+	// credential. Each answer to a request the token makes names it (api's tokenExpiresHeader),
+	// so its holder reads when it stops working from any answer.
+	TokenExpiresAt time.Time
 	// ReadOnly is a credential that may only read. Two credentials set it: a broker-issued token
 	// its verifier decided is read-only (ciphertoken.Caller.ReadOnly), which the secrets broker
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a

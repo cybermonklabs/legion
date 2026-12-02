@@ -2077,6 +2077,11 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // credential one of the three ways or none, never two (ciphertoken.shapeOf), so a credential is
 // held to one of the three rules.
 //
+// Once the caller is resolved and before anything is answered, every answer to a request whose
+// personal token resolved names that token's expiry (nameTokenExpiry, tokenExpiresHeader), its
+// refusals here and those of every layer behind included; a request that presents no personal
+// token, or one whose token did not resolve, is answered without it.
+//
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
@@ -2095,6 +2100,8 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
+		// Before any answer, so a refusal here or by any layer behind carries it too.
+		nameTokenExpiry(w, r)
 		if !route.ResultsScope && resultsOnlyRequest(r) {
 			writeError(w, r, apicode.ResultsOnlyToken, resultsOnlyRefusal())
 			return

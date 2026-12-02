@@ -444,7 +444,14 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	conn, err := upgrader.Upgrade(w, r, nil)
+	// gorilla writes the 101 itself on the hijacked connection, with the header it is handed and
+	// none of w's, so the personal token's expiry the limited-token gate set (nameTokenExpiry) is
+	// handed on; a refused upgrade answers through w and carries it already.
+	var answered http.Header
+	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
+		answered = http.Header{tokenExpiresHeader: expires}
+	}
+	conn, err := upgrader.Upgrade(w, r, answered)
 	if err != nil {
 		return // the upgrader has answered the request
 	}

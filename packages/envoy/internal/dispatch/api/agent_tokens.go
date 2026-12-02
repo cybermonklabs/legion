@@ -492,8 +492,9 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the
-	// person's token, not the person at a browser.
-	credential := &model.Credential{Scopes: scopes, TokenID: id, TokenName: name}
+	// person's token, not the person at a browser. Its expiry rides on the credential to every
+	// answer the request gets (nameTokenExpiry).
+	credential := &model.Credential{Scopes: scopes, TokenID: id, TokenName: name, TokenExpiresAt: expiresAt.UTC()}
 	if readOnly {
 		credential.Scopes = slices.DeleteFunc(scopes, func(scope string) bool { return scope == model.ScopeRead })
 		credential.ReadOnly = true
@@ -503,6 +504,27 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		Owner:      &owner,
 		Credential: credential,
 	}, nil
+}
+
+// tokenExpiresHeader names, on each answer to a request a personal token makes, that token's
+// expires_at as an RFC 3339 time in UTC with every fractional digit it has: the text the token
+// lists answer for it (model.AgentToken.ExpiresAt). It is GitHub's answer,
+// GitHub-Authentication-Token-Expiration, which a script reads to warn as the date nears: the
+// holder learns when its token stops working from any answer, with no call of its own, and the
+// dispatch command warns in the token's last 7 days (packages/envoy-client). No answer to any
+// other credential carries it.
+const tokenExpiresHeader = "Dispatch-Token-Expires"
+
+// nameTokenExpiry sets tokenExpiresHeader on w where the caller r carries resolved to a personal
+// token (model.Credential.TokenExpiresAt), and sets nothing for every other request: one that
+// presents no personal token, and one whose token did not resolve (revoked, expired or unknown),
+// for which resolvedCredential answers nil. The limited-token gate calls it once it has resolved
+// the caller and before it answers anything (refuseLimitedToken), so a refusal by the gate or by
+// any layer behind it carries the header as a success does.
+func nameTokenExpiry(w http.ResponseWriter, r *http.Request) {
+	if credential := resolvedCredential(r.Context()); credential != nil && !credential.TokenExpiresAt.IsZero() {
+		w.Header().Set(tokenExpiresHeader, credential.TokenExpiresAt.Format(time.RFC3339Nano))
+	}
 }
 
 func newAgentToken() (string, [sha256.Size]byte, error) {

@@ -11,6 +11,7 @@ import {
   operandPath,
 } from "./askgate-marker";
 import { newAskCount } from "./askgate-new-asks";
+import type { RequestCredential } from "./bearer";
 import {
   commandHelp,
   commandName,
@@ -45,7 +46,7 @@ import {
   executeDispatchTool,
 } from "./dispatch-execute";
 import { unstorableBytes } from "./dispatch-file-text";
-import { DispatchClient, DispatchWriteLandedError } from "./dispatch-http";
+import { DispatchClient, DispatchWriteLandedError, readingTokenExpiry } from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -103,6 +104,9 @@ export interface DispatchCliIo {
   /** Waits between two polls of `dispatch login --device`'s code; a timer by default, a seam for
    *  a test that answers the poll at once. */
   readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+  /** The clock a personal token's expiry is read against (`runDispatchCli`'s `dispatchFetch`);
+   *  `Date.now` by default, a seam for a test that names the time. */
+  readonly now?: () => number;
 }
 
 /** What the `dispatch` command names itself when no host plugin's bundle runs it: a checkout's
@@ -162,6 +166,10 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
+/** How long before its personal token's expiry a run warns of it (spec R7): the token's last 7
+ *  days. */
+const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
+
 /** How a gated write gets AskGate's marker, as a refusal or a warn-mode warning tells the agent. */
 const LITERAL_FORM =
   "AskGate reviews a Dispatch write, and lets it post, only when it is sent as one bash call of literal words: `dispatch <command> <words…>`. Each word is plain text, text in single quotes (also over more than one line), or text in double quotes with no `$`, backtick or `\\`. A `\\` at the end of a line continues the command. Before it, one `cd <path> &&` is permitted; after it, one `2>&1`, one here-document opened with a quoted delimiter (`<<'EOF'`) and one `| head -n N` or `| tail -n N`. For text with `$` or a backtick in it, use `--<field>-file - <<'EOF'`. A variable, `~`, a glob, an assignment, another redirect (`2>/dev/null`, `> file`), another pipe, another command (`;`, `&&`, `||`), a loop, xargs, `bash -c`, a script, an alias, or a process that a program or an eval cell starts carries no marker.";
@@ -173,7 +181,8 @@ const LITERAL_FORM =
  *  command's, and `dispatch proxy`'s refusal of its session or of Dispatch's configuration. The
  *  proxy's own refusals (`dispatch proxy: …`) and `dispatch login`'s answers at the broker
  *  (`dispatch login: …`) are of neither form. The CLI's other `dispatch: ` lines refuse nothing:
- *  a result's warning (`dispatch: warning: `), the note that the session's state was not written
+ *  a result's warning (`dispatch: warning: `), a personal token's expiry among them
+ *  (`runDispatchCli`'s `dispatchFetch`), the note that the session's state was not written
  *  (STATE_WRITE_FAILED), and the notice of a file that is not read, printed beside a result. */
 const NOT_CALLED = /^dispatch ([a-z][a-z-]*) was not called: /;
 const NOT_A_REFUSAL = [
@@ -423,6 +432,27 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
+  // The fetch each Dispatch client of this run is built on, for the credential it presents. Where
+  // that is a bearer, as a personal token is, it reads every answer's expiry of the token
+  // (`readingTokenExpiry`), and the first one within the token's last TOKEN_EXPIRY_WARNING_MS,
+  // and not past, prints the run's one warning of it on standard error, however many requests the
+  // run makes. A broker token, a session's traded token and the token files present under DPoP,
+  // and Dispatch names no expiry to them nor to the shared token, so their runs print none.
+  let expiryWarned = false;
+  const dispatchFetch = (credential: RequestCredential): typeof fetch => {
+    const fetchImpl = io.fetchImpl ?? fetch;
+    if (credential.scheme !== "Bearer") return fetchImpl;
+    return readingTokenExpiry(fetchImpl, ({ text, at }) => {
+      const left = at - (io.now ?? Date.now)();
+      if (expiryWarned || left <= 0 || left > TOKEN_EXPIRY_WARNING_MS) return;
+      expiryWarned = true;
+      // Spec R7's words, a warning, which refuses nothing (`NOT_A_REFUSAL`), naming the expiry as
+      // Dispatch wrote it.
+      io.stderr(
+        `dispatch: warning: this personal token expires at ${text}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.\n`
+      );
+    });
+  };
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
@@ -605,7 +635,7 @@ export async function runDispatchCli(
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
-      const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
+      const client = new DispatchClient(url, credential, dispatchFetch(credential), {
         userAgent: io.userAgent,
       });
       const result = await sendApiCall(args, env, client);
@@ -675,11 +705,16 @@ export async function runDispatchCli(
           }
           // The client stops at the dry run's deadline and asks once within it
           // (askOnceWithinDryRun).
-          return new DispatchClient(settings.url, settings.credential, io.fetchImpl ?? fetch, {
-            signal: deadline,
-            ...askOnceWithinDryRun(deadlineMs),
-            userAgent: io.userAgent,
-          });
+          return new DispatchClient(
+            settings.url,
+            settings.credential,
+            dispatchFetch(settings.credential),
+            {
+              signal: deadline,
+              ...askOnceWithinDryRun(deadlineMs),
+              userAgent: io.userAgent,
+            }
+          );
         },
       });
       // The call prints what it throws as `messageFor` prints it, and exits 2 on a
@@ -712,6 +747,7 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
+  const fetchImpl = dispatchFetch(config.credential);
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
@@ -728,7 +764,7 @@ export async function runDispatchCli(
     sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
     config,
     env,
-    ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
+    fetchImpl,
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
   });
 

@@ -7,6 +7,7 @@ import {
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
+import { rfc3339Millis } from "./rfc3339";
 import { subjectsOverlap } from "./stream-topics";
 import {
   type DeliveryAnswer,
@@ -122,22 +123,11 @@ type DecodedRelayFrame = { readonly frame: RelayFrame } | { readonly error: stri
 
 const decoder = new TextDecoder();
 const DECIMAL = /^[0-9]+$/;
-// RFC 3339 with up to nine fractional digits. `Date.parse` reads at most milliseconds portably,
-// so the fraction is cut to three digits first.
-const RFC3339 = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
 
 function positiveInteger(text: string | null | undefined): number | undefined {
   if (text === null || text === undefined || !DECIMAL.test(text)) return undefined;
   const value = Number(text);
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function parseStoredAt(text: string): number | undefined {
-  const match = RFC3339.exec(text);
-  if (match === null) return undefined;
-  const fraction = (match[2] ?? "").padEnd(3, "0").slice(0, 3);
-  const ms = Date.parse(`${match[1]}.${fraction}${match[3]}`);
-  return Number.isNaN(ms) ? undefined : ms;
 }
 
 /** Reads a relay frame's headers; any header missing or malformed, or no reply, is an error. */
@@ -155,7 +145,7 @@ export function decodeRelayFrame(message: RelayMessage): DecodedRelayFrame {
   const delivered = positiveInteger(headers.get(RelayHeader.delivered));
   if (delivered === undefined) return { error: `bad ${RelayHeader.delivered}` };
   const storedAt = headers.get(RelayHeader.storedAt) ?? "";
-  const storedAtMs = parseStoredAt(storedAt);
+  const storedAtMs = rfc3339Millis(storedAt);
   if (storedAtMs === undefined) return { error: `bad ${RelayHeader.storedAt}` };
   return {
     frame: {
