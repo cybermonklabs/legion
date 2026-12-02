@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The planner's role prompt says that no task's `serves` names a requirement whose text starts
-  `Delivered by`, an integration task and a task that runs checks again after that issue's merge
-  included: the issue that the requirement names proves it with its own checks.
+  The planner's role prompt says that the checks of the issue a `Delivered by` requirement names
+  prove that requirement, so no task of the plan serves it, an integration task or a rerun of
+  checks after that issue's merge included.
 time: 2026-12-01T07:12:08Z
 custom:
     Issue: pr4596
