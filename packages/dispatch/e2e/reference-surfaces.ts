@@ -106,8 +106,10 @@ export async function settledQuestions(
 }
 
 /** One reference: its title, which its card and its peek head it with, and the name a bare
- *  address of it reads as on every surface - an issue's and a document's title, and a post's
- *  citation, its issue's key, its kind and its author. */
+ *  address of it reads as on every surface. An issue reads as its status mark and its key, so
+ *  its name is its key; its title is in the reference's accessible name (`issueReferenceName`).
+ *  A document reads as its title, and a post as its citation: its issue's key, its kind and its
+ *  author. */
 export interface Target {
   readonly address: string;
   readonly name: string;
@@ -320,7 +322,7 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
       },
       Issue: {
         address: `dispatch://${target.key}`,
-        name: `${target.key} Warm the cache`,
+        name: target.key,
         title: `${target.key} Warm the cache`,
       },
       Message: {
