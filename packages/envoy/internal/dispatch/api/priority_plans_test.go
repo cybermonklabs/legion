@@ -2,283 +2,142 @@ package api
 
 import (
 	"bytes"
-	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// priority_plans_test.go holds the priorities read to the work of the plans Postgres makes for
-// its statements' own arguments, on every run of one connection (INFRA-5362).
-//
-// The server's pool prepares every statement it sends (pgx's QueryExecModeCacheStatement), so a
-// connection runs a statement's first speedCustomPlans runs under plans made for their arguments
-// and may run every later one under the one generic plan Postgres then makes and keeps. The
-// statements of the priorities read once took the relations' seed as two arrays. While the seed
-// was read through unnest, whose rows a generic plan sizes at 10 whatever the arrays hold, the
-// four statements over it touched 6.7 to 45.8 times the shared buffers of the plans made for
-// their arguments under the generic plan, which the held connection ran from its sixth run on
-// (PostgreSQL 18.6, 2026-11-22); each form's one statement now reads the relations itself
-// (priorityMemberTerms). The test reads the plans a connection really ran, where the speed tests
-// (priority_speed_test.go) count each statement under a plan they force.
-
-// planRuns is how many times the test runs each priorities read on the held connection: the
-// speedCustomPlans runs Postgres plans for their own arguments, then the runs it may answer with
-// the generic plan it keeps from the sixth on.
+// planRuns reaches past the initial custom plans so PostgreSQL can choose its generic plan.
 const planRuns = 10
 
-// planBuffersRatio is the most shared buffers a statement of the read may touch on the held
-// connection, against the same statement on the same data under plan_cache_mode =
-// force_custom_plan (INFRA-5362's R1). On this corpus the plans made for the statements'
-// arguments touch the same count on every run but a connection's first, which touches up to
-// three buffers more, and the generic plans of the seed read through unnest touched 6.7 to 45.8
-// times as many, so twice stands well between the two.
+// planBuffersRatio is how many times the forced custom plan's buffers another plan may read.
 const planBuffersRatio = 2
 
-// TestPrioritiesReadKeepsItsPlans runs the priorities read, the whole body and the summary, ten
-// times on one held connection of the server's own pool, through the server's own read
-// (readPriorities), and holds every statement of every run to at most planBuffersRatio times the
-// shared buffers, hit plus read, that the same statement touches on a second connection set to
-// plan_cache_mode = force_custom_plan. It holds every run's answer, as the route encodes it, to be
-// the second connection's byte for byte.
-//
-// The plans are the ones the two connections ran, read from the notices auto_explain sends on
-// them (explainedStatements), so the reading adds no run of a statement and changes no plan
-// choice: the held connection's plan cache is the one a deployment's connections build. auto_explain
-// is loaded into each connection's session (LOAD), which the test database's superuser may do,
-// and reports each statement's top plan node, whose buffer counts cover the nodes below it.
-//
-// A run that reports a statement the baseline did not, misses one, or reports from another
-// connection fails, so a run that read nothing cannot pass, and each run's counts are printed.
+// TestPrioritiesReadKeepsItsPlans traces both route forms, then explains the same statements
+// and arguments under the forced plans and ten executions with PostgreSQL choosing the plan.
+// EXPLAIN EXECUTE advances the named statement's plan cache without requiring auto_explain.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
-	// Not parallel: it holds shared-buffer counts of its own statements to a ratio, and the
-	// shared buffers and their caching are the whole Postgres server's, which the package's
-	// parallel tests use at the same time; it runs alone, as it did on main.
+	// Not parallel: it compares the plans' shared-buffer counts on the same corpus.
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
-
-	baselinePlans := &explainedStatements{}
-	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
-		"set plan_cache_mode = force_custom_plan")
-	heldPlans := &explainedStatements{}
-	heldStore, heldBackend := explainingConnection(t, database, heldPlans)
-
-	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
-	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
-	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
-
-	reads := []struct {
-		name    string
-		summary bool
+	for _, form := range []struct {
+		name, target, bodySQL string
 	}{
-		{"the whole priorities body", false},
-		{"the priorities summary", true},
-	}
-	baselines := make([]priorityPlanRun, len(reads))
-	for index, read := range reads {
-		baseline := readPriorityPlans(t, baselineServer, baselinePlans, baselineBackend, read.summary)
-		total := 0.0
-		for _, statement := range baseline.statements {
-			total += statement.buffers
-		}
-		if len(baseline.statements) == 0 || total == 0 {
-			t.Fatalf("%s under force_custom_plan reported %d statements touching %.0f shared buffers: auto_explain reported no plan, so nothing would be held",
-				read.name, len(baseline.statements), total)
-		}
-		baselines[index] = baseline
-		t.Logf("%s answers %d bytes, sha256 %x; under force_custom_plan its %d statements touch %s shared buffers",
-			read.name, len(baseline.body), sha256.Sum256(baseline.body), len(baseline.statements), baseline.counts())
-		for number, statement := range baseline.statements {
-			t.Logf("  statement %d of %s: %.70s…", number+1, read.name, strings.Join(strings.Fields(statement.text), " "))
-		}
-	}
-
-	for run := 1; run <= planRuns; run++ {
-		for index, read := range reads {
-			baseline := baselines[index]
-			held := readPriorityPlans(t, heldServer, heldPlans, heldBackend, read.summary)
-			ordered, unmatched := held.inOrderOf(baseline)
-			if len(unmatched) > 0 || len(held.statements) != len(baseline.statements) {
-				t.Errorf("run %d of %s reported %d statements, want the %d the baseline reported; %d of them are not the baseline's: %q",
-					run, read.name, len(held.statements), len(baseline.statements), len(unmatched), unmatched)
-				continue
+		{"full", "/api/v1/priorities", priorityReadQuery},
+		{"summary", "/api/v1/priorities?summary=true", prioritySummaryQuery},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			var baseline [2][2]float64
+			var wantBody []byte
+			for _, mode := range []string{"force_custom_plan", "force_generic_plan", "auto"} {
+				t.Run(mode, func(t *testing.T) {
+					trace := &speedTrace{}
+					database := storetest.Reopened(t, corpus.database, func(config *pgxpool.Config) {
+						config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+						config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
+						config.ConnConfig.RuntimeParams["jit"] = "off"
+					})
+					handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+					response := listRead(t, handler, form.target, listReadOptions{counted: true})
+					if response.Code != http.StatusOK {
+						t.Fatalf("%s: HTTP %d, %s", form.target, response.Code, response.Body)
+					}
+					if mode == "force_custom_plan" {
+						wantBody = response.Body.Bytes()
+					} else if !bytes.Equal(response.Body.Bytes(), wantBody) {
+						t.Error("the route's answer differs from the forced custom plan")
+					}
+					statements, trips := trace.take()
+					if len(statements) != 2 || trips != 2 || statements[1].sql != form.bodySQL {
+						t.Fatalf("%s sent %d statements in %d round trips, want the live priorities and the %s statement in two trips", form.target, len(statements), trips, form.name)
+					}
+					conn, err := database.Pool.Acquire(t.Context())
+					if err != nil {
+						t.Fatalf("take the connection to explain the priorities read: %v", err)
+					}
+					defer conn.Release()
+					for index, statement := range statements {
+						name := fmt.Sprintf("priority_plan_%d", index)
+						if _, err := conn.Conn().Prepare(t.Context(), name, statement.sql); err != nil {
+							t.Fatalf("prepare statement %d: %v", index+1, err)
+						}
+						query := "explain (analyze, buffers, format json) execute " + name + speedLiterals(t, statement.arguments)
+						// Compare the first execution to the custom plan's first execution.
+						// It can read catalog pages for the new statement that later runs do not.
+						runs := 2
+						if mode == "auto" {
+							runs = planRuns
+						}
+						for run := 1; run <= runs; run++ {
+							var raw []byte
+							if err := conn.QueryRow(t.Context(), query).Scan(&raw); err != nil {
+								t.Fatalf("explain statement %d: %v", index+1, err)
+							}
+							var plan analyzedNode
+							if err := json.Unmarshal(explaintest.OnePlan(t, raw), &plan); err != nil {
+								t.Fatalf("read the plan of statement %d: %v", index+1, err)
+							}
+							buffers := plan.SharedHitBlocks + plan.SharedReadBlocks
+							if buffers == 0 {
+								t.Fatalf("statement %d touched no shared buffers: %s", index+1, raw)
+							}
+							if index == 1 {
+								for _, fault := range priorityPlanFaults(plan, form.name == "summary") {
+									t.Errorf("statement %d, run %d: %s", index+1, run, fault)
+								}
+							}
+							t.Logf("statement %d, run %d: %.0f shared buffers", index+1, run, buffers)
+							slot := 1
+							if run == 1 {
+								slot = 0
+							}
+							if mode == "force_custom_plan" {
+								baseline[index][slot] = buffers
+							} else if want := baseline[index][slot]; want > 0 && buffers > planBuffersRatio*want {
+								t.Errorf("statement %d, run %d: %.0f shared buffers, want at most %dx the custom plan's %.0f", index+1, run, buffers, planBuffersRatio, want)
+							}
+						}
+					}
+				})
 			}
-			t.Logf("run %2d of %s: %s shared buffers, against %s under force_custom_plan",
-				run, read.name, ordered.counts(), baseline.counts())
-			for number, statement := range ordered.statements {
-				allowed := planBuffersRatio * baseline.statements[number].buffers
-				if statement.buffers > allowed {
-					t.Errorf("run %d of %s: statement %d (%.60s…) touched %.0f shared buffers, %.1fx the %.0f it touches under force_custom_plan, want at most %dx (%.0f)",
-						run, read.name, number+1, strings.Join(strings.Fields(statement.text), " "), statement.buffers,
-						statement.buffers/baseline.statements[number].buffers, baseline.statements[number].buffers, planBuffersRatio, allowed)
+		})
+	}
+}
+
+// priorityPlanFaults checks the body statement, not the separate list of live priorities.
+// The issue, event and projection reads must use indexes. PostgreSQL may scan the
+// small ask and priority tables in these fixtures; count those buffers in the plan ratio.
+func priorityPlanFaults(plan analyzedNode, summary bool) []string {
+	indexes := []string{"issues_open_in_flight", "priority_members_open", "priority_members_origins"}
+	if !summary {
+		indexes = append(indexes, "priority_members_closed", "priority_members_newest")
+	}
+	var faults []string
+	used := map[string]bool{}
+	for _, node := range plan.everyNode() {
+		if node.Loops > 0 {
+			used[node.IndexName] = true
+		}
+		if node.NodeType == "Seq Scan" {
+			switch node.RelationName {
+			case "asks", "priority_nodes", "priority_tuples":
+				// On the measured corpus these scans read 8, 3 and 31 buffers respectively.
+				if node.SharedHitBlocks+node.SharedReadBlocks <= 64 {
+					continue
 				}
 			}
-			if !bytes.Equal(held.body, baseline.body) {
-				t.Errorf("run %d of %s answered %d bytes, sha256 %x, want the baseline's %d bytes, sha256 %x, byte for byte",
-					run, read.name, len(held.body), sha256.Sum256(held.body), len(baseline.body), sha256.Sum256(baseline.body))
-			}
+			faults = append(faults, "reads "+node.RelationName+" by sequential scan")
 		}
 	}
-}
-
-// priorityPlanRun is one priorities read on one connection: its answer as the route encodes it,
-// and each statement it ran as auto_explain reported it, in the order the reports arrived.
-type priorityPlanRun struct {
-	body       []byte
-	statements []explainedStatement
-}
-
-// counts is the run's shared buffer counts, one a statement, as the test prints them.
-func (r priorityPlanRun) counts() string {
-	counts := make([]string, len(r.statements))
-	for index, statement := range r.statements {
-		counts[index] = fmt.Sprintf("%.0f", statement.buffers)
-	}
-	return "[" + strings.Join(counts, " ") + "]"
-}
-
-// inOrderOf answers r's statements in the order of baseline's, matched by their text, and the
-// text of every statement of r that matches none of baseline's or one already matched. Matching
-// by text rather than by position leaves the test free of the order the notices arrive in.
-func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, []string) {
-	ordered := priorityPlanRun{body: r.body, statements: make([]explainedStatement, len(baseline.statements))}
-	matched := make([]bool, len(baseline.statements))
-	var unmatched []string
-	for _, statement := range r.statements {
-		found := false
-		for index, wanted := range baseline.statements {
-			if !matched[index] && wanted.text == statement.text {
-				ordered.statements[index], matched[index], found = statement, true, true
-				break
-			}
-		}
-		if !found {
-			unmatched = append(unmatched, fmt.Sprintf("%.60s…", strings.Join(strings.Fields(statement.text), " ")))
+	for _, index := range indexes {
+		if !used[index] {
+			faults = append(faults, "does not use "+index)
 		}
 	}
-	return ordered, unmatched
-}
-
-// readPriorityPlans runs one priorities read through served, whose pool is one connection, and
-// answers the body the route would write and the plans that connection reported for it. A plan
-// reported by another server process fails the test: the plan cache it reads is that one
-// connection's.
-func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
-	t.Helper()
-	plans.take(t)
-	// The route reads with an empty list when the request names no project, never nil, which
-	// pgx would send as null.
-	body, _, err := served.readPriorities(context.Background(), []string{}, summary)
-	if err != nil {
-		t.Fatalf("read the priorities (summary %t): %v", summary, err)
-	}
-	response := httptest.NewRecorder()
-	WriteJSON(response, http.StatusOK, body)
-	run := priorityPlanRun{body: response.Body.Bytes(), statements: plans.take(t)}
-	for _, statement := range run.statements {
-		if statement.backend != backend {
-			t.Fatalf("a plan of the read came from server process %d, want the held connection's %d", statement.backend, backend)
-		}
-	}
-	return run
-}
-
-// explainedStatements are the plans auto_explain sends as notices on the connections it is the
-// notice handler of: each statement's text, the server process that ran it, and the shared buffers
-// its top plan node touched, hit plus read. Its notice method is the pgconn.NoticeHandler; a plan
-// it cannot read is kept as a fault, which take fails the test on, since a notice handler runs
-// inside pgx's read of the connection and cannot stop the test itself.
-type explainedStatements struct {
-	mu         sync.Mutex
-	statements []explainedStatement
-	faults     []string
-}
-
-// explainedStatement is one statement auto_explain reported.
-type explainedStatement struct {
-	backend uint32
-	text    string
-	buffers float64
-}
-
-// notice keeps the plan an auto_explain notice carries: `duration: <ms> ms  plan:` and, under
-// auto_explain.log_format = json, one JSON object holding the statement's text and its plan. Any
-// other notice is not a plan and is passed over.
-func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
-	_, plan, found := strings.Cut(notice.Message, " plan:\n")
-	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
-		return
-	}
-	var explained struct {
-		Text string       `json:"Query Text"`
-		Plan analyzedNode `json:"Plan"`
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
-		e.faults = append(e.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
-		return
-	}
-	e.statements = append(e.statements, explainedStatement{
-		backend: connection.PID(),
-		text:    explained.Text,
-		buffers: explained.Plan.SharedHitBlocks + explained.Plan.SharedReadBlocks,
-	})
-}
-
-// take answers the statements reported since the last take, and fails the test on any plan it
-// could not read.
-func (e *explainedStatements) take(t *testing.T) []explainedStatement {
-	t.Helper()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.faults) > 0 {
-		t.Fatalf("auto_explain sent plans the test could not read: %q", e.faults)
-	}
-	statements := e.statements
-	e.statements = nil
-	return statements
-}
-
-// explainingConnection opens a pool of one connection from database's own pool configuration,
-// so every read on it runs on that connection through the statement cache a request's does, with
-// plans as its notice handler; loads auto_explain into that connection's session with every
-// statement reported at notice level, analyzed with its buffers, as JSON; runs settings after; and
-// answers the store and the connection's server process.
-func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
-	t.Helper()
-	ctx := context.Background()
-	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-		config.ConnConfig.OnNotice = plans.notice
-	})
-	connection, err := explaining.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection the plans are read on: %v", err)
-	}
-	defer connection.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_buffers = on",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := connection.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
-		}
-	}
-	return explaining, connection.Conn().PgConn().PID()
+	return faults
 }

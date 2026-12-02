@@ -2347,24 +2347,26 @@ def by_name_job(path: Path) -> str:
 
 
 # The priorities read's tests over its corpus of production's counts (internal/dispatch/api,
-# INFRA-5791), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`, so the walk
-# below puts them in the plain run the race build cannot make. They assert no time: the bound's test
-# holds the answers of the reads it times, their shape under each plan (the statements, the round
-# trips and the event probes) and each form's buffers on the generic plan against the plan for its
-# values, and prints their times, which c-both-forms' step, outside CI, holds to the bound, and the
-# other three hold answers, walks and buffer ratios. So they stay in that run's
-# rows that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test
-# reads each statement's database time from pg_stat_statements and stops where the server does not
-# preload it, and the four are checks whose server is a Postgres of the image CI pins started with
-# shared_preload_libraries=pg_stat_statements and max_connections=200 (INFRA-5791's verification). A
-# server loads that module only at its start, and every Postgres service starts on the one command
-# line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7), which
-# preloads nothing, so the job's service cannot be that server. So that step runs these tests in a
-# go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that the
-# job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package it
-# holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a file
-# named here that does not carry the tag, or whose tests are not exactly the names here, is refused
-# (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
+# INFRA-5791, INFRA-7285), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`,
+# so the walk below puts them in the plain run the race build cannot make. They assert no time: the
+# bound's test holds the answers of the reads it times, their shape under each plan (the
+# statements, the round trips and the event probes) and each form's buffers on the generic plan
+# against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
+# holds to the bound; the others hold answers against the merge base's read, before and after each
+# kind of write, and the indexes and buffers each statement reads. So they stay in that run's rows
+# that measure no time, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The bound's test reads
+# each statement's database time from pg_stat_statements and stops where the server does not
+# preload it, and the others clone the corpus the first of them builds once per test binary, so
+# they run in its go test, on the same server. The two whose fixtures are the corpus at ten times
+# its issues or its members skip there unless DISPATCH_PRIORITIES_HEAVY=1, which their build Jobs
+# set. A server loads that module only at its start, and every Postgres service starts on the one
+# command line postgres-service-settings.sh --command prints (check-workflow-files.sh's rule 7),
+# which preloads nothing, so the job's service cannot be that server. So that step runs these tests
+# in a go test of their own on PG_STAT_STATEMENTS_URL, a Postgres of the service's own image that
+# the job's step before it starts so (PG_STAT_STATEMENTS_STEP), and any other row of their package
+# it holds on the service. They are held to the files they are about as TEXT_CHECK_TESTS' are: a
+# file named here that does not carry the tag, or whose tests are not exactly the names here, is
+# refused (race_impossible_tests_of), and so is a row whose file the lane's walk never reads
 # (race_impossible_tests).
 PG_STAT_STATEMENTS_TESTS = {
     f"{ENVOY}/internal/dispatch/api/priority_read_bound_test.go": {
@@ -2372,7 +2374,13 @@ PG_STAT_STATEMENTS_TESTS = {
     f"{ENVOY}/internal/dispatch/api/priority_read_merge_base_test.go": {
         "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers"},
     f"{ENVOY}/internal/dispatch/api/priority_read_plan_stable_test.go": {
-        "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed", "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus"},
+        "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed"},
+    f"{ENVOY}/internal/dispatch/api/priority_read_flat_cost_test.go": {
+        "TestThePrioritiesReadCostDoesNotGrowWithTheIssues"},
+    f"{ENVOY}/internal/dispatch/api/priority_read_writes_test.go": {
+        "TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite"},
+    f"{ENVOY}/internal/dispatch/api/priority_read_tenfold_test.go": {
+        "TestThePrioritiesReadAtTenTimesTheMembers"},
 }
 PG_STAT_STATEMENTS_STEP = "Start a Postgres that preloads pg_stat_statements"
 PG_STAT_STATEMENTS_URL = "postgres://postgres:ci@localhost:5433/postgres?sslmode=disable"

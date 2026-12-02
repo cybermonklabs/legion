@@ -1,23 +1,12 @@
-// priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
-// live priority with the work that advances it, and the two faults. It is the query half of
-// priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
-// `priority_tuples`, which prioritystore alone writes; it reads them through prioritystore.List
-// and through the SQL below, which splices prioritystore.AdvancesTupleRead, the one reading of
-// the `advances` relation, and joins it to the issues it counts. The rows of the second fault
-// carry their `advances` entries through issueAdvancesTerms, the inheritance walk every issue
-// read climbs.
+// priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities.
+// It takes two round trips: prioritystore.List reads the live priorities in rank order, then
+// one statement reads the work and the faults for those ids. The priority_members projection
+// holds every issue's own and inherited work, updated in the same transaction as its inputs.
+// The read uses its indexes instead of walking the issue trees. Only the parked issues it lists
+// climb their parents, to answer the same advances entries and revision as the issue routes.
 //
-// The body is two statements in two round trips. The priorities are prioritystore.List; then one
-// statement (priorityReadQuery) reads the `advances` relations of those priorities, walks the
-// issues that advance each of them once (priorityMemberTerms), and answers the counts, the newest
-// event under each priority and the two fault lists from that one walk, as four jsonb columns of
-// one row.
-//
-// A summary, /api/v1's `?summary=true` and /api/v2's limit=0 with no include=fault_issues
-// (listPrioritiesV2), answers the two fault counts alone, so its one statement
-// (prioritySummaryQuery) counts the first fault from one scan of the open issues that stand in
-// flight and the second from the relations' own issues in backlog or icebox, and reads nothing
-// that fills a priority's row.
+// A summary (/api/v1's ?summary=true and /api/v2's limit=0 with no include=fault_issues)
+// counts the two faults without reading the priority work or the fault details.
 package api
 
 import (
@@ -72,285 +61,126 @@ func sqlStringList(values []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// priorityMemberChildrenTerm is the name of the term of priorityMemberTerms that holds the
-// (parent, child) pairs the walk steps through, and priorityMemberChildrenCTE the name EXPLAIN
-// gives its plan. It is the one term of these statements that reads issues for the walk, so a
-// test reads that read by the name below (TestThePrioritiesReadWalksIssuesOnceOnTheCorpus), and
-// both statements spell the name from this constant, so a change of it moves the term and its
-// two references together.
-const (
-	priorityMemberChildrenTerm = "member_children"
-	priorityMemberChildrenCTE  = "CTE " + priorityMemberChildrenTerm
-)
-
-// priorityMemberTerms are the issues that advance each live priority ($1, the live priority ids),
-// the terms of a `with recursive` that both statements of the read open with.
-//
-// `members_seed` is the `advances` relation of every live priority as it stands now, one row per
-// (issue, priority): the newest tuple of each pair, kept when it asserts the relation. It is
-// bounded by the live ids rather than its answer: to_id is part of the `distinct on` key, so the
-// two are the same rows and the narrowing cuts what the read sorts. A priority whose state is
-// `gone` is no priority, and the work under it advances none. Each of its rows is an issue whose
-// own row states a live priority, which is what the second fault climbs from
-// (priorityBacklogTerms).
-//
-// `members_spread` (priorityMemberWalk) descends from each stated issue down the parent links:
-// an issue advances a priority when its own row names it or when any issue on its parent chain
-// does, written as one descent per request rather than one climb per issue, which is the shape
-// issueAdvancesFilterTerms gives the same rule for the listing. A relation on a child places
-// nothing above it, so nothing climbs. The descent is bounded by parentDepthCap, which no chain
-// passes (refuseParentTooDeep), so a descendant the cap cuts off is one no chain could have
-// reached anyway, and a raced reparent that ever committed a cycle still terminates.
-//
-// Each step steps through `member_children` (priorityMemberChildrenTerm), the (parent, child)
-// pair of every issue that has a parent, read once and materialized, rather than through issues
-// itself. A step written against issues is one read of the table under the plan made for the
-// values, which sizes the walk from the relations of the live priorities and hashes issues once
-// for it; under the generic plan it is not. The generic plan cannot know that $1 holds every live
-// priority id: it sizes members_seed from the table's statistics alone, some 17 rows, and for a
-// walk of so few rows a step written against issues probes issues_parent_key once for each row
-// the walk makes. On production that probing read 67,676 shared buffers for the full read under
-// the generic plan against the 12,827 of the plan made for its values; on the corpus of
-// production's counts it ran 11,336 times, one for each row of the walk, for 33,093 shared
-// buffers. Through the term the walk reads 3,401 buffers on the corpus under both plans, which is
-// one read of the table, and on production the full read reads 20,986 shared buffers under the
-// generic plan and 12,833 under the plan made for its values, the summary 9,461 under the generic
-// plan. The term is materialized, and a scan of a materialized term reads its own rows through no
-// index, so that fence keeps issues_parent_key off the step. The term's parent_key carries
-// `collate "C"`, and the step joins the same rows a comparison in the default collation would: a
-// non-default implicit collation on one side of a comparison decides it, and en_US is
-// deterministic, so it holds two keys equal exactly when their bytes are (issueAdvancesChainOf
-// says the same of its own start).
-//
-// `members` is distinct because an issue inherits the same priority from every issue above it
-// that states it. It is materialized: every part of the full read takes its rows, so the walk runs
-// once for the whole read.
-var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
-		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
-	), members_seed as (
-		select newest.from_id as key, newest.to_id as priority
-		from (
-			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
-		) newest
-		where newest.asserted
-	), ` + priorityMemberWalk + `, members as materialized (
-		select distinct key, priority from members_spread
-	)`
-
-// priorityMemberWalk is that descent on its own, the recursive term `members_spread` the terms
-// above splice: one value, which both statements send. The plan tests read the walk from the plan
-// of the statement the server sent, by the term's name, so they hold the walk the read runs and no
-// copy of its text.
-var priorityMemberWalk = `members_spread as (
-		select s.key, s.priority, 0 as depth from members_seed s
-		union all
-		select c.key, m.priority, m.depth + 1
-		from members_spread m join ` + priorityMemberChildrenTerm + ` c on c.parent_key = m.key
-		where m.depth < ` + parentDepthCapSQL + `
-	)`
-
-// priorityProjectFilter narrows a read to the projects the request named ($2), over the issue
-// aliased `i`; a request that named none ($2 empty) reads every project. It narrows the counts and
-// the two fault lists and never the list of priorities, which belongs to no project.
+// priorityProjectFilter narrows a read to the projects the request named ($2), over the
+// projection or issue aliased `i`. An empty array reads every project. The live priorities
+// belong to no project, so the filter does not narrow their list.
+// The closed index does not cover project_key; the filter there runs after the time bound.
 const priorityProjectFilter = `(cardinality($2::text[]) = 0 or i.project_key = any($2::text[]))`
-
-// priorityBacklogTerms are the terms that read the second fault's issues, after priorityMemberTerms:
-// an open issue in `backlog` or `icebox` whose own row names a live priority that no issue above it
-// carries, the rule the listing's `?own=true` reads through advancesOriginTerms. A child that only
-// inherits a priority, or restates one an issue above it carries, is no fault.
-//
-// `backlog_keys` are the issues of `stated`, a term of (key, issue) rows over which `i` stands for
-// the issue, that are open and stand in either status, and `backlog_stated` their own relations,
-// the rows of members_seed they state. `backlog_above` climbs from those issues alone to every
-// issue above them, bounded by parentDepthCap like every walk of the chain, so the climb costs
-// those issues' chains rather than the work under every priority. `backlog_carried` is each
-// priority an issue above one of them states, and `backlog_origins` each relation of
-// `backlog_stated` that no such issue states too.
-//
-// It is the priorities read's own writing of advancesOriginTerms' rule, which the listing keeps
-// for its own text: advancesOriginTerms tests each relation with a correlated `not exists` over
-// the climb and the relations, and under the generic plan of the summary the planner ran that
-// test for every relation before it kept the ones whose issues stand in backlog or icebox,
-// scanning the relations again inside each test, which took most of the summary's time. Here the
-// test is one anti-join against `backlog_carried`, from a climb of a few rows, over
-// `backlog_stated`. `backlog_stated` is read once, in `backlog_origins`, so without
-// `materialized` Postgres would fold it into that join; the fence keeps it a set of its own,
-// narrowed to `backlog_keys` before the anti-join reads it.
-func priorityBacklogTerms(stated string) string {
-	return `backlog_keys as (
-		select distinct s.key
-		from ` + stated + `
-		where i.closed_at is null
-			and i.status in (` + sqlStringList(priorityBacklogStatuses) + `)
-	), backlog_stated as materialized (
-		select s.key, s.priority
-		from members_seed s
-		where s.key in (select key from backlog_keys)
-	), backlog_above as (
-		select k.key, i.parent_key as above, 1 as depth
-		from backlog_keys k join issues i on i.key = k.key
-		where i.parent_key is not null
-		union all
-		select a.key, p.parent_key, a.depth + 1
-		from backlog_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
-	), backlog_carried as (
-		select distinct a.key, up.priority
-		from backlog_above a
-		join members_seed up on up.key = a.above
-	), backlog_origins as (
-		select r.key, r.priority
-		from backlog_stated r
-		left join backlog_carried c on c.key = r.key and c.priority = r.priority
-		where c.key is null
-	)`
-}
 
 // priorityFaultRowColumns are the columns of a fault row, as the jsonb object pairs that
 // priorityFaultRow decodes, over the issue aliased `i`.
 const priorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
 			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
 
-// The terms of priorityReadQuery that a test holds on their own, and the names EXPLAIN gives
-// their plans: the issues row of each member issue, read once for every part; the newest event's
-// read of one event of each member issue; and the second fault's read of each listed issue's
-// move. The statement defines each term under its constant, so a test that reads a part's plan
-// by the name below reads the term the statement runs; the statement's own references to a term
-// spell its name, and a constant changed alone leaves them naming a term the statement no longer
-// defines, which Postgres refuses before it runs anything.
-const (
-	priorityMemberIssueTerm = "member_issue"
-	priorityNewestEventTerm = "member_event"
-	priorityBacklogListTerm = "backlog_listed"
+// priorityBacklogListTerm names the full read's bounded list of parked keys, times and actors.
+// It is materialized because both the issue-detail read and its advances read use those keys.
+const priorityBacklogListTerm = "backlog_listed"
 
-	priorityMemberIssueCTE = "CTE " + priorityMemberIssueTerm
-	priorityNewestEventCTE = "CTE " + priorityNewestEventTerm
-	priorityBacklogListCTE = "CTE " + priorityBacklogListTerm
-)
+// priorityBacklogListCTE is the subplan name EXPLAIN gives the read of the newest moves.
+const priorityBacklogListCTE = "CTE " + priorityBacklogListTerm
 
-// priorityReadQuery is the whole body of the full read but the priorities themselves, as one
-// statement over one walk of the member issues (priorityMemberTerms). Its one row holds four jsonb
-// columns, one for each part of the body, which priorityReadAnswer decodes: the counts, the newest
-// event under each priority, the first fault and the second. Every part reads one snapshot, so two
-// parts cannot disagree about a table a write is moving.
+// priorityFaultTerms reads the two sets both forms count. Unplaced work is open and in flight,
+// with no pair under a live priority. Scan the covering partial issues index in index order and
+// anti-join the open projection rows. Parked work originates a priority: it states that
+// priority and does not inherit it. Keep each such pair for the count by priority; the fault
+// total and issue list count each issue only once.
+var priorityFaultTerms = `unplaced as (
+		select i.key, i.project_key, i.updated_at
+		from (
+			select i.key, i.project_key, i.updated_at
+			from issues i
+			where i.closed_at is null
+				and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
+				and ` + priorityProjectFilter + `
+			order by i.updated_at desc, i.key
+			offset 0
+		) i
+		where not exists (
+			select 1
+			from live_priorities p
+			cross join lateral (
+				select m.issue_key from priority_members m
+				where m.priority_id = p.id and m.closed_at is null
+					and m.status in (` + sqlStringList(priorityInFlightStatuses) + `)
+				offset 0
+			) placed
+			where placed.issue_key = i.key
+		)
+	), backlog_origins as (
+		select i.issue_key as key, p.id as priority
+		from live_priorities p
+		cross join lateral (
+			select i.issue_key from priority_members i
+			where i.priority_id = p.id and i.own and not i.carried and i.closed_at is null
+				and i.status in (` + sqlStringList(priorityBacklogStatuses) + `)
+				and ` + priorityProjectFilter + `
+			offset 0
+		) i
+	)`
+
+// priorityReadQuery reads the full body after the list of live priorities. The lateral reads
+// bound each open and closed range to one priority before joining or counting its rows. Count
+// asks by issue before joining them to open work, so several asks do not multiply an issue's
+// open or claimed counts. Count recent closes under the status in which the issue closed.
 //
-// `member_issue` is the issues row of each member issue that the project filter keeps, read once
-// and taken by the counts, the newest event and the second fault. It is the join of the distinct
-// keys of `members` to issues, which the planner hashes from one read of issues rather than probe
-// issues_pkey for each member issue; one key of each member issue comes out of the distinct,
-// whatever number of priorities it advances, so the join answers one row of each issue. The keys
-// are made distinct under `collate "C"`: with m.key in "C" the comparison i.key = m.key runs in
-// "C", and no index of issues covers key in "C", so no plan can probe issues_pkey for this join,
-// which is what keeps the generic plan from reading issues a row at a time. The distinct stands
-// below the join rather than a `group by` above it, so the generic plan sizes the join from the
-// keys it is given.
+// The newest-event index orders members by project and then by event time. The first row for
+// each project holds its answer; the recursive term jumps to the next project without reading
+// the rest of the members. The maximum of the selected projects is the priority's answer.
+// The projection holds the event of the issue's last sequence, not necessarily its greatest
+// timestamp: transaction start times can differ from the order in which appends commit.
 //
-// `member_event` is the newest event of each member issue that has one (last_seq > 0): the time
-// of its event of issues.last_seq. Each append sets last_seq to the seq it took, in the statement
-// that inserts the event (events/broker.go, QueueAppendWithLogins), so that event is the issue's
-// newest by seq. An issue with no event has last_seq 0 and answers no row; a priority none of
-// whose issues has an event answers no row and keeps its null.
-//
-// The row answers where it can. The statement that advances last_seq writes the event's
-// created_at and seq beside it, as last_event_at and last_event_at_seq (20261125143901,
-// events/broker.go), so where last_event_at_seq equals last_seq the row holds the time of its
-// event of last_seq, and the `case` takes it with no read of events. Where the two differ - an
-// event a process of the release before 20261125143901 appended, during a roll or after a
-// rollback, or a row 20261125144002 did not fill - or the pair is null, the row's pair names no
-// event this read can trust, and the `else` arm probes the unique (issue_key, seq) of events
-// (events_issue_key_seq_key) for that one event. A `case` runs its `else` only for the rows that
-// reach it, so in steady state the probe never runs, and the answer is the probe's own wherever
-// either arm answers, in steady state, in a roll and after a rollback alike. The probe reads that
-// one event of each member issue and no other, and no event of an issue that advances no
-// priority; the key is unique, so it answers at most one row, and a probe that finds none answers
-// null, which max() passes over. A subquery in the select list is planned as a subplan of its
-// own and never flattened into a join the planner may hash, as it hashed all of a million events
-// for a plain join on (issue_key, seq).
-//
-// It is one select over member_issue rather than a union of the two arms: the planner reads no
-// statistics of a column of a union, so it took the key of such a member_event for 200 distinct
-// values and sized its join to members at 23,027 rows on the seed of R1, and under the plan made
-// for the values it merged the two after sorting both by key: that aggregation of the newest
-// event took 21.9 ms under the plan made for the values against 4.9 ms under the generic plan.
-// Over member_issue the newest event is one scan of that term, filtered on last_seq > 0, which
-// both plans hash for its join to `members`. `materialized` is a fence: the planner plans the
-// CTE on its own, so the join to `members` cannot move below the probe, and the probe runs
-// once for each member issue rather than once for each (issue, priority) pair. Without the fence
-// the planner probed each member row: 14,712 probes for 6,362 member issues on the database
-// cmd/dispatch-seed fills at --scale 1 (TestStatementTimings), under a member_event that probed the
-// event of last_seq in a lateral. The `case` over member_issue here was not measured without it.
-//
-// The time can be earlier than the newest created_at over all the events of the members, but only
-// inside a bound. An event that Dispatch appends takes the start of its transaction as its
-// created_at (the now() default of events.created_at, store/migrations/0001_init.up.sql). Each
-// write of an issue holds the issue's lock from before it takes its seq until it commits
-// (store.LockOwner, and the issue's row in lockEventOwner of events/broker.go), so the seq follows
-// the order in which the writes of the issue commit, and the event of last_seq is that of the
-// write that committed last. Its time is earlier than the time of another event of the issue only
-// when its transaction began before that other write committed, and then it is earlier by less
-// than the time from that start to that commit. Over the members of a priority, the difference is
-// less than the longest such time. It reads the event and not issues.updated_at: the broker moves
-// updated_at on every append, to the later of its value and the event's created_at, but a patch
-// moves it too, to the clock time of its own statement (issueUpdatedNow), so updated_at is not the
-// time of an event.
-//
-// `unplaced` is the first fault: an open issue in flight that advances no live priority, by its
-// own relation or by one above it. `in_backlog` is the second (priorityBacklogTerms): its issues
-// are member issues, since each states a live priority, so their rows are member_issue's and the
-// climb starts from the relations of the open member issues that stand in `backlog` or `icebox`.
-// `backlog_listed` is the newest priorityFaultRows of them by the time each was moved there, with
-// the time and the actor of that move (backlogMoveLateral), which is the one read the body makes
-// over the events of the faulted issues alone. An issue whose events do not reach back to the move
-// answers both cells null and stays in the list, since the fault is the work standing there and
-// not the record of how it arrived. The count by priority counts each faulted issue under every
-// priority it so names. Each listed row carries its `advances` relations as every issue read
-// answers them: the listed rows are the subjects of issueAdvancesTerms, the inheritance walk the
-// issue read and the listing climb, and the row answers issueAdvancesColumns, which advancesScan
-// turns into the entries, own and inherited.
-//
-// The counts are one row per (priority, status) over the issues that advance it: the open issues
-// standing in that status, how many of those a session holds, the open asks on them, and the ones
-// that closed inside priorityClosedWindow. A closed issue counts in nothing else, so a status
-// whose issues are all closed answers 0 open and its closed count. The open-ask read keeps its
-// state filter in its own where clause, so it matches the partial asks_open(issue_key) where
-// state = 'open' index rather than scanning asks, as the listing's own open-ask read does
-// (issueSummaryJoins). It reads the ask's row's state, not its node's: the one writer of an answer
-// state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
-// window, between a process of the release before writing an answer state to the row alone and the
-// decisions step's catch-up tick that states it on the node; R3 holds the reads that show an answer
-// to the node, and a count shows none.
-//
-// Each fault answers its whole count, its counts by project or by priority, and its newest
-// priorityFaultRows rows; the rows are cut by their order with the key's bytes breaking a tie
-// (`collate "C"`), which is the order priorityFault.resolve sorts them in again.
-var priorityReadQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
-		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
-		from (select distinct key collate "C" as key from members) m
-		join issues i on i.key = m.key
-		where ` + priorityProjectFilter + `
-	), ` + priorityNewestEventTerm + ` as materialized (
-		select member_issue.key,
-		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
-		            else (select last_seq_event.created_at
-		                  from events last_seq_event
-		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
-		       end as created_at
-		from member_issue
-		where member_issue.last_seq > 0
-	), unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
-		from issues i
-		where i.closed_at is null
-			and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
-			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)
-	), ` + priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
-		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
-		from member_issue p
-		where p.key in (select key from backlog_origins)
-	), ` + priorityBacklogListTerm + ` as (
-		select p.*, moved.created_at as moved_at, moved.actor as moved_by
+// Only the rows that make the fault lists need issue details. Parked moves come from
+// backlogMoveLateral: a missing move sorts last but does not remove the fault. Both lists cut
+// ties by the key's bytes, the same order priorityFault.resolve uses.
+var priorityReadQuery = `with recursive live_priorities as (
+		select unnest($1::text[]) as id
+	), ` + priorityFaultTerms + `, open_asks as (
+		select a.issue_key, count(*) as total
+		from asks a where a.state = 'open' and a.issue_key is not null
+		group by a.issue_key
+	), counts_by_state as (
+		select p.id as priority, i.status, count(*) as open, count(*) filter (where i.claimed) as claimed,
+		       coalesce(sum(a.total), 0)::bigint as asks, 0::bigint as closed
+		from live_priorities p
+		cross join lateral (
+			select i.issue_key, i.status, i.claimed from priority_members i
+			where i.priority_id = p.id and i.closed_at is null and ` + priorityProjectFilter + `
+			offset 0
+		) i
+		left join open_asks a on a.issue_key = i.issue_key
+		group by p.id, i.status
+		union all
+		select p.id, i.status, 0, 0, 0, count(*)
+		from live_priorities p
+		cross join lateral (
+			select i.status from priority_members i
+			where i.priority_id = p.id and i.closed_at >= now() - interval '` + priorityClosedWindow + `'
+				and ` + priorityProjectFilter + `
+			offset 0
+		) i
+		group by p.id, i.status
+	), newest_by_project as (
+		select p.id, n.project_key, n.newest_event_at
+		from live_priorities p
+		cross join lateral (
+			select m.project_key, m.newest_event_at from priority_members m
+			where m.priority_id = p.id
+			order by m.project_key, m.newest_event_at desc nulls last
+			limit 1
+		) n
+		union all
+		select p.id, n.project_key, n.newest_event_at
+		from newest_by_project p
+		cross join lateral (
+			select m.project_key, m.newest_event_at from priority_members m
+			where m.priority_id = p.id and m.project_key > p.project_key
+			order by m.project_key, m.newest_event_at desc nulls last
+			limit 1
+		) n
+	), in_backlog as (
+		select distinct key from backlog_origins
+	), ` + priorityBacklogListTerm + ` as materialized (
+		select p.key, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
 		` + backlogMoveLateral("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
@@ -362,28 +192,12 @@ var priorityReadQuery = `with recursive ` + priorityMemberTerms + `, ` + priorit
 		(select coalesce(jsonb_agg(jsonb_build_object(
 		        'priority', counted.priority, 'status', counted.status, 'open', counted.open,
 		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed)), '[]'::jsonb)
-		 from (
-			select m.priority, i.status,
-			       count(*) filter (where i.closed_at is null) as open,
-			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
-			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
-			       count(*) filter (where i.closed_at >= now() - interval '` + priorityClosedWindow + `') as closed
-			from members m
-			join member_issue i on i.key = m.key
-			left join (
-				select a.issue_key, count(*) as total
-				from asks a
-				where a.state = 'open' and a.issue_key in (select key from member_issue)
-				group by a.issue_key
-			) open_asks on open_asks.issue_key = i.key
-			group by m.priority, i.status
-		 ) counted) as counts,
+		 from counts_by_state counted) as counts,
 		(select coalesce(jsonb_agg(jsonb_build_object('priority', newest.priority, 'at', newest.newest_at)), '[]'::jsonb)
 		 from (
-			select m.priority, max(member_event.created_at) as newest_at
-			from members m
-			join member_event on member_event.key = m.key
-			group by m.priority
+			select i.id as priority, max(i.newest_event_at) as newest_at
+			from newest_by_project i where i.newest_event_at is not null and ` + priorityProjectFilter + `
+			group by i.id
 		 ) newest) as newest_events,
 		jsonb_build_object(
 			'total', (select count(*) from unplaced),
@@ -391,9 +205,12 @@ var priorityReadQuery = `with recursive ` + priorityMemberTerms + `, ` + priorit
 			           from (select project_key, count(*) as total from unplaced group by project_key) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `)), '[]'::jsonb)
 			         from (
-			           select * from unplaced
+			           select key from unplaced
 			           order by updated_at desc, key collate "C" asc
 			           limit ` + strconv.Itoa(priorityFaultRows) + `
+			         ) listed
+			         cross join lateral (
+			           select i.* from issues i where i.key = listed.key offset 0
 			         ) i)) as unplaced,
 		jsonb_build_object(
 			'total', (select count(*) from in_backlog),
@@ -405,26 +222,20 @@ var priorityReadQuery = `with recursive ` + priorityMemberTerms + `, ` + priorit
 			           ) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
 			           'advances', jsonb_build_array(` + issueAdvancesColumns + `),
-			           'moved_at', i.moved_at, 'moved_by', i.moved_by)), '[]'::jsonb)
-			         from backlog_listed i
+			           'moved_at', listed.moved_at, 'moved_by', listed.moved_by)), '[]'::jsonb)
+			         from backlog_listed listed
+			         cross join lateral (
+			           select i.* from issues i where i.key = listed.key offset 0
+			         ) i
 			         ` + issueAdvancesJoin + `)) as parked`
 
-// prioritySummaryQuery is the whole summary: the two fault counts the navigation rail reads, after
-// the one walk of the member issues (priorityMemberTerms). The first is from one scan of the open
-// issues that stand in flight, each joined to the member issues: one that no member is counts. The
-// keys of `members` are distinct before the join, so an issue that advances several priorities
-// counts once. The second is the issues of the second fault's climb (priorityBacklogTerms), from
-// the relations' own issues that the project filter keeps, each counted once however many
-// priorities it originates.
-var prioritySummaryQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + `
-	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
-	from issues i
-	left join (select distinct key from members) member_key on member_key.key = i.key
-	where i.closed_at is null
-		and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
-		and ` + priorityProjectFilter
+// prioritySummaryQuery reads only the two fault totals. Distinct parked keys count once
+// however many priorities an issue originates.
+var prioritySummaryQuery = `with live_priorities as (
+		select unnest($1::text[]) as id
+	), ` + priorityFaultTerms + `
+	select (select count(*) from unplaced),
+	       (select count(distinct key) from backlog_origins)`
 
 // backlogMoveLateral reads when the issue aliased `issue` was moved into `backlog` or `icebox` and
 // who moved it, as `moved.created_at` and `moved.actor`: that issue's own newest `issue.updated`
@@ -460,11 +271,8 @@ func backlogMoveLateral(issue, gate string) string {
 // how many live priorities there are, which a summary's empty list does not say and GET
 // /api/v2/priorities answers as its total.
 //
-// It is two round trips: prioritystore.List, then the one statement of the form asked for, which
-// takes the live priority ids and reads their relations itself. A summary reads no issue of a
-// priority that has no fault under it beyond the walk, and fills no priority's row. A deployment
-// that has written no priority sends an empty list of ids, so the walk starts from no relation and
-// every open issue in flight is work under no priority.
+// The second statement takes the live ids from prioritystore.List. With no live priorities
+// there are no matching projection rows, so every open issue in flight is work under no priority.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {

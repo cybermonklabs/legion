@@ -19,10 +19,9 @@ import (
 // shared buffers the node and the nodes below it accessed are what the speed test counts
 // (speedWork); the buffer counts are only in a plan run with BUFFERS. The direction an index scan
 // reads its index in (an issue's entries newest first only where it is Backward), the conditions
-// it reads its index by and tests each row by, and the name of the subplan a node begins are what
-// the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
-// logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term.
+// it reads its index by and tests each row by, and the name of the subplan it begins are used
+// by the backlog move and priorities plan checks. A CTE plan is named "CTE <term>";
+// a scan of the CTE names its term.
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
