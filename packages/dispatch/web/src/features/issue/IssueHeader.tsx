@@ -252,8 +252,10 @@ export function IssueHeader({
   // the focus back and gone by the time the row runs, so a row the reader reached from the page
   // itself asks with the focus on no control, and the question would give the focus back to
   // nothing at all - the page's body - at every way out.
+  // Each is a write of the issue and moves nobody: the palette that offers it took the focus.
   useKeymap("issue", [
     {
+      effect: "moves nothing",
       id: "close",
       keys: [],
       label: "Close issue",
@@ -265,6 +267,7 @@ export function IssueHeader({
       when: () => !isClosed && !statusBusy,
     },
     {
+      effect: "moves nothing",
       id: "reopen",
       keys: [],
       label: "Reopen issue",
@@ -272,6 +275,7 @@ export function IssueHeader({
       when: () => isClosed && !statusBusy,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
+      effect: "moves nothing" as const,
       id: `set-p${level}`,
       keys: [],
       label: `Set priority P${level}`,

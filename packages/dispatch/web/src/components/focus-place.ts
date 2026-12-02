@@ -1,6 +1,7 @@
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
+import { moveTheBox, placeInView } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
@@ -566,12 +567,19 @@ function land(element: HTMLElement, show: () => void): boolean {
 }
 
 /** Shows a generic component hand-off at its nearest edge. A control wholly in sight scrolls
- *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. */
+ *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. Both axes
+ *  go through a call that records the page's own move: down, it is placed as the browser's own
+ *  `scrollIntoView({ block: "nearest" })` places it (`placeInView`); across, each box around it
+ *  and then the window scrolls the least that shows it whole (`scrollAcross`, by `moveTheBox`). */
 function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: boolean): void {
-  const sight = sightOf(clippingBoxes(element, clips));
+  const boxes = clippingBoxes(element, clips);
+  const sight = sightOf(boxes);
   const drawn = boxOf(element);
   if (liesWithin(drawn, sight) || (onlyCut && !meets(drawn, sight))) return;
-  element.scrollIntoView({ block: "nearest", inline: "nearest" });
+  placeInView(element, { block: "nearest" });
+  for (const box of [...boxes, null]) {
+    scrollAcross(box, boxOf(element), box === null ? viewport() : scrollportOf(box));
+  }
 }
 
 /** Lands the first of `candidates`, in their order, that the reader can see now (`inSightNow`)
@@ -621,7 +629,7 @@ export function scrollToNearest(
     scrollNearestIn(box, drawn, sight, from, roomIn(box, sight));
   }
   scrollNearestIn(
-    window,
+    null,
     boxOf(element),
     belowHead(belowHead(viewport(), headBox === undefined ? head : null), over)
   );
@@ -645,13 +653,15 @@ export function landNearest(
   });
 }
 
-/** Scrolls only the axes where the target needs to move. A target that lies whole in `sight` once
- *  scrolled by `from` moves by `from` alone, so one already whole in sight is not moved where
- *  `from` is 0; any other moves the least distance from `from` that brings it into `room`, the
- *  part of `sight` clear of a box's own scroll padding (`roomIn`), which is all of it for the
- *  window. */
+/** Scrolls `scroller` - the window where null - only on the axes where the target needs to move.
+ *  A target that lies whole in `sight` once scrolled by `from` moves by `from` alone, so one
+ *  already whole in sight is not moved where `from` is 0; any other moves the least distance from
+ *  `from` that brings it into `room`, the part of `sight` clear of a box's own scroll padding
+ *  (`roomIn`), which is all of it for the window. Both axes move in the one call that records the
+ *  page's own move (`moveTheBox`), across by the least distance that shows the target whole in
+ *  `sight` (`acrossBy`). */
 function scrollNearestIn(
-  scroller: Element | Window,
+  scroller: HTMLElement | null,
   drawn: Edges,
   sight: Edges,
   from = 0,
@@ -661,9 +671,20 @@ function scrollNearestIn(
   const fits =
     Math.ceil(drawn.bottom - sight.bottom) <= from && from <= Math.floor(drawn.top - sight.top);
   const top = fits ? from : nearestDelta(drawn.top, drawn.bottom, room.top, room.bottom, from);
-  const left = nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
-  if (left !== 0) scroller.scrollBy(top === 0 ? { left } : { left, top });
-  else if (top !== 0) scroller.scrollBy({ top });
+  moveTheBox(scroller, top, acrossBy(drawn, sight));
+}
+
+/** Scrolls `scroller` - the window where null - the least distance across that shows `drawn`
+ *  whole in `sight`, and not at all where it stands whole across, through the call that records
+ *  the page's own move (`moveTheBox`). */
+function scrollAcross(scroller: HTMLElement | null, drawn: Edges, sight: Edges): void {
+  moveTheBox(scroller, 0, acrossBy(drawn, sight));
+}
+
+/** The least distance across that shows `drawn` whole in `sight`, and 0 where it stands whole
+ *  across. */
+function acrossBy(drawn: Edges, sight: Edges): number {
+  return nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
 }
 
 /** The closest scroll delta to `from` that fits the target between the two visible edges.
@@ -819,8 +840,8 @@ export const CLIPPING_OVERFLOW: Record<string, true> = {
  *  overflow clips (`CLIPPING_OVERFLOW`), short of the body and the root, whose overflow is the
  *  viewport's. `clips` keeps whether each ancestor read clips, so a walk that measures many
  *  controls of one list reads each box's style once. */
-function clippingBoxes(element: Element, clips?: Map<Element, boolean>): Element[] {
-  const boxes: Element[] = [];
+function clippingBoxes(element: Element, clips?: Map<Element, boolean>): HTMLElement[] {
+  const boxes: HTMLElement[] = [];
   for (
     let box = element.parentElement;
     box !== null && box !== document.body && box !== document.documentElement;

@@ -2,6 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
+import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
 
@@ -140,7 +141,7 @@ interface HeldPlace {
    *  where the row's top is. Which element keeps the place, and for how long, is the rule
    *  `keptIn` states. */
   inner: { element: Element; top: number } | null;
-  scrollTop: number;
+  offset: number;
   top: number;
   /** The top of the box the host named that `top` and `inner`'s top were measured against
    *  (`followBox`). */
@@ -310,11 +311,6 @@ export function overlaps(rect: Pick<DOMRect, "bottom" | "top">, box: DOMRect): b
  *  focus, and the row itself keep no place of their own, and the row's top is kept instead. */
 function keptIn(element: Element, row: HTMLElement, host: boolean): boolean {
   return element !== row && (host || element === document.activeElement) && row.contains(element);
-}
-
-/** How far the box that scrolls the rows is scrolled: `scroller`'s offset, or the window's. */
-function scrolledBy(scroller: HTMLElement | null): number {
-  return scroller === null ? window.scrollY : scroller.scrollTop;
 }
 
 /** What tells the scroll events a box raises for its owner's own scrolls from any other's: the
@@ -622,14 +618,15 @@ export class ViewportAnchor extends Component<
    *  pointer, lets the element go (`readerPressed`): what the press opens in the row opens below
    *  the row's top, which is what holds then.
    *
-   *  A different `scrollTop` means the view moved without this component hearing of it, unless
-   *  the box sits at its end below the offset kept, where the browser pulled it back as its
-   *  content shrank and the reader did not move the view (`pulledBack`). A different `group`
-   *  means the row was relocated rather than shifted. On either the top no longer says where the
-   *  place is, and the commit measures the row instead. Where the host takes its box over, a
-   *  scroll that is not the reader's leaves the place kept, moves its top to where that scroll
-   *  left it, and keeps it again by the rule (`rebaseHeld`), so the place holds at the box's new
-   *  offset as far as the reader can still see it. */
+   *  A different `offset` - how far down the box stood when the place was saved - means the view
+   *  moved without this component hearing of it, unless the box sits at its end below the offset
+   *  kept, where the browser pulled it back as its content shrank and the reader did not move the
+   *  view (`pulledBack`). A different `group` means the row was relocated rather than shifted.
+   *  On either the top no longer says where the place is, and the commit measures the row
+   *  instead. Where the host takes its box over, a scroll that is not the reader's leaves the
+   *  place kept, moves its top to where that scroll left it, and keeps it again by the rule
+   *  (`rebaseHeld`), so the place holds at the box's new offset as far as the reader can still
+   *  see it. */
   private held: HeldPlace | null = null;
   /** The box whose own scroll anchoring this anchor turned off while it keeps a place there, for
    *  a host that takes the box over (`ownsScrollAnchoring`, `keepPlace`), the `overflow-anchor`
@@ -939,7 +936,7 @@ export class ViewportAnchor extends Component<
       hostRow: host ? row : null,
       id: this.idOf(row),
       inner,
-      scrollTop: scroller.scrollTop,
+      offset: scroller.scrollTop,
       top: row.getBoundingClientRect().top,
       boxTop: box.top,
     };
@@ -1035,8 +1032,7 @@ export class ViewportAnchor extends Component<
     const held = this.held;
     const scroller = this.scrollerElement();
     if (held === null || scroller === null) return null;
-    const unmoved =
-      held.scrollTop === scroller.scrollTop || this.pulledBack(held.scrollTop, scroller);
+    const unmoved = held.offset === scroller.scrollTop || this.pulledBack(held.offset, scroller);
     if (held.id !== id || held.group !== group || !unmoved) return null;
     this.followBox(held);
     return held.top;
@@ -1079,7 +1075,7 @@ export class ViewportAnchor extends Component<
     if (held === null || scroller === null) return;
     this.followBox(held);
     if (held.id !== id || held.top !== from) return;
-    held.scrollTop = scroller.scrollTop;
+    held.offset = scroller.scrollTop;
     held.top = to;
     if (held.inner !== null) held.inner.top += to - from;
   }
@@ -1162,13 +1158,18 @@ export class ViewportAnchor extends Component<
   }
 
   /** Moves what scrolls the rows, the box the host named or the window, by `delta`, and marks
-   *  the offset that left it at as this anchor's own (`ownScroll`). */
-  private scrollBy(delta: number): void {
+   *  the offset that left it at as this anchor's own (`ownScroll`). The move goes through the one
+   *  call that records it as the page's own place-keeping (`moveTheBox`,
+   *  `features/doc/readers-place.ts`): a row put back under the reader's hand is the page moving
+   *  what it draws, so a landing correction watching the same box reads it as such rather than
+   *  as the reader taking the list over (`refocus-when-settled.ts`). The mark stays this
+   *  component's own: it tells the anchor's own scroll listener, which hears the page's every
+   *  box. */
+  private moveBy(delta: number): void {
     const scroller = this.scrollerElement();
-    const before = scrolledBy(scroller);
-    if (scroller === null) window.scrollBy(0, delta);
-    else scroller.scrollTop += delta;
-    this.ownScroll.move(before, scrolledBy(scroller));
+    const before = whereTheReaderIs(scroller);
+    moveTheBox(scroller, delta);
+    this.ownScroll.move(before, whereTheReaderIs(scroller));
   }
 
   /** The top of the box the host named, in viewport pixels, else null where the rows scroll in
@@ -1195,7 +1196,7 @@ export class ViewportAnchor extends Component<
    *  Where the rows scroll in the document it moves nothing, since a host scrolls its own box and
    *  never the page. */
   scrollBox(delta: number): void {
-    if (this.scrollerElement() !== null) this.scrollBy(delta);
+    if (this.scrollerElement() !== null) this.moveBy(delta);
   }
 
   /** A scroll of what scrolls the rows: the box the host named, or the document. Where it is
@@ -1207,7 +1208,7 @@ export class ViewportAnchor extends Component<
     const scroller = this.scrollerElement();
     const mine = scroller === null ? event.target === document : event.target === scroller;
     if (!mine) return;
-    if (this.ownScroll.take(scrolledBy(scroller))) return;
+    if (this.ownScroll.take(whereTheReaderIs(scroller))) return;
     if (scroller !== null && this.ownsBox) {
       this.ownedScrolled(scroller);
       return;
@@ -1221,7 +1222,7 @@ export class ViewportAnchor extends Component<
     // recorded there too and stays the host's, with the element it names inside its row: a
     // pull-back is no act of the reader's to end it.
     const held = this.held;
-    if (held !== null && scroller !== null && this.pulledBack(held.scrollTop, scroller)) {
+    if (held !== null && scroller !== null && this.pulledBack(held.offset, scroller)) {
       this.contentResized();
       const hostRow = this.held?.hostRow ?? null;
       if (hostRow !== null) {
@@ -1252,8 +1253,8 @@ export class ViewportAnchor extends Component<
     const reader = this.readerScrolls() && (this.actedSinceClaim || !this.boxClaimed());
     this.contentResized();
     const held = this.held;
-    if (held !== null && held.scrollTop === scroller.scrollTop) return;
-    if (!reader || (held !== null && this.pulledBack(held.scrollTop, scroller))) {
+    if (held !== null && held.offset === scroller.scrollTop) return;
+    if (!reader || (held !== null && this.pulledBack(held.offset, scroller))) {
       this.rebaseHeld();
       return;
     }
@@ -1304,14 +1305,14 @@ export class ViewportAnchor extends Component<
     if (scroller === null || this.groupOf(element) !== held.group) return;
     this.followBox(held);
     const offset = scroller.scrollTop;
-    const holds = held.scrollTop === offset || this.pulledBack(held.scrollTop, scroller);
+    const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
     if (!holds && !this.ownsBox) return;
     const at = element.getBoundingClientRect();
     const own = inner === null ? at : inner.element.getBoundingClientRect();
     const keptAt = inner === null ? held.top : inner.top;
     let drift = own.top - keptAt;
     if (!holds) {
-      const scrolled = offset - held.scrollTop;
+      const scrolled = offset - held.offset;
       if (drift !== 0) {
         // The scroll alone moved the place, or left it wholly outside the view, where the reader
         // no longer sees it (`rowToKeep`): nothing moves here, and the scroll's own event keeps
@@ -1322,11 +1323,11 @@ export class ViewportAnchor extends Component<
         drift += scrolled;
         if (inner !== null) inner.top -= scrolled;
       }
-      held.scrollTop = offset;
+      held.offset = offset;
     }
     held.top = at.top - drift;
     if (drift === 0) return;
-    this.scrollBy(drift);
+    this.moveBy(drift);
     this.restampHeld(held.id, held.top, held.top);
     // Where the host takes the box over, a box at its end or its top that could not follow the
     // whole way leaves the place where the change left it, which is where the reader now sees it:
@@ -1601,7 +1602,7 @@ export class ViewportAnchor extends Component<
     const root = this.root;
     if (root === null) return null;
     const scroller = this.scrollerElement();
-    if ((scroller === null ? window.scrollY : scroller.scrollTop) <= 0) return null;
+    if (whereTheReaderIs(scroller) <= 0) return null;
     const row = rowAtCenter(root, `[${this.props.item}]`, scroller);
     return row === null ? null : { id: this.idOf(row), row, via: "center" };
   }
@@ -1889,7 +1890,7 @@ export class ViewportAnchor extends Component<
     const standIn = selfLeaving ? this.standInFor(current.row, previousProps) : null;
     const holding = leaving.length > 0 || selfLeaving;
     if (holding) this.holdNativeAnchoring();
-    const windowTop = holding && this.scrollerElement() === null ? window.scrollY : null;
+    const windowTop = holding && this.scrollerElement() === null ? whereTheReaderIs(null) : null;
     // The current row's list and every element in it, where the host names rows a press brings
     // in: the commit cannot be read in advance for the rows to come, so what stands now is what
     // tells the elements that come with them (`broughtAbove`).
@@ -1951,8 +1952,8 @@ export class ViewportAnchor extends Component<
       return;
     }
     const { windowTop } = snapshot;
-    if (windowTop !== null && Math.abs(window.scrollY - windowTop) > 0.5) {
-      this.scrollBy(windowTop - window.scrollY);
+    if (windowTop !== null && Math.abs(whereTheReaderIs(null) - windowTop) > 0.5) {
+      this.moveBy(windowTop - whereTheReaderIs(null));
     }
     const current = this.rowById(snapshot.id);
     const place = current === null ? snapshot.standIn : snapshot;
@@ -1972,7 +1973,7 @@ export class ViewportAnchor extends Component<
     // before this component's own scroll: read once the commit is in, with every landing a child
     // made in it, so a control it finds whole and leaves cut was cut by that scroll alone.
     const wholeBefore = delta !== 0 && this.focusSight(element)?.whole === true;
-    if (delta !== 0) this.scrollBy(delta);
+    if (delta !== 0) this.moveBy(delta);
     this.restampHeld(place.id, place.top + boxMoved, top);
     // The rows the press took away moved every row after them up, and the rows it brought in moved
     // every row after them down, as the press asked, and a place kept for another row is the place
@@ -2001,7 +2002,7 @@ export class ViewportAnchor extends Component<
     this.keepPlace(null);
     if (!row.isConnected) return;
     const delta = row.getBoundingClientRect().top - top - this.boxMovedSince(boxTop);
-    if (delta !== 0) this.scrollBy(delta);
+    if (delta !== 0) this.moveBy(delta);
   }
 
   render(): ReactNode {
