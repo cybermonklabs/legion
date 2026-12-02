@@ -50,6 +50,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { changedWords, type WordPart } from "../doc/change-set";
+import { moveTheBox } from "../doc/readers-place";
 import { AssigneeEditor } from "../issue/AssigneeControl";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriorityOf, type PriorityView } from "../issue/issue-priority";
@@ -1481,7 +1482,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | undefined {
 function scrollToRow(row: HTMLElement): void {
   const scroller = scrollerOf(row);
   if (scroller === undefined) return;
-  scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  moveTheBox(scroller, row.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
 }
 
 /**

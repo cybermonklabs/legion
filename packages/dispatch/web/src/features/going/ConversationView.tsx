@@ -25,6 +25,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { moveTheBox } from "../doc/readers-place";
 import { timeWords } from "../refs/dispatch-time";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { AnswerBlock } from "../search/blocks/AnswerBlock";
@@ -663,7 +664,7 @@ function useFollow(
   // is the place the browser clamped the scroll to.
   const kept = useRef(Number.NaN);
   const keep = useCallback((element: HTMLElement) => {
-    element.scrollTop = followTop(element);
+    moveTheBox(element, followTop(element) - element.scrollTop);
     kept.current = element.scrollTop;
     setCut(cutAbove(element));
   }, []);
