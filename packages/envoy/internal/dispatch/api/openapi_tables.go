@@ -176,15 +176,12 @@ type rawField struct {
 	Nullable bool
 }
 
-// rawFieldSchemas names the Go type a json.RawMessage field carries, for the fields whose three
-// states (absent, null, a value) are why the handler holds the bytes unparsed.
+// rawFieldSchemas describes fields that hold raw JSON so a handler can distinguish
+// absence, null, and a value, or decide whether to parse the field.
 //
-// A field named here is left out of its object's `required` by its json tag alone: absent is one
-// of the three states the handler reads, so a document that required every such field would deny
-// a write the server takes. The one whose handler does refuse an absent field, answerAskInput's
-// expected_edited_at, says so with `required:"true"`, the tag jsonschema-go reads, as every other
-// request field does. An entry whose key names no field of any emitted type fails the emit, so
-// the table cannot rot.
+// A field that always refuses absence, such as answerAskInput's expected_edited_at, uses
+// `required:"true"`, the tag jsonschema-go reads.
+// An entry whose key names no field of any emitted type fails the emit.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
@@ -212,6 +209,13 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(updateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
+	// putProjectController (project_controller.go): a null session clears the binding.
+	// A valid session string from the project's proven daemon publishes it.
+	// The handler parses revision only for that daemon. An authorized manual clear by
+	// another caller ignores even a malformed revision. The schema leaves revision
+	// optional because only the daemon must supply it.
+	{reflect.TypeOf(projectControllerInput{}), "session"}:  rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(projectControllerInput{}), "revision"}: rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	// An upload refuses `primary` whenever it carries one, JSON or multipart (artifacts.go):
 	// primary is fixed at issue creation. The field is described so a client reading the document
 	// knows what the bytes would have to be, never because one may send them.
