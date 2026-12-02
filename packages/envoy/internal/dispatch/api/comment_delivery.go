@@ -1302,8 +1302,9 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // retryCommentMention opens or resumes a delivery attempt of one mention of the comment the path's
 // {id} names, in the mode input asks, for actor, once the route has read its body and resolved who
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
-// It answers the attempt as its claim committed it, or the refusal: the claim commits the attempt's
-// delivery intent, which the outbox relays, and nothing here calls the listener.
+// It answers the attempt as the relay settled it within a second of the claim's commit, or pending
+// (R5, awaitRelayOutcome), or the refusal: the claim commits the attempt's delivery intent, which
+// the outbox relays, and nothing here calls the listener.
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -1373,17 +1374,37 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
+	var committed retriedIntent
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, attemptClaim{},
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
 			return err
 		},
 	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as
+	// the relay settled it, or pending (R5, awaitRelayOutcome).
+	s.awaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+		settled, err := loadCommentDelivery(ctx, s.deps.Store.Pool, comment.ID, target, attempt.Attempt)
+		if err != nil {
+			return false, err
+		}
+		attempt = settled
+		return settled.State != model.DeliveryStatePending, nil
+	})
 	WriteJSON(w, http.StatusCreated, attempt)
+}
+
+// intentsOfRetry is the delivery intent a Retry's wait is signalled for: the intent of the
+// attempt its claim took, or none where that attempt's intent had settled already.
+func intentsOfRetry(committed retriedIntent) []string {
+	if committed.intentID == "" {
+		return nil
+	}
+	return []string{committed.intentID}
 }
 
 // commitMentionRetryIntent is a mention Retry's part of its claim transaction
@@ -1393,7 +1414,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 // send of the mention is (model.CommentMentionIdempotencyKey, the mention's own mode).
 func (s *server) commitMentionRetryIntent(
 	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
-) (model.CommentDelivery, error) {
+) (model.CommentDelivery, retriedIntent, error) {
 	attempt := claimed.pending
 	if attempt == nil {
 		opened, err := scanCommentDelivery(tx.QueryRow(ctx, `
@@ -1401,11 +1422,11 @@ func (s *server) commitMentionRetryIntent(
 			where comment_id = $1 and target = $2 and attempt = $3
 		`, claimed.comment.ID, target, claimed.attempt))
 		if err != nil {
-			return model.CommentDelivery{}, err
+			return model.CommentDelivery{}, retriedIntent{}, err
 		}
 		attempt = &opened
 	}
-	if err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
+	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
 		postKind:   model.IntentPostComment,
 		postID:     claimed.comment.ID,
 		target:     target,
@@ -1415,10 +1436,11 @@ func (s *server) commitMentionRetryIntent(
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
 		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
-	}, &created.ID, int64(created.Seq), claimed.claimedAt); err != nil {
-		return model.CommentDelivery{}, err
+	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+	if err != nil {
+		return model.CommentDelivery{}, retriedIntent{}, err
 	}
-	return *attempt, nil
+	return *attempt, committed, nil
 }
 
 // commentReplyInput is the body of POST /api/v1/comments/{id}/reply and of POST

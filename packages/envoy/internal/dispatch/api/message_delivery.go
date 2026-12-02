@@ -51,8 +51,9 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // retryMessageDelivery opens or resumes a delivery attempt of the targeted message the path's {id}
 // names, in mode delivery, for actor, once the route has read its body and resolved who acts: the
 // work of POST /api/v1/messages/{id}/deliveries and POST /api/v2/messages/{id}/deliveries. It
-// answers 201 the attempt as its claim committed it, or the refusal: the claim commits the
-// attempt's delivery intent, which the outbox relays, and nothing here calls the listener.
+// answers 201 the attempt as the relay settled it within a second of the claim's commit, or
+// pending (R5, awaitRelayOutcome), or the refusal: the claim commits the attempt's delivery
+// intent, which the outbox relays, and nothing here calls the listener.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
@@ -70,16 +71,27 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	var attempt model.MessageDelivery
+	var committed retriedIntent
 	if _, err := s.recordPendingMessageDelivery(r.Context(), message, actor, ResolvedMention{Delivery: delivery}, nil, 0,
 		func(ctx context.Context, tx pgx.Tx, pending pendingMessageDelivery, superseded *model.MessageDelivery) error {
 			var err error
-			attempt, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
+			attempt, committed, err = s.commitMessageRetryIntent(ctx, tx, message, pending, superseded)
 			return err
 		},
 	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as
+	// the relay settled it, or pending (R5, awaitRelayOutcome).
+	s.awaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+		settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, message.ID, attempt.Attempt)
+		if err != nil {
+			return false, err
+		}
+		attempt = settled
+		return settled.State != model.DeliveryStatePending, nil
+	})
 	WriteJSON(w, http.StatusCreated, attempt)
 }
 
@@ -90,7 +102,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 // event (commitRetryIntent), keyed as every send of the message in that mode is.
 func (s *server) commitMessageRetryIntent(
 	ctx context.Context, tx pgx.Tx, message model.Message, pending pendingMessageDelivery, superseded *model.MessageDelivery,
-) (model.MessageDelivery, error) {
+) (model.MessageDelivery, retriedIntent, error) {
 	target := messageTarget(message.Target)
 	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
 	if message.BroadcastID != nil {
@@ -102,20 +114,18 @@ func (s *server) commitMessageRetryIntent(
 			set state = $5, last_error = $6, settled_at = now(), next_attempt_at = null
 			where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and state = 'pending'
 		`, postKind, message.ID, target, superseded.Attempt, superseded.State, superseded.Error); err != nil {
-			return model.MessageDelivery{}, err
+			return model.MessageDelivery{}, retriedIntent{}, err
 		}
 	}
-	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, message.ID, pending.attempt))
+	attempt, err := loadMessageDeliveryAttempt(ctx, tx, message.ID, pending.attempt)
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	if err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
+	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
 		postKind:      postKind,
 		postID:        message.ID,
 		target:        target,
@@ -126,10 +136,11 @@ func (s *server) commitMessageRetryIntent(
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
 		dedupeID:      message.ID + ":" + attempt.Delivery,
-	}, eventID, eventSeq, pending.claimedAt); err != nil {
-		return model.MessageDelivery{}, err
+	}, eventID, eventSeq, pending.claimedAt)
+	if err != nil {
+		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	return attempt, nil
+	return attempt, committed, nil
 }
 
 // acceptedAsUserTurn is what an accepted attempt records it became: the session's own user turn.
@@ -1608,6 +1619,15 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		}
 	}
 	return delivery, nil
+}
+
+// loadMessageDeliveryAttempt is one attempt row of a message, as the delivery tables hold it
+// now: the read a Retry's claim answers from and the read a request waiting for the relay's
+// outcome makes of its own attempt (awaitRelayOutcome).
+func loadMessageDeliveryAttempt(ctx context.Context, q queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+	return scanMessageDelivery(q.QueryRow(ctx, `
+		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
+	`, messageID, attempt))
 }
 
 // loadMessageDeliveries reads every delivery attempt of the given messages in one query, keyed

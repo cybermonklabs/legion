@@ -1021,6 +1021,30 @@ func main() {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
+	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
+	// one connection per process can answer for that, so the woken loops' wakes and the document
+	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
+	// still hold listener connections of their own (store.Pool.Listener).
+	//
+	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
+	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
+	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
+	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
+	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	//
+	// It is built here, above the app context, because the server hears the relay's settle
+	// notices on it (api.Deps.Notices, through appContextOptions): a message create's and a
+	// Retry's wait for the relay's outcome answers within the second spec R5 asks
+	// (dispatch://INFRA-7343). The API registers its handler as routes.New builds the server, so
+	// the hub is run after that line and not here - a hub takes no registration once it runs.
+	listenerHub := &pglisten.Hub{
+		Owner: "dispatch",
+		Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		},
+	}
+	built.Notices = listenerHub
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
@@ -1119,23 +1143,6 @@ func main() {
 		runningOutbox.Run(ctx)
 	}()
 
-	// This process's one shared LISTEN connection. Its name is what makes this process a member:
-	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
-	// one connection per process can answer for that, so the woken loops' wakes and the document
-	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
-	//
-	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
-	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
-	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
@@ -1234,12 +1241,12 @@ func main() {
 	// written by another process is announced over Postgres, and the room this process holds for
 	// it catches up from the stored updates within that round trip, so its browsers see the write
 	// without a reconnect. The hub takes no registration once it runs, so every wake above and
-	// every room-sync handler is registered before the line that starts it. Both stop with ctx,
-	// like the loops beside them; the service's NOTIFY sender stays open until
-	// documentService.Shutdown has drained the rooms.
+	// every room-sync handler is registered before the line that starts it, which is below
+	// routes.New: the API registers the relay's settle notices on the hub as that line builds
+	// the server. Both stop with ctx, like the loops beside them; the service's NOTIFY sender
+	// stays open until documentService.Shutdown has drained the rooms.
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)
-	go listenerHub.Run(ctx)
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
 	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the
@@ -1508,6 +1515,13 @@ func main() {
 	if background.RelayIntent != nil {
 		relayIntent.Store(&background.RelayIntent)
 	}
+	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
+	// the document rooms' room sync and, in the line above, the API's handler for the relay's
+	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
+	// this line panics (pglisten.Hub). Nothing waits for its first connection: each subscriber
+	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
+	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
+	go listenerHub.Run(ctx)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it

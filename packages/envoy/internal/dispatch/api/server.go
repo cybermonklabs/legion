@@ -380,6 +380,11 @@ type DepsInput struct {
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
 	Events   *events.Broker
+	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
+	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
+	// caller runs the hub after it builds the server, since a hub takes no registration once it
+	// runs (pglisten.Hub).
+	Notices *pglisten.Hub
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -528,6 +533,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Answerer:               input.Answerer,
 		Envoy:                  envoyClient,
 		Events:                 input.Events,
+		Notices:                input.Notices,
 		GitHub:                 github,
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
@@ -758,6 +764,11 @@ type server struct {
 	// mentions sends the comment mentions the delivery sweep hands it held behind an earlier event
 	// of their comment's owner (comment_mention_sender.go), on every server register mounts.
 	mentions *mentionSender
+	// settleNotices holds this process's requests waiting for the relay to settle the delivery
+	// intent their write committed (delivery_intent_wait.go), and register registers its
+	// dispatch_delivery_settled handler on Deps.Notices. Nil on a server with no hub, whose
+	// requests answer the attempt their write committed and wait for nothing.
+	settleNotices *settleNotices
 	// detached is everything that runs on past the client that started it: every keyed write's
 	// handler (keyedWrites, which runs it on a context the client's going away does not cancel) and
 	// every delivery nothing waits for (a sweep's resumed attempts). Each runs on a context the
@@ -1199,6 +1210,16 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
+	// The relay's settle notices the waiting requests of this process read (R5,
+	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
+	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
+	// hub - a registration made after Run panics (pglisten.Hub). Neither blocks: each signals the
+	// waiters it names and returns.
+	if deps.Notices != nil {
+		s.settleNotices = newSettleNotices()
+		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
+		deps.Notices.OnConnected(s.settleNotices.connected)
+	}
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}

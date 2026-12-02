@@ -138,8 +138,9 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
-// 201 the message with its first attempt as committed, pending, or the refusal: the outbox relays
-// the attempt's delivery intent.
+// 201 the message with its first attempt as the relay settled it within a second of the commit,
+// or pending (awaitRelayOutcome), or the refusal: the outbox relays the attempt's delivery
+// intent.
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
@@ -313,7 +314,10 @@ func planMessageNode(
 // createStoredMessage writes one message in a single transaction, with it the keyed request's
 // recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
 // however this request ends, and a targeted message's first attempt with its delivery intent,
-// which the outbox relays: it sends nothing itself. connectedOnly is the
+// which the outbox relays: it sends nothing itself. A targeted message's request then waits for
+// the relay's outcome of that attempt and answers it as the relay settled it, or pending (R5,
+// awaitRelayOutcome); an untargeted message opens no attempt and waits for nothing, so
+// postSystemMessage, which the outbox itself calls, never waits. connectedOnly is the
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
@@ -542,6 +546,20 @@ func (s *server) createStoredMessage(
 	s.storeDisplayTrees(ctx, message.ID, input.Body)
 	if message.Target != nil {
 		message.Deliveries = []model.MessageDelivery{attempt}
+		// The request waits for the relay's outcome of the attempt it opened and answers the
+		// attempt as the relay settled it, or pending (R5, awaitRelayOutcome). The event is
+		// published first, so the outbox has the intent's event before the wait begins.
+		s.awaitRelayOutcome(ctx,
+			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
+			intentIDs,
+			func(ctx context.Context) (bool, error) {
+				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
+				if err != nil {
+					return false, err
+				}
+				message.Deliveries = []model.MessageDelivery{settled}
+				return settled.State != model.DeliveryStatePending, nil
+			})
 	}
 	return message, advice, nil
 }

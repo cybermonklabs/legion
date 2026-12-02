@@ -99,8 +99,9 @@ func queueLatestEventDeliveryIntent(b *store.WriteBatch, intent deliveryIntentIn
 // insertDeliveryIntentTx inserts a Retry's delivery intent in tx unless that attempt already has
 // one (unique (post_kind, post_id, target, attempt)). When the attempt already holds a pending
 // intent (a resumed attempt), its claimed_at is moved to match the attempt's new claim and its
-// next_attempt_at is cleared so the relay picks it up at once. inserted is true only when this
-// transaction inserted a new row, in which case id is that row's id.
+// next_attempt_at is cleared so the relay picks it up at once. id is the attempt's intent either
+// way - the row this transaction inserted, or the one it moved - and inserted is true only for
+// the first, the one the write seams name (deliveryWrite.IntentIDs).
 func insertDeliveryIntentTx(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (id string, inserted bool, err error) {
@@ -122,14 +123,31 @@ func insertDeliveryIntentTx(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", false, err
 	}
-	if _, err := tx.Exec(ctx, `
+	err = tx.QueryRow(ctx, `
 		update delivery_intents
 		set claimed_at = $5, next_attempt_at = null
 		where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and state = 'pending'
-	`, intent.postKind, intent.postID, intent.target, intent.attempt, claimedAt); err != nil {
+		returning id::text
+	`, intent.postKind, intent.postID, intent.target, intent.attempt, claimedAt).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// The attempt's intent is settled already: the relay answered it between the claim and
+		// this statement, and there is nothing of it left to move or to wait for.
+		return "", false, nil
+	}
+	if err != nil {
 		return "", false, err
 	}
-	return "", false, nil
+	return id, false, nil
+}
+
+// retriedIntent is what a Retry's claim transaction committed for the attempt it took: that
+// attempt's delivery intent, by id, which the route's wait for the relay's outcome names
+// (awaitRelayOutcome), and the write the seams carry, whose IntentIDs holds that intent only
+// where this transaction inserted it - a Retry that resumed an attempt finds its intent
+// committed by the request that opened the attempt.
+type retriedIntent struct {
+	intentID string
+	write    deliveryWrite
 }
 
 // commitRetryIntent is the part of a Retry that its claim transaction runs before its commit
@@ -139,16 +157,19 @@ func insertDeliveryIntentTx(
 // inserted, or none for an attempt that already had one.
 func (s *server) commitRetryIntent(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
-) error {
+) (retriedIntent, error) {
 	id, inserted, err := insertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
-	if err != nil || s.beforeDeliveryCommit == nil {
-		return err
+	if err != nil {
+		return retriedIntent{}, err
 	}
-	var ids []string
+	committed := retriedIntent{intentID: id, write: deliveryWrite{PostKind: intent.postKind, PostID: intent.postID}}
 	if inserted {
-		ids = []string{id}
+		committed.write.IntentIDs = []string{id}
 	}
-	return s.beforeDeliveryCommit(ctx, tx, deliveryWrite{PostKind: intent.postKind, PostID: intent.postID, IntentIDs: ids})
+	if s.beforeDeliveryCommit == nil {
+		return committed, nil
+	}
+	return committed, s.beforeDeliveryCommit(ctx, tx, committed.write)
 }
 
 // loadMessageFirstEvent reads the id and seq of messageID's creating event (message.created or
