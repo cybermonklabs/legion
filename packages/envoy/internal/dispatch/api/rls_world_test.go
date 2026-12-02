@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -154,6 +155,12 @@ type rlsServerConfig struct {
 	// testHooks mounts the test-only hooks (Deps.TestHooksEnabled); false is a deployment's own
 	// route table.
 	testHooks bool
+	// identity replaces the test header identity as the sign-in of the server and of its document
+	// service (Deps.Identity, docs.Deps.Identity); nil keeps the header identity.
+	identity identity.Identity
+	// legionStatusScope is Deps.LegionStatusScope (DISPATCH_LEGION_STATUS_SCOPE); false is the
+	// deployment that has not turned it on.
+	legionStatusScope bool
 }
 
 // rlsServer is one test server and what it was built of.
@@ -200,8 +207,8 @@ func (m *recordingMux) mounted() []string {
 
 // newRLSServer builds a server on database as production builds one: Store the request store and
 // System database (testDeps), a document service on the system store whose socket admission reads
-// on the request store (docs.Deps.Request), the header identity, the deployment's shared token,
-// and what config adds.
+// on the request store (docs.Deps.Request), the header identity or the sign-in config names, the
+// deployment's shared token, and what config adds.
 func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *rlsServer {
 	t.Helper()
 	requestBase := database
@@ -219,13 +226,17 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	var person identity.Identity = headerIdentity(database)
+	if config.identity != nil {
+		person = config.identity
+	}
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: person})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
-	input.Identity = headerIdentity(database)
+	input.Identity = person
 	input.AgentTokens = sharedAgentTokens(t, "agent-token")
 	input.ServerURL = testServerURL
 	input.Docs = documents
@@ -244,6 +255,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	input.TestHooksEnabled = config.testHooks
+	input.LegionStatusScope = config.legionStatusScope
 	if config.agentSecretsURL != "" {
 		input.AgentSecretsURL = config.agentSecretsURL
 		input.AgentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)

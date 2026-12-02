@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -243,24 +244,34 @@ type sweepWorld struct {
 	alice, aliceToken, targetSession, targetDaemon, targetResults sweepCredential
 }
 
+// sweepWorldOptions is what a sweep world is built of beside its template: the template it
+// clones and what its server is built with beyond what every sweep world's is.
+type sweepWorldOptions struct {
+	// full clones sweep-full; a world of sweep-visible holds no hidden row.
+	full bool
+	// testHooks is Deps.TestHooksEnabled, which mounts the test-hook routes too, and
+	// legionStatusScope Deps.LegionStatusScope; false is a deployment's own.
+	testHooks, legionStatusScope bool
+	// identity, when set, makes the sign-in of the server and of its document service on the
+	// world's database, in place of the test header identity.
+	identity func(database *store.Store) identity.Identity
+	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
+	oidc ServiceTokenVerifier
+}
+
 // newSweepWorld is a world of its own on a clone of sweep-full where full is set, else of
-// sweep-visible, seeding each template first where no test of this binary has. A world of
-// sweep-full asks for sweep-visible too, the template storetest.OpenFromTemplate needs made first,
-// and leaves that clone unused.
+// sweep-visible, with a deployment's own route table.
 func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 	t.Helper()
-	return newSweepWorldConfig(t, full, false)
+	return newSweepWorldOn(t, sweepWorldOptions{full: full})
 }
 
-// newSweepWorldWithHooks is newSweepWorld with Deps.TestHooksEnabled on, so the caller capture
-// (plan A3) and control checks can reach the test-hook mounts too.
-func newSweepWorldWithHooks(t *testing.T, full bool) *sweepWorld {
+// newSweepWorldOn is a world of its own on a clone of the template options names, seeding each
+// template first where no test of this binary has. A world of sweep-full asks for sweep-visible
+// too, the template storetest.OpenFromTemplate needs made first, and leaves that clone unused.
+func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	t.Helper()
-	return newSweepWorldConfig(t, full, true)
-}
-
-func newSweepWorldConfig(t *testing.T, full, testHooks bool) *sweepWorld {
-	t.Helper()
+	full := options.full
 	database := storetest.OpenFrom(t, sweepVisibleTemplate, func(databaseURL string) error {
 		return seedSweepTemplate(t, sweepVisibleTemplate, databaseURL, true, seedSweepVisible)
 	})
@@ -286,15 +297,21 @@ func newSweepWorldConfig(t *testing.T, full, testHooks bool) *sweepWorld {
 	if full {
 		world.hidden = sweepSeeded.hidden
 	}
-	world.rlsServer = newRLSServer(t, database, rlsServerConfig{
+	config := rlsServerConfig{
 		embedder: world.embedder, broker: world.broker, clock: world.clock,
-		envoyURL:        sweepListener(t, sweepSessionsJSON, fakeListenerURL),
-		app:             sweepGitHubApp(),
-		githubAPIBase:   world.serveGitHub(t),
-		agentSecretsURL: world.secrets.server.URL,
-		agentStream:     agentstream.NewMemory(),
-		testHooks:       testHooks,
-	})
+		envoyURL:          sweepListener(t, sweepSessionsJSON, fakeListenerURL),
+		app:               sweepGitHubApp(),
+		githubAPIBase:     world.serveGitHub(t),
+		agentSecretsURL:   world.secrets.server.URL,
+		agentStream:       agentstream.NewMemory(),
+		testHooks:         options.testHooks,
+		legionStatusScope: options.legionStatusScope,
+		oidc:              options.oidc,
+	}
+	if options.identity != nil {
+		config.identity = options.identity(database)
+	}
+	world.rlsServer = newRLSServer(t, database, config)
 	world.readers = map[string]sweepCredential{
 		sweepReaderRoles[0]: sweepBrowser(rlsMember),
 		sweepReaderRoles[1]: sweepBrowser(rlsListed),
@@ -817,12 +834,13 @@ func (s sweepSeeder) sessionAsk(t *testing.T, session, issue, question string) s
 	return ask
 }
 
-// personalToken is a personal token of owner's holding the person scope, listing project alone.
-func (s sweepSeeder) personalToken(t *testing.T, owner, project string) string {
+// sweepPersonalToken is a personal token of owner's on database holding scopes, listing project
+// alone.
+func sweepPersonalToken(t *testing.T, database *store.Store, owner, project string, scopes ...string) string {
 	t.Helper()
-	token := personalTokenOwnedBy(t, s.database, owner, model.ScopePerson)
-	if _, err := s.database.Pool.Exec(context.Background(), `update agent_tokens set projects = $2 where id = $1::uuid`,
-		personalTokenID(t, s.database, token), []string{project}); err != nil {
+	token := personalTokenOwnedBy(t, database, owner, scopes...)
+	if _, err := database.Pool.Exec(context.Background(), `update agent_tokens set projects = $2 where id = $1::uuid`,
+		personalTokenID(t, database, token), []string{project}); err != nil {
 		t.Fatalf("list %s on %s's personal token: %v", project, owner, err)
 	}
 	return token
@@ -881,7 +899,7 @@ func seedSweepVisible(t *testing.T, s sweepSeeder) {
 	s.tieSession(t, sweepListedSession, rlsMember)
 	listOnProject(t, s.database, sweepListed, "person", rlsListed)
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepHush)
-	rows.bobToken = s.personalToken(t, rlsMember, sweepListed)
+	rows.bobToken = sweepPersonalToken(t, s.database, rlsMember, sweepListed, model.ScopePerson)
 	// The delivery settings, which name TGT's repository the deploy repository: in sweep-full only
 	// TGT's issues resolve to it, so each of its runs is a row of a repository no reader sees.
 	settings := pipelineSettings()
@@ -1015,7 +1033,7 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	}
 	rows.broadcast = idOf(t, "broadcast", broadcast)
 	rows.going = sweepGoingRequest(t, s.rlsServer, "", "What does the "+word("going")+" hold?", time.Now())
-	rows.aliceToken = s.personalToken(t, rlsOwner, sweepTarget)
+	rows.aliceToken = sweepPersonalToken(t, s.database, rlsOwner, sweepTarget, model.ScopePerson)
 
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepTarget)
 	s.settle(t)

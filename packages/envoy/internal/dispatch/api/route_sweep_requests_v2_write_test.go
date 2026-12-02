@@ -251,7 +251,13 @@ func sweepTourBodyTarget(mount string, body any, twin bool) (any, string) {
 	}
 	cloned := maps.Clone(m)
 	switch mount {
-	case "POST /api/v2/issues", "POST /api/v2/going-requests":
+	case "POST /api/v2/issues":
+		// The tour's create names one title, and every call of the entry is a create in the one
+		// project, so each is forced: unforced, each create after the first is a near copy of it
+		// and is answered 409 POSSIBLE_DUPLICATE for what the caller before it made.
+		cloned["force"] = true
+		fallthrough
+	case "POST /api/v2/going-requests":
 		if twin {
 			cloned["project"] = rlsMissingProject
 			return cloned, rlsMissingProject
