@@ -2598,24 +2598,33 @@ forward_current() {
 }
 
 # forward_status prints what $R/status.json says of the run: none (no status yet), gone (the real
-# pane is dead), ended (the pane has had its first model turn, its turn is idle, and the newest
-# claims/activity after that turn reports no background work and no reminder, in a status written
-# after the transcript last changed), or running. A pane idle before its first turn is running: an
-# architect at a notice takes its Envoy role, and with it the daemon's notices, only at that turn
-# or at its claim bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so until then it is idle with no work
-# and has done nothing. It reads one copy of the file (`cp -p` keeps its time), so the words and
+# pane exited without completing), ended, or running. The daemon stops the agent of a retro after
+# its issue's close once that retro reports, so a pane that completed its phase and then exited
+# has ended its run. A live pane's run ends after its first model turn when its turn is idle and
+# the newest claims/activity reports no background work and no reminder, in a status written after
+# the transcript last changed. A pane idle before its first turn is running: an architect at a
+# notice takes its Envoy role, and with it the daemon's notices, only at that turn or at its claim
+# bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so until then it is idle with no work and has done
+# nothing. It reads one copy of the file (`cp -p` keeps its time), so the words and
 # the time it judges are of one status, never an older status's words and a newer one's time.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
   local state snap
   snap=$(mktemp "${TMPDIR:-/tmp}/forward-status.XXXXXX") || { echo running && return 0; }
   if cp -p "$R/status.json" "$snap" 2>/dev/null; then
-    state=$(jq -r 'if .paneAlive == false then "gone"
+    state=$(jq -r 'if .paneAlive == false then
+        if .completed == true then "ended" else "gone" end
       elif .turn == "idle" and (.activity | type) == "object"
         and .activity.backgroundWork.running == false
-        and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "ended"
+        and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "idle"
       else "running" end' "$snap" 2>/dev/null) || state=running
-    [ "$state" != ended ] || { forward_turned && forward_current "$snap"; } || state=running
+    if [ "$state" = idle ]; then
+      if forward_turned && forward_current "$snap"; then
+        state=ended
+      else
+        state=running
+      fi
+    fi
   else
     state=running
   fi
@@ -2644,7 +2653,9 @@ forward_held() {
 }
 
 # forward_wait BOUND reads $R/status.json every rpc_poll seconds until the run has ended
-# (forward_status), and fails past BOUND seconds. A dead pane, or an entry that exits first, is a
+# (forward_status), and fails past BOUND seconds. The daemon stops the agent of a retro after
+# its issue's close once that retro reports, so a pane that completed its phase and then exited
+# has ended its run. A pane that exits without completing, or an entry that exits first, is a
 # rig error.
 forward_wait() {
   local deadline=$((SECONDS + $1))

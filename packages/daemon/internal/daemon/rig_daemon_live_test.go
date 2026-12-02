@@ -613,6 +613,8 @@ type rigDaemonStatus struct {
 	PaneAlive bool            `json:"paneAlive"`
 	Turn      string          `json:"turn"`
 	Activity  json.RawMessage `json:"activity"`
+	// Completed is whether the real pane's session got a 2xx answer to POST /legion/v1/handoff/complete.
+	Completed bool `json:"completed"`
 }
 
 // serve checks the moment's claim once a second and writes <status> every 10 seconds.
@@ -651,12 +653,14 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 	}
 }
 
-// writeStatus writes <status>: whether the real pane's process lives, whether its claim is in a
-// turn, and the activity its session last reported after it was last seen in one (null while it
-// is in one, and before it reported any).
+// writeStatus writes <status>: whether the real pane's process lives, whether its session
+// completed, whether its claim is in a turn, and the activity it last reported after it was last
+// seen in one (null while it is in one, and before it reported any).
 func (l *rigDaemonLive) writeStatus(path string) {
 	l.t.Helper()
 	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
+	calls := l.calls.all()
+	status.Completed = l.handoffCompleted(calls)
 	if l.d.claim(l.moment).State == string(supervise.StateWorking) {
 		status.Turn, l.inTurnAt = "running", time.Now()
 	} else {
@@ -664,16 +668,45 @@ func (l *rigDaemonLive) writeStatus(path string) {
 		if l.inTurnAt.After(since) {
 			since = l.inTurnAt
 		}
-		status.Activity = l.activitySince(since)
+		status.Activity = l.activitySince(calls, since)
 	}
 	writeRigFile(l.t, path, status)
 }
 
+// handoffCompleted matches a successful handoff to the recorded grant that the real session
+// minted. The completion request names its grant, not its session.
+func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
+	grants := make(map[string]bool)
+	for _, call := range calls {
+		if call.Method != http.MethodPost || call.Status/100 != 2 {
+			continue
+		}
+		var grant struct {
+			ID string `json:"grantId"`
+		}
+		switch call.Path {
+		case "/legion/v1/grants":
+			var request struct {
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(call.Body, &request) == nil && request.SessionID == l.session &&
+				json.Unmarshal(call.Answer, &grant) == nil && grant.ID != "" {
+				grants[grant.ID] = true
+			}
+		case "/legion/v1/handoff/complete":
+			if json.Unmarshal(call.Body, &grant) == nil && grants[grant.ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // activitySince is the activity of the newest claims/activity the real session sent after since,
 // null when it sent none.
-func (l *rigDaemonLive) activitySince(since time.Time) json.RawMessage {
+func (l *rigDaemonLive) activitySince(calls []rigDaemonCall, since time.Time) json.RawMessage {
 	newest := json.RawMessage("null")
-	for _, call := range l.calls.all() {
+	for _, call := range calls {
 		var body struct {
 			SessionID string          `json:"sessionId"`
 			Activity  json.RawMessage `json:"activity"`

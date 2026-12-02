@@ -667,6 +667,8 @@ export const RigDaemonStatus = z.strictObject({
   paneAlive: z.boolean(),
   turn: z.enum(["running", "idle"]),
   activity: z.unknown().nullable(),
+  /** Whether the real pane's session got a 2xx answer to POST /legion/v1/handoff/complete. */
+  completed: z.boolean(),
 });
 export type RigDaemonStatus = z.infer<typeof RigDaemonStatus>;
 

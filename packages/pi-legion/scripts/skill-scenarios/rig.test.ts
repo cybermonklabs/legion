@@ -5737,6 +5737,7 @@ const status = (turn: "running" | "idle", activity: object | null) => ({
   paneAlive: true,
   turn,
   activity,
+  completed: false,
 });
 const ended = status("idle", {
   backgroundWork: { running: false },
@@ -5748,10 +5749,10 @@ const ended = status("idle", {
  * own, with own_dispatch, seed.ts and the Dispatch read of the results stood in (each call goes to
  * <R>/rig-calls): RESULTS_MISSING, when set, is the backstop's answer of a check with no pass. The
  * pane has its first model turn just after ready (assistantAfterMs 350) unless PLAN says when, or
- * null for never: a run ends only after that turn (rig.sh forward_status). The Oh My Pi that
- * rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files go over
- * madeWorld's. MODEL_LINE, when given, is the built-from's model line, and the label's profile
- * then holds the stand-in route.
+ * null for never: the rig does not end an idle pane's run before that turn (forward_status).
+ * The Oh My Pi that rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files
+ * go over madeWorld's. MODEL_LINE, when given, is the built-from's model line, and the label's
+ * profile then holds the stand-in route.
  */
 function labelRun(
   name: string,
@@ -6131,6 +6132,25 @@ describe("a world with daemon: label", () => {
     expect(unturned.read("held.txt")).toBe(
       "the run did not end within 2 seconds: the pane had no model turn\n"
     );
+  });
+
+  test("the run ends when the daemon stops the pane after its completion", () => {
+    const run = labelRun("label-pane-completed", {
+      assistantAfterMs: null,
+      statuses: [
+        { afterMs: 400, status: { ...status("running", null), paneAlive: false, completed: true } },
+      ],
+    });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("out.txt")).toBe("exit=0\n");
+  });
+
+  test("the run fails when the pane exits without completing", () => {
+    const run = labelRun("label-pane-gone", {
+      statuses: [{ afterMs: 400, status: { ...status("running", null), paneAlive: false } }],
+    });
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("the real pane exited before its run ended");
   });
 
   // Catches: a run ended while its pane has had no model turn. An architect at a notice takes its

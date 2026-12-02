@@ -666,6 +666,7 @@ const RIG_DAEMON_STATUS = {
   paneAlive: true,
   turn: "idle",
   activity: { backgroundWork: { running: false }, phase: { nextReminderAt: null } },
+  completed: false,
 };
 const RIG_DAEMON_RECORD = {
   issue: "ACME-1",
