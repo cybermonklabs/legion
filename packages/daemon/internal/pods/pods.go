@@ -13,25 +13,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Wake kinds, the vocabulary of a recorded resume's kind: the six ways a released pod comes
+// Wake kinds, the vocabulary of a recorded resume's kind: the seven ways a released pod comes
 // back. WakeDelivery is a delivery the daemon already had for a role of the
 // pod — a phase start, a task, a backward move, a notice, a phase-ended message, a merge forward's
 // message, a production check's look, a slot resume; WakeChecks is a CI settlement on the head of
-// the issue's pull request; WakeRoleMessage and WakeAgentMessage are what only the Envoy listener
-// sees, a message published to a role topic of the pod and one sent to the agent subject of a
-// released session; WakeBackstop is the stored backstop a release armed; WakePause is the launch
-// a project's pause owed a role it stopped, held until the resume (store's PodRecords.TakePodWake).
+// the issue's pull request; WakeRoleMessage, WakeAgentMessage and WakeFollowedTopic are what only
+// the Envoy listener sees, a message published to a role topic of the pod, one sent to the agent
+// subject of a released session and one published on a topic a released session follows;
+// WakeBackstop is the stored backstop a release armed; WakePause is the launch a project's pause
+// owed a role it stopped, held until the resume (store's PodRecords.TakePodWake).
 //
 // They are records rather than the rule's own, because the rule that names a wake (workflow) and
 // the store that files it under this word are different packages, and one vocabulary is what
 // keeps a wake's resume row and the task it writes saying the same thing.
 const (
-	WakeDelivery     = "delivery"
-	WakeChecks       = "checks"
-	WakeRoleMessage  = "role_message"
-	WakeAgentMessage = "agent_message"
-	WakeBackstop     = "backstop"
-	WakePause        = "pause"
+	WakeDelivery      = "delivery"
+	WakeChecks        = "checks"
+	WakeRoleMessage   = "role_message"
+	WakeAgentMessage  = "agent_message"
+	WakeFollowedTopic = "followed_topic"
+	WakeBackstop      = "backstop"
+	WakePause         = "pause"
 )
 
 // RetroWakeWindow is how long after the last retro Legion ran after a close in a tree ended the
@@ -203,12 +205,34 @@ type IdleRoot struct {
 	Answered       bool
 }
 
+// StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
+// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
+// the place of the run's task where that place is a step (plan_tasks.running_kind 'step'),
+// whatever the task's state, since a task keeps its place when it is stopped, held, done or left;
+// and the empty string where the run has no plan rows or the task's place is no step: no act yet
+// (a task that has not started, or that stopped before its first step), its retro or its merge.
+// It reads the run's one task: plan.Supported refuses a plan of more than one task (its
+// manyTasks), so the subquery finds one row at most. A release that runs a second task of an issue
+// changes this read with it, since a second row would fail every statement that embeds it.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the issue's own
+// record (record's issueColumns, record.Issue.StepRole), the value each write of an issue
+// records in issues.observed_step_role (record.Postgres.PutIssue), and the idle view
+// (store's readIdleView, IdleView.StepRole).
+func StepRoleSQL(key, generation string) string {
+	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
+		and s.task = t.task and s.position = t.position
+		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'), '')`
+}
+
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
 // the pod, whether any queued outbox row is addressed to one of its roles, the issue's own place
 // in the workflow and its tree root's. Found is false for an issue the record does not hold under
 // the daemon's own project, which is no pod of the workflow's to release: a record another
 // project's daemon keeps of the issue on a shared database is not this daemon's
-// (store.readIdleView).
+// (store.readIdleView). StepRole is the role StepRoleSQL reads, read with the issue, as the
+// issue's own record reads it (record.Issue.StepRole). At step it names the worker of the issue's
+// open phase, which no phase names.
 //
 // It is a record type rather than a store type because the rule that reads it is the workflow's
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
@@ -218,6 +242,7 @@ type IdleView struct {
 	Tree        string
 	Found       bool
 	Phase       phase.Phase
+	StepRole    claim.Role
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
@@ -279,9 +304,15 @@ type IdleView struct {
 	// (decision 12 of dispatch://INFRA-3759).
 	Paused bool
 	// PauseHeld is whether a pause's hold stands on the pod (project_pause_pod_holds): a pod whose
-	// roles a pause stopped, which stays until a role of it is ready again or something deletes it
-	// (decision 13).
+	// roles a pause stopped, kept with its disk. The hold ends when the resume finds a role of the
+	// pod live, when a role of it becomes ready, or when something takes the pod, the release of
+	// an unused held pod after the resume included (store.PausePodHoldEnd).
 	PauseHeld bool
+	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
+	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
+	// nothing of the disk: the release of such a pod reads a pod-owned disk first
+	// (workflow.UnownedPodRelease).
+	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.

@@ -1,10 +1,13 @@
 Dispatch's answers to the three reads the daemon takes an issue's priority from, each body as
 Dispatch serves it: the project's listing (GET /api/v1/issues?project=<P>&all=true, which
-HTTPClient.ListIssues reads), the detail read (GET /api/v1/issues/<KEY>, GetIssue) and the issue
-a status write's PATCH answers (PATCH /api/v1/issues/<KEY>, SetStatusAt). They are read by
-TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes (internal/dispatch's
-resolved_test.go), TestEveryDispatchReadDecodesEachPriorityField (internal/intake) and
-TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
+HTTPClient.ListIssues reads), the read of the issue itself (HTTPClient.IssueRow) and the issue a
+status write's PATCH answers (PATCH /api/v1/issues/<KEY>, SetStatusAt). Each detail-*.json is the
+issue's detail (GET /api/v1/issues/<KEY>), which IssueRow reads only where Dispatch does not serve
+the issue's row (GET /api/v2/issues/<KEY>?exclude=artifacts); the row read answers each member of
+these files as the detail does, so the tests serve each detail-*.json to IssueRow as the row
+read's answer. They are read by TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes
+(internal/dispatch's resolved_test.go), TestEveryDispatchReadDecodesEachPriorityField
+(internal/intake) and TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
 
   listing-acme-1549.json  captured from a real Dispatch on 2026-11-25, a release that sends
   detail-acme-1549.json   `priority` and no `resolved_priority`: the commands, the filter and

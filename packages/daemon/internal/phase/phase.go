@@ -45,12 +45,10 @@ const (
 	Held      Phase = "held"
 )
 
-// All is every phase the daemon writes, in the transition table's order. Step is none of them yet:
-// no issue stands at it until the store takes the phase (its check of an issue's phase) and a plan
-// may name a role the deployment defines.
+// All is every phase, in the transition table's order.
 var All = []Phase{
-	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Accepting, Retro, Merging,
-	Done, Held,
+	Admitted, AwaitingPerson, AwaitingChildren, Planning, Implementing, Testing, Reviewing, Step, Accepting,
+	Retro, Merging, Done, Held,
 }
 
 // Order is the line an issue of the default steps walks forward, and the phases a move back is

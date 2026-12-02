@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -359,16 +360,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
-	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
-	// service a machine whose Google identity token the exchange took proves, when its launcher
-	// credential's service is that one (serviceOf). It is read on every call, so an account
-	// dropped from the setting stops its machines' service secrets at their next one.
-	VMServicesByAccount map[string]string
-	// VMPersonsByAccount is each fleet's person, keyed by its Google service account's email
-	// (BROKER_VM_EXCHANGE_ACCOUNTS' person, an entry that names none left out): whose Dispatch
-	// Inbox lists a request one of its machines' own sessions makes for a shared human-tier
-	// secret (responsiblePerson). It grants nothing: a machine's session acts for no person.
-	VMPersonsByAccount map[string]string
+	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
+	// identity provider writes it (the identity registry): a machine's own session proves the
+	// service Exchange lists its account for (serviceOf), names the projects and the person its
+	// entry maps that account to (credentialProjects, responsiblePerson), and a pod the projects
+	// its account's entry maps. Every read is on every call, so an account dropped from the
+	// setting stops its machines' service secrets at their next one.
+	Subjects identity.Subjects
 	// Assignees names a Dispatch issue's assignee, whose Inbox lists a request a Legion pod makes
 	// for a shared human-tier secret when its claim names that issue (claimAssignee); nil reads
 	// nothing, and such a request is listed for everyone. cmd/cipherd wires the judge's read of
@@ -619,12 +617,12 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 // (enroll.PodService, the rule that decides which pods a login launches): a pod a legion-daemon
 // login enrolled under legion-daemon=legion-worker asks as legion-worker, never as
 // legion-daemon. A machine's session's service is its launcher credential's only while
-// `BROKER_VM_SERVICES` binds the Google account its credential subject names
-// (exchange.ReadSubject) to that service. A machine login's service name is the machine's own
-// claim, which anyone signed in to Dispatch may approve, so the account is what proves the
-// service. Any other session has none, and neither does a pod whose account is bound to no
-// service, or to one that is neither its launcher credential's nor listed for it, nor an
-// enrollment with no recorded subject or no launcher service.
+// `BROKER_VM_SERVICES` lists the account its credential subject names (Subjects' ReadSubject,
+// and the service Exchange lists that account for) for that service. A machine login's service
+// name is the machine's own claim, which anyone signed in to Dispatch may approve, so the account
+// is what proves the service. Any other session has none, and neither does a pod whose account
+// is bound to no service, or to one that is neither its launcher credential's nor listed for it,
+// nor an enrollment with no recorded subject or no launcher service.
 func (m *Machine) serviceOf(e enrollmentRow) string {
 	if e.Subject == nil || e.Service == nil {
 		return ""
@@ -634,8 +632,8 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
 		return service
 	case "session":
-		if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-			if bound, ok := m.VMServicesByAccount[read.Account]; ok && bound == *e.Service {
+		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
+			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
 				return *e.Service
 			}
 		}
@@ -2525,7 +2523,7 @@ const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_pr
 // the join below is what keeps that order while reading the enrollment's id off the request: it
 // locks the enrollment alone (for share of e) and takes no lock on the request. Taking no lock on
 // the request is what lets the request move between the two reads. An adoption holds the
-// predecessor's enrollment row for update while it moves the requests off it (enroll.adopt), and
+// predecessor's enrollment row for update while it moves the requests off it (enroll.Service.adopt), and
 // when it commits Postgres rechecks the row this statement locked, never the request row the join
 // read beside it, so the join answers with the predecessor — live, or ended and dormant — though
 // the request hangs off it no longer. So the second read, under a snapshot of its own, reads the
@@ -2619,7 +2617,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// pending request, and kept for the session's next box (enroll.endEnrollment) — is the one
 	// this carry is for, and a grant may land on it: an approval given while the box is gone is
 	// the order dispatch://INFRA-1167 reports, the next enrollment of that session name adopts
-	// the grant with the request (enroll.adopt), the carry sweep revokes it if nobody comes back
+	// the grant with the request (enroll.Service.adopt), the carry sweep revokes it if nobody comes back
 	// (enroll.Service.EndCarried), and a person's revoke of the machine login or the sign-in
 	// reaches it as it reaches any grant (endCredential). The third is a row whose lease has
 	// lapsed and against which no end is written yet, the window between the lapse and the sweep
