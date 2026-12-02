@@ -28,14 +28,15 @@ const stopContextBudget = time.Second
 type endedByHand struct {
 	context.Context
 	done chan struct{}
-	// mu guards scheduled: a Run appends to it on a goroutine of its own while its row reads it
-	// (scheduledCount).
-	mu        sync.Mutex
+	// recorded closes as AfterFunc records its first function, so a row whose Run schedules it on
+	// a goroutine of its own waits for that moment rather than reading scheduled there.
+	recorded  chan struct{}
+	record    sync.Once
 	scheduled []func()
 }
 
 func newEndedByHand() *endedByHand {
-	return &endedByHand{Context: context.Background(), done: make(chan struct{})}
+	return &endedByHand{Context: context.Background(), done: make(chan struct{}), recorded: make(chan struct{})}
 }
 
 func (p *endedByHand) Done() <-chan struct{} { return p.done }
@@ -53,17 +54,9 @@ func (p *endedByHand) Err() error {
 
 // AfterFunc records f and returns a stop that stops nothing: the row runs f, or does not, itself.
 func (p *endedByHand) AfterFunc(f func()) func() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.scheduled = append(p.scheduled, f)
+	p.record.Do(func() { close(p.recorded) })
 	return func() bool { return false }
-}
-
-// scheduledCount is how many functions context.AfterFunc has scheduled on p.
-func (p *endedByHand) scheduledCount() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.scheduled)
 }
 
 func (p *endedByHand) end() { close(p.done) }
@@ -105,10 +98,16 @@ func (row stopContextRow) callback() {
 // budget from the clock's start.
 func (row stopContextRow) requireArmed(t *testing.T, when string, want int) {
 	t.Helper()
-	armed := row.clock.Armed()
-	if len(armed) != want || slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Equal(row.deadline) }) {
+	requireDeadlines(t, when, row.clock.Armed(), want, row.deadline)
+}
+
+// requireDeadlines fails t, naming when, unless armed, a reading of a fake clock's deadlines, holds
+// exactly want of them, each at deadline, the budget from the clock's start.
+func requireDeadlines(t *testing.T, when string, armed []time.Time, want int, deadline time.Time) {
+	t.Helper()
+	if len(armed) != want || slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Equal(deadline) }) {
 		t.Fatalf("%s: the clock holds %d deadline(s) %v, want %d, each at %v, the budget (%s) from the clock's start",
-			when, len(armed), armed, want, row.deadline, stopContextBudget)
+			when, len(armed), armed, want, deadline, stopContextBudget)
 	}
 }
 
@@ -218,8 +217,7 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	deadline := stopClock.Now().Add(stopContextBudget)
 	// The hook reads on run's goroutine, which no failure may end, and hands the reading to the row.
 	readings := make(chan []time.Time, 1)
-	var read sync.Once
-	armed := func() { read.Do(func() { readings <- stopClock.Armed() }) }
+	armed := sync.OnceFunc(func() { readings <- stopClock.Armed() })
 	tuning.stopArmed.Store(&armed)
 	client := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuning)
@@ -242,14 +240,8 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 		end()
 		testwait.Receive(t, "run to return once its ctx ended", done)
 	})
-	testwait.Until(t, "run to schedule its stop's arm at its ctx's end (stopContext)", func() (int, bool) {
-		n := parent.scheduledCount()
-		return n, n > 0
-	})
+	testwait.Receive(t, "run to schedule its stop's arm at its ctx's end (stopContext)", parent.recorded)
 	end()
 	got := testwait.Receive(t, "run's stop to arm its give-up (intakeTuning.stopArmed)", readings)
-	if len(got) != 1 || !got[0].Equal(deadline) {
-		t.Fatalf("as run's stop began, before the function scheduled at its ctx's end ran: the stop clock holds %d deadline(s) %v, want one, at %v, the budget (%s) from the clock's start",
-			len(got), got, deadline, stopContextBudget)
-	}
+	requireDeadlines(t, "as run's stop began, before the function scheduled at its ctx's end ran", got, 1, deadline)
 }
