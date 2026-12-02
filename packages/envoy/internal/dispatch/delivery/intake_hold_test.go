@@ -454,30 +454,30 @@ func (h *holdTries) passRetry(t *testing.T, what string, event holdTryEvent) {
 	earliest := event.retryFrom.Add(event.retryWait)
 	latest := h.clock.Now().Add(event.retryWait)
 	testwait.Until(t, what, func() ([]time.Time, bool) {
-		armed := h.clock.Armed()
 		if h.reports.Load() != event.number {
-			return armed, true
+			return h.clock.Armed(), true
 		}
-		// Both lists are sorted. Ignore timers already armed when the hook ran, including
-		// another timer due at the same moment as the retry.
-		before := event.armedBefore
-		for _, at := range armed {
-			if at.Before(earliest) {
-				continue
-			}
-			if at.After(latest) {
-				break
-			}
-			for len(before) != 0 && before[0].Before(at) {
+		return h.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			// Both lists are sorted. Ignore timers already armed when the hook ran, including
+			// another timer due at the same moment as the retry.
+			before := event.armedBefore
+			for _, at := range armed {
+				if at.Before(earliest) {
+					continue
+				}
+				if at.After(latest) {
+					break
+				}
+				for len(before) != 0 && before[0].Before(at) {
+					before = before[1:]
+				}
+				if len(before) == 0 || !before[0].Equal(at) {
+					return now.Add(event.retryWait), true
+				}
 				before = before[1:]
 			}
-			if len(before) == 0 || !before[0].Equal(at) {
-				h.clock.Advance(event.retryWait)
-				return armed, true
-			}
-			before = before[1:]
-		}
-		return armed, false
+			return time.Time{}, false
+		})
 	})
 }
 

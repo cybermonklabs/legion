@@ -72,8 +72,9 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			tries := newHoldTries()
 			holder := startIntakeProcessWith(t, pool, testnats.URL(t), nil, tries.on)
 			watchers := func() int { return lossWatchers(&holder.intake.heldDurable) }
+			delivers := tries.first(t, "the holder's try for the durable as it starts")
 			if !tc.refuse {
-				if !tries.first(t, "the holder's try for the durable as it starts") {
+				if !delivers {
 					t.Fatal("control: the holder's first try did not leave it delivering")
 				}
 				awaitBoundDurable(t, publisher)
@@ -82,7 +83,7 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 				})
 				return
 			}
-			if tries.first(t, "the holder's try for the durable as it starts") {
+			if delivers {
 				t.Fatal("control: the holder delivers from the durable although the grant refused its create")
 			}
 			if creates.Load() < 1 {
