@@ -234,6 +234,40 @@ export function deflateWire(command: string): MeasureWire {
   };
 }
 
+/** Initial offsets are relative to the phase start plus this lead-in. */
+export const PHASE_LEAD_IN_MS = 300;
+export const PASS_TIMEOUT_MS = 5000;
+
+/** Time reserved for the write schedule and the two settles, with an I/O reserve for the writes,
+ *  diagnostics and undo. Offsets can overlap earlier waits, but pass waits are sequential. */
+export function phaseBudgetMs(
+  writes: readonly { atMs?: number; waitPass?: boolean; timeoutMs?: number; delayMs?: number }[],
+  settleMs: number,
+  ioReserveMs: number
+): number {
+  let span = 0;
+  for (const write of writes) {
+    if (write.atMs !== undefined) span = Math.max(span, PHASE_LEAD_IN_MS + write.atMs);
+    if (write.waitPass)
+      span += Math.max(0, write.timeoutMs ?? PASS_TIMEOUT_MS) + Math.max(0, write.delayMs ?? 0);
+  }
+  return span + 2 * settleMs + ioReserveMs;
+}
+
+const UTC_DAY_MS = 86_400_000;
+const MIDNIGHT_GRACE_MS = 3000;
+
+/** Wait until three seconds past UTC midnight if the phase would reach it, or if its start
+ *  falls within those first three seconds. The page still uses yesterday's range at midnight. */
+export function phaseMidnightWaitMs(now: number, phaseMs: number): number {
+  if (phaseMs >= UTC_DAY_MS - MIDNIGHT_GRACE_MS)
+    throw new Error(`phase budget of ${phaseMs} ms does not fit between UTC midnights`);
+  const midnight = Math.floor(now / UTC_DAY_MS) * UTC_DAY_MS;
+  if (now < midnight + MIDNIGHT_GRACE_MS) return midnight + MIDNIGHT_GRACE_MS - now;
+  const next = midnight + UTC_DAY_MS;
+  return now + phaseMs < next ? 0 : next + MIDNIGHT_GRACE_MS - now;
+}
+
 /** Every text of `texts` measured by one call of `measure`, each distinct text once: a function
  *  that answers a measured text's WireBytes and fails for a text it was not given. */
 export function wireOf(measure: MeasureWire, texts: Iterable<string>): (text: string) => WireBytes {
@@ -2362,6 +2396,8 @@ export interface Frame {
  *  its frames run to gigabytes). `onFrame` sees each frame as it is heard. */
 export class LiveLog {
   readonly views = new Map<string, View>();
+  /** Active subscription IDs and their sockets. `views` also keeps departed views for the trace. */
+  readonly activeSubs = new Map<string, number>();
   readonly subscribed = new Map<string, number>();
   readonly frames: Frame[] = [];
   onFrame: ((frame: Frame) => void) | null = null;
@@ -2380,8 +2416,15 @@ export class LiveLog {
         if (frame === null || typeof frame.sub !== "string") return;
         if (frame.type === "subscribe" && typeof frame.view === "object" && frame.view !== null) {
           this.views.set(frame.sub, frame.view as View);
+          this.activeSubs.set(frame.sub, number);
           if (!this.subscribed.has(frame.sub)) this.subscribed.set(frame.sub, Date.now());
+        } else if (frame.type === "unsubscribe" && this.activeSubs.get(frame.sub) === number) {
+          this.activeSubs.delete(frame.sub);
         }
+      });
+      socket.on("close", () => {
+        for (const [sub, owner] of this.activeSubs)
+          if (owner === number) this.activeSubs.delete(sub);
       });
       socket.on("framereceived", ({ payload }) => {
         const text = String(payload);
@@ -2911,11 +2954,14 @@ export type RouteEnd = { value: unknown } | { error: string };
 
 export function droppedLeafVerdict(
   pageEnd: unknown,
-  routeEnd: RouteEnd,
+  routeEnd: RouteEnd | null,
   expected: number,
-  writes: readonly DroppedWrite[]
-): "stale-view" | "stored-differs" | "steps-differ" | "inconclusive" {
-  if ("error" in routeEnd || sameLeafValue(pageEnd, expected)) return "inconclusive";
+  writes: readonly DroppedWrite[],
+  heldAtEnd: boolean
+): "page-left-view" | "stale-view" | "stored-differs" | "steps-differ" | "inconclusive" {
+  if (!heldAtEnd) return "page-left-view";
+  if (routeEnd === null || "error" in routeEnd || sameLeafValue(pageEnd, expected))
+    return "inconclusive";
   if (sameLeafValue(routeEnd.value, expected)) return "stale-view";
   if (!sameLeafValue(routeEnd.value, pageEnd)) return "inconclusive";
   const runs = new Set<string>();
@@ -2948,17 +2994,23 @@ export function droppedLeafLine(
   phase: string,
   page: string,
   { view, leaf, start, pageEnd, step, writes, dayWrites }: DroppedLeaf,
-  routeEnd: RouteEnd
+  routeEnd: RouteEnd | null,
+  heldAtEnd: boolean
 ): string {
   const expected = start + writes.length * step;
-  const verdict = droppedLeafVerdict(pageEnd, routeEnd, expected, writes);
+  const verdict = droppedLeafVerdict(pageEnd, routeEnd, expected, writes, heldAtEnd);
   const pageValue = JSON.stringify(pageEnd) ?? "missing";
-  const routeValue = "value" in routeEnd ? (JSON.stringify(routeEnd.value) ?? "missing") : "unread";
+  const routeValue =
+    routeEnd !== null && "value" in routeEnd
+      ? (JSON.stringify(routeEnd.value) ?? "missing")
+      : "unread";
   return (
     `tab recompute dropped phase=${phase} page=${page} view=${JSON.stringify(view)} leaf=${JSON.stringify(shown(leaf))} ` +
     `start=${start} page_end=${pageValue} route_end=${routeValue} ` +
     `writes=${writes.length} step=${step} expected=${expected} verdict=${verdict} write_ids=${JSON.stringify(dayWrites)}` +
-    ("error" in routeEnd ? ` route_error=${JSON.stringify(routeEnd.error)}` : "")
+    (routeEnd !== null && "error" in routeEnd
+      ? ` route_error=${JSON.stringify(routeEnd.error)}`
+      : "")
   );
 }
 

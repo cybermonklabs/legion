@@ -33,10 +33,14 @@
 // written item's own entry, a run's row on the timeline) differs from it. The delay is that
 // presentation less the write's commit (pg_xact_commit_timestamp, track_commit_timestamp on). A
 // leaf that does not end the phase at its start value plus its writes' steps is dropped.
-// The drive keeps the MARK lines and prints one `RESULT tab recompute dropped` for each dropped
-// leaf. It compares the frozen page value with the view's own GET before any undo, using one
-// GET per affected view across the pages. The line reports the start, step, expected and end
-// values, and the write IDs for the day. The count uses the leaf's own write family.
+// Before each phase, the drive reserves time for the scheduled writes, settlement and undo.
+// If that span would reach UTC midnight, it waits until three seconds past midnight. Both pages
+// must have snapshots for the current compare range before the drive watches their new views.
+// The drive prints one `RESULT tab recompute dropped` line for each dropped leaf, with the start,
+// step, expected and end values and the write IDs for the day. The count uses the leaf's own
+// write family. For views still held at the phase end, it compares the frozen value with the
+// view's own GET before any undo, using one GET per affected view across the pages.
+// If the page no longer holds the view, the verdict is `page-left-view`, and no GET is needed.
 // If the GET matches the expectation, the verdict is `stale-view`. If it matches the unexpected
 // page value, the verdict is `steps-differ` for writes that share a run or deploy and
 // `stored-differs` otherwise. An unread GET or a third value gives `inconclusive`.
@@ -101,6 +105,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  compareRange,
+  midnightAfter,
+} from "../../../../../../dispatch/web/src/features/delivery/lib/window";
+import {
   type Browser,
   type BrowserContext,
   type DroppedLeaf,
@@ -126,10 +134,14 @@ import {
   need,
   numberOf,
   OWN,
+  PASS_TIMEOUT_MS,
   type Page,
+  PHASE_LEAD_IN_MS,
   passPartsText,
   pathOf,
   pathText,
+  phaseBudgetMs,
+  phaseMidnightWaitMs,
   printServerWarnings,
   queryOf,
   Replay,
@@ -194,6 +206,8 @@ const o = {
 };
 const BOUND_MS = 2000;
 const sections = (given.get("sections") ?? "cards,legion,ci,deploys,logged").split(",");
+const WINDOW = { kind: "preset", preset: "84d" } as const;
+const PHASE_SETTLE_CAP_S = Math.max(o.cap, 180);
 
 const db = database(need(given, "database"), 2);
 const poller = database(need(given, "database"), 1);
@@ -296,6 +310,7 @@ interface Moved {
 /** What a phase reads of a page's views: for each view, the leaves of its writes, their values
  *  at the phase's start and now, and each frame that moved one. */
 interface Watch {
+  leaves: Map<string, Leaves>;
   paths: Map<string, Map<string, Step[]>>;
   start: Map<string, Map<string, unknown>>;
   now: Map<string, Map<string, unknown>>;
@@ -303,17 +318,26 @@ interface Watch {
 }
 
 /** The key one view of a page is known by across its subscriptions: its kind, window and query. */
-function viewKey(view: View): string {
-  return [view.kind, view.slug ?? "", JSON.stringify(view.window ?? null), view.query ?? ""].join(
-    " "
-  );
+function viewKey(view: View, query = view.query ?? ""): string {
+  return [view.kind, view.slug ?? "", JSON.stringify(view.window ?? null), query].join(" ");
 }
 
-/** The page's subs by the key of the view each holds, the newest sub of a key last. */
-function subsByView(tab: TabPage): Map<string, string> {
-  const out = new Map<string, string>();
+/** The same view for calibration purposes: moving a default compare range leaves the written
+ *  days' count steps and item paths unchanged. Keep the rest of the query, including its facets. */
+function calibrationKey(view: View, query = queryOf(view)): string {
+  if (!query.has("compare_from") || !query.has("compare_to")) return viewKey(view);
+  query.set("compare_from", "");
+  query.set("compare_to", "");
+  return viewKey(view, query.toString());
+}
+
+type LiveViews = Map<string, { sub: string; view: View }>;
+
+/** The current subscriptions by full view key, whether their snapshots have arrived or not. */
+function liveViews(tab: TabPage): LiveViews {
+  const out: LiveViews = new Map();
   for (const [sub, view] of tab.log.views)
-    if (tab.replay.states.has(sub)) out.set(viewKey(view), sub);
+    if (tab.log.activeSubs.has(sub)) out.set(viewKey(view), { sub, view });
   return out;
 }
 
@@ -328,6 +352,8 @@ function readLeaves(
 }
 
 function onFrame(tab: TabPage, frame: Frame): void {
+  const sub = frame.parsed?.sub;
+  if (typeof sub !== "string" || tab.log.activeSubs.get(sub) !== frame.socket) return;
   const moved = tab.replay.apply(frame);
   const watch = tab.watch;
   if (moved === null || watch === null) return;
@@ -367,9 +393,9 @@ function onFrame(tab: TabPage, frame: Frame): void {
 /** Every leaf of every view of the page, by view. */
 function snapshot(tab: TabPage): Map<string, Map<string, unknown>> {
   const out = new Map<string, Map<string, unknown>>();
-  for (const [key, sub] of subsByView(tab)) {
+  for (const { sub, view } of liveViews(tab).values()) {
     const state = tab.replay.states.get(sub);
-    if (state !== undefined) out.set(key, flatten(state));
+    if (state !== undefined) out.set(calibrationKey(view), flatten(state));
   }
   return out;
 }
@@ -381,7 +407,7 @@ async function openTab(name: string, browser: Browser): Promise<TabPage> {
   const tab: TabPage = { name, context, page, log, replay: new Replay(log), watch: null };
   log.onFrame = (frame) => onFrame(tab, frame);
   log.listen(page);
-  await page.goto(`${base}/projects/${encodeURIComponent(project)}/evals?window=84d`, {
+  await page.goto(`${base}/projects/${encodeURIComponent(project)}/evals?window=${WINDOW.preset}`, {
     waitUntil: "commit",
     timeout: o.timeoutMs,
   });
@@ -485,7 +511,7 @@ async function runWrite(write: Write, since: number): Promise<void> {
   }
   write.keyed = null;
   if (write.waitPass) {
-    const deadline = Date.now() + (write.timeoutMs ?? 5000);
+    const deadline = Date.now() + (write.timeoutMs ?? PASS_TIMEOUT_MS);
     while (Date.now() < deadline) {
       const start = passStarts.find((at) => at >= since);
       if (start !== undefined) {
@@ -637,9 +663,10 @@ const browser = await launchChromium();
 mark(`recompute: Chromium ${browser.version()}`);
 const tabs = [await openTab("page1", browser), await openTab("page2", browser)];
 for (const tab of tabs) {
-  result(
-    `tab recompute page=${tab.name} views=[${[...subsByView(tab).keys()].map((key) => key.split(" ")[0]).join(" ")}]`
-  );
+  const kinds = [...liveViews(tab).values()]
+    .filter(({ sub }) => tab.replay.states.has(sub))
+    .map(({ view }) => view.kind);
+  result(`tab recompute page=${tab.name} views=[${kinds.join(" ")}]`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -653,6 +680,68 @@ const families = new Map<string, { items: Item[]; leaves: Map<string, Leaves> }>
 
 const fill = (template: string, values: { day?: string; item?: string }) =>
   template.replace("d:*", `d:${values.day ?? "*"}`).replace("k:*", `k:${values.item ?? "*"}`);
+
+/** Each snapshotted view eligible for this phase, keyed by its calibration identity. */
+function currentPhaseViews(tab: TabPage, now: number): Map<string, { key: string; sub: string }> {
+  const compare = compareRange({ kind: "previous" }, WINDOW, now);
+  const views = new Map<string, { key: string; sub: string }>();
+  for (const [key, { sub, view }] of liveViews(tab)) {
+    if (!tab.replay.states.has(sub)) continue;
+    const query = queryOf(view);
+    if (
+      query.has("compare_from") &&
+      (query.get("compare_from") !== compare?.from || query.get("compare_to") !== compare?.to)
+    )
+      continue;
+    views.set(calibrationKey(view, query), { key, sub });
+  }
+  return views;
+}
+
+/** Defer a phase that cannot fit today, then wait for each page's actual replacement snapshots.
+ *  Check the compare range even without a deferral: the clock can turn between phases. */
+async function preparePhase(name: string, phaseMs: number) {
+  let quietBefore = await gate();
+  let deadline = Date.now() + o.timeoutMs;
+  let deferredAt: number | null = null;
+  let resumeAt = 0;
+  let traceStart: { logFrom: number; changesFrom: number } | undefined;
+  for (;;) {
+    const now = Date.now();
+    const wait = phaseMidnightWaitMs(now, phaseMs);
+    if (wait > 0) {
+      deferredAt ??= now;
+      resumeAt = now + wait;
+      traceStart = undefined;
+      await Bun.sleep(wait);
+      quietBefore = await gate();
+      deadline = Date.now() + o.timeoutMs;
+      continue;
+    }
+    const byPage = new Map(tabs.map((tab) => [tab, currentPhaseViews(tab, now)]));
+    const missing = [];
+    for (const [tab, views] of byPage)
+      for (const { leaves } of families.values())
+        for (const key of leaves.get(tab.name)?.keys() ?? [])
+          if (!views.has(key)) missing.push(`${tab.name}: ${key}`);
+    if (missing.length === 0) {
+      if (traceStart === undefined) {
+        const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
+        traceStart = { logFrom, changesFrom: await changesHead() };
+        // Reading the change log can take time. Check the clock and snapshots again before writing.
+        continue;
+      }
+      if (deferredAt !== null)
+        mark(
+          `phase ${name}: waited ${ms(now - deferredAt)} ms to avoid UTC midnight (resume at ${new Date(resumeAt).toISOString()}) and use the current compare snapshots`
+        );
+      return { byPage, quietBefore, ...traceStart };
+    }
+    if (now >= deadline)
+      throw new Error(`phase ${name}: missing current view snapshots: ${missing.join("; ")}`);
+    await Bun.sleep(Math.min(50, deadline - now));
+  }
+}
 
 async function calibrate(
   family: string,
@@ -813,7 +902,6 @@ let worstOfAll = 0;
 
 /** Checks the calibrated steps against the frozen page, retaining the data for each mismatch. */
 function droppedLeaves(
-  tab: TabPage,
   watch: Watch,
   perFamilyDay: Map<string, Write[]>,
   idsByDay: Map<string | null, DroppedWrite[]>
@@ -821,7 +909,7 @@ function droppedLeaves(
   const bad = new Map<string, DroppedLeaf>();
   for (const [key, writes] of perFamilyDay) {
     const [family, day] = key.split(" ");
-    const leaves = families.get(family)?.leaves.get(tab.name);
+    const leaves = watch.leaves.get(family);
     if (leaves === undefined) continue;
     const ids = writes.map(writeIdentity);
     const dayWrites = idsByDay.get(day) ?? ids;
@@ -851,12 +939,7 @@ function writeIdentity(write: Write): DroppedWrite {
 
 type ViewRouteRead = { state: ViewState } | { error: string };
 
-async function readViewRoute(
-  tab: TabPage,
-  view: View | undefined,
-  at: Date
-): Promise<ViewRouteRead> {
-  if (view === undefined) return { error: "page did not record the view subscription" };
+async function readViewRoute(tab: TabPage, view: View, at: Date): Promise<ViewRouteRead> {
   try {
     const path = viewGetPath(view, at);
     const response = await tab.context.request.get(base + path, {
@@ -881,36 +964,53 @@ async function readViewRoute(
 async function reportDroppedLeaves(
   phase: string,
   at: Date,
-  drops: readonly { tab: TabPage; bad: Map<string, DroppedLeaf> }[]
+  drops: readonly { tab: TabPage; bad: Map<string, DroppedLeaf>; atEnd: LiveViews }[]
 ): Promise<void> {
   const requests = new Map<string, Promise<ViewRouteRead>>();
-  for (const { tab, bad } of drops) {
-    if (bad.size === 0) continue;
-    const subs = subsByView(tab);
-    for (const { view } of bad.values()) {
-      if (!requests.has(view))
-        requests.set(view, readViewRoute(tab, tab.log.views.get(subs.get(view) ?? ""), at));
+  for (const { tab, bad, atEnd } of drops) {
+    for (const { view: key } of bad.values()) {
+      const held = atEnd.get(key);
+      if (held !== undefined && !requests.has(key))
+        requests.set(key, readViewRoute(tab, held.view, at));
     }
   }
-  for (const { tab, bad } of drops) {
+  for (const { tab, bad, atEnd } of drops) {
     for (const leaf of bad.values()) {
+      if (!atEnd.has(leaf.view)) {
+        result(droppedLeafLine(phase, tab.name, leaf, null, false));
+        continue;
+      }
       const read = await requests.get(leaf.view);
       const end: RouteEnd =
         read !== undefined && "state" in read
           ? { value: leafAt(read.state, pathOf(leaf.leaf)) }
           : { error: read?.error ?? "view's GET was not read" };
-      result(droppedLeafLine(phase, tab.name, leaf, end));
+      result(droppedLeafLine(phase, tab.name, leaf, end, true));
     }
   }
 }
 
 async function runPhase(name: string, writes: Write[], note: string): Promise<void> {
-  const quietBefore = await gate();
+  // Include one polling interval per settle, plus a reserve for the I/O that has no schedule.
+  const phaseMs = phaseBudgetMs(writes, (PHASE_SETTLE_CAP_S + 1) * 1000, o.timeoutMs);
+  const { byPage, quietBefore, logFrom, changesFrom } = await preparePhase(name, phaseMs);
   // What each page watches: each family's leaves for the days and items of the phase's writes.
-  for (const tab of tabs) {
+  for (const [tab, views] of byPage) {
+    const phaseLeaves = new Map<string, Leaves>();
+    const subs = new Map<string, string>();
+    for (const [family, { leaves }] of families) {
+      const current: Leaves = new Map();
+      for (const [key, templates] of leaves.get(tab.name) ?? []) {
+        const held = views.get(key);
+        if (held === undefined) continue;
+        current.set(held.key, templates);
+        subs.set(held.key, held.sub);
+      }
+      phaseLeaves.set(family, current);
+    }
     const paths = new Map<string, Map<string, Step[]>>();
     for (const write of writes) {
-      const leaves = families.get(write.family)?.leaves.get(tab.name);
+      const leaves = phaseLeaves.get(write.family);
       if (leaves === undefined || write.day === null) continue;
       for (const [key, { count, own }] of leaves) {
         const held = paths.get(key) ?? new Map<string, Step[]>();
@@ -926,10 +1026,10 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
       }
     }
     const start = new Map<string, Map<string, unknown>>();
-    const byView = subsByView(tab);
     for (const [key, held] of paths)
-      start.set(key, readLeaves(tab.replay.states.get(byView.get(key) ?? ""), held));
+      start.set(key, readLeaves(tab.replay.states.get(subs.get(key) ?? ""), held));
     tab.watch = {
+      leaves: phaseLeaves,
       paths,
       start,
       now: new Map([...start].map(([key, values]) => [key, new Map(values)])),
@@ -943,13 +1043,9 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
     passStarts.length = 0;
     pollTask = pollPasses();
   }
-  // Where the phase's trace reads from: the server's log as it stands, and the change log's
-  // position.
-  const logFrom = serverLog === undefined ? 0 : logSize(serverLog);
-  const changesFrom = await changesHead();
   result(ioLine(name, rate, "start", readIoPressure(), readDiskStats(pgdata)));
   const started = Date.now();
-  const base0 = started + 300;
+  const base0 = started + PHASE_LEAD_IN_MS;
   for (const write of writes) if (write.atMs !== undefined) write.atMs += base0;
   let since = started;
   for (const write of writes) {
@@ -957,7 +1053,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
     since = write.sent ?? Date.now();
   }
   const last = Date.now();
-  const settled = await settle(last, o.phaseSettle, Math.max(o.cap, 180));
+  const settled = await settle(last, o.phaseSettle, PHASE_SETTLE_CAP_S);
   polling = false;
   await pollTask;
   result(ioLine(name, rate, "end", readIoPressure(), readDiskStats(pgdata)));
@@ -972,7 +1068,8 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   const judgedPages = tabs.flatMap((tab, index) => {
     const watch = watches[index];
     if (watch === null || watch === undefined) return [];
-    return [{ tab, watch, bad: droppedLeaves(tab, watch, perFamilyDay, idsByDay) }];
+    const atEnd = liveViews(tab);
+    return [{ tab, watch, bad: droppedLeaves(watch, perFamilyDay, idsByDay), atEnd }];
   });
   await reportDroppedLeaves(name, ended, judgedPages);
   await commitTimes(writes, tracked);
@@ -998,8 +1095,13 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   if (writes.some((write) => write.family === "settings"))
     await writer.unsafe(settingsSql(source.e2e));
   const undone = Date.now();
-  await settle(undone, o.settle, Math.max(o.cap, 180));
+  await settle(undone, o.settle, PHASE_SETTLE_CAP_S);
   mark(`phase ${name}: undone and settled in ${((Date.now() - undone) / 1000).toFixed(0)} s`);
+  if (Date.now() >= midnightAfter(started)) {
+    fail(
+      `tab recompute phase=${name} rate=${rate}: writes, settlement or undo ran past UTC midnight`
+    );
+  }
 
   let phaseWorst = 0;
   let phaseUnreflected = 0;
@@ -1077,7 +1179,7 @@ async function judge(
   const timings = new Map<string, { at?: number; painted?: number }>();
   for (const frame of await readFrames(tab.page, moved))
     timings.set(frameKey(frame.socket, frame.index), frame);
-  const leaves = (family: string) => families.get(family)?.leaves.get(tab.name);
+  const leaves = (family: string) => watch.leaves.get(family);
   const perDay = new Map<string, number>();
   const rankOf = new Map<Write, number>();
   for (const write of usable) {
@@ -1494,9 +1596,7 @@ if (phases.includes("D")) {
     });
     const job = jobs[round];
     if (job !== undefined)
-      writes.push(
-        jobWrite(job, { waitPass: true, delayMs: Math.round(random() * 500) / 10, timeoutMs: 5000 })
-      );
+      writes.push(jobWrite(job, { waitPass: true, delayMs: Math.round(random() * 500) / 10 }));
     const fact = facts[round];
     if (fact !== undefined) writes.push(factsWriteOf(fact));
   }

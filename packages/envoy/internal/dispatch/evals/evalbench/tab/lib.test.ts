@@ -26,6 +26,7 @@
 // pglogCli), and project-timeline recompute summary (timelineRecomputeSummary,
 // timelineRecomputeLines, timelineCli).
 import { describe, expect, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,7 @@ import {
   judge,
   judgedByRule,
   judgedFields,
+  LiveLog,
   LOGGED,
   type Logged,
   leafAt,
@@ -102,12 +104,15 @@ import {
   pglogCli,
   pglogOutputLines,
   pglogSummary,
+  phaseBudgetMs,
+  phaseMidnightWaitMs,
   printServerWarnings,
   profileLines,
   profileOf,
   profileSpanLines,
   profileSpans,
   quantileOf,
+  Replay,
   readDiskStats,
   readFrames,
   readIoPressure,
@@ -2589,6 +2594,87 @@ describe("the project-timeline recompute summary", () => {
   });
 });
 
+describe("the recompute drive's UTC midnight guard", () => {
+  const midnight = Date.parse("2026-12-03T00:00:00Z");
+
+  test.each([
+    ["far from midnight", midnight - 60 * 60_000, 60_000, 0],
+    ["ends a millisecond before midnight", midnight - 60_001, 60_000, 0],
+    ["ends exactly at midnight", midnight - 60_000, 60_000, 63_000],
+    ["ends past midnight", midnight - 10_000, 60_000, 13_000],
+    ["starts at midnight", midnight, 60_000, 3_000],
+    ["starts within the grace period", midnight + 1, 60_000, 2_999],
+    ["starts at the end of the grace period", midnight + 3_000, 60_000, 0],
+  ] as const)("%s", (_name, now, phaseMs, waitMs) => {
+    expect(phaseMidnightWaitMs(now, phaseMs)).toBe(waitMs);
+  });
+
+  test("a phase budget that cannot fit in a day is refused", () => {
+    expect(() => phaseMidnightWaitMs(midnight, 86_400_000)).toThrow("does not fit");
+  });
+
+  test("a later scheduled write can overlap earlier writes' pass waits", () => {
+    expect(
+      phaseBudgetMs(
+        [
+          { atMs: 0 },
+          { waitPass: true, delayMs: 50 },
+          { atMs: 4_000 },
+          { waitPass: true, timeoutMs: 2_000, delayMs: 25 },
+          { atMs: 8_000 },
+        ],
+        0,
+        0
+      )
+    ).toBe(8_300);
+  });
+
+  test("reserves time for consecutive pass waits, both settles and I/O", () => {
+    expect(
+      phaseBudgetMs(
+        [
+          {},
+          { waitPass: true, timeoutMs: 5_000, delayMs: 50 },
+          { waitPass: true, timeoutMs: 5_000, delayMs: 5 },
+        ],
+        180_000,
+        15_000
+      )
+    ).toBe(385_055);
+  });
+});
+
+test("the live log distinguishes departed views and new subscriptions without snapshots", () => {
+  const page = new EventEmitter();
+  const socket = Object.assign(new EventEmitter(), { url: () => "ws://localhost/ws/live" });
+  const log = new LiveLog(false);
+  const replay = new Replay(log);
+  log.onFrame = (frame) => replay.apply(frame);
+  log.listen(page as unknown as Page);
+  page.emit("websocket", socket);
+
+  const send = (frame: object) => socket.emit("framesent", { payload: JSON.stringify(frame) });
+  const receive = (frame: object) =>
+    socket.emit("framereceived", { payload: JSON.stringify(frame) });
+  const oldView = { kind: "evals", query: "kind=ci&compare_from=2026-06-17&compare_to=2026-09-09" };
+  const newView = { kind: "evals", query: "kind=ci&compare_from=2026-06-18&compare_to=2026-09-10" };
+  send({ type: "subscribe", sub: "old", view: oldView });
+  receive({ type: "snapshot", sub: "old", body: {} });
+  expect(log.activeSubs.has("old")).toBe(true);
+  expect(replay.states.has("old")).toBe(true);
+
+  send({ type: "unsubscribe", sub: "old" });
+  send({ type: "subscribe", sub: "new", view: newView });
+  expect([...log.activeSubs.keys()]).toEqual(["new"]);
+  expect(log.views.get("old")).toEqual(oldView);
+  expect(replay.states.has("new")).toBe(false);
+  receive({ type: "snapshot", sub: "new", body: {} });
+  expect(replay.states.has("new")).toBe(true);
+
+  socket.emit("close");
+  expect(log.activeSubs.size).toBe(0);
+});
+
 describe("the recompute drive's dropped leaves", () => {
   const first: DroppedWrite = { id: "job:12", run_id: "12", job_id: "release / production" };
   const second: DroppedWrite = { id: "job:13", run_id: "13", job_id: "release / production" };
@@ -2599,25 +2685,32 @@ describe("the recompute drive's dropped leaves", () => {
     { ...second, deploy_id: "deploy-3" },
   ];
 
+  test("a view the page left is not stale even when a fresh GET matches the expectation", () => {
+    expect(droppedLeafVerdict(9, { value: 8 }, 8, distinct, false)).toBe("page-left-view");
+    expect(droppedLeafVerdict(9, null, 8, distinct, false)).toBe("page-left-view");
+  });
+
   test("a fresh GET at the expectation identifies a stale view even when writes share a run", () => {
-    expect(droppedLeafVerdict(9, { value: 8 + 1e-10 }, 8, sameRun)).toBe("stale-view");
+    expect(droppedLeafVerdict(9, { value: 8 + 1e-10 }, 8, sameRun, true)).toBe("stale-view");
   });
 
   test("the GET and page agree at the wrong value for writes on distinct runs", () => {
-    expect(droppedLeafVerdict(9, { value: 9 }, 8, distinct)).toBe("stored-differs");
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, distinct, true)).toBe("stored-differs");
   });
 
   test("the GET and page agree at the wrong value for writes on the same run or deploy", () => {
-    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameRun)).toBe("steps-differ");
-    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameDeploy)).toBe("steps-differ");
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameRun, true)).toBe("steps-differ");
+    expect(droppedLeafVerdict(9, { value: 9 }, 8, sameDeploy, true)).toBe("steps-differ");
   });
 
-  test("a failed GET or three different values cannot identify one of the three causes", () => {
-    expect(droppedLeafVerdict(9, { value: 7 }, 8, distinct)).toBe("inconclusive");
-    expect(droppedLeafVerdict(undefined, { error: "GET answered 503" }, 8, distinct)).toBe(
+  test("a held view with a failed GET or three different values is inconclusive", () => {
+    expect(droppedLeafVerdict(9, { value: 7 }, 8, distinct, true)).toBe("inconclusive");
+    expect(droppedLeafVerdict(undefined, { error: "GET answered 503" }, 8, distinct, true)).toBe(
       "inconclusive"
     );
-    expect(droppedLeafVerdict(undefined, { value: undefined }, 8, distinct)).toBe("stored-differs");
+    expect(droppedLeafVerdict(undefined, { value: undefined }, 8, distinct, true)).toBe(
+      "stored-differs"
+    );
   });
 
   const leaf: DroppedLeaf = {
@@ -2643,23 +2736,35 @@ describe("the recompute drive's dropped leaves", () => {
     'leaf="f:items / k:ACME/deploy-frequency / f:series / s:deploys / f:days / d:2026-11-16 / f:statistics / f:deploys"';
 
   test("the line includes the sampled values, expectation, and every write id on the day", () => {
-    expect(droppedLeafLine("B", "page2", leaf, { value: 8 })).toBe(
+    expect(droppedLeafLine("B", "page2", leaf, { value: 8 }, true)).toBe(
       `${prefix} start=10 page_end=9 route_end=8 writes=2 step=-1 expected=8 verdict=stale-view ` +
         'write_ids=[{"id":"job:12","run_id":"12","job_id":"release / production"},' +
         '{"id":"job:13","run_id":"13","job_id":"release / production"},{"id":"facts:ACME-9"}]'
     );
-    expect(droppedLeafLine("B", "page2", leaf, { value: 9 })).toContain(
+    expect(droppedLeafLine("B", "page2", leaf, { value: 9 }, true)).toContain(
       "route_end=9 writes=2 step=-1 expected=8 verdict=stored-differs"
     );
     expect(
-      droppedLeafLine("B", "page2", { ...leaf, writes: sameRun, dayWrites: sameRun }, { value: 9 })
+      droppedLeafLine(
+        "B",
+        "page2",
+        { ...leaf, writes: sameRun, dayWrites: sameRun },
+        { value: 9 },
+        true
+      )
     ).toContain(
       "route_end=9 writes=2 step=-1 expected=8 verdict=steps-differ " +
         'write_ids=[{"id":"job:12","run_id":"12","job_id":"release / production"},' +
         '{"id":"job:12b","run_id":"12","job_id":"release / verify"}]'
     );
-    expect(droppedLeafLine("B", "page2", leaf, { error: "GET answered 503" })).toContain(
+    expect(droppedLeafLine("B", "page2", leaf, { error: "GET answered 503" }, true)).toContain(
       "route_end=unread writes=2 step=-1 expected=8 verdict=inconclusive"
+    );
+  });
+
+  test("the line for a departed view does not require a route read", () => {
+    expect(droppedLeafLine("B", "page2", leaf, null, false)).toContain(
+      "route_end=unread writes=2 step=-1 expected=8 verdict=page-left-view"
     );
   });
 
