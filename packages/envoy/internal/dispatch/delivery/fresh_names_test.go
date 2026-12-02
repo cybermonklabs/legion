@@ -751,58 +751,30 @@ func TestAFreshTakeOverOfANewerBuildsCurrentAtAFullCapCreatesTheNextGenerationWi
 	}
 }
 
-// A fresh take-over of a current whose floor lies past the stream's end creates the next
-// generation at the first message the stream holds, and says so at ERROR, as the fixed take-over
-// does (TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage). The first
-// process creates the durable's first generation on a one-copy stream of 20 messages, and the
-// server reports it acknowledged up to 20: the events durable delivers and acknowledges all 20
-// (DeliverAll), and the jobs and Legion state durables start after them (DeliverNew), which the
-// server reports as a floor of 20. Once it stops, the stream's whole first message block is cut
-// (testnats CutStream), so the restarted server holds no message and leaves the current at its
-// floor of 20, past the stream's end. Two messages are published after the cut, at 1 and 2. The
-// second process replaces the current at its floor + 1, 21 (consumernames' saveReplaceStart), and
-// creates the generation at 1, so both reach it; created at 21, the generation would deliver
-// nothing until the stream passed 20. Each of the three replaces by start sequence, whatever the
-// native policy of its first create, so the row runs for all three.
+// A fresh take-over of a current whose floor lies past the stream's end saves the start moved back
+// to the first message the stream holds before it creates anything, creates the next generation
+// there, and says so at ERROR, as the fixed take-over does
+// (TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage). The first
+// process creates the durable's first generation on a one-copy stream of 20 messages, acknowledged
+// up to 20 (firstGenerationAtTheEnd). Once it stops, the stream's whole first message block is cut
+// (cutTheStream), so the restarted server leaves the current at its floor of 20, past the stream's
+// end, and two messages are published after the cut, at 1 and 2. The second process replaces the
+// current at its floor + 1, 21 (consumernames' saveReplaceStart), which the record saves as 1
+// before the create, and creates the generation at 1, so both reach it. Created at 21, the
+// generation would deliver nothing until the stream passed 20; and 21 saved is the start a retry,
+// the create after a delete at the consumer cap and the next holder's recover read, which skip the
+// messages stored after the cut once the stream has grown back past 21 (the rows below). Each of
+// the three replaces by start sequence, whatever the native policy of its first create, so the row
+// runs for all three.
 func TestAFreshTakeOverOfACurrentWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage(t *testing.T) {
 	const before = 20
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			logs := captureIntakeLogs(t)
 			hub, pool := freshRig(t, 0)
-			hub.publish(t, kind, before)
-			first := startDurableProcess(t, hub, pool, kind, freshNames)
-			current := awaitDelivering(t, hub, pool, kind.logical)
-			_, js := hub.admin(t)
-			var floor uint64
-			waitFor(t, 40*time.Second, func() bool {
-				info, err := js.ConsumerInfo(bus.Stream, current)
-				if err == nil {
-					floor = info.AckFloor.Stream
-				}
-				return floor == before
-			}, func() string {
-				return fmt.Sprintf("the server reports the current %s's ack floor as %d, want %d, the stream's last sequence", current, floor, before)
-			})
+			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
 			first.stop()
-
-			hub.server.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
-			_, js = hub.admin(t)
-			var stored uint64
-			var readErr error
-			waitFor(t, 30*time.Second, func() bool {
-				stream, err := js.StreamInfo(bus.Stream)
-				if readErr = err; err == nil {
-					stored = stream.State.LastSeq
-				}
-				return err == nil
-			}, func() string {
-				return fmt.Sprintf("the stream answered no state read after the cut and the restart: %v", readErr)
-			})
-			if stored != 0 {
-				t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", stored)
-			}
-			after := hub.publish(t, kind, 2)
+			after, js := cutTheStream(t, hub, kind)
 			cut, err := js.ConsumerInfo(bus.Stream, current)
 			if err != nil {
 				t.Fatalf("read the current %s after the cut: %v", current, err)
@@ -812,29 +784,376 @@ func TestAFreshTakeOverOfACurrentWhoseFloorLiesPastTheStreamsEndStartsAtItsFirst
 					current, cut.AckFloor.Stream, after[len(after)-1], before)
 			}
 
-			second := startDurableProcess(t, hub, pool, kind, freshNames)
-			waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, current) != "" }, func() string {
-				return fmt.Sprintf("no generation replaced %s, whose floor lies past the stream's end: record %+v; logged %q",
+			var savedAtCreate atomic.Uint64
+			second := startDurableProcess(t, hub, pool, kind, freshNames, atStep(func(p *durableProcess, point, _ string) error {
+				if point == stepSubscribed {
+					if record, _, err := p.store.Read(context.Background(), kind.logical); err == nil {
+						savedAtCreate.CompareAndSwap(0, record.Start)
+					}
+				}
+				return nil
+			}))
+			next := awaitSuccessor(t, hub, pool, kind, current, logs)
+			requireSavedAt(t, "the replace's", savedAtCreate.Load(), after[0])
+			requireCreatedAt(t, js, next, after[0])
+			awaitHandled(t, after, second)
+			requireStartMovedBack(t, logs, kind, cut.AckFloor.Stream+1, after[0])
+		})
+	}
+}
+
+// A recover of a replace a crashed holder left open, whose saved start the stream's cut left past
+// its end, saves the start moved back to the first message the stream holds before it creates
+// anything, so the next holder's recover starts there too. The first process creates the durable's
+// first generation on a one-copy stream of 20 messages, acknowledged up to 20; once it stops, its
+// row is left as a holder that crashed after reserving its replace of that current leaves it, with
+// a candidate it never created and the start saved at the current's floor + 1, 21 (the shape of
+// TestAFreshRecoverOfANewerBuildsCurrentCreatesTheNextGenerationWithItsSettings). The stream's
+// whole first block is then cut, so 21 lies past its end, and two messages are stored at 1 and 2.
+// A second process recovers the replace and is killed once it has bound its candidate, before its
+// create: by then the record saves the start 1, and the move is said at ERROR. The stream grows
+// back past 21, and a third process's recover creates the generation at the saved start, so every
+// message stored after the cut reaches it. With 21 still saved, that recover would create the
+// generation at 21, within the stream by then, and the messages stored at 1 to 20 would never be
+// delivered.
+func TestAFreshRecoverOfAReplaceWhoseStartLiesPastTheStreamsEndSavesItsFirstMessage(t *testing.T) {
+	const before = 20
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
+			first.stop()
+			records := dispatchRecords(t, pool)
+			record, revision, err := records.Read(t.Context(), kind.logical)
+			if err != nil {
+				t.Fatalf("read %s's row: %v", kind.logical, err)
+			}
+			record.Start = before + 1
+			record.Op = &consumernames.Op{
+				Kind: consumernames.OpReplace, Owner: "a holder that crashed", Old: current,
+				Candidate: kind.logical + "~CrashedHoldersCandidate0", CreateWithin: time.Second,
+				ReservedAt: time.Now().Add(-time.Minute),
+			}
+			if _, err := records.Write(t.Context(), kind.logical, record, revision); err != nil {
+				t.Fatalf("leave %s's replace of %s open: %v", kind.logical, current, err)
+			}
+			after, js := cutTheStream(t, hub, kind)
+
+			recovered := killedBeforeItsCreate(t, hub, pool, kind, logs)
+			requireSavedAt(t, "the recover's", recovered.Start, after[0])
+			requireStartMovedBack(t, logs, kind, before+1, after[0])
+			grown := hub.publish(t, kind, before)
+			third := startDurableProcess(t, hub, pool, kind, freshNames)
+			next := awaitSuccessor(t, hub, pool, kind, current, logs)
+			requireCreatedAt(t, js, next, after[0])
+			awaitHandled(t, append(after, grown...), third)
+		})
+	}
+}
+
+// A fresh take-over at the stream's consumer cap saves its start moved back to the first message
+// the stream holds before its first create, so the create it sends once it has deleted the current
+// to free its slot starts there too. The first process creates the durable's first generation on a
+// one-copy stream of 20 messages, capped at one consumer, acknowledged up to 20; once it stops, the
+// stream's whole first block is cut, so the current's floor + 1, 21, lies past its end, and two
+// messages are stored at 1 and 2. A second process replaces the current: its creates are refused at
+// the cap, and before it deletes the current the record saves the start 1. The stream grows back
+// past 21 there, before that delete, and the create after the delete makes the generation at the
+// saved start, so every message stored after the cut reaches it, and the move is said at ERROR.
+// With 21 saved, that create would make the generation at 21, within the stream by then, and the
+// messages stored at 1 to 20 would never be delivered.
+func TestAFreshTakeOverAtAFullCapCreatesAfterItsDeleteAtTheSavedFirstMessage(t *testing.T) {
+	const before, capacity = 20, 1
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, capacity)
+			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
+			first.stop()
+			after, js := cutTheStream(t, hub, kind)
+			// The spy subscribes on the restarted server, so it sees every create of the take-over.
+			spy := spyConsumerCalls(t, hub)
+			stream, err := js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatalf("read the stream: %v", err)
+			}
+			if stream.Config.MaxConsumers != capacity || stream.State.Consumers != capacity {
+				t.Fatalf("control: the stream holds %d consumers under a cap of %d, want its cap of %d full with the current %s",
+					stream.State.Consumers, stream.Config.MaxConsumers, capacity, current)
+			}
+
+			atDelete, grown := make(chan struct{}), make(chan struct{})
+			var reach sync.Once
+			second := startDurableProcess(t, hub, pool, kind, freshNames, atStep(func(_ *durableProcess, point, name string) error {
+				if point == stepDelete && name == current {
+					reach.Do(func() {
+						close(atDelete)
+						<-grown
+					})
+				}
+				return nil
+			}))
+			release := sync.OnceFunc(func() { close(grown) })
+			t.Cleanup(release)
+			waitFor(t, 40*time.Second, func() bool {
+				select {
+				case <-atDelete:
+					return true
+				default:
+					return false
+				}
+			}, func() string {
+				return fmt.Sprintf("the take-over never came to delete the current %s at the full cap: record %+v; logged %q",
 					current, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
 			})
-			next := awaitDelivering(t, hub, pool, kind.logical)
-			created, err := js.ConsumerInfo(bus.Stream, next)
-			if err != nil {
-				t.Fatalf("read the next generation %s: %v", next, err)
+			requireSavedAt(t, "the create after the delete at the cap's", selectionRecord(t, pool, kind.logical).Start, after[0])
+			sent := append(after, hub.publish(t, kind, before)...)
+			release()
+
+			next := awaitSuccessor(t, hub, pool, kind, current, logs)
+			if refused := slices.DeleteFunc(spy.createdNames(), func(name string) bool { return name == current || name == next }); len(refused) == 0 {
+				t.Fatalf("control: the take-over sent no create but %s's, so the cap refused none and the current was not deleted before the create", next)
 			}
-			if created.Config.OptStartSeq != after[0] {
-				t.Errorf("the take-over created %s at %d, want %d, the first message the stream holds", next, created.Config.OptStartSeq, after[0])
-			}
-			awaitHandled(t, after, second)
-			said := slices.ContainsFunc(logs(), func(record map[string]any) bool {
-				return record["msg"] == startMovedBackLine && record["level"] == "ERROR" && record["name"] == kind.logical &&
-					record["start_seq"] == float64(cut.AckFloor.Stream+1) && record["created_at"] == float64(after[0])
-			})
-			if !said {
-				t.Errorf("no ERROR line %q names %s with start_seq %d and created_at %d; logged %q",
-					startMovedBackLine, kind.logical, cut.AckFloor.Stream+1, after[0], loggedMessages(logs()))
-			}
+			requireCreatedAt(t, js, next, after[0])
+			awaitHandled(t, sent, second)
+			requireStartMovedBack(t, logs, kind, before+1, after[0])
 		})
+	}
+}
+
+// A fresh take-over that creates a lost current again saves its start, the current's last floor +
+// 1, moved back to the first message the stream holds when the stream's cut left it past its end,
+// before it creates anything, so the next holder's recover starts there too. The first process
+// creates the durable's first generation on a one-copy stream of 20 messages, acknowledged up to
+// 20, and its check writes that floor as the record's last floor; once it stops, the current is
+// deleted outside the intake and the stream's whole first block is cut, so the last floor + 1, 21,
+// lies past its end, and two messages are stored at 1 and 2. A second process finds the current
+// gone and creates it again (consumernames' missing current), and is killed once it has bound its
+// candidate, before its create: by then the record saves the start 1, and the move is said at
+// ERROR. The stream grows back past 21, and a third process's recover creates the generation at
+// the saved start, so every message stored after the cut reaches it. With 21 saved, that recover
+// would create the generation at 21, within the stream by then, and the messages stored at 1 to 20
+// would never be delivered.
+func TestAFreshCreateOfALostCurrentWhoseStartLiesPastTheStreamsEndSavesItsFirstMessage(t *testing.T) {
+	const before = 20
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			hub, pool := freshRig(t, 0)
+			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
+			// The check writes the current's floor every intakeHoldRenew.
+			waitFor(t, 20*time.Second, func() bool {
+				floor := selectionRecord(t, pool, kind.logical).LastFloor
+				return floor != nil && floor.Name == current && floor.Floor == before && floor.StreamID != ""
+			}, func() string {
+				return fmt.Sprintf("the record's last floor is %+v, want %d read from %s", selectionRecord(t, pool, kind.logical).LastFloor, before, current)
+			})
+			first.stop()
+			_, js := hub.admin(t)
+			if err := js.DeleteConsumer(bus.Stream, current); err != nil {
+				t.Fatalf("delete the current outside the intake: %v", err)
+			}
+			after, js := cutTheStream(t, hub, kind)
+
+			recreated := killedBeforeItsCreate(t, hub, pool, kind, logs)
+			if recreated.Op.Kind != consumernames.OpCreate || recreated.Current != current {
+				t.Fatalf("control: the killed take-over left %+v, want a create of the lost current %s open", recreated, current)
+			}
+			requireSavedAt(t, "the lost current's", recreated.Start, after[0])
+			requireStartMovedBack(t, logs, kind, before+1, after[0])
+			grown := hub.publish(t, kind, before)
+			third := startDurableProcess(t, hub, pool, kind, freshNames)
+			next := awaitSuccessor(t, hub, pool, kind, current, logs)
+			requireCreatedAt(t, js, next, after[0])
+			awaitHandled(t, append(after, grown...), third)
+		})
+	}
+}
+
+// A candidate the next holder adopts after its creator moved its start back from past the
+// stream's end has the move's ERROR line, which is written where the move is saved. The first
+// process creates the durable's first generation on a one-copy stream of 20 messages, acknowledged
+// up to 20; once it stops, the stream's whole first block is cut, so the current's floor + 1, 21,
+// lies past its end, and two messages are stored at 1 and 2. A second process replaces the current,
+// and is killed as the server answers its create, so the server holds its candidate, created at 1,
+// and the process never reads the answer, as a process killed between the two leaves it. A third
+// process's Step 0 adopts the candidate, both messages reach a process (the killed one may have
+// been handed them before it died), and the line names the start read, 21, and the one saved, 1.
+// A line written only once a create's answer is read is written by no process here.
+func TestACandidateAdoptedAfterItsStartWasMovedBackHasTheMovesErrorLine(t *testing.T) {
+	const before = 20
+	for _, kind := range durableKinds {
+		t.Run(kind.logical, func(t *testing.T) {
+			logs := captureIntakeLogs(t)
+			tuning := tuningFor(t)
+			create := tuning.createDurable
+			var creating atomic.Pointer[durableProcess]
+			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+				info, err := create(js, config, opts...)
+				if p := creating.Swap(nil); p != nil && err == nil {
+					// The server holds the candidate; its creator dies before it reads the answer.
+					p.kill()
+					return nil, errKilled
+				}
+				return info, err
+			}
+			hub, pool := freshRig(t, 0)
+			first, current := firstGenerationAtTheEnd(t, hub, pool, kind, before)
+			first.stop()
+			after, js := cutTheStream(t, hub, kind)
+
+			var arm sync.Once
+			killed := startDurableProcess(t, hub, pool, kind, freshNames, atStep(func(p *durableProcess, point, _ string) error {
+				if p.leases.cut.Load() {
+					return errKilled
+				}
+				if point == stepSubscribed {
+					arm.Do(func() { creating.Store(p) })
+				}
+				return nil
+			}))
+			waitFor(t, 40*time.Second, killed.leases.cut.Load, func() string {
+				return fmt.Sprintf("the take-over never sent its create: record %+v; logged %q", selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+			})
+			reserved := selectionRecord(t, pool, kind.logical)
+			if reserved.Op == nil || reserved.Op.Candidate == "" {
+				t.Fatalf("the killed take-over left no candidate: %+v", reserved)
+			}
+			candidate := reserved.Op.Candidate
+			made, err := js.ConsumerInfo(bus.Stream, candidate)
+			if err != nil {
+				t.Fatalf("control: read the candidate %s the killed process created: %v", candidate, err)
+			}
+			if made.Config.OptStartSeq != after[0] {
+				t.Fatalf("control: the killed process created its candidate %s at %d, want %d, the first message the stream holds", candidate, made.Config.OptStartSeq, after[0])
+			}
+			requireSavedAt(t, "the adopted candidate's", reserved.Start, after[0])
+
+			third := startDurableProcess(t, hub, pool, kind, freshNames)
+			if adopted := awaitSuccessor(t, hub, pool, kind, current, logs); adopted != candidate {
+				t.Fatalf("the current is %s, want the killed process's candidate %s adopted", adopted, candidate)
+			}
+			// The killed process subscribed its candidate before the create, so it may have been
+			// handed the messages before it died.
+			awaitHandled(t, after, killed, third)
+			requireStartMovedBack(t, logs, kind, before+1, after[0])
+		})
+	}
+}
+
+// firstGenerationAtTheEnd runs the first process of a row whose start the stream's cut leaves past
+// its end: it creates kind's first generation on a one-copy stream of before messages, and the
+// server reports it acknowledged up to before -- the events durable delivers and acknowledges all
+// of them (DeliverAll), and the jobs and Legion state durables start after them (DeliverNew), which
+// the server reports as a floor of before. It answers the process and the generation.
+func firstGenerationAtTheEnd(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, before int) (*durableProcess, string) {
+	t.Helper()
+	hub.publish(t, kind, before)
+	first := startDurableProcess(t, hub, pool, kind, freshNames)
+	current := awaitDelivering(t, hub, pool, kind.logical)
+	_, js := hub.admin(t)
+	var floor uint64
+	waitFor(t, 40*time.Second, func() bool {
+		info, err := js.ConsumerInfo(bus.Stream, current)
+		if err == nil {
+			floor = info.AckFloor.Stream
+		}
+		return floor == uint64(before)
+	}, func() string {
+		return fmt.Sprintf("the server reports the current %s's ack floor as %d, want %d, the stream's last sequence", current, floor, before)
+	})
+	return first, current
+}
+
+// cutTheStream cuts the stream's whole first message block (testnats CutStream), so the restarted
+// server holds no message and leaves every consumer at the floor it had, past the stream's end;
+// then it publishes two messages, which the stream stores at 1 and 2. It answers their sequences,
+// and the JetStream of an admin connection to the restarted server.
+func cutTheStream(t *testing.T, hub *freshHub, kind durableKind) ([]uint64, natsgo.JetStreamContext) {
+	t.Helper()
+	hub.server.CutStream(t, bus.Stream, func(int64) int64 { return 0 })
+	_, js := hub.admin(t)
+	var stored uint64
+	var readErr error
+	waitFor(t, 30*time.Second, func() bool {
+		stream, err := js.StreamInfo(bus.Stream)
+		if readErr = err; err == nil {
+			stored = stream.State.LastSeq
+		}
+		return err == nil
+	}, func() string {
+		return fmt.Sprintf("the stream answered no state read after the cut and the restart: %v", readErr)
+	})
+	if stored != 0 {
+		t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", stored)
+	}
+	return hub.publish(t, kind, 2), js
+}
+
+// killedBeforeItsCreate runs a process whose take-over is killed once it has bound its candidate,
+// before its create (killAt stepSubscribed), and answers the record the kill left, which the next
+// holder's recover reads.
+func killedBeforeItsCreate(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, logs func() []map[string]any) consumernames.Record {
+	t.Helper()
+	killed := startDurableProcess(t, hub, pool, kind, freshNames, killAt(stepSubscribed))
+	waitFor(t, 40*time.Second, killed.leases.cut.Load, func() string {
+		return fmt.Sprintf("the take-over never reached %s: record %+v; logged %q", stepSubscribed, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+	})
+	record := selectionRecord(t, pool, kind.logical)
+	if record.Op == nil {
+		t.Fatalf("the killed take-over left no operation open: %+v", record)
+	}
+	return record
+}
+
+// awaitSuccessor waits for a generation other than old to be kind's current and to deliver, and
+// answers its name.
+func awaitSuccessor(t *testing.T, hub *freshHub, pool *store.Pool, kind durableKind, old string, logs func() []map[string]any) string {
+	t.Helper()
+	waitFor(t, 40*time.Second, func() bool { return successorOf(t, pool, kind.logical, old) != "" }, func() string {
+		return fmt.Sprintf("no generation replaced %s: record %+v; logged %q", old, selectionRecord(t, pool, kind.logical), loggedMessages(logs()))
+	})
+	return awaitDelivering(t, hub, pool, kind.logical)
+}
+
+// requireSavedAt fails t unless saved, the start the record saved before what's create, is want,
+// the first message the stream holds after the cut: every create of the operation after it -- a
+// retry's, the create after a delete at the consumer cap, the next holder's recover -- starts at
+// the saved start, and one saved past the stream's end skips every message stored after the cut
+// below it once the stream has grown back past it.
+func requireSavedAt(t *testing.T, what string, saved, want uint64) {
+	t.Helper()
+	if saved != want {
+		t.Errorf("before %s create the record saved the start %d, want %d, the first message the stream holds after the cut", what, saved, want)
+	}
+}
+
+// requireCreatedAt fails t unless the generation next starts by start sequence at want, the first
+// message the stream holds after the cut.
+func requireCreatedAt(t *testing.T, js natsgo.JetStreamContext, next string, want uint64) {
+	t.Helper()
+	created, err := js.ConsumerInfo(bus.Stream, next)
+	if err != nil {
+		t.Fatalf("read the next generation %s: %v", next, err)
+	}
+	if created.Config.OptStartSeq != want {
+		t.Fatalf("the take-over created %s at %d, want %d, the first message the stream holds: the messages stored after the cut below %d never reach it",
+			next, created.Config.OptStartSeq, want, created.Config.OptStartSeq)
+	}
+}
+
+// requireStartMovedBack fails t unless an ERROR line startMovedBackLine names kind's durable with
+// start_seq read, the start the take-over read, and created_at moved, the one it saved.
+func requireStartMovedBack(t *testing.T, logs func() []map[string]any, kind durableKind, read, moved uint64) {
+	t.Helper()
+	said := slices.ContainsFunc(logs(), func(record map[string]any) bool {
+		return record["msg"] == startMovedBackLine && record["level"] == "ERROR" && record["name"] == kind.logical &&
+			record["start_seq"] == float64(read) && record["created_at"] == float64(moved)
+	})
+	if !said {
+		t.Errorf("no ERROR line %q names %s with start_seq %d and created_at %d; logged %q",
+			startMovedBackLine, kind.logical, read, moved, loggedMessages(logs()))
 	}
 }
 

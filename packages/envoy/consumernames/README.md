@@ -43,7 +43,7 @@ revision:
 | `key` | the key the record is stored under (below); a read refuses a record carrying any other |
 | `current` | the selected physical name, or empty |
 | `op` | the operation in flight: `create`, `replace` or `delete`, with its owner, candidate, old name, reservation time, `floor_recorded`, `create_within` (the bound the reserving process's create of the candidate runs under, `Config.CreateBound`), and `start_pending` for a replace whose start is read from its old name after the reservation (the record's saved start stands until then, and stays if the replace closes without a create) |
-| `start` | the saved start, written before any destructive step |
+| `start` | the saved start, written before any destructive step; where the family moves starts inside the stream (`Config.StartWithin`), a start by sequence is moved before it is written |
 | `last_floor` | the current consumer's last ack floor, with the name and the stream identity it was read on |
 | `retired` | names never selected again; only these are ever deleted by a cleanup |
 | `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within`, no longer than the retirer's own `Config.CreateBound` |
@@ -219,6 +219,16 @@ revision:
   `last_floor` plus one when that floor was read from that consumer on this stream, else at its
   saved start. With neither, the call is refused (`ErrNoSafeStart`). It never searches the
   server's other consumers and never uses a first-create rule.
+- **A start inside the stream:** a family that sets `Config.StartWithin` (Dispatch's durables,
+  which read the stream's ends there) has every start by sequence moved inside the stream before
+  the record saves it: a create's (the saved start, a replay start, a first-create rule's start by
+  sequence, a missing current's), the start `Replace` is given, a replace's predecessor's floor
+  plus one, a delete's floor plus one, and the saved start Step 0 relaunches a create at, which it
+  writes again when it moved. So every create of the operation reads the moved start: a retry's,
+  the one after the predecessor's delete at a full cap, and the next holder's recover. A read that
+  fails stops the call before the start is written, so before anything is created or deleted.
+  `Config.StartMoved` hears each move once the write that saves it has succeeded. A family that
+  sets neither, the session family and the listener's durable, saves each start as it reads it.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
 - **A bounded record:** each retirement of a candidate (Step 0's, in a call that creates or in one

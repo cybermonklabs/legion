@@ -10,9 +10,10 @@ import (
 
 // A take-over's start: where an intake creates its durable, the rules that decide it
 // (takeOverStart for a durable that exists, createStart for one that does not, withinStream for
-// both and for the fresh take-over's create of a generation by start sequence, createFresh) and
-// the one read of the stream they need (readStreamEnds; the fresh create reads the ends on the
-// intake's own connection). The rules are pure functions of what the server reported, so
+// both, for every start by sequence the fresh take-over saves in its record, startWithin, and for
+// the create of a generation it sends, createFresh) and the one read of the stream they need
+// (readStreamEnds; the fresh take-over reads the ends on the intake's own connection,
+// freshNaming.streamEnds). The rules are pure functions of what the server reported, so
 // TestATakeOverStartsAtTheFloorRuleOrTheTip holds each row of them without a server, and the read
 // is the one place a fixed take-over learns the stream's ends, so
 // TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage fails when that read
@@ -48,10 +49,13 @@ type startPlan struct {
 	start, pastEnd uint64
 }
 
-// startMovedBackLine is the ERROR line of a create whose start the rules moved back from past the
-// stream's end (startPlan's pastEnd), written once the create has succeeded, with the durable's
-// name, the start the rules read (start_seq) and the start it was created at (created_at): the
-// fixed take-over's (finishTakeOver) and the fresh take-over's (createFresh).
+// startMovedBackLine is the ERROR line of a start the rules moved back from past the stream's end
+// to the first message the stream holds, with the durable's name, the start the rules read
+// (start_seq) and the start the durable is created at (created_at): the fixed take-over's once its
+// create has succeeded (finishTakeOver, startPlan's pastEnd); the fresh take-over's once its record
+// saves the moved start, before any create of the operation, each of which is sent at that start
+// (startMoved), so a generation another holder adopts has it too; and the fresh create's for a
+// start it moves itself, once that create has succeeded (createFresh).
 const startMovedBackLine = "dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at the first message the stream holds"
 
 // takeOverConfig is the config a take-over recreates the durable deployed describes with: the

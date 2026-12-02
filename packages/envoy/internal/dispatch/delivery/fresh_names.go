@@ -32,7 +32,8 @@ import (
 // the intake_consumers table (pgstore.Store of DispatchFamily), says which physical name the intake
 // delivers from (its current), and the protocol that keeps it is consumernames.Names: Step 0
 // settles an operation another process left open, a take-over replaces the current with a fresh
-// generation at the predecessor's ack floor + 1, saved before anything is deleted, and the check
+// generation at the predecessor's ack floor + 1, saved -- moved back to the stream's first message
+// when it lies past the stream's end -- before anything is created or deleted, and the check
 // writes the current's last ack floor and deletes the retired generations.
 //
 // Every call is refused until Dispatch's sentinel row, envoy.sentinel/dispatch, says the cutover
@@ -342,9 +343,11 @@ func (d *heldDurable) nameFreshly(store consumernames.Store, connect func(string
 		MissingRecord: func(_ context.Context, logical string) error {
 			return fmt.Errorf("%w: Dispatch's durable %s has no selection row", consumernames.ErrNoRecord, logical)
 		},
-		Owner:    d.holder.String(),
-		Reserved: d.reserved,
-		Adopt:    d.adopt,
+		Owner:       d.holder.String(),
+		Reserved:    d.reserved,
+		Adopt:       d.adopt,
+		StartWithin: d.startWithin,
+		StartMoved:  d.startMoved,
 		Observe: func(op consumernames.Operation, outcome consumernames.Outcome) {
 			steps.Inc([2]string{"durable", d.name}, [2]string{"op", string(op)}, [2]string{"outcome", string(outcome)})
 		},
@@ -363,6 +366,41 @@ func (f *freshNaming) streamID(ctx context.Context) (string, error) {
 		return id, nil
 	}
 	return "", bus.ErrNoStreamID
+}
+
+// streamEnds is the stream's first and last sequence, read on the intake's own connection.
+func (f *freshNaming) streamEnds(ctx context.Context) (streamEnds, error) {
+	info, err := f.reader.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	if err != nil {
+		return streamEnds{}, err
+	}
+	return streamEnds{first: info.State.FirstSeq, last: info.State.LastSeq}, nil
+}
+
+// startWithin is consumernames.Config.StartWithin: start moved inside the stream (withinStream),
+// its ends read on the intake's own connection (freshNaming.streamEnds), before the protocol saves
+// it in the record. Every create of the take-over's operation by start sequence -- its first, a
+// retry's, the create after a delete at the stream's max_consumers, the next holder's recover --
+// is sent at the start the record saves, so a start the stream's loss of its tail left past its
+// end is moved back to the first message the stream holds before any of them, and none skips the
+// messages the stream stored after the loss once the stream has grown back past the old start. A
+// read that fails stops the call before the start is written, and so before anything is created
+// or deleted; the next attempt reads again.
+func (d *heldDurable) startWithin(ctx context.Context, _ string, start uint64) (uint64, error) {
+	ends, err := d.fresh.streamEnds(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the stream's ends before %s's start %d is saved: %w", d.name, start, err)
+	}
+	return withinStream(start, ends).start, nil
+}
+
+// startMoved is consumernames.Config.StartMoved: it writes startMovedBackLine for a start
+// startWithin moved back from past the stream's end, once the record saves it, with the start the
+// protocol read (start_seq) and the one the record saves, at which every create of the operation
+// is sent (created_at). The line is written where the move is saved, so a generation another
+// holder adopts, or one whose create's answer was lost, has it too.
+func (d *heldDurable) startMoved(_ string, read, saved uint64) {
+	d.tuning.log.Error(startMovedBackLine, "name", d.name, "start_seq", read, "created_at", saved)
 }
 
 // generationOf is the generation of a physical name of this durable, <logical>~<generation>, and
@@ -638,16 +676,17 @@ var errCreateRefused = &jetstream.APIError{Code: 403, Description: "the connecti
 // candidate's connection (predecessorOf): a predecessor the server does not hold leaves this
 // build's config, and a read that fails sends no create, so the operation stays open for the next
 // attempt rather than create the generation without a newer build's settings. A start by
-// sequence -- a replace's, at the predecessor's ack floor + 1, or a recover's or a lost current's,
-// at the record's saved start -- that lies past the stream's end is moved back to the first
-// message the stream holds, as the fixed take-over moves one (withinStream), since nats-server
-// moves a start back from past the end only when the create names none: the stream's ends are
-// read on the intake's own connection (freshNaming.reader), a read that fails sends no create, and
-// the move is logged at ERROR once the create has succeeded (startMovedBackLine). A native start
-// (NativeNew, NativeAll) names no sequence and is sent as it is. A create the server answered with
-// an error is a *jetstream.APIError, one at the stream's max_consumers wraps
-// consumernames.ErrConsumerLimit, and any other failure is a create whose outcome is unknown, which
-// the protocol settles with an info.
+// sequence is the one the record saves, which the protocol moved inside the stream before it saved
+// it (startWithin) and said at ERROR there (startMoved). The stream's ends are read again here, on
+// the intake's own connection (freshNaming.streamEnds), and a read that fails sends no create: a
+// start that lies past the stream's end after all, as it does when the stream lost its tail since
+// the start was saved, is moved back to the first message the stream holds, as the fixed take-over
+// moves one (withinStream), since nats-server moves a start back from past the end only when the
+// create names none, and that move, which this create makes itself, is logged at ERROR once the
+// create has succeeded (startMovedBackLine). A native start (NativeNew, NativeAll) names no
+// sequence and is sent as it is. A create the server answered with an error is a
+// *jetstream.APIError, one at the stream's max_consumers wraps consumernames.ErrConsumerLimit, and
+// any other failure is a create whose outcome is unknown, which the protocol settles with an info.
 func (d *heldDurable) createFresh(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 	candidate, ok := d.fresh.candidates[name]
 	if !ok {
@@ -668,11 +707,11 @@ func (d *heldDurable) createFresh(ctx context.Context, name string, start consum
 	case consumernames.NativeAll:
 		config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverAllPolicy, 0
 	default:
-		stream, err := d.fresh.reader.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+		ends, err := d.fresh.streamEnds(ctx)
 		if err != nil {
 			return nil, notSent(fmt.Errorf("read the stream's ends before %s's create: %w", name, err))
 		}
-		plan = withinStream(start.Seq, streamEnds{first: stream.State.FirstSeq, last: stream.State.LastSeq})
+		plan = withinStream(start.Seq, ends)
 		config = startingAt(config, plan.start)
 	}
 	if candidate.delivery == nil {
@@ -799,9 +838,9 @@ func (d *heldDurable) firstCreate(ctx context.Context) (consumernames.Start, err
 // It runs on a context of its own, ending at takeOverFinishWithin or the hold's loss deadline, so
 // a stop of the process does not cut a step in half and no step acts once another process can take
 // the hold. A take-over that fails leaves what the record says -- an operation open, its start
-// saved before anything was deleted -- for the next attempt's Step 0, and drops every connection
-// it opened. However it ends, it drops the info it kept of a predecessor it deleted
-// (freshNaming.replaced).
+// saved inside the stream before anything was created or deleted (startWithin) -- for the next
+// attempt's Step 0, and drops every connection it opened. However it ends, it drops the info it
+// kept of a predecessor it deleted (freshNaming.replaced).
 func (d *heldDurable) takeOverFresh(context.Context) {
 	if !d.holds() {
 		return
@@ -913,18 +952,23 @@ func (d *heldDurable) refused(err error) {
 }
 
 // freshCurrentLost is the line of a fresh-mode intake whose current, the generation it delivers
-// from, is gone (checkFresh): something deleted it, or the stream was lost. The next take-over,
-// this process's or the next holder's, creates a fresh generation at start_seq, the record's safe
-// start (consumernames.Names.MissingStart), which the store holds for every holder alike.
-const freshCurrentLost = "dispatch delivery: the NATS consumer this intake delivered from, the durable's current, is gone; the next take-over creates a fresh generation at start_seq"
+// from, is gone (checkFresh): something deleted it, or the stream was lost. start_seq is the saved
+// start the record gives the next generation (consumernames.Names.MissingStart: the current's last
+// floor + 1 read on this stream, else the record's saved start), which the store holds for every
+// holder alike. The next take-over, this process's or the next holder's, creates a fresh generation
+// at start_seq, or, when start_seq lies past the stream's end, at the first message the stream
+// holds, the start it then saves and says at ERROR (startMovedBackLine) before its create.
+const freshCurrentLost = "dispatch delivery: the NATS consumer this intake delivered from, the durable's current, is gone; the next take-over creates a fresh generation at start_seq, the saved start, or at the stream's first message if start_seq lies past the stream's end"
 
 // checkFresh is check in the fresh mode: it stops delivering when the current no longer delivers
 // to this intake's subject, writes the current's ack floor as the record's last floor, and deletes
 // the retired generations under the durable's consumer lease. A current that is gone was lost
 // outside a take-over: it says so at ERROR, in the one line it writes for the loss
-// (freshCurrentLost), with the start the next take-over creates the next generation at. That start
-// is the record's (consumernames' safe start), which every holder reads from the same store, so
-// unlike the fixed mode's loss (recordLoss) nothing needs writing for the next holder.
+// (freshCurrentLost), with start_seq, the saved start the record gives the next generation
+// (consumernames' safe start), which every holder reads from the same store, so unlike the fixed
+// mode's loss (recordLoss) nothing needs writing for the next holder. The next take-over creates
+// the generation at start_seq, or at the first message the stream holds when start_seq lies past
+// the stream's end.
 func (d *heldDurable) checkFresh(ctx context.Context) {
 	if d.subject == "" {
 		return
