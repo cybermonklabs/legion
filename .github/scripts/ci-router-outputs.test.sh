@@ -443,9 +443,11 @@ check "full-ci still turns it on" "$(is "$(off_under "$broken" full-ci | tr '\n'
 # computed filters with one line added by hand, which must still be accepted) hand it a file no
 # generator wrote.
 statement='Say what decided each slow suite on this run'
-# The scripts a copied tree runs lane-verdicts.py with: it and every module of this directory it
-# imports, directly or through another (ci_filter_coverage.py imports the last three).
-verdicts_modules=(lane-verdicts.py ci_router_outputs.py ci_filter_coverage.py audited_scripts.py go_build_tags.py workflow_paths.py)
+# The scripts a copied tree runs lane-verdicts.py with: it, every module of this directory it
+# imports, directly or through another (ci_filter_coverage.py imports the last three), and the jq
+# program ci_ok_classes.py runs.
+verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
+  go_build_tags.py workflow_paths.py)
 # statement_of <workflow> <event> [--filters-file <file>] <argument>...: lane-verdicts.py run once over
 # the env that workflow's statement step is handed on that run. The step's FILTERS_FILE must be the
 # file the workflow's paths-filter step reads (--filter-step's `filters`); a case whose step reads
@@ -536,8 +538,9 @@ for name in sys.argv[4:]:
 # lines_with <text>: how many lines say <text>.
 lines_with() { grep -cF -- "$1" <<<"$said" || true; }
 ci_yaml="$repo/.github/workflows/ci.yaml"
-# CI_OK_SELECTED_BY as ci.yaml's env holds it, the map lines_hold names each output's jobs by.
-selected_by=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["env"]["CI_OK_SELECTED_BY"])' "$ci_yaml")
+# Each gated job's output as ci-ok reads it off the jobs' if:s, the map lines_hold names each
+# output's jobs by.
+selected_by=$("$script_dir/ci-ok-classes.sh" "$ci_yaml" | jq -c .selected_by)
 # The outputs the cases below hold the lines to, beside $baseline: a merge group's, and a pull
 # request's with lane:envoy_go_race.
 merge_group_outputs=$(outputs --event merge_group)
