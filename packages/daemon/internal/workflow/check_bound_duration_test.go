@@ -10,14 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A look's task names the check's bound as the check has it, in main's form. Main said it as
-// "<boundText> since the issue closed": whole days and whole hours as such, and any other duration
-// as Go writes it (boundText). `production_check_hours` takes any positive number of hours, a
-// decimal among them. A bound of whole days is named in whole days (bound_days); any other is
-// named as Go writes the duration (bound_duration), with no bound in days beside it, exact to the
-// nanosecond. The task named such a bound in decimal hours (bound_hours), which names 1.5µs
-// (0.000000000416…) only nearly and a bound of a few nanoseconds as a long run of zeros. A check
-// bound at its own open names its bound of 0s.
+// A look's task names the check's bound as the check has it. `production_check_hours` takes any
+// positive number of hours, a decimal among them. A bound of whole days is named in whole days
+// (bound_days); any other is named as Go writes the duration (bound_duration), with no bound in
+// days beside it, exact to the nanosecond. The task named such a bound in decimal hours
+// (bound_hours), which names 1.5µs (0.000000000416…) only nearly and a bound of a few nanoseconds
+// as a long run of zeros. A check bound at its own open names its bound of 0s.
 func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}

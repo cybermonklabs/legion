@@ -267,9 +267,9 @@ func queuedRetry(fact intake.CheckWakeDue) bool {
 // check's bound with the time of the look at that bound, the last. The bound is BoundAt less
 // OpenedAt, both whole microseconds as Postgres keeps them (openCheck), so every look names the
 // same bound. It is in whole days where it is whole days, and otherwise as Go writes the
-// duration, main's form of such a bound (boundText), exact to the nanosecond: cut to whole days
-// it would name no bound the check has, or none at all, and a decimal number of hours names most
-// short bounds only nearly. A bound of 0s, a check bound at its own open, is named as such.
+// duration (bound_duration), exact to the nanosecond: cut to whole days it would name no bound the
+// check has, or none at all, and a decimal number of hours names most short bounds only nearly. A
+// bound of 0s, a check bound at its own open, is named as such.
 //
 // Every look states the rule of its verdict as dispatch://INFRA-4533's R1 has it state
 // dispatch://INFRA-904's R7, as main's task said it on every look ("a requirement observed as not
@@ -343,10 +343,11 @@ func checkTask(issue record.Issue, check record.ProductionCheck, cause, detail s
 	return taskText(CheckLook(issue, check, cause, detail, last))
 }
 
-// boundText is the check's bound as the bound's look is told it, in the words a sentence says it
-// in, since an agent reads the look's task: one day as "1 day", any other whole number of days as
-// "<n> days", and every other bound through timewords.Words ("36 hours", "60 minutes", "90
-// minutes"), since production_check_hours takes a decimal number of hours.
+// boundText is the check's bound as the bound's wake records it (record.ProductionCheck
+// LastWakeDetail, which the check's view shows), in the words a sentence says it in: one day as
+// "1 day", any other whole number of days as "<n> days", and every other bound through
+// timewords.Words ("36 hours", "60 minutes", "90 minutes"), since production_check_hours takes a
+// decimal number of hours.
 func boundText(bound time.Duration) string {
 	switch {
 	case bound == 24*time.Hour:
