@@ -468,7 +468,7 @@ func (h *harness) clearLimits() {
 }
 
 // TestASecondPassListsCIResultsRunsFromTheWatermark: a process's first pass, a sweep, lists the
-// runs of the last CIResultsRerunLimit, in windows of a page that it walks oldest first, and reads
+// runs of the last CIResultsSweepReach, in windows of a page that it walks oldest first, and reads
 // every one. The pass after it asks GitHub for the runs created from the start of the first pass's
 // newest window alone, the end of the window before it, so it lists that window again and no older
 // run, and costs fewer pages.
@@ -484,8 +484,8 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 
 	h.pass()
 	first := runs.windows(0)
-	if len(first) < 3 || !first[0].since.Equal(start.Add(-CIResultsRerunLimit)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsRerunLimit))
+	if len(first) < 3 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
+		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{25, 25, 25, 0, 0, 0}; got != want {
 		t.Fatalf("the first pass line's run counts = %v, want %v", got, want)
@@ -574,7 +574,7 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 
 // TestAPassCutShortGoesOnFromWhereItStopped: a rate limit ends a process's first pass in the middle
 // of its listing, at the read of run 8030. The pass after it lists from the last window the first
-// finished, not from CIResultsRerunLimit ago, where the first pass's sweep began and which that
+// finished, not from CIResultsSweepReach ago, where the first pass's sweep began and which that
 // sweep, holding no run older than the watermark's floor, finished, and from no later than that
 // run, and reads the runs the first did not: every run is read once.
 func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
@@ -620,26 +620,30 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 }
 
 // TestTheCIResultsListingNeverReachesPastItsFloors: a process's first pass, a sweep, lists from
-// CIResultsRerunLimit ago, so a run created before that is never listed. A run not completed holds
-// the watermark at its creation, and once that is more than CIResultsRetention ago, two hours on,
-// before the next sweep, the pass lists from CIResultsRetention ago, not from the run.
+// CIResultsSweepReach ago, so a run created before that is never listed, and it reads a run created
+// more than CIResultsRerunLimit ago, whose re-run may have completed since. A run not completed
+// holds the watermark at its creation, and once that is more than CIResultsRetention ago, two
+// hours on, before the next sweep, the pass lists from CIResultsRetention ago, not from the run.
 func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, reviewerAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
-	runs.addAt(8001, "completed", start.Add(-CIResultsRerunLimit-time.Hour))
+	runs.addAt(8001, "completed", start.Add(-CIResultsSweepReach-time.Hour))
+	runs.addAt(8004, "completed", start.Add(-CIResultsRerunLimit-time.Hour))
 	runs.addAt(8002, "in_progress", start.Add(-CIResultsRetention+time.Hour))
 	runs.addAt(8003, "completed", start.Add(-time.Hour))
 
 	h.pass()
 	first := runs.windows(0)
-	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsRerunLimit)) {
-		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsRerunLimit))
+	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
+		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
 	}
-	if stored, found := h.readOf(8003); !found || stored.Outcome != specresults.ReadRecorded {
-		t.Fatalf("the record of run 8003's read = %+v, %v; want recorded", stored, found)
+	for _, id := range []int64{8003, 8004} {
+		if stored, found := h.readOf(id); !found || stored.Outcome != specresults.ReadRecorded {
+			t.Fatalf("the record of run %d's read = %+v, %v; want recorded", id, stored, found)
+		}
 	}
 
 	advance(2 * time.Hour)
@@ -649,7 +653,34 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 		t.Fatalf("the second pass asked for %v, want windows from %s, CIResultsRetention before it, and not from run 8002's creation", second, floor)
 	}
 	if asked := h.github.countPath(runRead(8001)); asked != 0 {
-		t.Fatalf("the passes read run 8001, created before CIResultsRerunLimit, %d times, want none", asked)
+		t.Fatalf("the passes read run 8001, created before CIResultsSweepReach, %d times, want none", asked)
+	}
+}
+
+// TestAResumedSweepNeverReachesPastCIResultsSweepReach: a run not completed, created an hour after
+// CIResultsSweepReach ago, holds the position of a process's first sweep at its creation. Two hours
+// on, the sweep goes on from CIResultsSweepReach before that pass, not from the run, which GitHub
+// would have ended, and whose report would have expired, long before.
+func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, reviewerAppID)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	runs.addAt(8001, "in_progress", start.Add(-CIResultsSweepReach+time.Hour))
+	runs.addAt(8002, "completed", start.Add(-time.Hour))
+
+	h.pass()
+	first := runs.windows(0)
+	if len(first) == 0 || !first[0].since.Equal(start.Add(-CIResultsSweepReach)) {
+		t.Fatalf("the first pass asked for %v, want windows from %s", first, start.Add(-CIResultsSweepReach))
+	}
+
+	advance(2 * time.Hour)
+	h.pass()
+	second := runs.windows(len(first))
+	if floor := start.Add(2*time.Hour - CIResultsSweepReach); len(second) == 0 || !second[0].since.Equal(floor) {
+		t.Fatalf("the second pass asked for %v, want windows from %s, CIResultsSweepReach before it, and not from run 8001's creation, where the sweep stopped", second, floor)
 	}
 }
 
@@ -699,7 +730,7 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 // TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark: a re-run of a run keeps the run's
 // creation time, so its second attempt, whose event was lost, is older than the watermark. A pass
 // before the day is out lists from the watermark and does not read it; the sweep a day after the
-// process's first pass lists from CIResultsRerunLimit ago and reads the second attempt. Where the
+// process's first pass lists from CIResultsSweepReach ago and reads the second attempt. Where the
 // sweep's read of it fails once, the sweep keeps its own position at the run: the next pass, with
 // no new event and before the next day, lists from the run's creation and stores the attempt with
 // one read, which finishes the sweep, so the pass after it lists from the watermark and reads
@@ -751,8 +782,8 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			asked = len(runs.windows(0))
 			h.pass()
 			sweep := runs.windows(asked)
-			if floor := start.Add(Interval + CIResultsSweepInterval - CIResultsRerunLimit); len(sweep) == 0 || !sweep[0].since.Equal(floor) {
-				t.Fatalf("the sweep asked for %v, want windows from %s, CIResultsRerunLimit ago", sweep, floor)
+			if floor := start.Add(Interval + CIResultsSweepInterval - CIResultsSweepReach); len(sweep) == 0 || !sweep[0].since.Equal(floor) {
+				t.Fatalf("the sweep asked for %v, want windows from %s, CIResultsSweepReach ago", sweep, floor)
 			}
 			if got := number(t, h.passLine(), "ci_results_runs_read"); got != 1 {
 				t.Fatalf("the sweep read %d runs, want the one re-run alone", got)
@@ -800,7 +831,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 // CIResultsRerunLimit after its creation, and the re-run uploads a fresh report, kept
 // CIResultsRetention from then. A run created 10 days ago is re-run after its first attempt's read,
 // with no event: the listing from the watermark, which reaches no further back than
-// CIResultsRetention, does not list it, and the next day's sweep lists from CIResultsRerunLimit ago
+// CIResultsRetention, does not list it, and the next day's sweep lists from CIResultsSweepReach ago
 // and records the second attempt's read.
 func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T) {
 	t.Parallel()
@@ -831,14 +862,116 @@ func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T)
 	advance(CIResultsSweepInterval)
 	asked = len(runs.windows(0))
 	h.pass()
-	if sweep, floor := runs.windows(asked), start.Add(Interval+CIResultsSweepInterval-CIResultsRerunLimit); len(sweep) == 0 || !sweep[0].since.Equal(floor) {
-		t.Fatalf("the sweep asked for %v, want windows from %s, CIResultsRerunLimit ago", sweep, floor)
+	if sweep, floor := runs.windows(asked), start.Add(Interval+CIResultsSweepInterval-CIResultsSweepReach); len(sweep) == 0 || !sweep[0].since.Equal(floor) {
+		t.Fatalf("the sweep asked for %v, want windows from %s, CIResultsSweepReach ago", sweep, floor)
 	}
 	if stored, found := h.readOfAttempt(rerun, 2); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 {
 		t.Fatalf("the record of the read of run %d's second attempt = %+v, %v; want recorded with 1 result", rerun, stored, found)
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
 		t.Fatalf("the sweep line's run counts = %v, want %v: runs %d and 8002 listed, the re-run read", got, want, rerun)
+	}
+}
+
+// restart stands for a restart of the process h's Reconciler runs in: h's Reconciler is a new one,
+// with a GitHub client and a reader of CI-results runs of its own over the same stand-in, database,
+// NATS and shared rate limits (replica), on h's log and clock, and with nothing the passes before
+// it kept in memory: no listing's watermark, sweep position or sweep time.
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	fresh.CIResults = delivery.NewCIResults(h.pool, fresh.GitHub, refs.Renames{})
+	h.reconciler = fresh
+}
+
+// TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit: GitHub lets a run be re-run up to
+// CIResultsRerunLimit after its creation, and the attempt runs on past that limit, so its fresh
+// report comes after it. A run's second attempt starts half an hour before the limit, and no
+// workflow_run event of it reaches Dispatch. The day's sweep, an hour past the limit, lists the run
+// in progress, more than CIResultsRerunLimit old, and reads nothing of it. The attempt completes,
+// and with no event and no read of the intake the next pass, the sweep going on from its position
+// at the run, reads the second attempt once and records it. A process restarted after that sweep
+// knows nothing of its position: its first pass, past the limit too, sweeps from
+// CIResultsSweepReach ago and reads the second attempt once. The pass after either reads the run
+// no more.
+func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "by the sweep that saw it running"},
+		{name: "after a restart", restart: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, reviewerAppID)
+			start := time.Now().UTC().Truncate(time.Second)
+			advance := h.clockAt(start)
+			now := start
+			moveTo := func(when time.Time) { advance(when.Sub(now)); now = when }
+			runs := newCIResultsRuns(t, h)
+			const rerun = 8001
+			// The run's re-run limit ends an hour before the day's sweep after the first pass is due.
+			created := start.Add(CIResultsSweepInterval - time.Hour - CIResultsRerunLimit)
+			limit := created.Add(CIResultsRerunLimit)
+			runs.addAt(rerun, "completed", created)
+			readsOfTheRun := func(sent int) int {
+				t.Helper()
+				return len(h.github.sincePath(sent, runRead(rerun)))
+			}
+
+			h.pass()
+			if stored, found := h.readOf(rerun); !found || stored.Outcome != specresults.ReadRecorded {
+				t.Fatalf("the record of the read of run %d's first attempt = %+v, %v; want recorded by the first pass's sweep", rerun, stored, found)
+			}
+
+			moveTo(limit.Add(-30 * time.Minute))
+			runs.rerun(rerun, 2)
+			runs.setStatus(rerun, "in_progress")
+
+			moveTo(limit.Add(time.Hour))
+			asked, sent := len(runs.windows(0)), h.github.count()
+			h.pass()
+			if sweep := runs.windows(asked); len(sweep) == 0 || !sweep[0].since.Equal(now.Add(-CIResultsSweepReach)) {
+				t.Errorf("the sweep past the limit asked for %v, want windows from %s, CIResultsSweepReach ago, before run %d's creation, %s",
+					sweep, now.Add(-CIResultsSweepReach), rerun, created)
+			}
+			if stored, found := h.readOfAttempt(rerun, 2); found || readsOfTheRun(sent) != 0 {
+				t.Fatalf("the sweep past the limit read run %d, whose second attempt is in progress, and recorded %+v, %v; want no read", rerun, stored, found)
+			}
+
+			if row.restart {
+				h.restart()
+			}
+			moveTo(limit.Add(2 * time.Hour))
+			runs.setStatus(rerun, "completed")
+
+			moveTo(limit.Add(3 * time.Hour))
+			asked, sent = len(runs.windows(0)), h.github.count()
+			h.pass()
+			if stored, found := h.readOfAttempt(rerun, 2); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 {
+				t.Errorf("the record of the read of run %d's second attempt = %+v, %v; want recorded with 1 result", rerun, stored, found)
+			}
+			if got, again := number(t, h.passLine(), "ci_results_runs_read"), readsOfTheRun(sent); got != 1 || again != 1 {
+				t.Errorf("the pass after the attempt completed read %d runs and asked GitHub for run %d %d times, want the second attempt read once", got, rerun, again)
+			}
+			want, from := created, "the run's creation, where the sweep stopped"
+			if row.restart {
+				want, from = now.Add(-CIResultsSweepReach), "CIResultsSweepReach ago: the restarted process's first pass is a sweep"
+			}
+			if next := runs.windows(asked); len(next) == 0 || !next[0].since.Equal(want) {
+				t.Errorf("the pass after the attempt completed asked for %v, want windows from %s, %s", next, want, from)
+			}
+
+			moveTo(now.Add(Interval))
+			sent = h.github.count()
+			h.pass()
+			if got, again := number(t, h.passLine(), "ci_results_runs_read"), readsOfTheRun(sent); got != 0 || again != 0 {
+				t.Fatalf("the pass after that read %d runs and asked GitHub for run %d %d times, want none", got, rerun, again)
+			}
+		})
 	}
 }
 

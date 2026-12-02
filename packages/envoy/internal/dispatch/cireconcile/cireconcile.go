@@ -59,11 +59,12 @@
 // repository a project defaults to, it lists the runs of the two CI-results workflows
 // (contracts.CIResultsPath, contracts.CIResultsPushPath) created since the listing's watermark,
 // which a process's first pass sets at the 7 days their reports are kept (CIResultsRetention) and
-// each listing moves on past the runs it finished, or once a day from the 30 days GitHub lets a run
-// be re-run (CIResultsRerunLimit, CIResultsSweepInterval), a sweep a later pass goes on with from
-// where it stopped, and reads each completed run whose latest attempt no read is recorded of with
-// the reader of CI-results runs (delivery.CIResults), at most CIResultsReadsPerPass of them, under
-// the same bound, pace and limits.
+// each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
+// fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
+// re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
+// sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
+// recorded of with the reader of CI-results runs (delivery.CIResults), at most
+// CIResultsReadsPerPass of them, under the same bound, pace and limits.
 //
 // One pass is bound at the interval its loop runs it on (Reconciler.PassTimeout), so it always
 // ends before the pass after it is due and always logs its one line. The pass is a read of
@@ -212,7 +213,7 @@ type Reconciler struct {
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
 	// CIResultsRetention ago, an unfinished sweep's resume position, and when a listing last
-	// finished a sweep of CIResultsRerunLimit. It is in memory alone, so a process's first pass
+	// finished a sweep of CIResultsSweepReach. It is in memory alone, so a process's first pass
 	// sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
 	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).

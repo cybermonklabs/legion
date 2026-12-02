@@ -107,11 +107,11 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 // A pass that took up its heads with no rate limit ending it then reads each CI-results run an
 // event missed (readCIResultsRuns): the completed runs of the two CI-results workflows of each
 // repository a project defaults to, created since the listing's watermark, or once each
-// CIResultsSweepInterval since CIResultsRerunLimit ago, resumed from the sweep's own position
-// where a pass cut it short (readRunsOf), whose latest attempt no read is
-// recorded of, at most CIResultsReadsPerPass of them, each read with the reader of CI-results runs
-// (CIResults) under the same bound, pace and limits as the heads. Its counts are on the pass's one
-// line (report).
+// CIResultsSweepInterval since CIResultsSweepReach ago, the longest a run can hold a fresh report,
+// resumed from the sweep's own position where a pass cut it short (readRunsOf), whose latest
+// attempt no read is recorded of, at most CIResultsReadsPerPass of them, each read with the reader
+// of CI-results runs (CIResults) under the same bound, pace and limits as the heads. Its counts are
+// on the pass's one line (report).
 //
 // The pass's loop belongs to its caller, which runs it under Lease every Interval. PassTimeout is
 // that same interval, and the pass is bound at it: a pass too big for one interval ends on that

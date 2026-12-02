@@ -1317,10 +1317,11 @@ func main() {
 	// not repaired. It is a timer over rows the `pull_request` events write, so a pass with no
 	// unread head reads nothing of GitHub for heads. After the heads it lists the runs of the two
 	// CI-results workflows of each project's default repository created since its last listing of
-	// them, and in a process's first pass and once a day after those of the last 7 days, and reads
-	// each completed run whose latest attempt no read is recorded of, at most 100 a pass
-	// (cireconcile's readCIResultsRuns), with the reader ciReconciler builds on the pass's own
-	// client and the rename pairs read above.
+	// them, never before 7 days ago, and in a process's first pass and once a day after those of
+	// the last 72 days, the longest a run can hold a fresh report after a re-run
+	// (cireconcile.CIResultsSweepReach), and reads each completed run whose latest attempt no read
+	// is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns), with the reader
+	// ciReconciler builds on the pass's own client and the rename pairs read above.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
