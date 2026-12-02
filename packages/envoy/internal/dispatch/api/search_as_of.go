@@ -25,8 +25,12 @@ import (
 //
 //   - The keyword arms of issues, comments, messages and asks read the keyword table at the cut
 //     (store.TextVersions, the CTE text_versions) in place of the items' search columns. Each arm
-//     matches and ranks the version of the item that held at the cut. A comment or a message
-//     that has a present deleted_at gives no hit (decision 14).
+//     matches and ranks the version of the item that held at the cut: it matches through the
+//     table's GIN index on the vector each row stores (match_search) with
+//     search_text_versions_match of the query, and keeps and ranks the versions whose whole
+//     vector (search) the query matches (searchAsOfVersions), since an issue version that the
+//     keyword fill's background pass narrowed stores its spec's lexemes without positions. A
+//     comment or a message that has a present deleted_at gives no hit (decision 14).
 //   - The keyword arms of comments, asks and messages read each post's issue at the cut once for
 //     all its matched posts, and a post's own columns from its present row; a column a write
 //     changes they read from the shadow only where a filter or the page needs it
@@ -50,17 +54,28 @@ import (
 //   - text_versions, the keyword table at the cut. It is NOT MATERIALIZED, so that each read of
 //     it reaches the table's indexes. The arm of the issues the query names by key, the meaning
 //     arms and the snippets read it.
-//   - text_matched, its versions that the query matches, which the keyword arms read. It is
-//     MATERIALIZED: it reads the table's GIN index once, with the query of q. As one relation
-//     joined by each arm, the planner took the table's versions at the cut as the outer side, for
-//     an estimate of a few dozen rows (it cannot read how many versions a later version ends),
-//     joined each version to its item's shadow, and tested the match last: on a copy of
-//     production's event log, every comment of a cut, and more than two minutes for a search at
-//     the newest cut. It carries each match's rank (searchKeywordRank) in place of its vector, so
-//     its rows are small, and not the relation's deleted_at, which the relation reads from the
+//   - text_index_matches, its versions that the table's GIN index matches. The index holds each
+//     row's stored vector, match_search, which for an issue version that the keyword fill's
+//     background pass narrowed holds its spec's lexemes without positions, so it is matched with
+//     search_text_versions_match of the query, which every stored vector whose whole vector the
+//     query matches matches too (migration 20261202072449). That query is a scalar subquery, so
+//     the function runs once for the statement and the index and its recheck read one value.
+//     It carries each version's whole vector, search, which the relation puts together for a
+//     narrowed row from the row and its spec version's vector (store.TextVersions). It is
+//     MATERIALIZED: it reads the table's GIN index once, and puts a whole vector together once for
+//     each version the index matched that held at the cut, after the relation's test for a later
+//     version, for both the recheck and the rank of text_matched to read.
+//   - text_matched, the versions of text_index_matches whose whole vector the query of q
+//     matches, which the keyword arms read. It is MATERIALIZED: as one relation joined by each
+//     arm, the planner took the table's versions at the cut as the outer side, for an estimate of
+//     a few dozen rows (it cannot read how many versions a later version ends), joined each
+//     version to its item's shadow, and tested the match last: on a copy of production's event
+//     log, every comment of a cut, and more than two minutes for a search at the newest cut. It
+//     carries each match's rank (searchKeywordRank) on that whole vector in place of the vector,
+//     so its rows are small, and not the relation's deleted_at, which the relation reads from the
 //     post's present row by its primary key: text_standing reads the index of the deleted posts
 //     when ranksFirst, and text_posts reads that column from the row itself when not. When
-//     ranksFirst, it carries the version's project_key too, which text_standing narrows by.
+//     ranksFirst, both carry the version's project_key too, which text_standing narrows by.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
@@ -75,8 +90,10 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 		onlyKinds = " and not (" + exclude + ")"
 	}
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
+		"text_index_matches as materialized (select " + columns + "v.search from text_versions v" +
+		" where v.match_search @@ (select search_text_versions_match(q.tsq) from q)" + onlyKinds + "),\n" +
 		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
-		" as r from text_versions v, q where v.search @@ q.tsq" + onlyKinds + "),\n" + posts + searchAsOfIssues
+		" as r from text_index_matches v, q where v.search @@ q.tsq),\n" + posts + searchAsOfIssues
 }
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that

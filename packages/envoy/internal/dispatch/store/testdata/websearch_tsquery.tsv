@@ -1,0 +1,29 @@
+wombat	'wombat'
+wombat census	'wombat' & 'census'
+wombat or census	'wombat' | 'census'
+-wombat	!'wombat'
+"wombat census"	'wombat' <-> 'census'
+"over the lazy dog"	'lazi' <-> 'dog'
+-"quick brown"	!( 'quick' <-> 'brown' )
+fox -"quick brown"	'fox' & !( 'quick' <-> 'brown' )
+fox or -"quick brown"	'fox' | !( 'quick' <-> 'brown' )
+--"quick brown"	!!( 'quick' <-> 'brown' )
+o'brien	'o' <-> 'brien'
+fox-cat	'fox-cat' <-> 'fox' <-> 'cat'
+INFRA-7359	'infra' <-> '-7359'
+dispatch.example.com	'dispatch.example.com'
+the of and	
+-wombat -census	!'wombat' & !'census'
+"quick brown" "lazy dog"	'quick' <-> 'brown' & 'lazi' <-> 'dog'
+example.com/it's	'example.com/it''s' <-> 'example.com' <-> '/it''s'
+x.org/o'neil''s	'x.org/o''neil''''s' <-> 'x.org' <-> '/o''neil''''s'
+http://example.com/a'b''c	'http' & '/example.com/a' <-> 'b' <-> 'c'
+example.com/a\b'c	'example.com/a' <-> 'example.com' <-> '/a' <-> 'b' <-> 'c'
+don't stop	'stop'
+café naïve	'café' & 'naïv'
+3.14 v2.0	'3.14' & 'v2.0'
+a:b c:*	'b' & 'c'
+(wombat census)	'wombat' & 'census'
+"a-b c"	'a-b' <2> 'b' <-> 'c'
+user@example.com	'user@example.com'
+"quick brown" or "lazy dog" -"red fox"	'quick' <-> 'brown' | 'lazi' <-> 'dog' & !( 'red' <-> 'fox' )

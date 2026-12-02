@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether it reads an issue
+// version that stores its spec's vector once whole (KeywordSpecVectors, migration 20261202072449),
+// which the keyword table's pass reads before it narrows one (EarlierKeywordSpecVectors).
 package processes
 
 import (
@@ -186,6 +188,37 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	var earlier bool
 	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
+	}
+	return earlier, nil
+}
+
+// KeywordSpecVectors is how this build reads the keyword table's issue versions, which it
+// registers in server_processes (keyword_spec_vectors, migration
+// 20261202072449_search_text_versions_spec; admit): 1, a build that reads an issue version whose
+// row stores its spec's vector once (a row search_text_versions_spec marks 'version') whole,
+// through store.TextVersions.SQL(). A row at 0, the column's default, is written by a build before
+// this one, which reads each row's stored search as the version's whole vector: it would rank a
+// narrowed row's spec words at 0 and miss its phrases. So the keyword table's pass narrows no row
+// while such a row is in the fleet (EarlierKeywordSpecVectors).
+const KeywordSpecVectors = 1
+
+// selectEarlierKeywordSpecVectors is the owner lock's fleet read of an earlier build
+// (public.owner_lock_fleet_read, migration 20261115200014) on keyword_spec_vectors: a row at 0
+// whose heartbeat is within $1 seconds of the database's now().
+const selectEarlierKeywordSpecVectors = `
+	select exists (
+		select from server_processes
+		where keyword_spec_vectors = 0
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// EarlierKeywordSpecVectors reports whether a process of a build before KeywordSpecVectors is in
+// the fleet: a server_processes row at keyword_spec_vectors 0 that has heartbeated within
+// store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
+// row of an earlier build, so until that row is deregistered or pruned (PruneAge).
+func EarlierKeywordSpecVectors(ctx context.Context, pool *store.Pool) (bool, error) {
+	var earlier bool
+	if err := pool.QueryRow(ctx, selectEarlierKeywordSpecVectors, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet: %w", err)
 	}
 	return earlier, nil
 }
@@ -379,7 +412,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). So too this build's reading of the keyword table's issue versions,
+// KeywordSpecVectors, whose default, 0, is an earlier build's (EarlierKeywordSpecVectors).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -397,12 +431,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, keyword_spec_vectors)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors); err != nil {
 		return nil, err
 	}
 	return nil, nil

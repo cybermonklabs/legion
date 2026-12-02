@@ -306,4 +306,5 @@ var CutReadTables = map[string]string{
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
 	"search_text_versions": "Only through store.TextVersions.SQL(), the version of each item that held at the cut, " +
 		"which store.TextVersionsAt gives only for a cut the keyword table's fill has reached.",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }
