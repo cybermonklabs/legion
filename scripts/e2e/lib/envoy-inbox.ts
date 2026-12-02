@@ -29,7 +29,8 @@
 // It prints `envoy-inbox listening` once every subscription is on the wire.
 import { appendFileSync } from "node:fs";
 import { connect } from "nats";
-import { RelayHeader, type RelayReply } from "../../../packages/envoy-client/src/consumer-delivery";
+import type { RelayReply } from "../../../packages/envoy-client/src/consumer-delivery";
+import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
 
 /** The fields of an Envoy envelope this inbox reads (internal/contracts.Envelope). */
 export interface InboxEnvelope {
