@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -412,6 +414,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
+	var heldRank rankorder.Held
 	if dependencyWrite || input.Rank != nil {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
@@ -423,8 +426,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 		}
 		if input.Rank != nil {
-			if err := lockProjectRankAllocation(ctx, tx, project); err != nil {
-				return issueWriteResult{}, err
+			heldRank, err = rankorder.Lock(ctx, tx, rankorder.Board(project))
+			if err != nil {
+				return issueWriteResult{}, fmt.Errorf("lock project rank allocation: %w", err)
 			}
 		}
 	}
@@ -693,7 +697,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
 	if input.Rank != nil {
-		issueRank, err := s.rankForInput(ctx, tx, before.Project, key, *input.Rank)
+		issueRank, err := s.rankForInput(ctx, tx, heldRank, key, *input.Rank)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

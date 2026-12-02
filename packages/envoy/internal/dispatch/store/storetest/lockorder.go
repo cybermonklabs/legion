@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
 // CombineTracers composes query and batch tracers on one Traced pool. Callbacks run in
@@ -231,6 +232,11 @@ var (
 	sqlStrings  = regexp.MustCompile(`'(?:[^']|'')*'`)
 	writeTable  = regexp.MustCompile(`\b(?:insert into|update|delete from) (?:only )?([a-z_][a-z_0-9.]*)`)
 	rowLockSQL  = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
+
+	boardRankLockPrefix    = rankorder.Board("").LockKey()
+	priorityRankLockKey    = rankorder.PriorityList().LockKey()
+	legacyBoardRankLock    = "select pg_advisory_xact_lock(hashtext('" + boardRankLockPrefix + "'"
+	legacyPriorityRankLock = "select pg_advisory_xact_lock(hashtext('" + priorityRankLockKey + "'))"
 )
 
 func normalizedSQL(sql string) string {
@@ -253,10 +259,10 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:" + statementArg(s.Args, 0)}}
 	case sql == "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)":
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:deployment"}}
-	case strings.HasPrefix(sql, "select pg_advisory_xact_lock(hashtext('issue-rank:'"):
-		return hashLockEffect("issue-rank:" + statementArg(s.Args, 0))
-	case sql == "select pg_advisory_xact_lock(hashtext('priority-rank'))":
-		return hashLockEffect("priority-rank")
+	case strings.HasPrefix(sql, legacyBoardRankLock):
+		return hashLockEffect(boardRankLockPrefix + statementArg(s.Args, 0))
+	case sql == legacyPriorityRankLock:
+		return hashLockEffect(priorityRankLockKey)
 	case sql == "select pg_advisory_xact_lock(hashtext($1))":
 		return hashLockEffect(statementArg(s.Args, 0))
 	case sql == "select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))":
@@ -295,7 +301,7 @@ func statementArg(args []any, index int) string {
 
 func hashLockEffect(key string) StatementEffect {
 	class := AdvisoryLock
-	if key == "priority-rank" || strings.HasPrefix(key, "issue-rank:") {
+	if key == priorityRankLockKey || strings.HasPrefix(key, boardRankLockPrefix) {
 		class = RankLock
 	}
 	return StatementEffect{Class: class, Keys: []string{"hashtext:" + key}}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -523,12 +524,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if assignee == nil {
 		assignee = defaultAssignee(actor, parentAssignee, projectDefaultAssignee)
 	}
-	if err := lockProjectRankAllocation(r.Context(), tx, input.Project); err != nil {
-		s.writeHandlerError(w, r, err)
+	heldRank, err := rankorder.Lock(r.Context(), tx, rankorder.Board(input.Project))
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("lock project rank allocation: %w", err))
 		return
 	}
 
-	issueRank, err := s.newIssueRank(r.Context(), tx, input.Project, boardParent)
+	issueRank, err := s.newIssueRank(r.Context(), tx, heldRank, boardParent)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
