@@ -428,7 +428,7 @@ func microVMLauncher(l launch, tokenDir string) (flags []string, mounts []corev1
 	if l.microVM == nil {
 		return nil, nil
 	}
-	flags = []string{"--microvm"}
+	flags = []string{"--" + launcher.MicroVMFlag}
 	endpoint := l.microVM.Metadata
 	if endpoint == nil {
 		return flags, nil

@@ -404,8 +404,10 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
-  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
+- **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
+  the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
+  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default
+  (`docs/kubernetes.md` in the repository, "Pods in microVMs").
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
