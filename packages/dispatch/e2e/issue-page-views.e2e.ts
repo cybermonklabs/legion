@@ -1061,9 +1061,29 @@ test("A9 the heading line under the view row names the group at the column's top
           // heading line names it and has no entry to bring.
           if (view === "plan") continue;
           const named = heading.expected ?? "";
-          await settleAfter(page, () =>
-            headingLine(page, named).locator("[data-heading-press]").first().click()
+          // The press lands where the screen shows the line, as a reader's tap does: where the
+          // next group's line pushes it up under the view row (part 5), its button's middle is
+          // hidden, and a click there would first scroll the page to it (Playwright's retry).
+          const press = headingLine(page, named).locator("[data-heading-press]").first();
+          const at = await settledValue("the heading line's press as the screen shows it", () =>
+            press.evaluate((button) => {
+              const box = button.getBoundingClientRect();
+              const clip =
+                button.closest("[data-heading-line]")?.parentElement?.getBoundingClientRect().top ??
+                box.top;
+              const top = Math.max(box.top, clip);
+              return {
+                shown: box.bottom - top,
+                x: box.width / 2,
+                y: (top + box.bottom) / 2 - box.top,
+              };
+            })
           );
+          expect(
+            at.shown,
+            `the heading line's press is hidden under the view row in ${where}`
+          ).toBeGreaterThan(0);
+          await settleAfter(page, () => press.click({ position: { x: at.x, y: at.y } }));
           const scope = size.width >= 1024 ? contentsPane(page) : outlineSheet(page);
           await expect(
             scope,
