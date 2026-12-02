@@ -33,6 +33,7 @@
 package judge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,20 +48,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// runBudget is how long one run has, taken when the run starts (D9): the Dispatch phase, bounded
-// at dispatchBound; then the ask read, made only when the reason cites an ask and bounded at a
-// dispatchBound of its own; and the model calls, one for each key the run decides, made side by
-// side and each bounded at modelBound (model.go), so they take one modelBound however many keys a
-// request names; with room left over for everything else a run asks of the request machine.
+// runBudget is how long one run has, taken on the run's clock (Options.Clock) when the run starts
+// (D9): the Dispatch phase, bounded at dispatchBound; then the ask read, made only when the reason
+// cites an ask and bounded at a dispatchBound of its own; and the model calls, one for each key the
+// run decides, made side by side and each bounded at modelBound (model.go), so they take one
+// modelBound however many keys a request names; with room left over for everything else a run asks
+// of the request machine.
 const runBudget = 35 * time.Second
 
 // dispatchBound is how long one read of Dispatch has. The Dispatch phase is one: every read of
 // Dispatch before the ask — the policy check's (Requests.JudgePolicy reads what Dispatch holds of
 // a tagged name), the project check's (Requests.JudgeProject) and both of Runner.issue's GETs —
-// runs under one requests.JudgeDispatch, so they share one bound. It is
-// requests.JudgeDispatchBound, the bound the decision's own reads of Dispatch run under too.
+// runs under one requests.JudgeDispatchOn, armed on the run's clock, so they share one bound. It
+// is requests.JudgeDispatchBound, the bound the decision's own reads of Dispatch run under too.
 // Runner.ask's own GET gets a bound of its own, because it is a second read and not part of the
 // first.
 //
@@ -211,6 +214,14 @@ type Options struct {
 	// would have stopped. It is the negative control of the judge's own checks and is for
 	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS).
 	SkipChecks bool
+	// Clock is the time each bound the judge itself arms is armed on: the run's runBudget
+	// (Consider), its Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound
+	// (Runner.ask), each model call's modelBound and its one retry's pause (Model.Ask, through
+	// agentloop.Request.Clock), and the deadline the run's request.judged row is written under
+	// (rowContext). The decision's own reads of Dispatch before its transaction
+	// (ApplyJudgeDecision) run under requests.JudgeDispatch on the wall clock, which the machine
+	// arms (requests.Machine's decisionReads). A nil Clock is the wall clock.
+	Clock clock.Clock
 }
 
 // Runner judges the pending requests a broker hands it. New takes the broker's serving
@@ -218,19 +229,23 @@ type Options struct {
 type Runner struct {
 	ctx  context.Context
 	opts Options
-	// dispatchPhase makes the run's Dispatch phase: requests.JudgeDispatch, which only this
-	// package's tests replace (holdPhase).
-	dispatchPhase func(context.Context) (context.Context, context.CancelFunc)
 }
 
 // New is the runner for one broker. ctx is that broker's serving lifetime.
 func New(ctx context.Context, o Options) *Runner {
-	return &Runner{ctx: ctx, opts: o, dispatchPhase: requests.JudgeDispatch}
+	return &Runner{ctx: ctx, opts: o}
 }
 
-// Consider starts one run for one pending request, on a goroutine of its own with runBudget off
-// the runner's context, and returns at once: the request that created p is already answered, and
-// nothing a run does belongs on its path.
+// clock is the time a run's bounds are armed on: Options.Clock, or the wall clock when it is nil.
+func (r *Runner) clock() clock.Clock { return cmp.Or[clock.Clock](r.opts.Clock, clock.Real()) }
+
+// Consider starts one run for one pending request, on a goroutine of its own off the runner's
+// context, and returns at once: the request that created p is already answered, and nothing a run
+// does belongs on its path. The run ends runBudget from its start, or at the runner's own deadline
+// when that comes first, since the run's context ends there too, and its Dispatch phase and its
+// row's deadline are reckoned from that end. The end is armed on the run's clock and carried in
+// the run's context (runEnd), since a context a clock other than the wall clock made need not
+// report its deadline (a clocktest.Fake's does not).
 //
 // There is no bound on the runs in flight and no queue. A queue would leave a legitimate request
 // waiting while another request's model call ran, which is the wait the judge exists to take
@@ -238,10 +253,30 @@ func New(ctx context.Context, o Options) *Runner {
 // one model call for each key it decides, made side by side, and one short transaction.
 func (r *Runner) Consider(p requests.PendingRequest) {
 	go func() {
-		ctx, cancel := context.WithTimeout(r.ctx, runBudget)
+		c := r.clock()
+		end := c.Now().Add(runBudget)
+		if deadline, ok := r.ctx.Deadline(); ok && deadline.Before(end) {
+			end = deadline
+		}
+		ctx, cancel := c.WithDeadline(r.ctx, end)
 		defer cancel()
-		r.consider(ctx, p)
+		r.consider(context.WithValue(ctx, runEndKey{}, end), p)
 	}()
+}
+
+// runEndKey is the key of the run's end in the context Consider gives the run.
+type runEndKey struct{}
+
+// runEnd is when the run whose context ctx is ends: the end Consider carries in it, on the run's
+// clock, which is runBudget from the run's start or the runner's own deadline when that comes
+// first; else the deadline ctx reports, as the context a caller other than Consider passes, such
+// as a test's own, does; else zero, for a run with no end of its own.
+func runEnd(ctx context.Context) time.Time {
+	if end, ok := ctx.Value(runEndKey{}).(time.Time); ok {
+		return end
+	}
+	end, _ := ctx.Deadline()
+	return end
 }
 
 // consider is one run, from the first check to the row it writes.
@@ -298,6 +333,9 @@ func (c keyCall) did() string {
 // order.
 func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 	calls := make([]keyCall, len(data.Keys))
+	// Each call's bounds are armed on the run's clock: the copy of the one Model carries it.
+	model := r.opts.Model
+	model.clock = r.clock()
 	var wg sync.WaitGroup
 	for i, key := range data.Keys {
 		one := data
@@ -306,7 +344,7 @@ func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 		go func() {
 			defer wg.Done()
 			c := keyCall{key: key.Name}
-			c.verdict, c.usage, c.raw, c.err = r.opts.Model.Ask(ctx, one)
+			c.verdict, c.usage, c.raw, c.err = model.Ask(ctx, one)
 			calls[i] = c
 		}()
 	}
@@ -433,9 +471,10 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 
 	// The Dispatch phase: from here to the issue read, every read of Dispatch — the policy
 	// check's, the project check's and the issue's two GETs — runs under one
-	// requests.JudgeDispatch, so however slowly Dispatch answers, the ask read, the model call and
-	// the row's write keep the parts of runBudget the arithmetic gives them.
-	phase, cancel := r.dispatchPhase(ctx)
+	// requests.JudgeDispatchOn, armed on the run's clock and ended JudgeRowReserve before the
+	// run's end (runEnd) at the latest, so however slowly Dispatch answers, the ask read, the
+	// model call and the row's write keep the parts of runBudget the arithmetic gives them.
+	phase, cancel := requests.JudgeDispatchOn(ctx, r.clock(), runEnd(ctx))
 	defer cancel()
 
 	// One read of the machine per key answers the next three checks: the policy's outcome,
@@ -612,13 +651,14 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 // its state, the question, the options, and the answer with who gave it. Nothing requires a
 // reason to cite one; a key's guidance can ask for one, and this is what lets the model see that
 // the ask is real. An id Dispatch holds no ask for is shown as not found; a read that failed
-// answers false, and the run hands the request over. The read gets a dispatchBound of its own.
+// answers false, and the run hands the request over. The read gets a dispatchBound of its own, on
+// the run's clock.
 func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data) (bool, string) {
 	_, id := record.AskRefInReason(p.Reason)
 	if id == "" {
 		return true, ""
 	}
-	readCtx, cancel := context.WithTimeout(ctx, dispatchBound)
+	readCtx, cancel := r.clock().WithTimeout(ctx, dispatchBound)
 	defer cancel()
 	ask, err := r.opts.Dispatch.Ask(readCtx, id)
 	switch {
@@ -789,7 +829,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 			return
 		}
 	}
-	rowCtx, cancel := rowContext(ctx)
+	rowCtx, cancel := rowContext(ctx, r.clock(), runEnd(ctx))
 	defer cancel()
 	wrote, err := r.opts.Requests.LogJudged(rowCtx, p.RecordID, modelID, row.detail(modelID))
 	if err != nil {
@@ -864,14 +904,15 @@ func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error
 
 // rowContext is the context a run's request.judged row is written on when nothing else wrote it:
 // ctx's values without its cancellation, so the run's deadline cannot cancel the write, and a
-// deadline of its own, the later of ctx's and requests.JudgeRowReserve from now, so a write that
-// cannot commit still ends.
-func rowContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline := time.Now().Add(requests.JudgeRowReserve)
-	if end, ok := ctx.Deadline(); ok && end.After(deadline) {
+// deadline of its own on c, the run's clock: the later of end, the run's end on c (runEnd), and
+// requests.JudgeRowReserve from now, so a write that cannot commit still ends. A zero end, a run
+// with no end of its own, leaves JudgeRowReserve from now.
+func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
+	deadline := c.Now().Add(requests.JudgeRowReserve)
+	if end.After(deadline) {
 		deadline = end
 	}
-	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	return c.WithDeadline(context.WithoutCancel(ctx), deadline)
 }
 
 // refuse ends a request the judge holds with its refusal, the reason in its detail, and answers

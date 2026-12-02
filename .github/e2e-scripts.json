@@ -293,6 +293,17 @@
       "jj": false
     },
     {
+      "script": "live-rig-smoke.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "LIVE_RIG_SMOKE_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "Run it from a checkout on a Linux host with bash, go, git, jj 0.38 or later, awk, tar, python3 and bun (after bun install), as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/live-rig-smoke.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the script installs the nats-server it needs with go install, fetches the pinned listener's and grants' commits from the public repository with no credential, since the checkout is one commit deep, and builds that listener itself, and every pane's model is the driver's own scripted stand-in, so it needs no secret, no model route, no tmux and no container",
+      "jj": true
+    },
+    {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -469,7 +480,7 @@
     },
     {
       "script": "dispatch-session-settings.sh",
-      "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: Sami answered that no API key goes into cybermonklabs/legion, and that a smoke test which calls a model runs in the deployment repository on workload identity federation (sjawhar/legion#2512)"
+      "needs": "a model provider key of its own for each of its two models, ANTHROPIC_API_KEY and OPENAI_API_KEY, which this repository holds as no secret and will not: no API key goes into cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on workload identity federation"
     },
     {
       "script": "dispatch-user-turns.sh",

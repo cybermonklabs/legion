@@ -56,10 +56,11 @@ const (
 	// migration of the outbox's kind check and no row left that one release cannot run.
 	OutboxKindIssueBundle  OutboxKind = "issue_bundle"
 	OutboxKindIssueRelease OutboxKind = "issue_release"
-	// OutboxKindGatedStepsPublish is the one kind whose row belongs to no issue: its issue column
-	// holds the bare project key (GatedStepsPublish).
+	// OutboxKindGatedStepsPublish uses the bare project key in the issue column (GatedStepsPublish).
 	OutboxKindGatedStepsPublish OutboxKind = "gated_steps_publish"
-	OutboxKindClaimRelease      OutboxKind = "claim_release"
+	// OutboxKindProjectControllerPublish also uses the bare project key (ProjectControllerPublish).
+	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
+	OutboxKindClaimRelease             OutboxKind = "claim_release"
 	// OutboxKindDesignGatesPublish publishes one issue's design-gate documents onto its Dispatch
 	// row (DesignGatesPublish). Unlike the gated_steps_publish above it, this row's issue column
 	// is an issue key like every other kind's.
@@ -185,7 +186,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindAgentMessage},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges},
@@ -1980,6 +1981,14 @@ type IssueWorkspaceCheck struct {
 	Launcher       bool         `json:"launcher,omitempty"`
 	Close          bool         `json:"close,omitempty"`
 	PodUID         string       `json:"podUid,omitempty"`
+	// AllHeads, on a launcher's row of the release of a pod a pause holds (pods.IdleView.PauseHeld,
+	// internal/daemon's unownedReleaseRows), asks the launcher for its all-heads read
+	// (workspace.ReadAllWork) rather than the ordinary one, and takes the read as made only where
+	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
+	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
+	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
+	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
+	AllHeads bool `json:"allHeads,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -2150,6 +2159,12 @@ type GatedStepsPublish struct {
 }
 
 func (GatedStepsPublish) OutboxKind() OutboxKind { return OutboxKindGatedStepsPublish }
+
+// ProjectControllerPublish queues a read of the current registration, not a copy of the session.
+// The row's issue column is the Dispatch project this publication updates.
+type ProjectControllerPublish struct{}
+
+func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProjectControllerPublish }
 
 // DesignGatesPublish is the document each of an issue's design-gate steps records, written onto
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
@@ -3279,6 +3294,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindProjectControllerPublish:
+		value := ProjectControllerPublish{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindDesignGatesPublish:
 		value := DesignGatesPublish{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3746,6 +3767,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a gated-steps publish names %q, which is no design-gate step", step)
 			}
 		}
+	case ProjectControllerPublish:
+		if !claim.IsProjectKey(issue) {
+			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
+		}
 	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries
 	// rather than ends, so a row carrying one would be sent for as long as the issue lives:
 	// the enqueue is where such a set stops.
@@ -4118,6 +4143,13 @@ func designReview(decision DecisionKind) bool {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
+// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
+// into a known base other than the repository's default branch. It closes no issue and moves
+// no phase. The notice tells the architect above a child, or a root's own architect, what the
+// merge means for the issue and its production check. Earlier releases decode outbox payloads
+// strictly and refuse this kind, so the way back of migration 20261130100000 deletes its unsent
+// rows before rollback.
+//
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
@@ -4157,7 +4189,7 @@ func designReview(decision DecisionKind) bool {
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -4170,6 +4202,10 @@ var validNoticeKinds = []NoticeKind{
 	HookPromptUndeliveredNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
+
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// (validNoticeKinds says when it is written).
+const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
@@ -4362,7 +4398,7 @@ func validSuperviseOp(op SuperviseOp) bool {
 // vocabulary a start's WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakePause:
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause:
 		return true
 	default:
 		return false

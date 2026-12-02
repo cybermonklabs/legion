@@ -252,7 +252,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", DecisionsArtifactID: "97de7b7a-29c0-4c49-a633-e56e55eee9d4",
 		LastSeq: 7, Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -1581,6 +1581,15 @@ func clientWrites() []clientWrite {
 			body: `{"steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.PutProjectController(ctx, "OTHER", new("ses-controller"), 7)
+				return err
+			},
+			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+		},
+		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}})
@@ -1719,9 +1728,9 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
 // method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "WebhookAppInstalled", "Artifacts", "Ask", "AskThread", "Thread", "Reviews",
-		"DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges",
-		"PlanDocument", "Handoff", "Whoami"}
+	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt", "WebhookAppInstalled", "Artifacts",
+		"Ask", "AskThread", "Thread", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore",
+		"ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
 	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}
 	for _, read := range reads {

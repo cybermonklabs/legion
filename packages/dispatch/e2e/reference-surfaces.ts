@@ -140,8 +140,8 @@ export const SESSION_REFERENCE = `dispatch://agent/${SESSION_ID}`;
 export const ROLE_TOKEN = "reference-reviewer";
 export const ROLE_REFERENCE = `dispatch://role/${ROLE_TOKEN}`;
 
-/** The session the world's live list holds. */
-const referenceSession: FakeSession = {
+/** The session the world's live list holds, which a row that sets the list again keeps in it. */
+export const referenceSession: FakeSession = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/srv/reference",
   machine_id: "box-reference",
@@ -434,6 +434,11 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
   return page.locator(`[data-answer-row="${askId}"]`).locator("[data-markdown-preview]").first();
+}
+
+/** The reply preview follows the question preview in the same Answers row. */
+export function answeredReplyPreview(row: Locator): Locator {
+  return row.locator("[data-markdown-preview]").nth(1);
 }
 
 /** Opens the Inbox drawer, whose every row is the card that draws its own thread rather than a

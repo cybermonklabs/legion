@@ -105,12 +105,16 @@ var mainsOutboxKinds = []string{
 	"hook_prompt", "design_gates_publish",
 }
 
-// queueRowOfKind writes one outbox row of kind for LEGION-208, with an empty payload, and answers
-// the write's error rather than failing the test: a caller requires either that the outbox's kind
-// check takes the row or that it refuses it.
+// queueRowOfKind writes one outbox row with an empty payload, using the bare project key for a
+// controller publication and the issue key otherwise. The caller checks whether the kind is
+// accepted or refused.
 func queueRowOfKind(store *Store, kind string) error {
+	issue := "LEGION-208"
+	if kind == "project_controller_publish" {
+		issue = "LEGION"
+	}
 	_, err := store.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
+		values ($1, $2, '{}', 0, now(), '')`, kind, issue)
 	return err
 }
 
@@ -214,13 +218,16 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
-// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240) and, last,
-// the removal of the merge holds (20261129041016), none of which main has
-// recorded either. The upgrade applies all six whatever main's newest version is: Store.apply asks
-// each migration whether its own version is recorded.
+// state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
+// of the merge holds (20261129041016), the controller publication (20261201022639, beside
+// 20261201022640, which adds controllers.publication_revision), the done-by-checks and
+// merged-new-work migrations, and the answer loop (20261202074000), which writes the check last.
+// This historical baseline has recorded none of these versions. The upgrade applies them
+// regardless of its newest version: Store.apply asks whether each version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true,
+	dropMergeHoldsVersion: true, projectControllerPublishVersion: true, 20261201022640: true,
+	doneByChecksVersion: true, mergedNewWorkVersion: true, agentMessageKindVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -235,14 +242,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
-// (20261126164240) and then the removal of the merge holds (20261129041016) over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the eight
-// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After the
-// upgrade the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's
-// list, which leaves it out, is the last word of the check. The negative controls are each of the
-// eight kinds taken out of any of the four lists, where the Migrate below then fails on that
-// pending row, and merge_holds_changed put back in the last one, where the row queued after the
-// upgrade is taken.
+// (20261126164240), the removal of the merge holds (20261129041016), controller publication
+// (20261201022639), done-by-checks (20261201223437), merged-new-work (20261201223438), and the
+// answer loop (20261202074000) over those rows. The nine lists from the basis seeds' 20261122154643
+// through this upgrade are the eight from main and the answer loop's last. ADD CONSTRAINT
+// validates the rows the table holds, so omitting one of the eight seeded kinds from any rewrite
+// fails Migrate (SQLSTATE 23514). The removal and the lists above it leave out merge_holds_changed,
+// which the upgraded outbox refuses. Putting it into the last list makes the outbox accept it.
+// No answer-loop migration except 20261202074000 rewrites the outbox check; the eight earlier
+// answer migrations do not change the rows seeded here.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -434,13 +442,14 @@ const mainsAppliedSequence = 20261121170714
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
 // two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
-// project's state lane, and the upgrade rewrites the check over them with the run retros' list and
-// then the list of the removal of the merge holds: each state row stands through both, and after
-// them the outbox takes a row of each state kind and of retro_bound. Main's database at
-// e0d5db543e06 holds a row of each of the thirty-seven kinds its check admits and two architect's
-// notices, one of the merge holds and one of another kind, and the upgrade applies the removal of
-// the merge holds (20261129041016) alone: it deletes the merger's merge_holds_changed row and the
-// notice of the merge holds, keeps every other row, and refuses the kind after it. This branch's
+// project's state lane, and the upgrade rewrites the check over them with the run retros' list,
+// the removal of the merge holds, controller publication, done-by-checks, merged-new-work and the
+// answer loop. Each state row stands through all six, and then the outbox takes a row of each
+// state kind and of retro_bound. Main's database at e0d5db543e06 holds a row of each of the
+// thirty-seven kinds its check admits and two architect's notices, one of the merge holds and one
+// of another kind. The upgrade applies 20261129041016 before the later lists: it deletes the
+// merger's merge_holds_changed row and the notice of the merge holds, keeps every other row, and
+// refuses the kind after the upgrade. This branch's
 // database at 10e98a85ef53 holds a row of the copy of Dispatch's issues as the release before
 // 20261121170714 writes one, and the upgrade gives it applied_seq at 0. Its database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
@@ -683,22 +692,19 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database main migrated to its newest migration, observed_step_role (20261130141611), holds
-// the rows main's daemon left: a queued outbox row of each kind main's kind check admits, read off
-// that check (20261129041016's list, retro_bound and the three state kinds among its thirty-six,
-// which no later migration of main writes again), and a claim whose retry forgot the session
-// OpenAI refused for cyber policy, which the claim still names as its abandoned session under the
-// sentence classifyProviderError gives the refusal. The upgrade applies the nine migrations
-// numbered above main's newest, 20261201150000 through 20261201150008: 20261201150006 adds
-// claims.cyber_policy_sessions and backfills it from the abandoned session, and 20261201150008
-// rewrites the kind check over the queued rows. After the upgrade every seeded row stands, the
-// outbox takes an agent_message row, and the claim records the refused session among its
-// cyber-policy sessions.
+// A database from main at 2ab07ff2 holds a queued outbox row of each of the forty kinds admitted
+// by 20261201223438, including the three close-wait kinds, project_controller_publish,
+// retro_bound and the three state kinds. It also holds a claim whose retry forgot the session
+// OpenAI refused for cyber policy, which the claim still names as its abandoned session.
+// The upgrade applies the nine missing migrations, each above main's newest: 20261202073000
+// through 20261202073007, then 20261202074000. 20261202073006 backfills
+// claims.cyber_policy_sessions and 20261202074000 rewrites the check over the queued rows.
+// After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
+// records the refused session among its cyber-policy sessions.
 //
-// The negative controls: 20261201150008's list without retro_bound, which main's daemon queues for
-// a retro after a close nobody reported, fails the upgrade on the seeded retro_bound row (SQLSTATE
-// 23514); its list without agent_message refuses the row queued after the upgrade; and
-// 20261201150006 without its update leaves the claim with no cyber-policy session.
+// The negative controls: 20261202074000's list without a kind main admits fails the upgrade on
+// the queued row of that kind (SQLSTATE 23514); without agent_message it refuses the row queued
+// after the upgrade; and 20261202073006 without its update leaves the claim with no session.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -708,17 +714,26 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at e4cb76f8041b",
-		newest: observedStepRoleVersion,
+		name:   "main at 2ab07ff2",
+		newest: mergedNewWorkVersion,
+		lacks: []int{
+			20261202073000, 20261202073001, 20261202073002, 20261202073003,
+			20261202073004, 20261202073005, 20261202073006, 20261202073007,
+		},
 		seed: func(t *testing.T, store *Store) {
 			seeded = admittedOutboxKinds(t, store)
+			if len(seeded) != 40 {
+				t.Fatalf("main's kind check admits %v, want 20261201223438's 40 kinds", seeded)
+			}
+			for _, kind := range []string{"project_controller_publish", "retro_bound", "close_read", "close_wait_publish", "merge_read"} {
+				if !slices.Contains(seeded, kind) {
+					t.Fatalf("main's kind check admits %v, want %s among them", seeded, kind)
+				}
+			}
 			for _, kind := range seeded {
 				if err := queueRowOfKind(store, kind); err != nil {
 					t.Fatalf("queue the %s row main's kind check admits: %v", kind, err)
 				}
-			}
-			if !slices.Contains(seeded, "retro_bound") {
-				t.Fatalf("main's kind check admits %v, want retro_bound among them: the check is not 20261129041016's list", seeded)
 			}
 			if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
 				session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,

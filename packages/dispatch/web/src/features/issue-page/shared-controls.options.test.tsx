@@ -2063,17 +2063,18 @@ test("the default shapes keep their recorded class strings", async () => {
     "ClaimChip unresponsive": "min-w-0 [overflow-wrap:anywhere]",
 
     // features/issue/RepoControl.tsx as today's issue header's Details draws it (INFRA-5200): the
-    // line and the box's wrapper as wide as their row, the line wrapping so a refusal moves whole
-    // under the box (c-review F3), the box holding the issue's own repository and the box of an
-    // inherited one, the clear control, the box's description and the refusal of a value that is
-    // not owner/name.
+    // line as wide as its row, wrapping so a refusal moves whole under the box (c-review F3), the
+    // box's wrapper as wide as its row up to 28 rem with the box filling it, so the clear control
+    // laid over the wrapper's right end stays on the box, the box holding the issue's own
+    // repository and the box of an inherited one, the clear control, the box's description and
+    // the refusal of a value that is not owner/name.
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "RepoControl wrapper": "relative inline-flex w-full min-w-0 items-center",
+    "RepoControl wrapper": "relative inline-flex w-full min-w-0 max-w-md items-center",
     "RepoControl box, its own":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl box, inherited":
-      "min-h-11 w-full min-w-0 max-w-md text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
+      "min-h-11 w-full min-w-0 text-ellipsis rounded-sm border py-0.5 pl-1.5 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 md:min-h-7 pr-1.5 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl clear":
       "absolute inset-y-0 right-0 inline-flex w-8 items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl description": "sr-only",
@@ -3851,8 +3852,10 @@ test("inside NoTooltips a repository row draws a long repository as text that wr
 // box with a list and which takes some of a narrow row's room from the name, shrinks within its
 // place, and keeps no right padding for the clear control: the control is not laid over the box
 // but drawn after it in the box's place, which wraps, so it goes onto the line under the box.
-// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem, and
-// the line as wide as its row.
+// Outside, the box is today's Details' box with its arrow, as wide as its row up to 28 rem: the
+// box fills its wrapper, and the wrapper, which holds the box and the clear control laid over its
+// right end, takes the row's width up to 28 rem, so the control stays on the box. The line is as
+// wide as its row.
 test("inside NoTooltips the repository box fills its row's value and keeps no room a name needs", async () => {
   const user = userEvent.setup();
   const noArrow = "[&::-webkit-calendar-picker-indicator]:hidden";
@@ -3877,8 +3880,13 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
       const box = () => scope.getByRole("combobox", { name: "Repository of CORE-1" });
       if (surface === "outside") {
         await settleReads();
+        const place = box().parentElement;
+        if (place === null) throw new Error("the box has no place");
         expect(classOf(box())).toContain("w-full");
-        expect(classOf(box())).toContain("max-w-md");
+        expect(classOf(place)).toEqual(expect.arrayContaining(["w-full", "max-w-md"]));
+        expect(
+          place.contains(scope.getByRole("button", { name: "Clear the repository of CORE-1" }))
+        ).toBe(true);
         expect(classOf(box())).not.toContain(noArrow);
         expect(classOf(line)).toContain("w-full");
         continue;
