@@ -65,7 +65,7 @@ review() {
   [ "$chunks" -ge 1 ] || chunks=1
   rm -f "$WORK"/review-in-*.json "$WORK"/review-out-*.json "$WORK"/review-err-*
   for ((chunk = 0; chunk < chunks; chunk++)); do
-    if ! jq -n --slurpfile principals "$WORK/review-principals.json" --slurpfile rights "$WORK/review-rights.json" \
+    if ! jq -n -c --slurpfile principals "$WORK/review-principals.json" --slurpfile rights "$WORK/review-rights.json" \
       --argjson chunk "$chunk" --argjson chunks "$chunks" -L "$LIB" \
       -f "$LIB/review-request.jq" >"$WORK/review-in-$chunk.json" 2>"$WORK/review.err"; then
       REVIEW_ERROR="this script could not build the reviews: $(first_line "$WORK/review.err")"
