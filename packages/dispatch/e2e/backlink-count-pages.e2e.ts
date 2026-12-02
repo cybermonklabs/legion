@@ -746,10 +746,16 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
 // its counted relations (its children, the issues that wait on it, its documents). A run makes
 // what its act needs afresh, through `e2e/api.ts` or through the page where the API has no such
 // write, loads the page, and waits for it to draw what the act starts from; only the act's last
-// input - the click, key or paste that saves - to the drawn saved result is timed. The issues a
-// run makes for itself are in the corpus's first project, whose next key is past the seed's.
+// input - the click, key or paste that saves - to the drawn saved result is timed, here, or in the
+// page's own clock for an act whose result needs reads the page does not hold (`PageClock`). The
+// issues a run makes for itself are in the corpus's first project, whose next key is past the
+// seed's.
 
 const AWAITED_PROJECT = CORPUS_PROJECTS[0];
+/** Whether the run is against `main`'s server and web (`DISPATCH_E2E_CORPUS_MAIN=1`, which the
+ *  timing case reads too): each act is then timed and printed as on head and held to no limit,
+ *  since the Job holds each act's p90 on head to its p90 on `main` plus 5 ms itself. */
+const AWAITED_ON_MAIN = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
 /** How every saved item names the large issue. */
 const CITATION = `dispatch://${PRIMARY_ISSUE}`;
 /** The agent that asks the questions and requests the approvals a person answers here: a person
@@ -781,6 +787,35 @@ interface AwaitedRun {
   readonly tag: string;
 }
 
+/** The three limits of 200 ms each that hold an act whose result needs reads the page does not
+ *  hold (c-page, Verification v20), by their key in `PageClockTimes.limits`, each with what it
+ *  spans. */
+const READ_LIMITS = {
+  drawn_after_read_ms: "from the last re-read's answer to the drawn result",
+  read_sent_ms: "from the save's answer to the first re-read the page sends",
+  sign_ms: "from the click to the page showing it took the act",
+} as const;
+
+/** What an act's page clock reads: its three limits (`READ_LIMITS`), and `total_ms`, from the
+ *  click to the drawn result, which is the act's time on both servers. */
+type PageClockKey = keyof typeof READ_LIMITS | "total_ms";
+
+/** What an act's page clock read, in ms of the page's `performance.now()`. */
+interface PageClockTimes {
+  /** Each value, or null where the record cannot give it. */
+  readonly limits: Readonly<Record<PageClockKey, number | null>>;
+  /** Why each null of `limits` is null, by its key. */
+  readonly missing: Readonly<Partial<Record<PageClockKey, string>>>;
+}
+
+/** Times an act in the page's own clock, so its limits and its total are read from one clock. */
+interface PageClock {
+  /** Starts the page's recorder, untimed, just before the save. */
+  readonly install: () => Promise<void>;
+  /** Stops the recorder once the act is drawn, and answers what it read. */
+  readonly read: () => Promise<PageClockTimes>;
+}
+
 /** A run set up to the act's last input. */
 interface PreparedAct {
   /** The corpus issue whose count the act changes, which the run reads Q(NULL) of before and
@@ -798,6 +833,9 @@ interface PreparedAct {
   readonly save: () => Promise<void>;
   /** Resolves once the page draws the saved result the row names. */
   readonly drawn: () => Promise<void>;
+  /** Where the act's result needs reads the page does not hold, the page's own clock, which
+   *  times the act in place of the save to the drawn result here and holds it to `READ_LIMITS`. */
+  readonly pageClock?: PageClock;
   /** What the act moves on the large issue. */
   readonly moves: ArmMoves;
   /** Puts back what the next run must find as the case began, once the act is read. */
@@ -1377,7 +1415,9 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // assignee, sent back from the header's Request changes with a reason that cites the large
   // issue: today's header (`approval.e2e.ts`'s header rows), the new page's (`issue-page-p.e2e.ts`'s
   // Request changes and its "Changes requested", `ApprovalChip.tsx`). The review answers the
-  // request's ask with the reason, which is one more link of the ask's parts.
+  // request's ask with the reason, which is one more link of the ask's parts. On the new page the
+  // dialog closes only once the reads the review makes stale have landed, so the page's own clock
+  // times it there (`requestChangesClock`).
   "request-changes-approval": {
     prepare: async ({ page, pageKind, tag }) => {
       const host = await awaitedIssue(tag, {
@@ -1397,12 +1437,202 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
         },
         moves: { alone: true, arms: { ask_block_links: 1 } },
+        pageClock: pageKind === "new" ? requestChangesClock(page) : undefined,
         save: () => dialog.getByRole("button", { exact: true, name: "Request changes" }).click(),
         setup: NOTHING,
       };
     },
   },
 };
+
+/** What `requestChangesClock`'s recorder holds in the page, by the page's `performance.now()`. */
+interface RequestChangesRecord {
+  /** The click on the dialog's submit. */
+  click: number | null;
+  /** The moment no Request changes dialog is left on the page. */
+  closed: number | null;
+  /** The first moment the dialog shows it took the act. */
+  sign: number | null;
+}
+
+interface RequestChangesClockWindow extends Window {
+  __dispatchRequestChangesClock?: {
+    readonly record: RequestChangesRecord;
+    readonly stop: () => void;
+  };
+}
+
+/** One API request among the page's resource entries, on the page's clock. */
+interface ApiEntry {
+  readonly end: number;
+  readonly path: string;
+  readonly start: number;
+}
+
+/**
+ * The page clock of the new page's Request changes, whose dialog closes only once the reads its
+ * review makes stale have landed (`ApprovalChip.tsx`'s `onSuccess` returns them). A recorder in
+ * the page stamps, by `performance.now()`: the click on the dialog's submit, by a capturing
+ * listener on `document`, which runs before React's own listener on its root, so the act keeps
+ * the same real click as every other act and on both servers; the first moment the dialog shows
+ * it took the act while its write is out, its Reason box read-only and its Cancel reading Close
+ * (`RequestChangesDialog`); and the moment the dialog leaves the page. The API's requests are the
+ * page's resource entries, on the same clock.
+ */
+function requestChangesClock(page: Page): PageClock {
+  return {
+    install: () =>
+      page.evaluate(
+        ({ close }) => {
+          const named = '[role="dialog"][aria-label="Request changes"]';
+          const dialog = document.querySelector(named);
+          if (dialog === null) throw new Error("no Request changes dialog is open to time");
+          const record: RequestChangesRecord = { click: null, closed: null, sign: null };
+          const signed = () => {
+            const reason = dialog.querySelector('textarea[aria-label="Reason"]');
+            return (
+              reason instanceof HTMLTextAreaElement &&
+              reason.readOnly &&
+              [...dialog.querySelectorAll("button")].some(
+                (button) => button.textContent?.trim() === close
+              )
+            );
+          };
+          const onClick = (event: MouseEvent) => {
+            const at = performance.now();
+            const button = event.target instanceof Element ? event.target.closest("button") : null;
+            if (
+              record.click === null &&
+              button !== null &&
+              dialog.contains(button) &&
+              button.textContent?.trim() === "Request changes"
+            ) {
+              record.click = at;
+            }
+          };
+          const sign = new MutationObserver(() => {
+            if (record.sign === null && signed()) {
+              record.sign = performance.now();
+              sign.disconnect();
+            }
+          });
+          const gone = new MutationObserver(() => {
+            if (!dialog.isConnected && document.querySelector(named) === null) {
+              record.closed = performance.now();
+              gone.disconnect();
+            }
+          });
+          // A page's buffer of resource entries holds 250 by default, which its load can fill,
+          // and a full buffer drops the act's entries.
+          performance.setResourceTimingBufferSize(100_000);
+          if (signed()) {
+            record.sign = performance.now();
+          } else {
+            sign.observe(dialog, {
+              attributeFilter: ["readonly"],
+              attributes: true,
+              characterData: true,
+              childList: true,
+              subtree: true,
+            });
+          }
+          gone.observe(document.body, { childList: true, subtree: true });
+          document.addEventListener("click", onClick, { capture: true });
+          (window as RequestChangesClockWindow).__dispatchRequestChangesClock = {
+            record,
+            stop: () => {
+              document.removeEventListener("click", onClick, { capture: true });
+              sign.disconnect();
+              gone.disconnect();
+            },
+          };
+        },
+        { close: CONTROL_LABELS.close }
+      ),
+    read: async () => {
+      const { api, record } = await page.evaluate(() => {
+        const clock = (window as RequestChangesClockWindow).__dispatchRequestChangesClock;
+        if (clock === undefined) throw new Error("the page holds no Request changes recorder");
+        clock.stop();
+        const resources = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+        const entries: ApiEntry[] = [];
+        for (const entry of resources) {
+          const path = new URL(entry.name).pathname;
+          if (path.startsWith("/api/")) {
+            entries.push({ end: entry.responseEnd, path, start: entry.startTime });
+          }
+        }
+        return { api: entries, record: clock.record };
+      });
+      return requestChangesTimes(api, record);
+    },
+  };
+}
+
+/** The limits and the total of the new page's Request changes from what its recorder read
+ *  (`requestChangesClock`). The save is the first entry under `/reviews` sent after the click, the
+ *  review's POST: an entry names no method, and a read of the reviews goes after the save's
+ *  answer. The re-reads are the API requests sent after the save's answer: the first of them sent
+ *  is the re-read the page sends, and the last answer among those sent before the dialog closed is
+ *  the read the drawn result waits on. */
+function requestChangesTimes(
+  api: readonly ApiEntry[],
+  { click, closed, sign }: RequestChangesRecord
+): PageClockTimes {
+  const missing: Partial<Record<PageClockKey, string>> = {};
+  /** `to - from`, each end with why the record may lack it; where it lacks either, null, with
+   *  the first lacking end's why under `key`. */
+  const span = (
+    key: PageClockKey,
+    [from, noFrom]: readonly [number | null, string],
+    [to, noTo]: readonly [number | null, string]
+  ): number | null => {
+    if (from === null || to === null) {
+      missing[key] = from === null ? noFrom : noTo;
+      return null;
+    }
+    return to - from;
+  };
+  const noClick = "no click on the dialog's submit was recorded";
+  const noClosed = "the dialog leaving the page was not recorded";
+  const save: ApiEntry | undefined =
+    click === null
+      ? undefined
+      : api
+          .filter((entry) => entry.start >= click && entry.path.endsWith("/reviews"))
+          .sort((a, b) => a.start - b.start)[0];
+  const noSave = click === null ? noClick : "no POST .../reviews entry was sent after the click";
+  const reads = save === undefined ? [] : api.filter((entry) => entry.start >= save.end);
+  const firstRead: ApiEntry | undefined = [...reads].sort((a, b) => a.start - b.start)[0];
+  const lastRead: ApiEntry | undefined =
+    closed === null
+      ? undefined
+      : reads.filter((entry) => entry.start < closed).sort((a, b) => b.end - a.end)[0];
+  let noLastRead = "no API request was sent after the save's answer and before the dialog closed";
+  if (save === undefined) noLastRead = noSave;
+  else if (closed === null) noLastRead = noClosed;
+  return {
+    limits: {
+      drawn_after_read_ms: span(
+        "drawn_after_read_ms",
+        [lastRead?.end ?? null, noLastRead],
+        [closed, noClosed]
+      ),
+      read_sent_ms: span(
+        "read_sent_ms",
+        [save?.end ?? null, noSave],
+        [firstRead?.start ?? null, "no API request was sent after the save's answer"]
+      ),
+      sign_ms: span(
+        "sign_ms",
+        [click, noClick],
+        [sign, "the dialog never showed it took the act: Reason read-only and Cancel reading Close"]
+      ),
+      total_ms: span("total_ms", [click, noClick], [closed, noClosed]),
+    },
+    missing,
+  };
+}
 
 /** Makes an issue of the run's own whose spec holds words a suggestion replaces with words that
  *  cite the large issue (`threads.e2e.ts`'s anchored suggestions), and sets the run to decide it
@@ -1539,90 +1769,139 @@ function statusMoveAct(): AwaitedAct {
   };
 }
 
+/** Fails, naming the run `run`, where its page clock lacks a value or holds one of its three
+ *  limits above 200 ms (`READ_LIMITS`). */
+function expectReadLimits(run: string, { limits, missing }: PageClockTimes): void {
+  const lacking = Object.entries(missing);
+  if (lacking.length > 0) {
+    throw new Error(
+      `${run}: ${lacking.map(([key, why]) => `${key} cannot be computed: ${why}`).join("; ")}`
+    );
+  }
+  for (const [key, spans] of Object.entries(READ_LIMITS) as [keyof typeof READ_LIMITS, string][]) {
+    const ms = limits[key] ?? Number.NaN;
+    expect(
+      ms,
+      `${run}: the limit ${key}, ${spans}, took ${ms.toFixed(1)} ms, want <= 200 ms`
+    ).toBeLessThanOrEqual(200);
+  }
+}
+
 // SLOW(>=2s): ten runs, each making what its act needs, loading the page over the corpus's large
 // issues and reading the corpus by psql around the act, with every corpus issue checked before
 // each run after the first.
-for (const { page: pageKind, row } of awaitedSaveCases(AWAITED_SAVE_ROWS)) {
-  test(`AwaitedSave/${pageKind}/${row.act} @corpus @phone`, async ({ corpus, page }, testInfo) => {
-    test.setTimeout(600_000);
-    const width = await assertProjectViewport(page, testInfo);
-    const act = AWAITED_ACTS[row.id];
-    if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
-    if (pageKind === "new") await withIssuePage(page.context(), "alice");
+// On main (DISPATCH_E2E_CORPUS_MAIN=1) the corpus holds no stored count, so the cases hold no count
+// state of it, as the timing case does on main.
+test.describe("awaited saves", () => {
+  test.use({ corpusCountState: AWAITED_ON_MAIN ? "any" : "stored" });
 
-    const beforeRuns = await largeIssueArms();
-    const restore = await act.beforeRuns?.();
-    await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
-    try {
-      const times: number[] = [];
-      for (let run = 1; run <= AWAITED_SAVE_RUNS; run++) {
-        if (run > 1) {
-          await corpus.verify();
-        }
-        const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
-        const atStart = await largeIssueArms();
-        const prepared = await act.prepare({ page, pageKind, phone: width === 390, tag });
-        const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
-        const target = prepared.target ?? PRIMARY_ISSUE;
-        const beforeQ = await corpus.queryQNull(target);
-        await prepared.ready?.();
+  for (const { page: pageKind, row } of awaitedSaveCases(AWAITED_SAVE_ROWS)) {
+    test(`AwaitedSave/${pageKind}/${row.act} @corpus @phone`, async ({
+      corpus,
+      page,
+    }, testInfo) => {
+      test.setTimeout(600_000);
+      const width = await assertProjectViewport(page, testInfo);
+      const act = AWAITED_ACTS[row.id];
+      if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
+      if (pageKind === "new") await withIssuePage(page.context(), "alice");
 
-        // The API requests the page sends inside the timed window, each with when it was sent
-        // and how long its answer took, so a slow run names what it waited for.
-        const sent: { readonly at: number; readonly request: Request }[] = [];
-        const onRequest = (request: Request) => {
-          if (new URL(request.url()).pathname.startsWith("/api/")) {
-            sent.push({ at: performance.now(), request });
+      const beforeRuns = await largeIssueArms();
+      const restore = await act.beforeRuns?.();
+      await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
+      try {
+        const times: (number | null)[] = [];
+        for (let run = 1; run <= AWAITED_SAVE_RUNS; run++) {
+          if (run > 1) {
+            await corpus.verify();
           }
-        };
-        page.on("request", onRequest);
-        const started = performance.now();
-        await prepared.save();
-        await prepared.drawn();
-        const elapsedMs = performance.now() - started;
-        page.off("request", onRequest);
-        const requests = sent.map(({ at, request }) => {
-          const url = new URL(request.url());
-          const took = request.timing().responseEnd;
-          return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
-        });
+          const tag = `${row.id}-${pageKind}-${width}-run-${String(run).padStart(2, "0")}`;
+          const atStart = await largeIssueArms();
+          const prepared = await act.prepare({ page, pageKind, phone: width === 390, tag });
+          const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
+          const target = prepared.target ?? PRIMARY_ISSUE;
+          const beforeQ = await corpus.queryQNull(target);
+          await prepared.ready?.();
+          await prepared.pageClock?.install();
 
-        // A count Dispatch derives after the write's answer, as a document's settlement does, is
-        // read until it lands.
-        await expect
-          .poll(() => corpus.queryQNull(target), {
-            message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${target}`,
-            timeout: 30_000,
-          })
-          .not.toBe(beforeQ);
-        const afterQ = await corpus.queryQNull(target);
-        await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
-        await prepared.after?.();
+          // The API requests the page sends inside the timed window, each with when it was sent
+          // and how long its answer took, so a slow run names what it waited for.
+          const sent: { readonly at: number; readonly request: Request }[] = [];
+          const onRequest = (request: Request) => {
+            if (new URL(request.url()).pathname.startsWith("/api/")) {
+              sent.push({ at: performance.now(), request });
+            }
+          };
+          page.on("request", onRequest);
+          const started = performance.now();
+          await prepared.save();
+          await prepared.drawn();
+          const savedMs = performance.now() - started;
+          page.off("request", onRequest);
+          // An act the page's own clock times takes its click to its drawn result there as its
+          // time, on both servers.
+          const clock = await prepared.pageClock?.read();
+          const elapsedMs = clock === undefined ? savedMs : clock.limits.total_ms;
+          const requests = sent.map(({ at, request }) => {
+            const url = new URL(request.url());
+            const took = request.timing().responseEnd;
+            return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+          });
 
-        times.push(elapsedMs);
-        console.log(
-          JSON.stringify({
-            act: row.act,
-            after_q: afterQ,
-            before_q: beforeQ,
-            check: "c-page:awaited-save",
-            elapsed_ms: Math.round(elapsedMs * 100) / 100,
-            issue: target,
-            page: pageKind,
-            requests,
-            run,
-            width,
-          })
-        );
-        expect(
-          elapsedMs,
-          `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px) took ${elapsedMs.toFixed(1)} ms, want <= 200 ms`
-        ).toBeLessThanOrEqual(200);
+          // A count Dispatch derives after the write's answer, as a document's settlement does, is
+          // read until it lands.
+          await expect
+            .poll(() => corpus.queryQNull(target), {
+              message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${target}`,
+              timeout: 30_000,
+            })
+            .not.toBe(beforeQ);
+          const afterQ = await corpus.queryQNull(target);
+          await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
+          await prepared.after?.();
+
+          times.push(elapsedMs);
+          console.log(
+            JSON.stringify({
+              act: row.act,
+              after_q: afterQ,
+              before_q: beforeQ,
+              check: "c-page:awaited-save",
+              elapsed_ms: elapsedMs === null ? null : Math.round(elapsedMs * 100) / 100,
+              issue: target,
+              limits:
+                clock === undefined
+                  ? undefined
+                  : Object.fromEntries(
+                      Object.entries(clock.limits).map(([key, ms]) => [
+                        key,
+                        ms === null ? null : Math.round(ms * 100) / 100,
+                      ])
+                    ),
+              page: pageKind,
+              requests,
+              run,
+              server: AWAITED_ON_MAIN ? "main" : "head",
+              width,
+            })
+          );
+          // Against `main` the Job holds the act to main's own time itself.
+          if (AWAITED_ON_MAIN) continue;
+          const name = `AwaitedSave/${pageKind}/${row.act} run ${run} (${width}px)`;
+          if (clock === undefined) {
+            expect(
+              savedMs,
+              `${name} took ${savedMs.toFixed(1)} ms, want <= 200 ms`
+            ).toBeLessThanOrEqual(200);
+          } else {
+            expectReadLimits(name, clock);
+          }
+        }
+
+        expect(times).toHaveLength(AWAITED_SAVE_RUNS);
+      } finally {
+        await restore?.();
       }
-
-      expect(times).toHaveLength(AWAITED_SAVE_RUNS);
-    } finally {
-      await restore?.();
-    }
-  });
-}
+    });
+  }
+});
