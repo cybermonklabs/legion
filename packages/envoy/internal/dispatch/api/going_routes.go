@@ -447,15 +447,23 @@ type goingRunning struct {
 	running context.Context
 }
 
-// emit stores one frame of the run, ending it with a terminal frame. A frame the record stores
-// none of because a stop stored the run's ending under its answer is refused with that stop
-// (stoppedUnder), so the answer logs the stop as the stop it is.
+// emit stores one frame of the run, ending it with a terminal frame. Each frame, the terminal
+// one too, is stored on a connection mark of its own (store.ForConcurrentWorker). The answer
+// sends its frames from a goroutine of its own, and one of the run's reads may hold a connection
+// under the run's mark at that moment, for example a search that waits for a meaning slot. A
+// store under that same mark would be refused as a second connection (store.ErrNestedAcquire),
+// and the run would then store no ending. The two connections cannot wait on each other: the
+// answer only reads, so a read of the run holds no lock that a frame store waits on, and no read
+// waits on the store. A frame the record stores none of because a stop stored the run's ending
+// under its answer is refused with that stop (stoppedUnder), so the answer logs the stop as the
+// stop it is.
 func (g *goingRunning) emit(event going.Event) error {
+	storing := store.ForConcurrentWorker(g.storing)
 	if event.Terminal() {
-		_, err := g.s.endGoingRun(g.storing, g.request.ID, event)
+		_, err := g.s.endGoingRun(storing, g.request.ID, event)
 		return err
 	}
-	_, err := g.s.appendGoingEvent(g.storing, g.request.ID, event)
+	_, err := g.s.appendGoingEvent(storing, g.request.ID, event)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return g.stoppedUnder(err)
 	}
