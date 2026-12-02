@@ -1,7 +1,7 @@
 package api
 
-//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts), runtime-relative to the repository root (repositoryRoot)
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json), runtime-relative to the repository root (repositoryRoot)
+//ci:reads packages/contracts/src/dispatch-api*.ts declaredShapesUnchanged reads each version's module (contractsOf: dispatch-api.ts and dispatch-api-v2.ts) and, in the testhooks build, the test hooks' module (testHookContracts: dispatch-api-test-hooks.ts), runtime-relative to the repository root (repositoryRoot)
+//ci:reads packages/contracts/schemas/dispatch-openapi*.json committedDocument reads each version's committed OpenAPI document (openAPIDocumentPathOf: dispatch-openapi.json and dispatch-openapi-v2.json) and declaredShapesUnchanged, in the testhooks build, the test hooks' (committedDocumentAt: dispatch-openapi-test-hooks.json), runtime-relative to the repository root (repositoryRoot)
 
 import (
 	"bytes"
@@ -52,15 +52,17 @@ var traversalWords = []string{
 
 // contractsModule and contractsModuleV2 are the modules the dashboard's wire shapes are declared
 // in, relative to the repository root, one per version: the module every consumer of /api/v1
-// imports, and the one a client of /api/v2 imports. Each re-exports the module generated from its
-// version's document, which every `bun install` renders and git does not hold
+// imports, and the one a client of /api/v2 imports. contractsModuleTestHooks is the module the
+// end-to-end client's test hooks are typed from. Each re-exports the module generated from its
+// document, which every `bun install` renders and git does not hold
 // (packages/contracts/scripts/gen-api.ts), so this package reads the document instead.
 const (
-	contractsModule   = "packages/contracts/src/dispatch-api.ts"
-	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
+	contractsModule          = "packages/contracts/src/dispatch-api.ts"
+	contractsModuleV2        = "packages/contracts/src/dispatch-api-v2.ts"
+	contractsModuleTestHooks = "packages/contracts/src/dispatch-api-test-hooks.ts"
 )
 
-// versionContracts is the module of one version's wire shapes and the specifier of the generated
+// versionContracts is the module of one document's wire shapes and the specifier of the generated
 // module it re-exports whole.
 type versionContracts struct{ module, generated string }
 
@@ -70,6 +72,11 @@ var contractsOf = map[apiVersion]versionContracts{
 	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
 	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
 }
+
+// testHookContracts is the test hooks' contracts module: a hook, which no public document
+// describes, is held to it, as it is held to the test hooks' own document
+// (OpenAPITestHooksDocumentPath).
+var testHookContracts = versionContracts{module: contractsModuleTestHooks, generated: "./dispatch-api-test-hooks.generated"}
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
@@ -362,41 +369,66 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // it answers out of what the contracts package declares for the version it is mounted under: an
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
 // /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
+// A test hook, where the build mounts them (everyRouteDeps), is no route of a public document: it
+// is read out of the test hooks' own, `schemas/dispatch-openapi-test-hooks.json`, which
+// `dispatch-api-test-hooks.ts` publishes for the end-to-end client.
 //
-// The chain is three links for each version. The emitter renders the version's rows of the table
-// into its document, so a committed document that differs from a fresh render is a table whose
-// shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document by every `bun install` and
-// committed nowhere, so it cannot be left stale beside a table that moved, and
-// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the version's module re-exports its
+// The chain is three links for each document. The emitter renders the document's rows of the
+// table into it, so a committed document that differs from a fresh render is a table whose shapes
+// nobody published; this test holds that link, and every route below to a path and a method of
+// its document. The document's generated module (`dispatch-api.generated.ts`,
+// `dispatch-api-v2.generated.ts`, `dispatch-api-test-hooks.generated.ts`) is rendered from it by
+// every `bun install` and committed nowhere, so it cannot be left stale beside a table that moved,
+// and packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
+// every schema of each document, field for field. And the document's module re-exports its
 // generated module whole, which this test holds, so what a consumer imports is what the table
 // answers.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
-	routes := routesBeforeThisChild(t, true)
+	public := routesBeforeThisChild(t, false)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		files := contractsOf[version]
-		documentPath := openAPIDocumentPathOf(version)
-		document := committedDocument(t, root, version)
-		module := readRepositoryFile(t, root, files.module)
-		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
-			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
-				files.module)
-		}
-		for _, route := range servedAt(version, routes) {
-			operations, held := document.Paths[route.Pattern]
-			if !held {
-				t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
-				continue
-			}
-			if _, served := operations[strings.ToLower(route.Method)]; !served {
-				t.Errorf("%s %s is in the table and %s declares no %s for it",
-					route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
-			}
-		}
+		holdRoutesToContracts(t, root, contractsOf[version], openAPIDocumentPathOf(version),
+			committedDocument(t, root, version), servedAt(version, public))
 	})
+	served := map[string]bool{}
+	for _, route := range public {
+		served[route.Method+" "+route.Pattern] = true
+	}
+	hooks := slices.DeleteFunc(routesBeforeThisChild(t, true), func(route apiRoute) bool {
+		return served[route.Method+" "+route.Pattern]
+	})
+	if len(hooks) == 0 {
+		// The production build mounts no test hook, and renders no document of them.
+		return
+	}
+	t.Run("test hooks", func(t *testing.T) {
+		document := committedDocumentAt(t, root, OpenAPITestHooksDocumentPath,
+			renderOpenAPIAt(t, OpenAPITestHooksDocumentPath), "go run -tags testhooks ./cmd/dispatch openapi")
+		holdRoutesToContracts(t, root, testHookContracts, OpenAPITestHooksDocumentPath, document, hooks)
+	})
+}
+
+// holdRoutesToContracts holds each of routes to a path and a method of document, committed at
+// documentPath, and the contracts module that publishes it to re-exporting its generated module
+// whole.
+func holdRoutesToContracts(t *testing.T, root string, files versionContracts, documentPath string, document committedOpenAPIShapes, routes []apiRoute) {
+	t.Helper()
+	module := readRepositoryFile(t, root, files.module)
+	if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+		t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+			files.module)
+	}
+	for _, route := range routes {
+		operations, held := document.Paths[route.Pattern]
+		if !held {
+			t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
+			continue
+		}
+		if _, served := operations[strings.ToLower(route.Method)]; !served {
+			t.Errorf("%s %s is in the table and %s declares no %s for it",
+				route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
+		}
+	}
 }
 
 // committedOpenAPIShapes is the committed document as this test reads it: what each path serves,
@@ -428,18 +460,24 @@ type openAPISchema struct {
 // below would be against the wrong thing.
 func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
 	t.Helper()
-	documentPath := openAPIDocumentPathOf(version)
-	rendered := renderOpenAPI(t, version)
+	return committedDocumentAt(t, root, openAPIDocumentPathOf(version), renderOpenAPI(t, version),
+		fmt.Sprintf("envoy-dispatch openapi --version %d", version))
+}
+
+// committedDocumentAt is the OpenAPI document committed at documentPath, held to rendered, the
+// emitter's bytes for it, first; command is what renders it again.
+func committedDocumentAt(t *testing.T, root, documentPath string, rendered []byte, command string) committedOpenAPIShapes {
+	t.Helper()
 	committed, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
+		t.Fatalf("read the committed %s: %v", documentPath, err)
 	}
 	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
+		t.Fatalf("%s is not what the table renders: run `%s`", documentPath, command)
 	}
 	var document committedOpenAPIShapes
 	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
+		t.Fatalf("decode the committed %s: %v", documentPath, err)
 	}
 	return document
 }

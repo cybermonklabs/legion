@@ -10,20 +10,23 @@
 # commit as @). A checkout `jj root` answers for is resolved with jj, since jj tracks files itself
 # and reads no git index; every other checkout with git.
 #
-# It changes only these generated files: the two OpenAPI documents, one per version of the API
+# It changes only these generated files: the OpenAPI documents, one per version of the API
 # (packages/contracts/schemas/dispatch-openapi.json for /api/v1, dispatch-openapi-v2.json for
-# /api/v2), and the module scripts/gen-api.ts renders from each
-# (packages/contracts/src/dispatch-api.generated.ts, dispatch-api-v2.generated.ts). Each other
+# /api/v2) and the test hooks' own (dispatch-openapi-test-hooks.json), and the module
+# scripts/gen-api.ts renders from each (packages/contracts/src/dispatch-api.generated.ts,
+# dispatch-api-v2.generated.ts, dispatch-api-test-hooks.generated.ts). Each other
 # conflict stays yours: it lists them when it ends. Run it again after you resolve a file of
 # packages/envoy it names.
 #
 #   1. It refuses to run before main's root .gitignore names
 #      packages/contracts/src/dispatch-api.generated.ts, where it would only delete the modules from
 #      the branch. It reads that line itself: a local or global exclude is not main's layout.
-#   2. The documents are emitted from the Go route table, so a conflict in either is resolved by
-#      emitting both again from the merged Go (`go run ./cmd/dispatch openapi`, which writes each
-#      where the repository commits it), never by hand. That waits until no file of packages/envoy
-#      is still in conflict, since the documents are emitted from its Go and the files that reads.
+#   2. The documents are emitted from the Go route table, so a conflict in any is resolved by
+#      emitting each again from the merged Go (`go run -tags testhooks ./cmd/dispatch openapi`, the
+#      build that renders the test hooks' document beside the public two, which it renders as the
+#      production build does, and writes each where the repository commits it), never by hand.
+#      That waits until no file of packages/envoy is still in conflict, since the documents are
+#      emitted from its Go and the files that reads.
 #   3. The generated types are rendered again from the documents the tree now holds.
 #   4. Each module leaves the commit (`git rm --cached`, `jj file untrack`) and stays on disk,
 #      ignored: main holds neither in a commit and every `bun install` renders both. A branch that
@@ -35,8 +38,8 @@
 # is added here by the change that makes it.
 set -euo pipefail
 
-generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts)
-documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json)
+generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
+documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
 
 if root=$(jj root 2>/dev/null); then
   vcs=jj
@@ -79,7 +82,7 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
     printf '  %s\n' "${go_conflicts//$'\n'/$'\n'  }" >&2
     exit 1
   fi
-  (cd packages/envoy && go run ./cmd/dispatch openapi)
+  (cd packages/envoy && go run -tags testhooks ./cmd/dispatch openapi)
   if [ "$vcs" = git ]; then
     git add -- "${documents[@]}"
   fi

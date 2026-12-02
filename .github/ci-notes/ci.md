@@ -414,25 +414,30 @@ packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 
 ## dispatch_api_types: The files the Dispatch API types are rendered from
 
-packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
-Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
-`bun install` renders each from its document, schemas/dispatch-openapi.json and
-schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
-postinstall, which removes both when that render fails), and so does the
+packages/contracts/src/dispatch-api.generated.ts, dispatch-api-v2.generated.ts and
+dispatch-api-test-hooks.generated.ts, the Dispatch API's TypeScript types for /api/v1, /api/v2
+and the test hooks, are in no commit: every
+`bun install` renders each from its document, schemas/dispatch-openapi.json,
+schemas/dispatch-openapi-v2.json and schemas/dispatch-openapi-test-hooks.json, with
+scripts/gen-api.ts (the root package.json's
+postinstall, which removes every module when that render fails), and so does the
 `typecheck` script of each package that compiles one, so two pull requests
 that each add a route never edit one generated file; every CI typecheck runs after
 the job's install. Only a type check reads them:
-dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
-import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
+dispatch-api.ts, dispatch-api-v2.ts and dispatch-api-test-hooks.ts re-export them with
+`export type *` and every other
+import of one is an `import type` or an `export type`, so Bun, `bun build`, Vite and Astro
+erase each of them.
 A change to what a typecheck compiles there is a change to one of those files, so the gate
 of every job whose tsc program holds the /api/v1 module declares them
-(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
+(`.github/scripts/ci_job_reads.py#dispatch_api_types`): that program holds the test hooks'
+module too, since dispatch-api.ts re-exports seven of its names. The listing of a program gives
 a module's document and the generator in the module's place
 (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
 gate to them. The contracts package's own program holds the /api/v2 module, and the
 contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares that Go and both documents.
+`openapi --check`, whose gate declares that Go and the public documents.
 
 ## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
 

@@ -5,8 +5,10 @@ import {
   type InboxThreadKind,
   type paths,
 } from "@legion/contracts";
+import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import type { Cookie } from "@playwright/test";
 import {
+  type Answer,
   type Body,
   type Op,
   type PathParams,
@@ -292,15 +294,18 @@ async function request<T>(
 // helpers that read the document are the dashboard client's own (web/src/api/paths.ts), so the
 // two clients cannot drift apart.
 
-/** One call's own arguments. A route with no path parameter takes no `params`, and one the
- *  document gives no request body takes no `body`; `& object` keeps each an object type, which
- *  is what `request` takes. */
-type CallArgs<P extends keyof paths, M extends string> = {
-  body?: RequestBody<Op<P, M>> & object;
-  query?: QueryParams<Op<P, M>> & object;
-} & ([keyof PathParams<Op<P, M>>] extends [never]
+/** One call's own arguments, read from its operation `O`. A route with no path parameter takes
+ *  no `params`, and one the document gives no request body takes no `body`; `& object` keeps each
+ *  an object type, which is what `request` takes. */
+type ArgsOf<O> = {
+  body?: RequestBody<O> & object;
+  query?: QueryParams<O> & object;
+} & ([keyof PathParams<O>] extends [never]
   ? { params?: Record<never, never> }
-  : { params: PathParams<Op<P, M>> & object });
+  : { params: PathParams<O> & object });
+
+/** One route's own arguments, read from the route table's document (`paths`). */
+type CallArgs<P extends keyof paths, M extends string> = ArgsOf<Op<P, M>>;
 
 /** The one place a route's path pattern becomes a request: `request` sends it, with the harness
  *  half's sign-in, bearer, `Origin`, `Idempotency-Key` and process pinning. */
@@ -367,6 +372,39 @@ function del<P extends PathsOf<"delete">>(
   options: ApiOptions = {}
 ): Promise<Result<P, "delete">> {
   return send(pattern, "DELETE", args, options);
+}
+
+// The test hooks are no routes of that document: dispatchd-test, the server run-server.sh builds
+// with the Go tag `testhooks`, serves them and no deployment does, so their paths and shapes are
+// the test hooks' own document's (`@legion/contracts/dispatch-api-test-hooks`, rendered from the
+// same route table). Each hook wrapper reads its pattern, its parameters, its body and its answer
+// from it, as every other wrapper reads them from `paths`.
+
+/** Every hook pattern the test hooks' document holds an `M` operation for. */
+type HookPathsOf<M extends string> = {
+  [P in keyof HookPaths]: HookPaths[P] extends { [K in M]: infer O }
+    ? O extends never
+      ? never
+      : P
+    : never;
+}[keyof HookPaths];
+
+/** The test hooks' document's operation for one hook's `M`. */
+type HookOp<P extends keyof HookPaths, M extends string> = HookPaths[P] extends {
+  [K in M]: infer O;
+}
+  ? O
+  : never;
+
+/** One hook's JSON request body, named by its pattern and its verb. */
+type HookBody<P extends keyof HookPaths, M extends string> = RequestBody<HookOp<P, M>>;
+
+function postHook<P extends HookPathsOf<"post">>(
+  pattern: P,
+  args: ArgsOf<HookOp<P, "post">>,
+  options: ApiOptions = {}
+): Promise<Answer<HookOp<P, "post">>> {
+  return send(pattern, "POST", args, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -499,19 +537,14 @@ export function getIssueResults(issue: string, options: ApiOptions = {}) {
 }
 
 /** `POST /api/v1/settings/new-issue/_test`: what the bar files a person's unmatched typed words
- *  as, in place of what the server's environment set. Test-only endpoint (mounted when
- *  DISPATCH_TEST_HOOKS=1, see run-server.sh); the server starts with both unset, and no
- *  deployment setting can change while it runs. */
+ *  as, in place of what the server's environment set. A test hook, which dispatchd-test serves
+ *  (run-server.sh builds it); the server starts with both unset, and no deployment setting can
+ *  change while it runs. */
 export function setNewIssueSettings(
-  input: { label: string; session: string },
+  input: HookBody<"/api/v1/settings/new-issue/_test", "post">,
   options: ApiOptions = {}
-): Promise<{ label: string; session: string }> {
-  return request<{ label: string; session: string }>(
-    "/api/v1/settings/new-issue/_test",
-    "POST",
-    input,
-    options
-  );
+) {
+  return postHook("/api/v1/settings/new-issue/_test", { body: input }, options);
 }
 
 /** `GET /api/v1/issues/{key}/coverage`: what each requirement of the issue's spec lacks. */
@@ -1369,26 +1402,26 @@ export function getMyState(login = "alice") {
 
 /**
  * Forces every open live socket on the server closed, as if it had restarted.
- * Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh) that
- * proves the page resumes every subscription after an unplanned gap, on demand.
+ * A test hook, which dispatchd-test serves (run-server.sh builds it), that proves the page
+ * resumes every subscription after an unplanned gap, on demand.
  */
 export function disconnectLiveSockets(options: ApiOptions = {}) {
-  return post("/api/v1/live/_test/disconnect", {}, { as: "agent", ...options });
+  return postHook("/api/v1/live/_test/disconnect", {}, { as: "agent", ...options });
 }
 
 /** Forces every open live socket closed with 4001, as its bounded age does. */
 export function rotateLiveSockets(options: ApiOptions = {}) {
-  return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
+  return postHook("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
 }
 
 /**
  * Closes every live document on the server and waits for the settlements in flight, leaving it
- * able to load documents again. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
- * run-server.sh) that resetDatabase uses so its TRUNCATE cannot cross lock order with a
- * settlement still running from the scenario before it.
+ * able to load documents again. A test hook, which dispatchd-test serves (run-server.sh builds
+ * it), that resetDatabase uses so its TRUNCATE cannot cross lock order with a settlement still
+ * running from the scenario before it.
  */
 export function quiesceDocuments(options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+  return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
 /**
@@ -1397,8 +1430,8 @@ export function quiesceDocuments(options: ApiOptions = {}) {
  * context before the handler runs, so a write Dispatch is slow to finish is slow server-side
  * rather than held in the browser; a context that ends during the wait answers
  * `503 SLOW_WRITE_CUT_OFF` and the handler never runs. Each call replaces the delay for that
- * method and path, and `delayMs` 0 removes it. Test-only endpoint (mounted when
- * DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: its body takes no `actor`.
+ * method and path, and `delayMs` 0 removes it. A test hook, which dispatchd-test serves
+ * (run-server.sh builds it), called as a person: its body takes no `actor`.
  */
 export function slowWrites(
   method: "PATCH" | "POST",
@@ -1406,19 +1439,24 @@ export function slowWrites(
   delayMs: number,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/writes/_test/slow", { body: { delay_ms: delayMs, method, path } }, options);
+  return postHook(
+    "/api/v1/writes/_test/slow",
+    { body: { delay_ms: delayMs, method, path } },
+    options
+  );
 }
 
 /**
  * `GET /api/v1/messages/_test/queued`: every targeted message the server queued itself for a
  * session that neither the listener's registry nor its known-session store held, oldest first,
- * each as the envelope that session's agent subject would hold. Test-only endpoint (mounted when
- * DISPATCH_TEST_HOOKS=1, see run-server.sh): the harness runs Dispatch with NATS disabled, so the
- * server keeps them in its own memory rather than on a stream, and keeps them for its whole life -
- * a database reset does not clear them, so a row reads its own message's (`queuedEnvelopesOf`).
+ * each as the envelope that session's agent subject would hold. A test hook, which dispatchd-test
+ * serves (run-server.sh builds it): the harness runs Dispatch with NATS disabled, so the server
+ * keeps them in its own memory rather than on a stream, and keeps them for its whole life - a
+ * database reset does not clear them, so a row reads its own message's (`queuedEnvelopesOf`).
  */
 export function listQueuedMessages(options: ApiOptions = {}) {
-  return get("/api/v1/messages/_test/queued", {}, options);
+  const pattern = "/api/v1/messages/_test/queued" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
 }
 
 /** The envelopes the server queued for the message `messageId` (`listQueuedMessages`), oldest
@@ -1493,11 +1531,10 @@ export function retryCommentDelivery(
 }
 
 /**
- * Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh): publishes one
- * frame to whoever is watching a session's conversation, or, with `as: "replay"`, sets what
- * that session answers a viewer's replay request with. The harness runs Dispatch with NATS
- * disabled, so there is no bus and no live session for a browser test of the conversation view
- * to take frames from.
+ * A test hook, which dispatchd-test serves (run-server.sh builds it): publishes one frame to
+ * whoever is watching a session's conversation, or, with `as: "replay"`, sets what that session
+ * answers a viewer's replay request with. The harness runs Dispatch with NATS disabled, so there
+ * is no bus and no live session for a browser test of the conversation view to take frames from.
  */
 /** Whether a session answers the relay's replay request at all, with no history behind it: a
  *  live session that has produced nothing (true), or one whose plugin predates the live view or
@@ -1507,7 +1544,7 @@ export function setAgentStreamResponder(
   responding: boolean,
   options: ApiOptions = {}
 ) {
-  return post(
+  return postHook(
     "/api/v1/agents/{session_id}/stream/_test/publish",
     { body: { responding }, params: { session_id: sessionID }, query: { as: "responder" } },
     options
@@ -1520,7 +1557,7 @@ export function publishAgentStreamFrame(
   as: "frame" | "replay" | "drop" = "frame",
   options: ApiOptions = {}
 ) {
-  return post(
+  return postHook(
     "/api/v1/agents/{session_id}/stream/_test/publish",
     { body: frame, params: { session_id: sessionID }, query: as === "frame" ? {} : { as } },
     options

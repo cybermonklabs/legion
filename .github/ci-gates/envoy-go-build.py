@@ -23,8 +23,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     pinned_step("envoy-go-build", "Check the OpenAPI document is generated from the route table", ENVOY,
                 "go run ./cmd/dispatch openapi --check", [
                     (ENVOY, ["./cmd/dispatch"],
-                     "go run ./cmd/dispatch openapi --check, which emits the document from the "
-                     "route table and compares it with the committed one", {"mode": "build"}),
+                     "go run ./cmd/dispatch openapi --check, which emits the two public documents from the "
+                     "route table and compares each with its committed file", {"mode": "build"}),
                 ]),
     # The guard that no CI file runs the comparison of the spec files with the approved spec:
     # `go run` again, so pinned whole, and the Run stands for the command it builds.
@@ -68,7 +68,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/contracts/schemas/dispatch-openapi.json",
      f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads each "
-     "committed document to compare it, and the second only builds a candidate path for it"),
+     "committed public document to compare it, and the second only builds a candidate path for it"),
     ("packages/contracts/schemas/dispatch-openapi-v2.json",
      f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed /api/v2 document to compare it, as it reads the "

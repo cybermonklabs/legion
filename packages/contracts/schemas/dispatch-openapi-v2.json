@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Dispatch HTTP API",
-    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host and forwarded-address guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
+    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host and forwarded-address guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
     "version": "2"
   },
   "paths": {
@@ -94,779 +94,6 @@
           "QUERY_KEY_UNKNOWN": 400,
           "RESULTS_ONLY_TOKEN": 403
         }
-      }
-    },
-    "/api/v2/_test/agents/{session_id}/stream/publish": {
-      "post": {
-        "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
-        "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "as",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": {},
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestHookOK"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-oauth-scopes": [
-          "person"
-        ],
-        "x-test-hook": true,
-        "x-write-scope": "session"
-      }
-    },
-    "/api/v2/_test/artifacts/quiesce": {
-      "post": {
-        "description": "Test hook: close every live document on every process and finish the settlements in flight.",
-        "operationId": "postApiV2TestArtifactsQuiesce",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestHookOK"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "deployment"
-      }
-    },
-    "/api/v2/_test/artifacts/rooms": {
-      "get": {
-        "description": "Test hook: list the documents this process holds a room of. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestArtifactsRooms",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResidentRooms"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/ask-attributes": {
-      "get": {
-        "description": "Test hook: read the attributes each ask block of a document holds in this process's live tree. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestArtifactsByIdAskAttributes",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LiveAskAttributes"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/hold-persistence": {
-      "post": {
-        "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
-        "operationId": "postApiV2TestArtifactsByIdHoldPersistence",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HoldPersistenceInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No Content"
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "project"
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/live-write-pauses/{point}": {
-      "get": {
-        "description": "Test hook: wait until a live write parks at the armed pause. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestArtifactsByIdLiveWritePausesByPoint",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "point",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "wait",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LiveWritePauseState"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true
-      },
-      "put": {
-        "description": "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
-        "operationId": "putApiV2TestArtifactsByIdLiveWritePausesByPoint",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "point",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No Content"
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "project"
-      },
-      "delete": {
-        "description": "Test hook: release the live write parked at the pause and disarm it.",
-        "operationId": "deleteApiV2TestArtifactsByIdLiveWritePausesByPoint",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "point",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LiveWritePauseState"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "project"
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/newer-content": {
-      "post": {
-        "description": "Test hook: append an element no build knows, so the document holds newer content.",
-        "operationId": "postApiV2TestArtifactsByIdNewerContent",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No Content"
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "project"
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/outside-schema": {
-      "post": {
-        "description": "Test hook: write a crafted tree outside the Proof schema.",
-        "operationId": "postApiV2TestArtifactsByIdOutsideSchema",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No Content"
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "project"
-      }
-    },
-    "/api/v2/_test/artifacts/{id}/room-counters": {
-      "get": {
-        "description": "Test hook: count this process's room failures, lock-waiting compactions and room closes of a document, the heads its notified and swept catch-ups left, its LISTENs, the issue closes its notifications and its rechecks applied, and the awareness it took from other processes, time its settlement resumptions of it, and read the awareness client entries its room holds now. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestArtifactsByIdRoomCounters",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RoomCounters"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true
-      }
-    },
-    "/api/v2/_test/live/disconnect": {
-      "post": {
-        "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
-        "operationId": "postApiV2TestLiveDisconnect",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestHookOK"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "deployment"
-      }
-    },
-    "/api/v2/_test/live/rotate": {
-      "post": {
-        "description": "Test hook: close every open live socket on every process with 4001 (max age), as its age does.",
-        "operationId": "postApiV2TestLiveRotate",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestHookOK"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "deployment"
-      }
-    },
-    "/api/v2/_test/messages/queued": {
-      "get": {
-        "description": "Test hook: list the targeted messages this process queued itself for a session neither the listener's registry nor its known-session store held, each as the envelope its session's subject would hold: {queued: [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}, oldest first; 404 QUEUED_ON_BUS on a process that publishes them to NATS. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestMessagesQueued",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/QueuedMessages"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true
-      }
-    },
-    "/api/v2/_test/settings/new-issue": {
-      "post": {
-        "description": "Test hook: {label, session} replaces, on the process the call lands on, the new-issue label and session GET /api/v1/settings/new-issue answers from its environment; an empty value is none.",
-        "operationId": "postApiV2TestSettingsNewIssue",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NewIssueSettingsInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NewIssueSettings"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "deployment"
-      }
-    },
-    "/api/v2/_test/writes/slow": {
-      "post": {
-        "description": "Test hook: {method, path, delay_ms} delays every keyed run of that method and path by delay_ms after its key is claimed, on the handler's own context; 0 disarms.",
-        "operationId": "postApiV2TestWritesSlow",
-        "parameters": [
-          {
-            "name": "session",
-            "in": "query",
-            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SlowWriteInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestHookOK"
-                }
-              }
-            }
-          }
-        },
-        "x-auth": "any",
-        "x-test-hook": true,
-        "x-write-scope": "deployment"
       }
     },
     "/api/v2/agents": {
@@ -32859,17 +32086,6 @@
         ],
         "type": "object"
       },
-      "HoldPersistenceInput": {
-        "properties": {
-          "duration": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "duration"
-        ],
-        "type": "object"
-      },
       "InboxDocument": {
         "additionalProperties": false,
         "properties": {
@@ -35441,37 +34657,6 @@
         ],
         "type": "object"
       },
-      "LiveAskAttributes": {
-        "additionalProperties": false,
-        "properties": {
-          "blocks": {
-            "additionalProperties": {
-              "additionalProperties": {},
-              "type": "object"
-            },
-            "type": [
-              "object",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "blocks"
-        ],
-        "type": "object"
-      },
-      "LiveWritePauseState": {
-        "additionalProperties": false,
-        "properties": {
-          "parked": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "parked"
-        ],
-        "type": "object"
-      },
       "LogPageOfEvent": {
         "additionalProperties": false,
         "properties": {
@@ -37314,21 +36499,6 @@
       },
       "NewIssueSettings": {
         "additionalProperties": false,
-        "properties": {
-          "label": {
-            "type": "string"
-          },
-          "session": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "label",
-          "session"
-        ],
-        "type": "object"
-      },
-      "NewIssueSettingsInput": {
         "properties": {
           "label": {
             "type": "string"
@@ -39893,59 +39063,6 @@
         ],
         "type": "object"
       },
-      "QueuedMessage": {
-        "additionalProperties": false,
-        "properties": {
-          "dedupe_key": {
-            "type": "string"
-          },
-          "event_id": {
-            "type": "string"
-          },
-          "payload": {
-            "type": "string"
-          },
-          "payload_summary": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "subject": {
-            "type": "string"
-          },
-          "urgency": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "subject",
-          "dedupe_key",
-          "event_id",
-          "source",
-          "payload_summary",
-          "payload"
-        ],
-        "type": "object"
-      },
-      "QueuedMessages": {
-        "additionalProperties": false,
-        "properties": {
-          "queued": {
-            "items": {
-              "$ref": "#/components/schemas/QueuedMessage"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "queued"
-        ],
-        "type": "object"
-      },
       "RebuildArtifactInput": {
         "properties": {
           "markdown": {
@@ -40515,29 +39632,6 @@
         ],
         "type": "object"
       },
-      "RelayedAwarenessChanges": {
-        "additionalProperties": false,
-        "properties": {
-          "expired": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "removals": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "states": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "states",
-          "removals",
-          "expired"
-        ],
-        "type": "object"
-      },
       "RenameArtifactInput": {
         "properties": {
           "name": {
@@ -40701,24 +39795,6 @@
         ],
         "type": "object"
       },
-      "ResidentRooms": {
-        "additionalProperties": false,
-        "properties": {
-          "rooms": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "rooms"
-        ],
-        "type": "object"
-      },
       "ResolveAskStateInput": {
         "properties": {
           "actor": {
@@ -40812,79 +39888,6 @@
         },
         "required": [
           "reason"
-        ],
-        "type": "object"
-      },
-      "RoomCounters": {
-        "additionalProperties": false,
-        "properties": {
-          "awareness_clients": {
-            "type": "integer"
-          },
-          "listen_stands": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "lock_waiting_compactions": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "notified_head": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "notified_issue_closes": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "rechecked_issue_closes": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "relayed_awareness": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/RelayedAwarenessChanges"
-            },
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "room_closes": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "room_failures": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "settlement_resumptions": {
-            "items": {
-              "format": "date-time",
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "swept_head": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "room_failures",
-          "lock_waiting_compactions",
-          "room_closes",
-          "notified_head",
-          "swept_head",
-          "listen_stands",
-          "notified_issue_closes",
-          "rechecked_issue_closes",
-          "relayed_awareness",
-          "settlement_resumptions",
-          "awareness_clients"
         ],
         "type": "object"
       },
@@ -41964,25 +40967,6 @@
         },
         "required": [
           "tokens_ended"
-        ],
-        "type": "object"
-      },
-      "SlowWriteInput": {
-        "properties": {
-          "delay_ms": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "method": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "method",
-          "path"
         ],
         "type": "object"
       },
@@ -43092,18 +42076,6 @@
         ],
         "type": "object"
       },
-      "TestHookOK": {
-        "additionalProperties": false,
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ok"
-        ],
-        "type": "object"
-      },
       "TextAsk": {
         "additionalProperties": false,
         "properties": {
@@ -43644,7 +42616,6 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
-      "DURATION_INPUT": 400,
       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
       "EDIT_QUEUE_FULL": 429,
       "ENVOY_REFILLING": 503,
@@ -43662,7 +42633,6 @@
       "FOLLOWER_NOT_FOUND": 404,
       "FOREIGN_CHILD_OPEN": 409,
       "FORWARDED_FOR_INVALID": 400,
-      "FRAME_INPUT": 400,
       "GITHUB_APP_UNCONFIGURED": 503,
       "GITHUB_UNREADABLE": 502,
       "GOING_ASKER_NAMES_NOBODY": 403,
@@ -43780,9 +42750,6 @@
       "PARENT_INPUT": 400,
       "PARENT_STATUS_CONFLICT": 409,
       "PARENT_TOO_DEEP": 409,
-      "PAUSE_ARMED": 409,
-      "PAUSE_NOT_ARMED": 404,
-      "PAUSE_POINT_INPUT": 400,
       "PERSON_REQUIRED": 400,
       "PLAN_APPROVED_BY_REVIEW": 409,
       "PLAN_INPUT": 400,
@@ -43801,7 +42768,6 @@
       "PROJECT_SCOPE": 403,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
-      "QUEUED_ON_BUS": 404,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
       "READ_ONLY_TOKEN": 403,
@@ -43857,7 +42823,6 @@
       "SIGNIN_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
-      "SLOW_WRITE_CUT_OFF": 503,
       "SNOOZE_INPUT": 400,
       "SOURCE_ACCESS": 409,
       "SOURCE_INPUT": 400,
@@ -43878,8 +42843,6 @@
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
       "TARGET_SPANS_BLOCKS": 400,
-      "TEST_HOOKS_OFF": 404,
-      "TEST_HOOK_FAILED": 500,
       "THREAD_FORBIDDEN": 403,
       "THREAD_ID_INPUT": 400,
       "THREAD_NOT_FOUND": 404,
@@ -43889,8 +42852,7 @@
       "TURN_REQUIRES_ASK": 400,
       "UNAUTHORIZED": 401,
       "UNKNOWN_CHECK": 400,
-      "VERSION_NOT_FOUND": 404,
-      "WAIT_INPUT": 400
+      "VERSION_NOT_FOUND": 404
     }
   }
 }

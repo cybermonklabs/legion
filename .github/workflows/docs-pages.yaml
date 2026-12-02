@@ -56,6 +56,7 @@ on:
       - 'packages/cipher-client/package.json'
       - 'packages/claude-envoy/package.json'
       - 'packages/contracts/package.json'
+      - 'packages/contracts/schemas/dispatch-openapi-test-hooks.json'
       - 'packages/contracts/schemas/dispatch-openapi-v2.json'
       - 'packages/contracts/schemas/dispatch-openapi.json'
       - 'packages/contracts/scripts/gen-api.ts'

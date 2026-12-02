@@ -140,18 +140,22 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI document of each version of
-// the API (api.RenderOpenAPI). With no flag it writes each document where the repository commits
-// it, found from the working directory; --check writes nothing at all — it renders each document
-// to memory and holds its committed artifact to it, printing, for each that differs, a unified
-// diff and then the line that names the file stale and the command that fixes it, the convention
-// packages/contracts/scripts/gen-go.ts follows for every file it generates, and exiting 1.
-// --version 1 or 2 takes that version's document alone, and --out <path>, which needs it, names
-// the file to write, or with --check to compare, in place of the committed one (- writes stdout).
+// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI documents of its build
+// (api.RenderOpenAPI): the public document of each version of the API, and in the testhooks
+// build, dispatchd-test, the test hooks' own document after them. With no flag it writes each
+// document where the repository commits it, found from the working directory; --check writes
+// nothing at all — it renders each document to memory and holds its committed artifact to it,
+// printing, for each that differs, a unified diff and then the line that names the file stale and
+// the command that fixes it, the convention packages/contracts/scripts/gen-go.ts follows for every
+// file it generates, and exiting 1. So the production build checks the two public documents and
+// dispatchd-test all three, and only the testhooks build's command fixes the hooks' document.
+// --version 1 or 2 takes that version's public document alone, and --out <path>, which needs it,
+// names the file to write, or with --check to compare, in place of the committed one (- writes
+// stdout).
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
+	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
 	out := flags.String("out", "", "write the --version document to this path instead of the committed one (- for stdout); with --check, the file compared")
 	check := flags.Bool("check", false, "compare each committed document with a fresh render, write nothing, and exit 1 on a difference")
 	if err := flags.Parse(args); err != nil {
@@ -178,7 +182,10 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "envoy-dispatch openapi"
+		path, fix := *out, "`envoy-dispatch openapi`"
+		if file.Path == api.OpenAPITestHooksDocumentPath {
+			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
+		}
 		if path == "" {
 			found, err := committedOpenAPIPath(file.Path)
 			if err != nil {
@@ -187,7 +194,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 			}
 			path = found
 		} else {
-			fix = fmt.Sprintf("envoy-dispatch openapi --version %d --out %s", file.Version, path)
+			fix = fmt.Sprintf("`envoy-dispatch openapi --version %d --out %s`", file.Version, path)
 		}
 		switch {
 		case *check:
@@ -211,7 +218,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s` and commit the result.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run %s and commit the result.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {

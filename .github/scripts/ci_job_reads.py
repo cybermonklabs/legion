@@ -529,8 +529,10 @@ def dispatch_api_types(step):
     document), so a change to either file changes what `step` compiles, and no change carries the
     module itself. ci_ts_listing.py's RENDERED lists the same two files in the module's place, so
     check-ts-filters.sh holds the gate's filter to them. The same run of gen-api.ts renders the
-    /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes both modules
-    when that render fails, so that document is read too."""
+    /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes every module
+    when that render fails, so that document is read too. And it renders the test hooks' document
+    into dispatch-api-test-hooks.generated.ts, which the program compiles beside the /api/v1
+    module: dispatch-api.ts re-exports seven of its names from dispatch-api-test-hooks.ts."""
     return reads(
         ("packages/contracts/schemas/dispatch-openapi.json",
          f"{step} compiles packages/contracts/src/dispatch-api.generated.ts, which the job's bun install renders "
@@ -539,6 +541,11 @@ def dispatch_api_types(step):
          "the job's bun install renders packages/contracts/src/dispatch-api-v2.generated.ts from this document too "
          "(package.json postinstall), and on one it cannot render removes "
          f"packages/contracts/src/dispatch-api.generated.ts, which {step} compiles"),
+        ("packages/contracts/schemas/dispatch-openapi-test-hooks.json",
+         f"{step} compiles packages/contracts/src/dispatch-api-test-hooks.generated.ts, which "
+         "packages/contracts/src/dispatch-api.ts re-exports seven names of through "
+         "packages/contracts/src/dispatch-api-test-hooks.ts and the job's bun install renders from this document "
+         "(package.json postinstall)"),
         ("packages/contracts/scripts/gen-api.ts",
          f"the job's bun install runs it (package.json postinstall) to render the module {step} compiles"),
     )
