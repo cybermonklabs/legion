@@ -47,7 +47,7 @@ type State struct {
 	// served whole and says by this which contract it was built at.
 	Contract            *ContractView        `json:"contract,omitempty"`
 	Admission           Admission            `json:"admission"`
-	Issues              map[string]Issue     `json:"issues"` // the issue record, keyed by issue key
+	Issues              map[string]Issue     `json:"issues"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
 	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;

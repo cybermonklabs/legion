@@ -2319,6 +2319,7 @@ test("every table with no controls draws its rows in the shared markup and offer
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   await setSignIns([
     {
+      approve: false,
       created_at: "2026-10-28T09:00:00Z",
       last_used_at: "2026-11-01T18:30:00Z",
       machine: "workstations@example-project.iam.gserviceaccount.com",

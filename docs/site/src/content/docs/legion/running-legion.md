@@ -388,14 +388,14 @@ for the accounts the profile its command names lists, each an account of the sec
 
 `--webhook-url` becomes the Envoy App's webhook. That App's webhook secret is the listener's
 `ENVOY_GITHUB_WEBHOOK_SECRET`, its client id is Dispatch's `DISPATCH_APP_CLIENT_ID`, and its
-private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The review App's id
-is the listener's `ENVOY_REVIEWER_APP_ID` and Dispatch's `DISPATCH_REVIEWER_APP_ID`; set both,
-because with `DISPATCH_REVIEWER_APP_ID` unset Dispatch's CI reconcile pass records no `tester` or
-`architect` check run. The id of the App that writes `legion-verdict` is the listener's
-`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to one value, because
-the listener leaves that App's check suites out of the CI record and Dispatch's CI reconcile pass
-would otherwise write the App's completed suite back, which publishes a settled head a second
-time. Store the private keys where `github_apps.<role>` and
+private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
+writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
+`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it. The listener and
+Dispatch's CI reconcile pass take a `tester` or `architect` check run only from that App and no
+`legion-verdict` run from any App, and leave that App's own check suites out of the CI record; a
+pass that did not would write the App's completed suite back, which publishes a settled head a
+second time. While either is unset, its program reads the former name, `ENVOY_REVIEWER_APP_ID` or
+`DISPATCH_REVIEWER_APP_ID`, in its place. Store the private keys where `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.
 

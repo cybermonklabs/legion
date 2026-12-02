@@ -434,13 +434,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
-The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and
-that step runs in no job the tooling_checks filter did not select. No other step of the job
-reads one of them, so the step's own gate is what keeps it off every other change.
+The six guides and every docs/rollbacks/*.md file, the README among them,
+that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
+itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
+filter names them too, since a job's `if:` tests one changes output and that step runs in no
+job the tooling_checks filter did not select. No other step of the job reads one of them, so
+the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 

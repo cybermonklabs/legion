@@ -46,11 +46,12 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
- *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it,
- *  and may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds
- *  `person` too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its
- *  person ticked it (`DISPATCH_SIGN_IN_SCOPES`), and only the approve-only token, which no
- *  machine holds, holds `approve`. No shared token or service-account token holds `p0`. */
+ *  A browser sign-in holds all three. A personal token holds `p0` only where its maker gave it, and
+ *  may hold it alone: no mint gives `p0` by default. A credential holding `approve` holds `person`
+ *  too. Of the broker-issued tokens, only a Dispatch sign-in's holds `p0`, where its person ticked
+ *  it (`DISPATCH_SIGN_IN_SCOPES`). A confirmed box sign-in's token holds `approve` but creates and
+ *  approves no credential. The approve-only token calls only the approve list's routes, spent by
+ *  the broker's proxy and never given to the box. No shared or service-account token holds `p0`. */
 export const DISPATCH_SCOPES = ["person", "approve", "p0"] as const;
 
 /** The scopes of `DISPATCH_SCOPES` a person may approve for a Dispatch sign-in (a device login

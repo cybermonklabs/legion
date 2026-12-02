@@ -284,7 +284,7 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, i
 // children would hold because the role of that phase stands on an entry a move out of retro or
 // merging raised (acceptedEntry), and answers that role's phases row.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRow(ctx, tx, issue.Key, RoleFor(issue.Phase))
+	entry, err := e.phaseRow(ctx, tx, issue.Key, issue.WorkerAt(issue.Phase))
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
@@ -455,7 +455,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || exempt {
 		return false, err
 	}
-	role := RoleFor(issue.Phase)
+	role := issue.WorkerAt(issue.Phase)
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return false, err
@@ -533,7 +533,7 @@ func (e *Engine) holdPromotedStart(ctx context.Context, tx pgx.Tx, issue record.
 // (entryWork), as for a phase stopped in its middle, and never the start row's own.
 func undeliveredStart(issue record.Issue, owed []record.OwedStart) bool {
 	for _, start := range owed {
-		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == RoleFor(issue.Phase) {
+		if start.Phase == issue.Phase && start.Generation == issue.Generation && start.Role == issue.WorkerAt(issue.Phase) {
 			return true
 		}
 	}
@@ -558,7 +558,7 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
 //     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
 //     wait ran on a base that carries the children's merges. That step's worker, read on the issue
-//     its task moved there (record.Issue.RoleAt), gets a task of its own that carries the Handoff
+//     its task moved there (record.Issue.WorkerAt), gets a task of its own that carries the Handoff
 //     line of the implementer's last handoff and names the held start and its reason (returnTask).
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request (mergedChildren). The task is composed here, and
@@ -634,8 +634,8 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, record.TaskRunning); err != nil {
 		return err
 	}
-	// The role the return starts is read on the issue moveTask moved (record.Issue.RoleAt).
-	role := back.RoleAt(back.Phase)
+	// The role the return starts is read on the issue moveTask moved (record.Issue.WorkerAt).
+	role := back.WorkerAt(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
 	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
 	// agent of the step would get, as a worker's start is given its own (start,

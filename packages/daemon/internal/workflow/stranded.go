@@ -75,9 +75,10 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // does not linger and the root is not itself waiting in the line, the rule record.TreeRuns applies
 // — nothing will wake it, and it is suspended, failed or retired and one of:
 //
-//   - A worker of its issue's phase: the role that works the phase its worker works
-//     (record.Issue.WorkingPhase), which a held issue keeps from the phase it left, as
-//     record.Issue.RoleAt reads it. Only a start
+//   - A worker of one of its issue's steps: the role of a running step of the issue
+//     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
+//     issue is the phase its hold is from, or of the step a stop of its task ended
+//     (record.Store.StoppedStep), held there with its issue. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
@@ -173,6 +174,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
+	stopped := map[string]stoppedStep{}
 	for _, c := range claims {
 		if c.State != supervise.StateSuspended && c.State != supervise.StateFailed && c.State != supervise.StateRetired {
 			continue
@@ -217,11 +219,23 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
-		case c.Role != claim.RoleArchitect && issue.RoleAt(issue.WorkingPhase()) == c.Role:
+		case c.Role != claim.RoleArchitect:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() {
 				continue
 			}
+			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
+			if err != nil {
+				return nil, err
+			}
+			if !works {
+				continue
+			}
+			// The start that would wake a worker of a running step names the phase its step runs
+			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
 			current = issue.Phase
+			if issue.Hold == nil && step.Phase != "" {
+				current = step.Phase
+			}
 		default:
 			continue
 		}
@@ -251,4 +265,37 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		return cmp.Or(cmp.Compare(a.Issue, b.Issue), cmp.Compare(a.Role, b.Role))
 	})
 	return stranded, nil
+}
+
+// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
+// record.Store.StoppedStep answers it.
+type stoppedStep struct {
+	step record.RunningStep
+	ok   bool
+}
+
+// strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
+// a running step of the role (record.Issue.Running), held or not, the first in task id order, and
+// where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
+// s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
+// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
+// made once whatever number of its claims asks it.
+func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
+	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	if step, ok := openStepIn(issue.Running, role); ok {
+		return step, true, nil
+	}
+	read, seen := stopped[issue.Key]
+	if !seen {
+		step, ok, err := s.StoppedStep(ctx, tx, issue)
+		if err != nil {
+			return record.RunningStep{}, false, err
+		}
+		read = stoppedStep{step: step, ok: ok}
+		stopped[issue.Key] = read
+	}
+	if !read.ok || read.step.Role != role {
+		return record.RunningStep{}, false, nil
+	}
+	return read.step, true, nil
 }

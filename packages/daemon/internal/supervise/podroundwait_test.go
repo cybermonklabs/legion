@@ -89,7 +89,7 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	h.advance(podRoundRetry)
 	h.wantCalls("Resume", 5)
 	wantWaitLines(2, "after that new wait's retry,")
-	h.wantBudgets(Budgets{LaunchFailures: 2}) // the two deaths' charges: neither wait costs anything
+	h.wantBudgets(Budgets{LaunchFailures: 2})
 }
 
 // The claim keeps the pod its start waits on while it waits (Claim.AwaitsPod): it records no
