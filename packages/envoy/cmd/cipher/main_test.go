@@ -2204,7 +2204,7 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 // TestRequestSessionIDCodex pins where CODEX_THREAD_ID stands: in Claude Code's place,
 // and, when both are set, the nearer of the two harness processes decides.
 func TestRequestSessionIDCodex(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2069); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2074).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2225); it sets a package variable the package's other tests read (nearestHarness set at main_test.go:2230).
 	cases := []struct {
 		name          string
 		claude, codex string
@@ -2236,7 +2236,7 @@ func TestRequestSessionIDCodex(t *testing.T) {
 }
 
 func TestRequestSessionIDFallbackOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2098).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at main_test.go:2254).
 	cases := []struct {
 		name               string
 		omp, envoy, claude string
