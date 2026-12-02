@@ -85,6 +85,17 @@ func (p TextVersionParts) Whole() string {
 // a narrowed row and its mark in one statement, so a read sees a row whole and unmarked or
 // narrowed and marked.
 //
+// A mark counts only while its fill_token is the token of the fill's cursor row
+// (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar
+// subquery inside the mark's read. Each new cursor row takes a new token from its column's
+// default, the one a reset of the log writes again included, and the pass writes the token of the
+// cursor row it locked into each mark. A fill of a build before migration 20261202072449 knows no
+// mark: where it finds the log reset it empties the keyword table and writes the cursor row again,
+// and leaves the marks, each keyed by a row of the table it emptied; the table it fills again may
+// hold a whole row under such a key that does not recompose from its spec version. Such a mark
+// carries the old token, so the relation reads its row as an unmarked one, its stored vector as
+// search.
+//
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
 // messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
 // null on every version of a post that stands and of an issue or an ask: no read gives a deleted
@@ -107,7 +118,8 @@ func (v TextVersions) SQL() string {
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
-                        where s.id = v.id and s.event_seq = v.event_seq) = 'version'
+                        where s.id = v.id and s.event_seq = v.event_seq
+                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
              then coalesce(` + whole + `, v.search)
              else v.search
         end as search,

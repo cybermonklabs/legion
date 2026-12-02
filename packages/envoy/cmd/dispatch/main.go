@@ -2692,9 +2692,12 @@ const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this pro
 // search_text_versions_spec, through the fill's background pass, whose rows the boot line does not
 // report: the line reports whether the keyword table and its cursor hold a row, and a mark says
 // nothing about whether the fill wrote, since a mark can outlive the row it names. A fill of an
-// earlier build, which knows no mark, empties the keyword table of a reset log and leaves the
-// marks; the next reset of this build's fill deletes them, and so does the restore
-// (envoy-dispatch keyword-versions-restore).
+// earlier build, which knows no mark, empties the keyword table of a reset log, writes the cursor
+// row again and leaves the marks. Each mark carries the token of the cursor row it was written
+// under, and the cursor row written again takes a new one, so the keyword relation
+// (store.TextVersions) reads each such mark as none; the first sweep of the next hold of this
+// build's pass deletes them, and the restore (envoy-dispatch keyword-versions-restore) deletes
+// them and writes no row. A reset of this build's fill deletes every mark.
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
 
 // searchFillReadBounds are the three bounds of each read of searchFillTableRows. Each read sets

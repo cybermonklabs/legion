@@ -43,13 +43,13 @@ const sizeScale = 24
 // issueSweptShare bounds the issue kind's live bytes a row once swept (pg_column_size of body and
 // search, and the marks' bytes) as a share of what the same fixture's issue rows hold whole, read
 // in the same run before the sweep, so an edit of the markdown the fixture reads, which moves both,
-// leaves the bound where it is. On 2026-12-02, on the pod's PostgreSQL, the fixture's issue rows
-// held 18,379 bytes a row whole and 10,989 swept, a share of 0.598: its 24 latest versions stay
-// whole at 18,768, and its 133 replaced versions came to 9,585 with their marks of 22.9 bytes
-// each, 122 of them narrowed. The bound is 0.63, about 5 % more. With the rule off
-// (specVectorsHeldSwitch) every issue row stays whole, a share of 1.0, which fails it by a wide
-// margin. The rule leaves the posts alone, so their live bytes after the sweep equal those before
-// it, with the rule on or off.
+// leaves the bound where it is. On the pod's PostgreSQL, the fixture's issue rows held 18,381
+// bytes a row whole and 11,034 swept, a share of 0.600: its 24 latest versions stay whole at
+// 18,728, and its 133 replaced versions came to 9,646 with their marks of 38.9 bytes each, the
+// token of the fill's cursor row among them, 122 of them narrowed. The bound is 0.63, about 5 %
+// more. With the rule off (specVectorsHeldSwitch) every issue row stays whole, a share of 1.0,
+// which fails it by a wide margin. The rule leaves the posts alone, so their live bytes after the
+// sweep equal those before it, with the rule on or off.
 const issueSweptShare = 0.63
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion fills a fixture of production's
@@ -789,6 +789,268 @@ func keywordState(t *testing.T, database *store.Store) string {
 	return "rows " + rows + ", marks " + marks
 }
 
+// staleIssues is how many issues TestAMarkAnEarlierBuildsResetLeavesCountsAsNone writes, and
+// staleWords the word each of the versions of an issue's primary document holds of its own, one
+// version for each, so the earlier fill leaves a mark of each replaced version, staleMarkCount.
+// staleBound bounds the pass's delete of those marks in its pass half (Config.staleMarks): 2,
+// so three batches delete them and take no row, and a fourth deletes none and narrows.
+const (
+	staleIssues = 2
+	staleBound  = 2
+)
+
+var staleWords = []string{"alpha", "bravo", "charlie", "delta"}
+
+var staleMarkCount = staleIssues * (len(staleWords) - 1)
+
+// TestAMarkAnEarlierBuildsResetLeavesCountsAsNone leaves marks of a keyword table that a fill of
+// a build before migration 20261202072449 emptied and filled again (staleMarks): the relation
+// (store.TextVersions) reads each row as unmarked, and a search at a past time answers as it does
+// with no mark. Then, in a database of its own each: once a fill of this build takes its hold, the
+// first sweep of its pass, with its delete of such marks bounded to staleBound a batch, deletes
+// them in more than one batch that takes no row, at most staleBound a batch, says at INFO how many
+// it deleted, and only then takes rows, marking each replaced version as the rule decides under
+// the cursor row's token; and a restore (RestoreSpecVectors) writes no row, leaves no mark and
+// counts each mark it deleted as stale.
+func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
+	t.Parallel()
+	t.Run("the pass of a new hold", func(t *testing.T) {
+		t.Parallel()
+		database := staleMarks(t)
+		var mu sync.Mutex
+		var batches []sweepResult
+		fill := startFillWith(t, database, nil, true, func(config *Config) {
+			config.staleMarks = staleBound
+			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+				mu.Lock()
+				defer mu.Unlock()
+				batches = append(batches, result)
+			}
+		})
+		fill.AwaitLine(t, sweptMessage)
+		var stale, marks int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) filter (where s.fill_token is distinct from (select f.token from search_text_versions_fill f where f.id = 1)),
+			       count(*)
+			  from search_text_versions_spec s`).Scan(&stale, &marks); err != nil {
+			t.Fatalf("read the marks' tokens: %v", err)
+		}
+		if stale != 0 || marks == 0 {
+			t.Errorf("after the first sweep of a new hold, %d of the %d marks carry another token than the cursor row's; want none, and marks of this table", stale, marks)
+		}
+		requireSweptRows(t, issueRowsUnderTheRule(t, database), "after the first sweep of a new hold")
+
+		mu.Lock()
+		defer mu.Unlock()
+		deleted, at := 0, 0
+		for ; at < len(batches) && !batches[at].staleDone; at++ {
+			if batch := batches[at]; batch.stale != staleBound || batch.keys != 0 || batch.examined != 0 {
+				t.Errorf("batch %d of the first sweep deleted %d marks of the earlier fill, read %d keys and examined %d rows; want %d marks, and no key read while such marks are left",
+					at+1, batch.stale, batch.keys, batch.examined, staleBound)
+			}
+			deleted += batches[at].stale
+		}
+		if at == len(batches) {
+			t.Fatalf("no batch of the first sweep found the marks of the earlier fill gone: %+v", batches)
+		}
+		if deleted += batches[at].stale; at < 2 || deleted != staleMarkCount || batches[at].examined == 0 {
+			t.Errorf("the first sweep deleted %d marks of the earlier fill in %d batches before the one that found none left, which examined %d rows; want %d marks in more than one batch, and rows examined after",
+				deleted, at, batches[at].examined, staleMarkCount)
+		}
+		for index, batch := range batches[at+1:] {
+			if batch.stale != 0 {
+				t.Errorf("batch %d of the pass, after the marks of the earlier fill were gone, deleted %d more", at+index+2, batch.stale)
+			}
+		}
+		var lines []map[string]any
+		for _, line := range logtest.JSONLines(t, fill.Log()) {
+			if line["msg"] == staleMessage {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["deleted"] != float64(staleMarkCount) {
+			t.Errorf("the first sweep logged %v; want one INFO line %q with deleted %d:\n%s", lines, staleMessage, staleMarkCount, fill.Log())
+		}
+	})
+	t.Run("the restore", func(t *testing.T) {
+		t.Parallel()
+		database := staleMarks(t)
+		rows := strings.SplitN(keywordState(t, database), ", marks ", 2)[0]
+		restore, err := RestoreSpecVectors(t.Context(), database)
+		if err != nil || restore.Written != 0 || restore.Failed != 0 || restore.Stale != staleMarkCount {
+			t.Errorf("the restore over the marks an earlier fill left did %+v, %v; want no row written or failed, and %d marks counted stale", restore, err, staleMarkCount)
+		}
+		if got, want := keywordState(t, database), rows+", marks "; got != want {
+			t.Errorf("the restore over the marks an earlier fill left went from %s to %s; want %s: no row written and no mark left", rows, got, want)
+		}
+	})
+}
+
+// staleMarks writes staleIssues issues, each with a version of its primary document for each of
+// staleWords, each version with its event in a transaction of its own, so each replaced issue
+// version holds at a cut of its own; fills them and sweeps them (SweepToEnd), which marks each
+// replaced version 'version'; and writes a differing document vector of each spec version the
+// first issue's marked rows name (textversionstest.WriteDifferingSpecVector), each with the first
+// lexeme of its vector dropped, a word of no key or title. Then it empties the keyword table as a
+// fill of a build before migration 20261202072449 does where it finds the log reset, with that
+// build's statements, in one transaction: it deletes the rows and the cursor row and writes the
+// cursor row again, naming its columns, so the row takes a new token, and leaves the marks, which
+// that build knows nothing of. It fills the table again with no pass (FillToHorizon). The first
+// issue's rows under the marks then hold their whole vectors and do not recompose from their spec
+// versions, so a relation that counted the marks would answer another search for them. It holds
+// the relation to answering each issue row, at a cut at which it holds, with its stored vector as
+// its search and its match_search, and a search at each replaced version's cut for each dropped
+// lexeme, matched through match_search and ranked on search, to answering as it does once the
+// marks are deleted, and answers the database.
+func staleMarks(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	broker := events.NewBroker()
+	ctx := t.Context()
+	const title = "Rotate the signing keys"
+	markdown := func(number int) string {
+		word := staleWords[number-1]
+		return "# Rotation " + word + "\n\nMove each signing key to its successor, then audit the verifiers of " + word + "."
+	}
+	for n := 1; n <= staleIssues; n++ {
+		var issue textversionstest.WrittenIssue
+		textversionstest.Commit(t, database, func(tx pgx.Tx) {
+			issue = textversionstest.InsertIssue(t, tx, n, title, markdown(1))
+			textversionstest.AppendEvents(t, tx, broker, issue.Event("issue.created", title))
+		})
+		for number := 2; number <= len(staleWords); number++ {
+			textversionstest.Commit(t, database, func(tx pgx.Tx) {
+				textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, number, markdown(number)))
+			})
+		}
+	}
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("fill the issues' events: %v", err)
+	}
+	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed != staleIssues*(len(staleWords)-1) {
+		t.Fatalf("the sweep did %+v, %v; want each of the %d replaced issue versions narrowed", swept, err, staleIssues*(len(staleWords)-1))
+	}
+
+	rows, err := database.Pool.Query(ctx, `
+		select distinct v.spec_artifact_id::text, v.spec_version, (tsvector_to_array(a.search))[1]
+		  from search_text_versions_spec s
+		  join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+		  join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version
+		 where s.spec_vector = 'version' and v.id = $1
+		 order by 2`, textversionstest.Project+"-1")
+	if err != nil {
+		t.Fatalf("read the spec versions the first issue's marked rows name: %v", err)
+	}
+	type differing struct {
+		version textversionstest.SpecVersion
+		dropped string
+	}
+	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (differing, error) {
+		d := differing{version: textversionstest.SpecVersion{Issue: textversionstest.Project + "-1"}}
+		err := row.Scan(&d.version.Artifact, &d.version.Number, &d.dropped)
+		return d, err
+	})
+	if err != nil || len(written) != len(staleWords)-1 {
+		t.Fatalf("the first issue's marked rows name the spec versions %v, %v; want %d", written, err, len(staleWords)-1)
+	}
+	for _, d := range written {
+		textversionstest.WriteDifferingSpecVector(t, database.Pool, d.version)
+	}
+
+	var before, after string
+	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&before); err != nil {
+		t.Fatalf("read the cursor row's token: %v", err)
+	}
+	// The reset of the earlier build's fill: its emptyTableQuery, emptyCursorQuery and
+	// createCursorQuery, which names the columns it knows.
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		for _, statement := range []string{`delete from public.search_text_versions`, `delete from public.search_text_versions_fill`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("empty the keyword table as an earlier build's fill does (%s): %v", statement, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into public.search_text_versions_fill (id, event_id, holder, rules) values (1, 0, $1, $2)
+		    on conflict (id) do nothing`, nil, RulesVersion); err != nil {
+			t.Fatalf("write the cursor row again as an earlier build's fill does: %v", err)
+		}
+	})
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("fill the issues' events again: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&after); err != nil {
+		t.Fatalf("read the token of the cursor row written again: %v", err)
+	}
+	if after == before {
+		t.Fatalf("the cursor row written again holds the token %s of the row before it; want a new one", after)
+	}
+	var marks, apart int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), count(*) filter (where s.spec_vector = 'version' and v.search <> (ts_filter(v.search, '{a}') || setweight(a.search, 'C')))
+		  from search_text_versions_spec s
+		  join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+		  join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version`).Scan(&marks, &apart); err != nil {
+		t.Fatalf("read the marks the earlier fill left: %v", err)
+	}
+	if marks != staleIssues*(len(staleWords)-1) || apart != len(written) {
+		t.Fatalf("the earlier fill left %d marks, of which %d name a row that does not recompose; want %d, and %d: the test needs marks a relation that counted them would answer another search for",
+			marks, apart, staleIssues*(len(staleWords)-1), len(written))
+	}
+
+	var cuts []time.Time
+	for _, row := range issueRowsUnderTheRule(t, database) {
+		var stored, matched bool
+		if err := database.Pool.QueryRow(ctx, `
+			select r.search = v.search, r.match_search = v.search
+			  from `+store.TextVersions{Cut: row.startedAt}.SQL()+` r
+			  join search_text_versions v on v.kind = r.kind and v.id = r.id and v.event_seq = r.event_seq
+			 where r.kind = 'issue' and r.id = $1 and r.event_seq = $2`, row.id, row.seq).Scan(&stored, &matched); err != nil {
+			t.Fatalf("read %s/%d through the relation at its start, %s: %v", row.id, row.seq, row.startedAt, err)
+		}
+		if !stored || !matched {
+			t.Errorf("at %s the relation answers %s/%d, under a mark an earlier fill left, with its stored vector as search: %t, and as match_search: %t; want both",
+				row.startedAt, row.id, row.seq, stored, matched)
+		}
+		if !row.latest {
+			cuts = append(cuts, row.startedAt)
+		}
+	}
+	searches := func(tx pgx.Tx) []string {
+		t.Helper()
+		var answers []string
+		for _, cut := range cuts {
+			for _, d := range written {
+				var hits []string
+				if err := tx.QueryRow(ctx, `
+					select coalesce(array_agg(r.id || '/' || r.event_seq || ' ' || ts_rank_cd(r.search, x.q)::text order by r.id, r.event_seq), '{}')
+					  from `+store.TextVersions{Cut: cut}.SQL()+` r
+					  cross join (select quote_literal($1::text)::tsquery as q) x
+					 where r.kind = 'issue' and r.match_search @@ search_text_versions_match(x.q) and r.search @@ x.q`, d.dropped).Scan(&hits); err != nil {
+					t.Fatalf("search for %q at %s: %v", d.dropped, cut, err)
+				}
+				answers = append(answers, fmt.Sprintf("%q at %s: %v", d.dropped, cut.Format(time.RFC3339Nano), hits))
+			}
+		}
+		return answers
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the searches: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	marked := searches(tx)
+	if _, err := tx.Exec(ctx, `delete from search_text_versions_spec`); err != nil {
+		t.Fatalf("delete the marks for the searches with none: %v", err)
+	}
+	if unmarked := searches(tx); !slices.Equal(marked, unmarked) {
+		t.Errorf("a search at a past time answers, beside the marks an earlier fill left,\n  %v\nand with no mark\n  %v\nwant the same", marked, unmarked)
+	}
+	if !slices.ContainsFunc(marked, func(answer string) bool { return !strings.HasSuffix(answer, ": []") }) {
+		t.Fatalf("no search for a dropped lexeme found a row, so the comparison proves nothing: %v", marked)
+	}
+	return database
+}
+
 // TestTheSpecVectorSweepNamesAVectorThatChanged sweeps three issues' rows (SweepToEnd), then
 // writes another vector into the artifact_versions.search of one spec version that a 'version'
 // row names, past the trigger that makes it, and nulls another's, with the markdown it is made of.
@@ -935,7 +1197,7 @@ func keywordBytes(t *testing.T, database *store.Store) map[string]kindBytes {
 	issue := kinds["issue"]
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*), coalesce(sum(pg_column_size(s.id) + pg_column_size(s.event_seq) + pg_column_size(s.spec_vector)
-		                              + coalesce(pg_column_size(s.spec_vector_bytes), 0)), 0)
+		                              + coalesce(pg_column_size(s.spec_vector_bytes), 0) + pg_column_size(s.fill_token)), 0)
 		  from search_text_versions_spec s`).Scan(&issue.marks, &issue.markBytes); err != nil {
 		t.Fatalf("read the marks' bytes: %v", err)
 	}

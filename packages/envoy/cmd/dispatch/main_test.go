@@ -2598,7 +2598,9 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 // vector is back, a second run writes those and exits 0, and a third writes nothing. No mark is
 // left then, each row of the table holds the vector it held before the sweep, and at each cut of
 // the fixture the relation a search at a past time reads (store.TextVersions) answers the same
-// issue versions with the same vectors as it did with every row whole and after the sweep.
+// issue versions with the same vectors as it did with every row whole and after the sweep. Each
+// run's line counts no mark of a table a reset emptied (stale=0): every mark carries the token of
+// the cursor row the fill wrote.
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2632,7 +2634,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		t.Fatalf("add a live server process of this build: %v", err)
 	}
 	code, out := runKeywordVersionsRestore(t, database)
-	if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0\n") ||
+	if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") ||
 		!strings.Contains(out, "keyword-versions-restore: refused: ") || !strings.Contains(out, serving+" (commit restore0commit, started ") {
 		t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s and writing nothing:\n%s", code, serving, out)
 	}
@@ -2679,7 +2681,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
 	}
 	code, out = runKeywordVersionsRestore(t, database)
-	want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
+	want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
 	if code != 1 || !strings.Contains(out, want) {
 		t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
 	}
@@ -2718,10 +2720,10 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		t.Fatalf("give spec version %d of %s its markdown back: %v", number, artifact, err)
 	}
 	code, out = runKeywordVersionsRestore(t, database)
-	if want := fmt.Sprintf("keyword-versions-restore: written=%d failed=0\n", len(gone)); code != 0 || !strings.Contains(out, want) {
+	if want := fmt.Sprintf("keyword-versions-restore: written=%d failed=0 stale=0\n", len(gone)); code != 0 || !strings.Contains(out, want) {
 		t.Fatalf("keyword-versions-restore with the vector back: exit %d, want exit 0 and the line %q:\n%s", code, want, out)
 	}
-	if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0\n") {
+	if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") {
 		t.Fatalf("keyword-versions-restore over a table with no mark: exit %d, want exit 0 writing nothing:\n%s", code, out)
 	}
 	if marks := len(keywordMarked(t, database, "version")) + len(keywordMarked(t, database, "row")); marks != 0 {

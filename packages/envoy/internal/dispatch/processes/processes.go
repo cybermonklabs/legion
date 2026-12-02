@@ -25,7 +25,8 @@
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
 // before it takes a project's starting point (EarlierLegionIntake), and whether it reads an issue
 // version that stores its spec's vector once whole (KeywordSpecVectors, migration 20261202072449),
-// which the keyword table's pass reads before it narrows one (EarlierKeywordSpecVectors).
+// which the keyword table's pass reads before it narrows one (EarlierKeywordSpecVectors) and the
+// pass's restore reads before it writes one whole again (NarrowingKeywordVersions).
 package processes
 
 import (
@@ -134,6 +135,10 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
+	// KeywordSpecVectors is how the process's build reads the keyword table's issue versions, as
+	// admit wrote it: KeywordSpecVectors for this build, and 0, the column's default, for a build
+	// before migration 20261202072449, which writes none.
+	KeywordSpecVectors int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -157,7 +162,7 @@ type Querier interface {
 // the oldest process first.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false), keyword_spec_vectors
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -248,7 +253,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -274,6 +279,25 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 		}
 	}
 	return bucketless, nil
+}
+
+// NarrowingKeywordVersions returns the live processes (Live) of a build that reads a narrowed issue
+// version of the keyword table whole, KeywordSpecVectors or later, whose keyword fill runs the pass
+// that narrows them: the pass's restore (textversions.RestoreSpecVectors) names them when it
+// refuses. A row of an earlier build, at the column's default 0, is not among them. The oldest
+// comes first.
+func NarrowingKeywordVersions(ctx context.Context, db Querier) ([]Process, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var narrowing []Process
+	for _, process := range live {
+		if process.KeywordSpecVectors >= KeywordSpecVectors {
+			narrowing = append(narrowing, process)
+		}
+	}
+	return narrowing, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.

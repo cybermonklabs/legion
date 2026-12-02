@@ -95,14 +95,16 @@ type Config struct {
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows, when set, bounds a batch of the spec vector pass to
-	// that many rows in place of sweepRows, and sweepWritten is called in each batch of the pass
-	// once it has written, before it commits (filler.sweepWritten). Nil and zero, as every serving
-	// process leaves them, call nothing and keep the production bound; a test of this package reads
-	// the fill's state and the pass's batches through them.
+	// before it waits for Serving. sweepRows and staleMarks, when set, bound a batch of the spec
+	// vector pass to that many rows, and its delete of the marks of a table a reset emptied to that
+	// many marks, in place of sweepRows and sweepStaleMarks, and sweepWritten is called in each
+	// batch of the pass once it has written, before it commits (filler.sweepWritten). Nil and zero,
+	// as every serving process leaves them, call nothing and keep the production bounds; a test of
+	// this package reads the fill's state and the pass's batches through them.
 	waiting         func(due time.Duration)
 	awaitingServing func()
 	sweepRows       int
+	staleMarks      int
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
@@ -177,6 +179,7 @@ func newRunner(cfg Config) (*runner, error) {
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
+	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
 	fill.sweepWritten = cfg.sweepWritten
 	return &runner{cfg: cfg, fill: fill}, nil
 }
@@ -271,10 +274,11 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it. A pass that
 // fails is followed by another 1 s later, doubling to failRetryMax, and the events do not hurry
 // it. After each pass that caught up the spec vector pass runs (specVectors), on a state of this
-// hold's own, the keys the fill kept under an earlier hold forgotten: it yields to a fill pass
-// once cfg.Events is signalled or the read of the horizon again is due, and a batch of it that
-// fails is tried again after the next pass. Everything runs on a context the hold's loss ends, so
-// a batch in flight as the hold is lost rolls back, and a pause or a rest ends there.
+// hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
+// hold's among them (runner.specVectors): it yields to a fill pass once cfg.Events is signalled
+// or the read of the horizon again is due, and a batch of it that fails is tried again after the
+// next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
+// is lost rolls back, and a pause or a rest ends there.
 func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	held, stop := context.WithCancel(ctx)
 	defer stop()
@@ -291,7 +295,6 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	default:
 	}
 	pass := &specVectorPass{}
-	clear(r.fill.kept)
 	reread, failWait := rereadFirst, rereadFirst
 	for {
 		safe, err := r.fill.pass(held)

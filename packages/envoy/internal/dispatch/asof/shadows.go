@@ -264,8 +264,9 @@ var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
 		"That progress selects the statement of a meaning search (api/search.go, meaningStatementFor). " +
 		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill and the time the fill reached. " +
-		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt). " +
+	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
+		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
+		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
 }
 

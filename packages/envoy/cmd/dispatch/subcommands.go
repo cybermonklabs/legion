@@ -511,9 +511,11 @@ that the keyword fill's pass stored with its spec's vector once (marked 'version
 search_text_versions_spec) whole again, ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C'),
 and deletes its mark in the same statement, in batches of at most 200 rows and 2 MB of vectors, each one
 transaction that first waits, for 1 s at most, for a batch of the keyword fill or of its pass under way;
-then it deletes every 'row' mark.
+then it deletes every 'row' mark. A mark of a table a reset has since emptied, whose token is not the
+keyword fill's cursor row's, it deletes and writes no row.
 Run it before a rollback to a build before that migration, and roll back only once it exits 0 with failed=0.
-It prints one line, keyword-versions-restore: written=<n> failed=<n>, with failed_rows= naming the first ten
+It prints one line, keyword-versions-restore: written=<n> failed=<n> stale=<n>, stale counting the marks of
+a table a reset emptied that it deleted and wrote no row for, with failed_rows= naming the first ten
 versions it could not write, whose spec version's vector is gone: each keeps its narrowed vector and its
 mark, and the run exits 1.
 It refuses, with exit 1, while a live server process of this build serves and no process of an earlier
@@ -525,9 +527,10 @@ It opens and migrates the database DATABASE_URL names, and can be run again at a
 // keywordVersionsRestore runs `envoy-dispatch keyword-versions-restore`, the rollback of the keyword
 // table's spec vectors (textversions.RestoreSpecVectors): it writes each issue version the pass
 // narrowed whole again and deletes every mark, so a build that reads no narrowed version reads each
-// one whole. It prints one line, the rows it wrote and the rows it could not write with the first
-// of them named, and exits 1 when any is left, when the run stopped, or when it refused because a
-// live process of this build would narrow again (textversions.RestoreRefusedError), which it names.
+// one whole. It prints one line, the rows it wrote, the rows it could not write with the first of
+// them named, and the marks of a table a reset emptied it deleted and wrote no row for, and exits 1
+// when any is left, when the run stopped, or when it refused because a live process of this build
+// would narrow again (textversions.RestoreRefusedError), which it names.
 // It writes keyword versions alone, never a document, so it installs no block schema
 // (openMigratedWithoutBlockSchema).
 func keywordVersionsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
@@ -547,7 +550,7 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 	}
 	defer database.Pool.Close()
 	restore, err := textversions.RestoreSpecVectors(ctx, database)
-	line := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d", restore.Written, restore.Failed)
+	line := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
 	if len(restore.FailedRows) > 0 {
 		line += " failed_rows=" + strings.Join(restore.FailedRows, ",")
 	}

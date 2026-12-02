@@ -16,7 +16,8 @@ import (
 const searchTextVersionsVersion = 20261120021308
 
 // searchTextVersionsSpecVersion creates the table of the issue versions' spec vector marks, the
-// function search_text_versions_match and server_processes.keyword_spec_vectors.
+// function search_text_versions_match, server_processes.keyword_spec_vectors and
+// search_text_versions_fill.token.
 const searchTextVersionsSpecVersion = 20261202072449
 
 // textVersionsTestLayout is the layout a cut is written in, to the microsecond in UTC, spelled
@@ -546,12 +547,13 @@ func TestTextVersionsAtRefusesACutPastTheReach(t *testing.T) {
 
 // The relation answers each version's whole vector as search, and the vector its row stores as
 // match_search (migration 20261202072449). The rows and their marks are written straight into the
-// tables, as the keyword fill's background pass leaves them (the fill marks no row): an issue
-// version that search_text_versions_spec marks 'version' stores ts_filter(whole, '{a}') ||
-// strip(av.search), av its spec version's row of artifact_versions, and the relation gives its
-// whole vector back, as issue_search_vector writes it; an issue version marked 'row', an unmarked
-// one and a comment's version store their whole vector, which both columns answer. A 'version'
-// row whose spec version's row the test deletes answers the vector it stores.
+// tables, as the keyword fill's background pass leaves them (the fill marks no row), each mark
+// with the token of the fill's cursor row, which the pass writes: an issue version that
+// search_text_versions_spec marks 'version' stores ts_filter(whole, '{a}') || strip(av.search), av
+// its spec version's row of artifact_versions, and the relation gives its whole vector back, as
+// issue_search_vector writes it; an issue version marked 'row', an unmarked one and a comment's
+// version store their whole vector, which both columns answer. A 'version' row whose spec
+// version's row the test deletes answers the vector it stores.
 func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -592,8 +594,13 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		t.Fatalf("write the keyword versions: %v", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
-		insert into search_text_versions_spec (id, event_seq, spec_vector, spec_vector_bytes)
-		select v.id, v.event_seq, m.mark, case when m.mark = 'version' then pg_column_size(a.search) end
+		insert into search_text_versions_fill (id, event_id, rules) values (1, 0, $1)`, TextVersionsRules); err != nil {
+		t.Fatalf("write the fill's cursor row: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		insert into search_text_versions_spec (id, event_seq, spec_vector, spec_vector_bytes, fill_token)
+		select v.id, v.event_seq, m.mark, case when m.mark = 'version' then pg_column_size(a.search) end,
+		       (select f.token from search_text_versions_fill f where f.id = 1)
 		  from (values ('CORE-1', 'version'), ('CORE-2', 'row'), ('CORE-4', 'version')) as m (id, mark)
 		  join search_text_versions v on v.kind = 'issue' and v.id = m.id
 		  join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version`); err != nil {

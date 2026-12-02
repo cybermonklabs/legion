@@ -34,9 +34,26 @@
 --                      (pg_column_size, which reads the TOAST pointer and no TOAST value), which
 --                      a later sweep reads again to name a row whose spec vector changed or went.
 --                      Only a 'version' row names a vector, so only its value is read.
+--   fill_token         the token of the fill's cursor row the pass wrote the mark under
+--                      (search_text_versions_fill.token, below).
 --
 -- The table carries no foreign key, as the keyword table carries none (20261120021308): a mark
 -- names a version that is history, and search_text_versions holds rows.
+--
+-- search_text_versions_fill (20261120021308) gains token, which each new cursor row takes from the
+-- column's default, gen_random_uuid(): the row a fill writes where it finds none and the row it
+-- writes again where it finds the log reset, that of the release before this one included, whose
+-- insert names its columns (id, event_id, holder, rules) and not token. That release's fill knows
+-- no mark: where it finds the log reset it deletes the rows of search_text_versions and the cursor
+-- row, writes the cursor row again and fills the table again, and leaves each mark, keyed by a row
+-- of the table it emptied. The table it fills holds whole rows, and one under such a key may not
+-- recompose from its spec version, so a 'version' mark beside it would give a search that is no
+-- vector of its row, and a restore would write that vector into it. A mark counts only while its
+-- fill_token is the cursor row's token: store.TextVersions.SQL() reads a row whose mark carries
+-- another token as an unmarked one, the restore (envoy-dispatch keyword-versions-restore) deletes
+-- such a mark, writes no row and counts it, and the first batches of each first sweep of the pass
+-- delete such marks, a bounded number a batch, before any batch marks a row. A reset of this
+-- release's fill deletes every mark itself.
 --
 -- search_text_versions_match(q) answers a query that each stored vector whose whole vector q
 -- matches matches too: for each vector whole that q matches, ts_filter(whole, '{a}') ||
@@ -72,21 +89,31 @@
 -- (processes.EarlierKeywordSpecVectors): such a build would rank a narrowed row's spec words at 0
 -- and miss its phrases.
 --
--- The release before this one neither reads nor writes the new table, the function or the column:
--- its insert into server_processes names its columns and not keyword_spec_vectors, so its row reads
--- 0. No statement here names search_text_versions, over 1 GiB in production, whose shape and rows
--- stay as they are. The new table holds no row, creating the function writes only the catalog, and
--- the column's default is a constant, which rewrites no row of server_processes, a table of a few
--- rows that takes ACCESS EXCLUSIVE for the catalog write until the migration commits. Nothing is
--- refused or rewritten, and the census answers 0. The identifier is the UTC moment this file was
--- created, as every migration past the numbered series is named.
+-- The release before this one names neither the new table, the function nor the two columns: its
+-- insert into server_processes names its columns and not keyword_spec_vectors, so its row reads 0,
+-- and its insert into search_text_versions_fill names its columns and not token, so its row takes
+-- a new token. No statement here names search_text_versions, over 1 GiB in production, whose
+-- shape and rows stay as they are. The new table holds no row, creating the function writes only
+-- the catalog, and keyword_spec_vectors's default is a constant, which rewrites no row of
+-- server_processes, a table of a few rows that takes ACCESS EXCLUSIVE for the catalog write until
+-- the migration commits. token's default is volatile, so PostgreSQL rewrites
+-- search_text_versions_fill, which holds the cursor row or none, to give that row its token: a
+-- rewrite of one row at most, under ACCESS EXCLUSIVE until the migration commits, so a batch of
+-- the fill (which waits 5 s at most for its lock) and a read of the cursor row wait for the
+-- migration's last statements and no longer. No value a row holds is refused or changed, and the
+-- census answers 0. The identifier is the UTC moment this file was created, as every migration
+-- past the numbered series is named.
 create table search_text_versions_spec (
     id text not null,
     event_seq integer not null,
     spec_vector text not null check (spec_vector in ('row', 'version')),
     spec_vector_bytes integer,
+    fill_token uuid not null,
     primary key (id, event_seq)
 );
+
+alter table search_text_versions_fill
+  add column token uuid not null default gen_random_uuid();
 
 create function search_text_versions_match(q tsquery) returns tsquery
 language plpgsql immutable strict parallel safe
