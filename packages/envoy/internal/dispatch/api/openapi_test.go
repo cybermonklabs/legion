@@ -1166,7 +1166,12 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 		}
 
-		for _, name := range []string{"Issue", "IssueSummary"} {
+		// /api/v2 names its issue summary IssueSummaryV2 (issueSummaryV2).
+		summary := "IssueSummary"
+		if version == apiV2 {
+			summary = "IssueSummaryV2"
+		}
+		for _, name := range []string{"Issue", summary} {
 			schema := openAPIAt(document, "components", "schemas", name)
 			if schema == nil {
 				t.Errorf("components.schemas has no %s", name)
