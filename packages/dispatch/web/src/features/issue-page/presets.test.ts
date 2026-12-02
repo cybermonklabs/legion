@@ -16,7 +16,7 @@ beforeAll(async () => {
 
 /**
  * The page with no filter on and the four filters as views of the one tree: with no filter on
- * the whole tree, folded to the frontier; under a filter its own kinds as rows and no other, each
+ * the whole tree, every level drawn; under a filter its own kinds as rows and no other, each
  * other parent a line on its child's row.
  */
 
@@ -117,10 +117,9 @@ function issue(): TreeNode {
   ]);
 }
 
-test("with no filter on the view is the whole tree, folded to the frontier", () => {
+test("with no filter on the view is the whole tree, every level drawn", () => {
   const root = issue();
   const view = presetView(root, "conversation", "");
-  expect(view.filtering).toBe(false);
   expect(view.rootRow).toBe(true);
   // Exactly the fold the page draws with nothing narrowing it.
   expect(drawn(root, "conversation")).toEqual(idsOf(treeRows(root)));
@@ -143,7 +142,6 @@ test("with no filter on the spec's memo callout is no row, unless the address na
 test("a filter by words with no filter on opens the path down to what it matched", () => {
   const root = issue();
   const view = presetView(root, "conversation", "b-t2");
-  expect(view.filtering).toBe(true);
   expect([...view.context]).toEqual(["comment-1", "CORE-1"]);
   expect(drawn(root, "conversation", "b-t2")).toEqual(["CORE-1", "comment-1", "plan#b-t2"]);
 });

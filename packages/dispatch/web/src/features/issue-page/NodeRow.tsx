@@ -82,6 +82,7 @@ import {
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { abortOnReaderAct } from "./reader-acts";
 import { titleReading } from "./statement-rules";
+import { useOpeningFocus } from "./tree-focus";
 import { indentOf } from "./tree-fold";
 
 /**
@@ -641,6 +642,24 @@ export function useRowOnScreen(
     };
   }, [below, focused, row]);
   return press;
+}
+
+/**
+ * Places a focused row of a view on screen by the page's one rule (`useRowOnScreen`): clear of
+ * what stays at the top of the screen, as it takes the focus and again whenever it grows, and
+ * never while a press inside it is held. Not while it holds its view's opening focus
+ * (`useOpeningFocus`), so the view opens at the top of the page; a row the reader moves to later
+ * is placed as before. Nor while `placesItself` is false.
+ *
+ * Answers the row's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
+ */
+export function useViewRowOnScreen(
+  row: RefObject<HTMLElement | null>,
+  focused: boolean,
+  placesItself = true
+): () => void {
+  const opening = useOpeningFocus(row);
+  return useRowOnScreen(row, focused, undefined, placesItself && !opening);
 }
 
 /** How far below what stays a row that lay under it is placed, as `bringOnScreen` places a

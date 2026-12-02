@@ -2,7 +2,9 @@ import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
 import type { Ask, Comment, MessageRead } from "../../api/types";
+import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { parseNodeReference } from "../refs/routes";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -100,6 +102,24 @@ const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
  *  Conversation writes it through here. */
 export function presetPath(key: string, preset: Preset): string {
   return buildIssuePath({ key, kind: preset });
+}
+
+/** The query that carries the words filter's `words` to another address of the issue, `?q=`
+ *  (part N's R4), or nothing where there are no words. */
+export function wordsQuery(words: string): string {
+  return words === "" ? "" : `?${new URLSearchParams({ q: words })}`;
+}
+
+/** The address of `preset` on the issue that holds `node` (`presetPath`), with `node`'s block as
+ *  its fragment (`/spec#b-<block id>`), which opens the view with the focus on that block's row;
+ *  undefined where its reference names no block of an issue. */
+export function blockPath(node: Pick<TreeNode, "reference">, preset: Preset): string | undefined {
+  const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
+  if (route === undefined || !("key" in route)) return undefined;
+  const block = "block" in route ? route.block : undefined;
+  return block === undefined
+    ? undefined
+    : `${presetPath(route.key, preset)}${blockFragment(block.id)}`;
 }
 
 /** A positive integer `?v=` holds, or undefined for anything else. */

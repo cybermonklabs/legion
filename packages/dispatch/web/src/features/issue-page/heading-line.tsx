@@ -9,18 +9,17 @@ import {
 } from "../../theme/shell-classes";
 import { OUTLINE_CONTROL_ATTRIBUTE, PAGE_INSET, PANE_WIDTHS, usePane } from "./contents-frame";
 import { entryAtOrBefore } from "./current-point";
-import { drawnLine, firstLineOf } from "./first-line";
-import { useOfferedHeadings } from "./heading-groups";
+import { type HeadingGroups, useOfferedHeadings } from "./heading-groups";
+import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
-import { oneLineCut, referenceStandIns, useIssueNames, useOneLineBox } from "./one-line";
-import { useOutlineReads } from "./outline-reads";
+import { headingLineCut, useIssueNames, useOneLineBox } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
 import type { SlotProps } from "./slot-props";
 import {
   FilterShownWords,
-  filterShown,
   filterShownText,
+  useFilterShown,
   useOfferedFilter,
   useStateOn,
 } from "./view-row-tools";
@@ -35,9 +34,9 @@ import {
  * sheet at it (`bringEntry`).
  *
  * Each view gives it its groups (`useOfferHeadings`, `HeadingGroups`): Spec its statements,
- * Verification its statements' groups and the checks that serve none, Decisions its parts, and
+ * Verification its statements' groups and the checks that serve none, Decisions its parts,
  * Conversation its first-level nodes, which the outline offers (`IssueTree.tsx`,
- * `conversationHeadings`). The later view tasks give it the groups they draw.
+ * `conversationHeadings`), and Plan's Steps its steps (`PlanFilterBody.tsx`).
  */
 
 /** The group the heading line names now, and how far it is pushed up under the view row. */
@@ -95,16 +94,9 @@ export function headingAt({
   return { id, push: 0 };
 }
 
-/** What holds group heads that are no part of the content column: the Contents pane. */
-const NOT_THE_COLUMN = '[data-testid="issue-contents"]';
-
 /** How many frames the press waits for the Outline sheet to open and take the focus before it
  *  brings the entry into its view. */
 const OPENING_FRAMES = 30;
-
-/** The entries of the pane and the sheet: an index entry by its group's id, a Contents entry by
- *  its node's. */
-const ENTRIES = "[data-index-entry], [data-contents-entry]";
 
 /** Scrolls `scroller`, the pane or the sheet, so `entry` stands in the middle of what it shows,
  *  clear of its head and its sticking section heading, setting its own scroll alone, so the page
@@ -138,7 +130,7 @@ function bringEntry(id: string, root: TreeNode): void {
     const nearest = entryAtOrBefore(root, new Set(contents.keys()), id);
     return nearest === undefined ? null : (contents.get(nearest) ?? null);
   };
-  const pane = document.querySelector<HTMLElement>(NOT_THE_COLUMN);
+  const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
   if (pane !== null) {
     const entry = entryIn(pane);
     if (entry !== null) centre(pane, entry);
@@ -146,8 +138,11 @@ function bringEntry(id: string, root: TreeNode): void {
   }
   document.querySelector<HTMLElement>(`[${OUTLINE_CONTROL_ATTRIBUTE}]`)?.click();
   const opened = (left: number) => {
-    const sheet = document.querySelector<HTMLElement>('[data-testid="issue-outline-sheet"]');
-    if (sheet?.contains(document.activeElement) !== true || sheet.querySelector(ENTRIES) === null) {
+    const sheet = document.querySelector<HTMLElement>(OUTLINE_SHEET);
+    if (
+      sheet?.contains(document.activeElement) !== true ||
+      sheet.querySelector(CONTENTS_ENTRIES) === null
+    ) {
       if (left > 0) requestAnimationFrame(() => opened(left - 1));
       return;
     }
@@ -159,14 +154,8 @@ function bringEntry(id: string, root: TreeNode): void {
   requestAnimationFrame(() => opened(OPENING_FRAMES));
 }
 
-/** The pixels the line spends beside its parts: the press's side padding, and the gap between
- *  two parts. */
-const LINE_ROW = { gap: 6, padding: 8 };
-/** The shape's width. */
-const MARK_WIDTH = 12;
-/** The type of what the line names and of its counts, in `rem`: 14 and 12 px. */
-const WORDS_REM = 0.875;
-const COUNTS_REM = 0.75;
+/** The pixels the line spends on its sides: the press's side padding. */
+const LINE_PADDING = 8;
 
 /**
  * The heading line, drawn under the view row by its slot (`slots/view-row.tsx`), across the
@@ -178,104 +167,122 @@ const COUNTS_REM = 0.75;
  * By touch its press stands 8 px under the row's edge, as two controls one above the other stand
  * (design part 4): from 1280 px the row's toggles end at that edge, and their 44 px hit areas,
  * which the row draws over the line (`IssuePresets.tsx`), reach 4 px under it, where the press's
- * own begins.
+ * own begins. `root` is the page's tree, which the view row's slot holds and the press reads.
  */
-export function HeadingLine(props: SlotProps): ReactNode {
-  const { issue } = props;
-  const { root } = useOutlineReads(issue);
+export function HeadingLine({
+  issue,
+  root,
+}: {
+  readonly issue: SlotProps["issue"];
+  readonly root: TreeNode;
+}): ReactNode {
   const groups = useOfferedHeadings();
-  const shown = filterShown(useOfferedFilter(), useStateOn());
+  const shown = useFilterShown(useOfferedFilter(), useStateOn());
   const pane = usePane();
   const lineNames = useIssueNames(issue.key);
   const hanger = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
   const box = useOneLineBox(measure);
   const [at, setAt] = useState<HeadingAt | undefined>(undefined);
+  // The groups the watch's callbacks read, held so that a view handing over new groups with the
+  // same heads - its decisions, asks or names read again - reads the heads and the line again
+  // without setting the watch up anew; and the groups the last reading read.
+  const offered = useRef(groups);
+  offered.current = groups;
+  const readWith = useRef<HeadingGroups | undefined>(undefined);
+  const reread = useRef<(() => void) | undefined>(undefined);
+  const heads = groups?.heads;
   useLayoutEffect(() => {
     const page = hanger.current?.closest("[data-issue-page]");
-    if (groups === undefined || page === null || page === undefined) {
+    if (heads === undefined || page === null || page === undefined) {
       setAt(undefined);
       return;
     }
-    let heads: readonly HTMLElement[] = [];
+    let found: readonly HTMLElement[] = [];
     let stale = true;
     let frame = 0;
     const read = () => {
       frame = 0;
       const hung = hanger.current;
       if (hung === null) return;
+      readWith.current = offered.current;
       if (stale) {
-        heads = [...page.querySelectorAll<HTMLElement>(groups.heads)].filter(
-          (head) => head.closest(NOT_THE_COLUMN) === null
+        // The pane holds no group head of the content column.
+        found = [...page.querySelectorAll<HTMLElement>(heads)].filter(
+          (head) => head.closest(CONTENTS_PANE) === null
         );
         stale = false;
       }
       const next = headingAt({
-        count: heads.length,
+        count: found.length,
         edge: hung.getBoundingClientRect().top,
         height: hung.querySelector("[data-heading-line]")?.getBoundingClientRect().height ?? 0,
         idAt: (index) => {
-          const head = heads[index];
-          return head === undefined ? undefined : groups.idOf(head);
+          const head = found[index];
+          return head === undefined ? undefined : offered.current?.idOf(head);
         },
-        topAt: (index) => heads[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
+        topAt: (index) => found[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
       });
       setAt((held) => (held?.id === next?.id && held?.push === next?.push ? held : next));
     };
     const later = () => {
       if (frame === 0) frame = requestAnimationFrame(read);
     };
-    const changed = () => {
-      stale = true;
-      later();
-    };
-    const rows = new MutationObserver(changed);
+    // A change inside the pane changes no head of the column, and no place of one.
+    const rows = new MutationObserver((records) => {
+      if (
+        records.some(
+          ({ target }) => !(target instanceof Element) || target.closest(CONTENTS_PANE) === null
+        )
+      ) {
+        stale = true;
+        later();
+      }
+    });
     rows.observe(page, { childList: true, subtree: true });
     window.addEventListener("scroll", later, { passive: true });
     window.addEventListener("resize", later);
+    reread.current = () => {
+      cancelAnimationFrame(frame);
+      stale = true;
+      read();
+    };
     read();
     return () => {
       cancelAnimationFrame(frame);
       rows.disconnect();
       window.removeEventListener("scroll", later);
       window.removeEventListener("resize", later);
+      reread.current = undefined;
     };
+  }, [heads]);
+  // New groups with the same heads: the heads and the line are read again in this commit.
+  useLayoutEffect(() => {
+    if (groups !== readWith.current) reread.current?.();
   }, [groups]);
   const words = at === undefined ? undefined : groups?.words.get(at.id);
   // What the line draws of its parts on its one line: its counts, or the filter's words where a
   // state is on, where they fit beside the whole of what it names; else what it names alone, cut
   // at a word where even that does not fit.
-  const drawn = useMemo(() => {
-    if (words === undefined) return undefined;
-    const references = referenceStandIns(lineNames);
-    const text = words.pageWords === true ? words.words : references.standIn(words.words);
-    const named = (line: string) => (words.pageWords === true ? line : references.named(line));
-    const whole = drawnLine(firstLineOf(text));
-    if (box === undefined) return { after: true, line: named(whole) };
-    const widthOf = (part: string, rem: number, weight?: number) => box.widthOf(part, rem, weight);
-    const before =
-      (words.mark === undefined ? 0 : MARK_WIDTH + LINE_ROW.gap) +
-      (words.lead === undefined ? 0 : widthOf(words.lead, WORDS_REM, 600) + LINE_ROW.gap);
-    const after =
-      shown === undefined
-        ? words.counts.reduce(
-            (sum, part) => sum + LINE_ROW.gap + widthOf(part.words, COUNTS_REM, 500),
-            0
-          )
-        : LINE_ROW.gap + widthOf(filterShownText(shown), COUNTS_REM, 500);
-    const room = box.width - LINE_ROW.padding;
-    const cutAt = (parts: number) =>
-      oneLineCut({
-        after: parts,
-        before,
-        room,
-        text,
-        widthOf: (line) => widthOf(named(line), WORDS_REM),
-      });
-    const beside = cutAt(after);
-    if (!beside.under && drawnLine(beside) === whole) return { after: true, line: named(whole) };
-    return { after: false, line: named(drawnLine(cutAt(0))) };
-  }, [box, lineNames, shown, words]);
+  const drawn = useMemo(
+    () =>
+      words === undefined
+        ? undefined
+        : headingLineCut({
+            box,
+            lead: words.lead,
+            lineNames,
+            marked: words.mark !== undefined,
+            padding: LINE_PADDING,
+            pageWords: words.pageWords === true,
+            parts:
+              shown === undefined
+                ? words.counts.map((part) => part.words)
+                : [filterShownText(shown)],
+            words: words.words,
+          }),
+    [box, lineNames, shown, words]
+  );
   return (
     <div
       className="absolute inset-x-0 top-full -mt-px overflow-hidden"

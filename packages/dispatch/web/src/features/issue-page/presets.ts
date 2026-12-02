@@ -4,10 +4,11 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
 /**
  * The page with no filter on, and the four filters, as views of the one tree.
  *
- * With no filter on - Conversation - the view is the whole tree, folded to the frontier by the
- * outline (`tree-fold.ts`). The words filter (`?q=`) narrows it to the nodes whose words hold
- * what is typed together with the chain above each, which is drawn faint and marked as context
- * (`data-node-context`), so a match is read where it stands in the conversation.
+ * With no filter on - Conversation - the view is the whole tree, every level of it drawn, and
+ * only the reader's own folds hide a branch (`tree-fold.ts`). The words filter (`?q=`) narrows it
+ * to the nodes whose words hold what is typed together with the chain above each, which is drawn
+ * faint and marked as context (`data-node-context`), so a match is read where it stands in the
+ * conversation.
  *
  * A filter draws as rows its own kinds and no other (R2): Spec the requirements; Verification
  * each requirement as context with the checks under it and their results; Plan the plan tasks;
@@ -81,11 +82,6 @@ export interface PresetView {
   /** The ids of the rows drawn as context: with no filter on, the chain above a match of the
    *  words filter; under Verification, each requirement. */
   readonly context: ReadonlySet<string>;
-  /** Whether this view is filtered at all: false for the page with no filter on and no words
-   *  typed, whose fold is the frontier's alone (R1). While one is, every branch the view kept
-   *  is drawn open (`IssueTree.tsx`): a filter exists to show what it matched, and the fold may
-   *  not hide it. */
-  readonly filtering: boolean;
   /** How many distinct nodes of the view's main kind it draws: a check drawn under two
    *  requirements is one node, so this is what the control's own count says. */
   readonly matches: number;
@@ -163,16 +159,14 @@ function conversationView(
     else context.add(node.id);
     return { ...node, children, held: heldBy(children) };
   };
-  const filtering = wanted !== "";
   const pruned = prune(root);
   if (pruned !== undefined) {
-    return { context, filtering, matches: matched.size, root: pruned, rootRow: true };
+    return { context, matches: matched.size, root: pruned, rootRow: true };
   }
   // Nothing under the issue matched, so the view is the issue alone, drawn as context.
   context.add(root.id);
   return {
     context,
-    filtering,
     matches: 0,
     root: { ...root, children: [], held: 0 },
     rootRow: true,
@@ -236,7 +230,6 @@ function filterView(
   const top = root.children.flatMap((child) => lift(child).rows);
   return {
     context,
-    filtering: true,
     matches: matched.size,
     root: { ...root, children: top, held: heldBy(top) },
     rootRow: false,

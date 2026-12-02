@@ -2,7 +2,7 @@ import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageInkBg, pageListLine, pageStateText } from "../../theme/classes";
+import { pageInkBg, pageListLine } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
@@ -24,6 +24,7 @@ import {
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
 import { queryTyped } from "./verification-filter/VerificationFilterBody";
+import { CHECK_STATES, checkTone } from "./verification-filter/verification-states";
 
 /** Each sentence's label, in the order the summary holds them (R8). */
 const LABELS = [
@@ -31,12 +32,6 @@ const LABELS = [
   CONTROL_LABELS.in_short_why,
   CONTROL_LABELS.in_short_done,
 ] as const;
-
-// A copy of `VerificationFilterBody.tsx`'s private `CHECK_STATES`, its doc included: that file
-// may export nothing but `CAP` in this change. The copy goes once that file exports its own,
-// which this file then imports.
-/** The seven states a check can be in, in the order the page declares them. */
-const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 
 /** What the two rows under the sentences count (`briefCounts`). */
 export interface BriefCounts {
@@ -323,16 +318,6 @@ function PlanCount({ plan }: { plan: PresetSignal | undefined }): ReactNode {
   );
 }
 
-// A copy of `VerificationFilterBody.tsx`'s private `checkTone`: that file may export nothing but
-// `CAP` in this change, and the two rows colour a state as its legend does only while the two
-// stay the same. The copy goes once that file exports its own, which this file then imports.
-/** How a check's state is coloured, as the Verification view colours it: the passed green and the
- *  failed red, and the quiet grey for the five states that are neither. */
-function stateTone(state: CheckState): string {
-  if (state === "passed") return pageStateText.passed;
-  return state === "failed" ? pageStateText.failed : pageStateText.quiet;
-}
-
 /** The number of the issue's checks and its noun ("6 checks", "1 check"), then each state that
  *  holds a check as its shape, its count and its word, each a count held whole on the row's line
  *  (`BriefRow`), or the page's line for an issue with no check. */
@@ -356,7 +341,7 @@ function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
           key={state}
         >
           <NodeGlyph
-            className={`size-3 shrink-0 ${stateTone(state)}`}
+            className={`size-3 shrink-0 ${checkTone(state)}`}
             token={GLYPH_TOKENS.states.check[state]}
           />
           <span {...authorText}>{count}</span>{" "}

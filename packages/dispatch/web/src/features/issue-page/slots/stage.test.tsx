@@ -9,9 +9,8 @@ import { api } from "../../../api/client";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { useRowOnScreen } from "../NodeRow";
+import { useViewRowOnScreen } from "../NodeRow";
 import { CONTROL_LABELS } from "../page-words";
-import { useOpeningFocus } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
 import { drawAtBrowserEntry, drawnSlot, drawStage } from "./stage-fixtures";
@@ -116,13 +115,12 @@ test("a view whose read is refused puts the focus on its Retry", async () => {
 });
 
 /** A row of a stand-in view's tree, which places itself on screen as a view's rows do
- *  (`useRowOnScreen`), but not while it holds the view's opening focus (`useOpeningFocus`), and
- *  which the browser lays out far below the window's foot. */
+ *  (`useViewRowOnScreen`), but not while it holds the view's opening focus, and which the browser
+ *  lays out far below the window's foot. */
 function PlacedRow({ children, tabStop }: { children: ReactNode; tabStop: boolean }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   const [focused, setFocused] = useState(false);
-  const opening = useOpeningFocus(row);
-  const press = useRowOnScreen(row, focused, undefined, !opening);
+  const press = useViewRowOnScreen(row, focused);
   return (
     <div
       aria-level={1}

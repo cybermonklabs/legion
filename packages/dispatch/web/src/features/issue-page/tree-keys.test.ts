@@ -126,10 +126,8 @@ test("the decision behind a check is the one that informed the requirement it se
 
 test("a row is told from another by the path from the root down to it", () => {
   const one = node("spec#b-r1", "requirement");
-  expect(rowKeyOf({ kind: "node", level: 2, node: one, trail: ["CORE-1"] })).toBe(
-    "CORE-1>spec#b-r1"
-  );
-  expect(rowKeyOf({ kind: "node", level: 1, node: one, trail: [] })).toBe("spec#b-r1");
+  expect(rowKeyOf({ level: 2, node: one, trail: ["CORE-1"] })).toBe("CORE-1>spec#b-r1");
+  expect(rowKeyOf({ level: 1, node: one, trail: [] })).toBe("spec#b-r1");
 });
 
 // R9: a check that serves two requirements is one node built under both (`issue-tree.ts`), so

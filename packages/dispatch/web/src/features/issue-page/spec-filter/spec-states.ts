@@ -8,6 +8,8 @@ import {
   sentenceCase,
   VERIFICATION_WORDS,
 } from "../page-words";
+import { STATEMENT_STATES } from "../verification-filter/statement-state";
+import { STATEMENT_TONES } from "../verification-filter/verification-states";
 import type { ViewFilter } from "../view-row-tools";
 import type { SpecMark, SpecReading } from "./spec-decided-by";
 
@@ -19,16 +21,16 @@ import type { SpecMark, SpecReading } from "./spec-decided-by";
  * rules.
  */
 
-/** The four marks, in the order the legend and the menu draw them. */
-export const SPEC_STATES: readonly SpecMark[] = ["met", "not_met", "unknown", "no_check"];
+/** The four marks, in the order the legend and the menu draw them: a statement's three states,
+ *  then No check. */
+export const SPEC_STATES: readonly SpecMark[] = [...STATEMENT_STATES, "no_check"];
 
 /** The colour each mark is drawn in, which repeats what its shape and the legend's word say
- *  (R6): met in the passed green, not met and no check in the failed red, unknown quiet. */
+ *  (R6): a statement's state in its own colour (`STATEMENT_TONES`), and no check in the failed
+ *  red. */
 export const MARK_TONES: Readonly<Record<SpecMark, string>> = {
-  met: pageStateText.passed,
+  ...STATEMENT_TONES,
   no_check: pageStateText.failed,
-  not_met: pageStateText.failed,
-  unknown: pageStateText.quiet,
 };
 
 /** The shape of a mark: how a statement stands, or that no check serves it. */

@@ -4,7 +4,7 @@ import type { CheckBlock } from "../../../api/types";
 import { filterShown } from "../view-row-tools";
 import { verificationReading } from "./statement-state";
 import { check, checkNode, result, statementNode, verificationView } from "./verification-fixtures";
-import { narrowedReading, verificationFilter } from "./verification-states";
+import { drawnReading, verificationFilter } from "./verification-states";
 
 /**
  * The Verification view's states in the view row's Filter menu (design parts 5 and 5.3): a
@@ -103,22 +103,41 @@ test("the menu offers All with the issue's statements, a check's seven states an
 });
 
 test("Failed leaves each statement that holds a failed check with that check alone, and the failed checks that serve none", () => {
-  expect(drawn(narrowedReading(READING, "failed"))).toEqual({
+  expect(drawn(drawnReading(READING, READING, false, "failed"))).toEqual({
     loose: [checkNode(LOOSE_FAILED).id],
     statements: [{ checks: [checkNode(FAILED).id], id: NOT_MET.id }],
   });
-  expect(drawn(narrowedReading(READING, "no-result"))).toEqual({
+  expect(drawn(drawnReading(READING, READING, false, "no-result"))).toEqual({
     loose: [checkNode(NO_RESULT).id],
     statements: [],
   });
 });
 
 test("a statement's state leaves the statements in it with every check, and no check that serves none", () => {
-  expect(drawn(narrowedReading(READING, "met"))).toEqual({
+  expect(drawn(drawnReading(READING, READING, false, "met"))).toEqual({
     loose: [],
     statements: [{ checks: [checkNode(PASSED).id], id: MET.id }],
   });
-  expect(drawn(narrowedReading(READING, undefined))).toEqual(drawn(READING));
+  expect(drawn(drawnReading(READING, READING, false, undefined))).toEqual(drawn(READING));
+});
+
+// A words query that leaves out a statement's failed check never changes how the statement
+// stands: under a statement's state the view, and the Checks index read by the same rule, keep
+// the statements the issue's reading says stand in it, and no other.
+test("under a words query a statement's state narrows by how the issue says each statement stands", () => {
+  const queried = verificationReading({
+    checks: CHECKS,
+    view: verificationView([
+      statementNode("r1", "The page draws the checks.", [checkNode(PASSED)]),
+      MET,
+    ]),
+  });
+  expect(drawn(drawnReading(queried, READING, true, "met")).statements).toEqual([
+    { checks: [checkNode(PASSED).id], id: MET.id },
+  ]);
+  expect(drawn(drawnReading(queried, READING, true, "not_met")).statements).toEqual([
+    { checks: [checkNode(PASSED).id], id: NOT_MET.id },
+  ]);
 });
 
 test("with a state on, the view says how many of the issue's rows stand in it, in their noun", () => {

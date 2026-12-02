@@ -516,10 +516,10 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   expect(bodyStates(tree, [regressed])).toEqual(["failed"]);
   // Every level is drawn (design part 5.1), so the statement is open down to the check.
   const rows = treeRows(tree);
-  expect(rows.find((row) => row.kind === "node" && row.node.id === statement)).toMatchObject({
+  expect(rows.find((row) => row.node.id === statement)).toMatchObject({
     expanded: true,
   });
-  expect(rows.some((row) => row.kind === "node" && row.node.id === checkId("c-one"))).toBe(true);
+  expect(rows.some((row) => row.node.id === checkId("c-one"))).toBe(true);
   expect(filterSignals(tree, "").verification).toEqual({
     count: 1,
     flag: { count: 1, word: "failing" },

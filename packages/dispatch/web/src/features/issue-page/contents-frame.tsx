@@ -33,14 +33,13 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useDialog, useMediaQuery } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { useAddressTarget } from "./address-target";
 import { ContentsChosen } from "./contents-chosen";
-import { useWatchReaderPlace } from "./current-point";
 import {
   CONTENTS_HEAD_ATTRIBUTE,
   CONTENTS_HEAD_LINE,
   CONTENTS_SCROLLER_ATTRIBUTE,
 } from "./IssueContents";
+import { rowLayerControl } from "./IssuePresets";
 import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
 import { issueAddress } from "./issue-address";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
@@ -55,7 +54,7 @@ import { specSummary } from "./spec-summary";
 
 /** The width the Contents pane may stand beside the content column from (R8, R14, design part
  *  3): 1024 px, in `rem` so it switches with Tailwind's `lg:` at any default font size. */
-export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
+const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
  *  up, 14 px below it. The view row takes it, and so does the frame around the box every view
@@ -102,33 +101,29 @@ export function drawsContents(preset: Preset): boolean {
   return preset === "conversation" || isFilter(preset);
 }
 
-/** The window's width and Details' width as the frame reads them (`FrameWidths`). */
-interface FrameWidths {
-  readonly details: number;
-  readonly window: number;
-}
-
 /** Details' own box: the drawer, and not the control that opens it, which carries the same
  *  mark. */
 const DETAILS_BOX = `aside[${DETAILS_ATTRIBUTE}]`;
 
-/** The widths every reader of the frame shares, read once for the page. */
-let frameWidths: FrameWidths | undefined;
+/** How the pane stands, which every reader of the frame shares, read once for the page and
+ *  replaced only where it stands otherwise or at another width, so a resize that moves neither
+ *  draws no reader again. */
+let frameFit: PaneFit | undefined;
 const widthListeners = new Set<() => void>();
 let detailsBox: Element | null = null;
 let detailsSizes: ResizeObserver | undefined;
 
-/** The widths now: the window's, and Details' box's, 0 while it is closed (`hidden`). */
-function measuredWidths(): FrameWidths {
-  const box = document.querySelector(DETAILS_BOX);
-  return {
-    details: box === null ? 0 : Math.round(box.getBoundingClientRect().width),
-    window: window.innerWidth,
-  };
+/** How the pane stands at the window's width now and Details' box's, `box`, 0 while it is
+ *  closed (`hidden`) or not drawn. */
+function measuredFit(box: Element | null): PaneFit {
+  return paneFit(
+    window.innerWidth,
+    box === null ? 0 : Math.round(box.getBoundingClientRect().width)
+  );
 }
 
 /** Reads the widths again, watches Details' box where it has changed - the margin's code loads
- *  after the page's first paint - and tells every reader where a width moved. */
+ *  after the page's first paint - and tells every reader where the pane's fit moved. */
 function readFrameWidths(): void {
   const box = document.querySelector(DETAILS_BOX);
   if (box !== detailsBox) {
@@ -140,9 +135,9 @@ function readFrameWidths(): void {
       detailsSizes.observe(box);
     }
   }
-  const next = measuredWidths();
-  if (next.details === frameWidths?.details && next.window === frameWidths.window) return;
-  frameWidths = next;
+  const next = measuredFit(box);
+  if (next.stands === frameFit?.stands && next.width === frameFit.width) return;
+  frameFit = next;
   for (const listener of widthListeners) listener();
 }
 
@@ -160,9 +155,15 @@ function subscribeFrameWidths(listener: () => void): () => void {
   };
 }
 
-function currentFrameWidths(): FrameWidths {
-  frameWidths ??= measuredWidths();
-  return frameWidths;
+function currentFrameFit(): PaneFit {
+  frameFit ??= measuredFit(document.querySelector(DETAILS_BOX));
+  return frameFit;
+}
+
+/** Whether the pane fits beside the content column as the frame reads it now, for a reader that
+ *  draws again only when that flips. */
+function currentFrameFits(): boolean {
+  return currentFrameFit().stands;
 }
 
 /** Every caller of `usePaneHidden` mounted now, each told when the stored choice may have
@@ -197,11 +198,13 @@ function storedHidden(login: string | undefined): boolean {
  * Whether the reader hid the Contents pane, and the one way to change it: the reader's own
  * preference (`userPreference.ts`'s `issue.contents-pane`), kept in this browser for the
  * signed-in login as `hidden` or `shown`, written by the pane's Hide and by the Outline control's
- * press, read by the pane and the view row (design parts 3, 3.3). It is not `useUserPreference`,
- * whose callers each keep a state of their own until they mount again, for the reason
- * `choice.ts` gives: here every caller reads one store, a write tells every caller at once, and
- * another tab's write arrives by the `storage` event. With nobody signed in the pane is shown and
- * a write stores nothing; a write the browser refuses changes nothing.
+ * press, read by the pane and the view row (design parts 3, 3.3). Every caller reads one store, a
+ * write tells every caller at once, and another tab's write arrives by the `storage` event, as
+ * `useUserPreference`'s callers are told (`choice.ts`). It is not `useUserPreference` for three
+ * reasons: who is signed in is read as the tree reads it (`EVENT_FRESH`), so the pane drawn later
+ * asks for nothing again; a write the browser refuses changes nothing, where that hook throws; and
+ * with nobody signed in the pane is shown and a write changes nothing, where that hook still
+ * updates the readers in this tab.
  */
 export function usePaneHidden(): [boolean, (hidden: boolean) => void] {
   // Read as the tree reads it (`EVENT_FRESH`), so the pane drawn later asks for nothing again.
@@ -240,25 +243,42 @@ export interface PaneState {
   readonly width: number;
 }
 
+/** The shell opening or closing Details, which the frame's widths are read again at, before the
+ *  browser paints. */
+function useDetailsToggleRead(): void {
+  const detailsOpen = useMarginDrawer()?.open;
+  useLayoutEffect(() => {
+    if (detailsOpen !== undefined) readFrameWidths();
+  }, [detailsOpen]);
+}
+
 /**
  * Where the Contents pane stands on the page now (design part 3): beside the content column from
  * 1024 px (`CONTENTS_PANE_QUERY`), 25 % of the window within 280 and 420 px, 280 px while Details
  * is open, giving way while the column would keep less than 600 px (`paneFit`), and gone where
  * the reader hid it. The window's and Details' widths are read for the whole page once
  * (`readFrameWidths`), again on every resize of either, and when the shell opens or closes
- * Details, before the browser paints.
+ * Details, before the browser paints; a caller draws again where the pane's fit changes, not at
+ * every pixel of a resize.
  */
 export function usePane(): PaneState {
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
-  const widths = useSyncExternalStore(subscribeFrameWidths, currentFrameWidths);
-  const detailsOpen = useMarginDrawer()?.open;
-  useLayoutEffect(() => {
-    if (detailsOpen !== undefined) readFrameWidths();
-  }, [detailsOpen]);
+  const fit = useSyncExternalStore(subscribeFrameWidths, currentFrameFit);
+  useDetailsToggleRead();
   const [hidden, setHidden] = usePaneHidden();
-  const fit = paneFit(widths.window, widths.details);
   const fits = paned && fit.stands;
   return { fits, hidden, setHidden, stands: fits && !hidden, width: fit.width };
+}
+
+/** Whether the Contents pane stands (`usePane`'s `stands`), for a caller that reads nothing else
+ *  of it and so draws again only where that flips: the Spec view's first group and the three
+ *  sentences above a view, which the pane holds where it stands. */
+export function usePaneStands(): boolean {
+  const paned = useMediaQuery(CONTENTS_PANE_QUERY);
+  const fits = useSyncExternalStore(subscribeFrameWidths, currentFrameFits);
+  useDetailsToggleRead();
+  const [hidden] = usePaneHidden();
+  return paned && fits && !hidden;
 }
 
 /** The marks of the Outline control and of the pane's Hide, each of which takes the focus from
@@ -293,19 +313,14 @@ const HEAD_CONTROL = `inline-flex shrink-0 items-center rounded-[7px] border px-
  * first, each under a heading line that sticks under the head.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
- * that stands in its place; that control shows it again (`OutlineSheet`).
- *
- * The page's reader's place is watched here, for the whole page, whether the pane stands or not
- * (`useWatchReaderPlace`): the node of the row at the top of the content column, or the node the
- * address names while it is on the screen.
+ * that stands in its place; that control shows it again (`OutlineSheet`). The reader's place its
+ * current mark stands on is watched by the view row's slot (`slots/view-row.tsx`), for the whole
+ * page, whether the pane stands or not.
  */
 export function IssueContentsPane(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { root } = useOutlineReads(issue);
-  const { reveal } = useAddressTarget(root, address);
-  useWatchReaderPlace(reveal?.at(-1)?.id);
   const pane = usePane();
   if (!drawsContents(address.preset) || !pane.stands) return null;
   return (
@@ -377,9 +392,8 @@ function ListIcon(): ReactNode {
  * from 600 px a side sheet from the left edge, 400 px wide (the window less 56 px where that is
  * less), over a shade whose press closes it; both from the top of the screen to its foot, so no
  * part of the page stands behind its head (K5). The sheet is one scroller, as the pane is: its
- * head stays at its top, with `tools` - the controls a view hands it below 1024 px, part N's
- * version control once N's merge brings it; the words box is the view row's Filter menu's - and
- * Close at the right, and under it `slots/contents.tsx`'s sections, In short not among them
+ * head stays at its top, with Close at its right - the words box is the view row's Filter
+ * menu's - and under it `slots/contents.tsx`'s sections, In short not among them
  * (`ContentsSentences`): wherever the sheet stands the view draws them above its first row. It
  * opens as the list says (`IssueContents.tsx`'s `openingScroll`) with the focus on the current
  * entry, else on the first line it shows, so no words box takes the caret and no phone's
@@ -390,13 +404,11 @@ function ListIcon(): ReactNode {
 export function OutlineSheet({
   compact = false,
   slot,
-  tools,
 }: {
   /** Whether the control is drawn in its icon form, the word kept as its accessible name. */
   compact?: boolean;
   /** The page's slot props, which the sheet hands `slots/contents.tsx`. */
   slot: SlotProps;
-  tools?: ReactNode;
 }): ReactNode {
   const pane = usePane();
   const [open, setOpen] = useState(false);
@@ -429,9 +441,7 @@ export function OutlineSheet({
         aria-expanded={shows ? undefined : open}
         aria-haspopup={shows ? undefined : "dialog"}
         aria-label={compact ? CONTROL_LABELS.outline : undefined}
-        className={`inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold ${
-          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
-        } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        className={rowLayerControl(compact)}
         onClick={() => {
           if (pane.hidden) pane.setHidden(false);
           if (shows) focusNextFrame(HIDE_ATTRIBUTE);
@@ -468,12 +478,9 @@ export function OutlineSheet({
                 {...ISSUE_LAYER_MARK}
               >
                 <div
-                  className={`sticky top-0 z-[2] flex shrink-0 items-center gap-2 px-3.5 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
+                  className={`sticky top-0 z-[2] flex shrink-0 items-center justify-end gap-2 px-3.5 ${CONTENTS_HEAD_LINE} ${pagePaneBg}`}
                   {...{ [CONTENTS_HEAD_ATTRIBUTE]: "" }}
                 >
-                  {/* The controls a view hands the sheet below 1024 px: part N's version
-                      control, once its merge brings it. The words box is the Filter menu's. */}
-                  <div className="flex min-w-0 flex-1 items-center gap-2">{tools}</div>
                   <button
                     className={HEAD_CONTROL}
                     onClick={close}
@@ -517,21 +524,30 @@ export function ThreeThingsAbove({
   readonly view: boolean;
 }): ReactNode {
   const { hash, search } = useLocation();
-  const { preset } = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
-  const { stands } = usePane();
+  const { filter, preset } = issueAddress(
+    props.route,
+    search,
+    hash,
+    primarySpec(props.issue)?.slug
+  );
+  const stands = usePaneStands();
   if (stands || !drawsContents(preset) || (preset === "spec" && view)) return null;
-  return <ThreeThingsOf {...props} />;
+  return <ThreeThingsOf filter={filter} issue={props.issue} />;
 }
 
 /** The three sentences and the two rows under them as the Contents slot reads them
  *  (`slots/contents.tsx`): the spec's summary node of the tree the page holds, each reference it
  *  cites by the page's name for it, and the rows' counts over that tree and the words filter the
- *  view row counts its signals over (`briefCounts`). Its reads are the page's own, so it sends
- *  none. */
-function ThreeThingsOf({ issue, route }: SlotProps): ReactNode {
-  const { hash, search } = useLocation();
+ *  view row counts its signals over (`filter`, `briefCounts`). Its reads are the page's own, so
+ *  it sends none. */
+function ThreeThingsOf({
+  filter,
+  issue,
+}: {
+  readonly filter: string;
+  readonly issue: SlotProps["issue"];
+}): ReactNode {
   const specSlug = primarySpec(issue)?.slug ?? "";
-  const { filter } = issueAddress(route, search, hash, specSlug);
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   const summary = useMemo(() => specSummary(root, specSlug), [root, specSlug]);
   const counts = useMemo(

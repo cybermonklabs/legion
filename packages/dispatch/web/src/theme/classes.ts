@@ -974,6 +974,10 @@ export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h
  *  cover none of each other. */
 export const pageControlGap = "gap-2";
 
+/** The header's small bordered control (`pageHeaderControl`) at the page's control height, with
+ *  its hit area by touch (design part 4): the view row's Keys and a failed read's Retry. */
+export const pageSmallControl = `${pageHeaderControl} ${pageControlHeight} ${pageControlHitArea}`;
+
 /** A line of a list that is its own target (part 4): a Contents entry, an item of a menu. It is
  *  32 px with a mouse and 44 px by touch, and the whole line is its target; a line whose words
  *  wrap grows with them. It carries `pageControlHeight`'s mark, so a line that is a button
@@ -984,12 +988,23 @@ export const pageListLine = "dispatch-page-control min-h-8 any-pointer-coarse:mi
  *  of the line's height, which they share with a smaller signal on one baseline. */
 export const pageViewRowMenuItem = `${pageListLine} py-1.5 any-pointer-coarse:py-3 ${pageMenuItemLook}`;
 
+/** A link inside a line of words in the issue page's views: the hair-coloured underline marks it
+ *  as one, and it stays inside its line, which the 44 px floor leaves alone
+ *  (`dispatch-inline-link`, `styles.css`). */
+export const pageInlineLink =
+  "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
+
 /** The one width every view of the issue page draws its content at (R24): the whole width inside
  *  the page's inset (`issue-page/contents-frame.tsx`'s `PAGE_INSET`) at every window width, with
  *  no maximum. Each view's container takes it in place of a width of its own, so the page's edges
  *  stand still as the reader changes views. It stays centred, which a view's narrower phone rule
- *  (`max-[761px]:max-w-…`, as Plan's and Verification's) stands on below 762 px. */
+ *  (`max-[761px]:max-w-…`, as Plan's) stands on at 760 px and below. */
 export const pageColumn = "mx-auto w-full";
+
+/** The outline's column, and the Spec view's, which draws its rows as the outline does: the
+ *  page's one width (`pageColumn`), and on a phone 4 px from the left edge and 10 px from the
+ *  right, as the prototype's `#reading` is there, so the bullets keep the picture's place. */
+export const pageOutlineColumn = `${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {

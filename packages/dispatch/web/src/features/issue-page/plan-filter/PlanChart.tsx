@@ -28,18 +28,16 @@ import { chipName, drawnLine } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, landOnRow, useReleaseFocus } from "../IssueTree";
 import type { NodeChip, TreeNode } from "../issue-tree";
-import { useRowOnScreen } from "../NodeRow";
+import { useViewRowOnScreen } from "../NodeRow";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import { type OneLineBox, oneLineCut, useOneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { BLOCK_ATTRIBUTE_LABELS, CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { RowText } from "../RowText";
-import { useOpeningFocus } from "../tree-focus";
 import { moveToRow, treeEnterKey } from "../useTreeKeymap";
 import {
   type PlanChart as Chart,
   chainStarts,
-  chartPlaces,
   needsChip,
   type PlanBar,
   type PlanChartRow,
@@ -255,6 +253,7 @@ export function PlanChart({
   inView,
   land,
   onLanded,
+  places,
   readings,
   reveal,
 }: {
@@ -271,6 +270,9 @@ export function PlanChart({
   land: string | undefined;
   /** Says the address's node has taken the focus. */
   onLanded: (id: string) => void;
+  /** The place of each task of the whole plan's chart, by its id (`plan-order.ts`'s
+   *  `chartPlaces`), which the view reads once beside the chart. */
+  places: ReadonlyMap<string, number>;
   /** How the page names each target its batched read answered (`PublishedReferences.readings`),
    *  which an opened step names the statement it is drawn under by (`OpenedStep`). */
   readings: PublishedReferences["readings"];
@@ -282,9 +284,10 @@ export function PlanChart({
   const chart = useRef<HTMLDivElement | null>(null);
   const tree = useRef<HTMLDivElement | null>(null);
   const box = useOneLineBox(tree);
+  // Where each run of steps that needs nothing above it begins (`chainStarts`), read once per
+  // chart rather than at each keystroke of a words filter.
+  const starts = useMemo(() => chainStarts(whole.rows, places), [places, whole]);
   const rows = useMemo(() => {
-    const places = chartPlaces(whole.rows);
-    const starts = chainStarts(whole.rows);
     // The index of the last row drawn, so a row that a words filter draws after rows it left
     // out stands under a line wherever a chain began between the two.
     let drawnAt = -1;
@@ -295,7 +298,10 @@ export function PlanChart({
         row.kind === "bar" ? row.task : (tasks.find((one) => one.id === reveal) ?? tasks[0]);
       if (task === undefined) return [];
       const after = drawnAt;
-      const chainStart = after !== -1 && [...starts].some((at) => at > after && at <= index);
+      let chainStart = false;
+      if (after !== -1) {
+        for (let at = after + 1; at <= index && !chainStart; at += 1) chainStart = starts.has(at);
+      }
       drawnAt = index;
       const waitsOn = row.needs.flatMap((needed) => {
         const place = places.get(needed.id);
@@ -312,20 +318,23 @@ export function PlanChart({
         },
       ];
     });
-  }, [inView, reveal, whole]);
+  }, [inView, places, reveal, starts, whole]);
   // How many digits the plan's last place takes, which every place's column is as wide as.
   const digits = String(whole.rows.length).length;
   // The room a step's words have on its one line: the tree's width less the row's other parts.
-  const room =
-    box === undefined
-      ? 0
-      : box.width -
-        ROW.gutter -
-        box.widthOf("0".repeat(digits), LABEL_REM, 500) -
-        ROW.place -
-        ROW.gap -
-        ROW.cell -
-        ROW.padding;
+  const room = useMemo(
+    () =>
+      box === undefined
+        ? 0
+        : box.width -
+          ROW.gutter -
+          box.widthOf("0".repeat(digits), LABEL_REM, 500) -
+          ROW.place -
+          ROW.gap -
+          ROW.cell -
+          ROW.padding,
+    [box, digits]
+  );
   const [focused, setFocused] = useState<string | undefined>(undefined);
   // The row opened in place, by its key, which a press or Right opens and a second press, Escape
   // or Left closes.
@@ -387,52 +396,60 @@ export function PlanChart({
     readonly width: number;
   }>({ height: 0, paths: [], width: 0 });
   const focusedPlace = rows.find((place) => place.key === focused);
-  useLayoutEffect(() => {
+  // The read of the lines, which the chart's box's one observer calls too, with the focused step
+  // it is drawn for now.
+  const measureLinks = useRef(() => {});
+  measureLinks.current = () => {
     const element = chart.current;
     if (element === null) return;
-    const measure = () => {
-      const frame = element.getBoundingClientRect();
-      const labelAt = (row: HTMLElement | null) => {
-        const label = row?.querySelector("[data-plan-label]")?.getBoundingClientRect();
-        return label === undefined
-          ? undefined
-          : { x: label.left - frame.left, y: label.top - frame.top + label.height / 2 };
-      };
-      const to =
-        focusedPlace === undefined ? undefined : labelAt(rowHolding(element, focusedPlace.task.id));
-      const paths =
-        focusedPlace === undefined || to === undefined
-          ? []
-          : focusedPlace.row.needs.flatMap((needed) => {
-              const from = labelAt(rowHolding(element, needed.id));
-              if (from === undefined) return [];
-              const bend = Math.min(to.x, from.x) - LINE_BEND;
-              return [
-                {
-                  d: `M${from.x} ${from.y} C${bend} ${from.y} ${bend} ${to.y} ${to.x} ${to.y}`,
-                  of: `${needed.id} ${focusedPlace.task.id}`,
-                },
-              ];
-            });
-      // A pass that finds every line where it was keeps the lines held, and draws nothing anew.
-      setLinks((previous) =>
-        previous.height === frame.height &&
-        previous.width === frame.width &&
-        previous.paths.length === paths.length &&
-        paths.every(
-          (path, index) =>
-            previous.paths[index]?.d === path.d && previous.paths[index]?.of === path.of
-        )
-          ? previous
-          : { height: frame.height, paths, width: frame.width }
-      );
+    const frame = element.getBoundingClientRect();
+    const labelAt = (row: HTMLElement | null) => {
+      const label = row?.querySelector("[data-plan-label]")?.getBoundingClientRect();
+      return label === undefined
+        ? undefined
+        : { x: label.left - frame.left, y: label.top - frame.top + label.height / 2 };
     };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const resized = new ResizeObserver(measure);
+    const to =
+      focusedPlace === undefined ? undefined : labelAt(rowHolding(element, focusedPlace.task.id));
+    const paths =
+      focusedPlace === undefined || to === undefined
+        ? []
+        : focusedPlace.row.needs.flatMap((needed) => {
+            const from = labelAt(rowHolding(element, needed.id));
+            if (from === undefined) return [];
+            const bend = Math.min(to.x, from.x) - LINE_BEND;
+            return [
+              {
+                d: `M${from.x} ${from.y} C${bend} ${from.y} ${bend} ${to.y} ${to.x} ${to.y}`,
+                of: `${needed.id} ${focusedPlace.task.id}`,
+              },
+            ];
+          });
+    // A pass that finds every line where it was keeps the lines held, and draws nothing anew.
+    setLinks((previous) =>
+      previous.height === frame.height &&
+      previous.width === frame.width &&
+      previous.paths.length === paths.length &&
+      paths.every(
+        (path, index) =>
+          previous.paths[index]?.d === path.d && previous.paths[index]?.of === path.of
+      )
+        ? previous
+        : { height: frame.height, paths, width: frame.width }
+    );
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the lines are read again as the focused step changes, which `measureLinks` reads
+  useLayoutEffect(() => {
+    measureLinks.current();
+  }, [focusedPlace]);
+  // One observer of the chart's box for its life, which reads the lines again as it resizes.
+  useLayoutEffect(() => {
+    const element = chart.current;
+    if (element === null || typeof ResizeObserver === "undefined") return;
+    const resized = new ResizeObserver(() => measureLinks.current());
     resized.observe(element);
     return () => resized.disconnect();
-  }, [focusedPlace]);
+  }, []);
 
   /** The chart's rows as the browser holds them, steps and cycles, in the order of `rows`. */
   const items = (): HTMLElement[] => [
@@ -715,8 +732,7 @@ function ChartRow({
   tabStop: boolean;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
-  const opening = useOpeningFocus(ref);
-  const press = useRowOnScreen(ref, focused, undefined, !opening);
+  const press = useViewRowOnScreen(ref, focused);
   const { row, task } = place;
   const look = focused
     ? place.chainStart

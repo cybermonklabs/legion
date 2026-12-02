@@ -1,6 +1,7 @@
 import type { TreeNode } from "../issue-tree";
-import { type CheckState, NODE_STATE_WORDS } from "../page-words";
+import type { CheckState } from "../page-words";
 import type { CheckReading, VerificationReading } from "./statement-state";
+import { CHECK_STATES } from "./verification-states";
 
 /**
  * The Verification view's index (design part 3.2, the Checks section of the Contents pane and the
@@ -14,9 +15,6 @@ import type { CheckReading, VerificationReading } from "./statement-state";
 /** The group id of the checks that serve no statement (design part 5.3): their index line's,
  *  their heading line's and, once the view draws its groups, their group's. */
 export const NO_STATEMENT_GROUP = "no-statement";
-
-/** The seven states a check can be in, in the order the page declares them. */
-const CHECK_STATES = Object.keys(NODE_STATE_WORDS.check) as CheckState[];
 
 /** One line of the Checks index. */
 export interface VerificationIndexLine {

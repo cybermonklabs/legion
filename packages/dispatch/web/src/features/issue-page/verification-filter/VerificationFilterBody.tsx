@@ -19,6 +19,7 @@ import {
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
+  pageInlineLink,
   pageKindBullet,
   pageKindTag,
   pageWordsText,
@@ -38,9 +39,8 @@ import { PublishedReferenceNames, type PublishedReferences } from "../../refs/re
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { drawnLine, firstLineOf } from "../first-line";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
-import { presetPath } from "../issue-address";
+import { blockPath } from "../issue-address";
 import { lineWordsRaw, type NodeChip, type TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
@@ -48,10 +48,9 @@ import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import {
+  headingLineCut,
   type LineNames,
   type OneLineBox,
-  oneLineCut,
-  referenceStandIns,
   useIssueNames,
   useOneLineBox,
 } from "../one-line";
@@ -79,9 +78,9 @@ import {
   type FilterShown,
   FilterShownLine,
   FilterShownWords,
-  filterShown,
   filterShownText,
   stateIn,
+  useFilterShown,
   useOfferFilter,
   useStateOn,
   type ViewFilter,
@@ -101,9 +100,9 @@ import {
 } from "./verification-index";
 import {
   checkTone,
+  type DrawnStatement,
+  drawnReading,
   eachCheckOnce,
-  narrowedChecks,
-  narrowedStatements,
   VERIFICATION_STATES,
   verificationFilter,
 } from "./verification-states";
@@ -288,22 +287,23 @@ export function VerificationFilterBody({
 }): ReactNode {
   // The query's reading, which says which rows the body draws, and the issue's, which every row
   // drawn is read from and which says how the issue stands. With no query typed `whole` is not
-  // given, and the two are one reading.
+  // given, and the two are one reading. The issue's is read again only where `whole` or the
+  // checks change, not at each keystroke of a query.
   const queried = whole !== undefined;
   const read = useMemo(() => verificationReading({ checks, view }), [checks, view]);
-  const issue = useMemo(
-    () => (whole === undefined ? read : verificationReading({ checks, view: whole })),
-    [checks, read, whole]
+  const wholeReading = useMemo(
+    () => (whole === undefined ? undefined : verificationReading({ checks, view: whole })),
+    [checks, whole]
   );
-  const statements = useMemo(() => drawnStatements(read, issue, queried), [issue, queried, read]);
-  const table = useMemo(() => drawnTable(read, issue, queried), [issue, queried, read]);
+  const issue = wholeReading ?? read;
   // Which state the reader narrowed the body to, in the view row's Filter menu (design part 5.3):
   // a check's or a statement's, which the address holds (`?state=`); nothing is narrowed until
   // they choose one.
   const on = stateIn(VERIFICATION_STATES, useStateOn());
-  const shown = useMemo(() => narrowedStatements(statements, on), [on, statements]);
-  const loose = useMemo(() => narrowedChecks(table.loose, on), [on, table.loose]);
-  const others = on === undefined ? table.others : NO_ROWS;
+  // What the body draws, as the Checks index counts it (`verification-states.ts`'s
+  // `drawnReading`).
+  const drawn = useMemo(() => drawnReading(read, issue, queried, on), [issue, on, queried, read]);
+  const { loose, others, statements: shown } = drawn;
   // How many checks each group draws, by its id, once the reader pressed its control: 50 until
   // then (`verification-groups.ts`).
   const [pages, setPages] = useState<ReadonlyMap<string, number>>(NO_PAGES);
@@ -321,30 +321,32 @@ export function VerificationFilterBody({
   const matched = read.statements.length > 0 || read.loose.length > 0 || read.others.length > 0;
   // The rows are drawn once all three reads hold an answer, and not while one is out or failed.
   const answered = reads.state === "answered";
-  const rows = answered && holds ? treeRows(view.id, groups, others) : [];
+  const rows = useMemo(
+    () => (answered && holds ? treeRows(view.id, groups, others) : []),
+    [answered, groups, holds, others, view.id]
+  );
   // What the body hands the view row's Filter control (`verification-states.ts`): its states
   // with the issue's counts once all three reads have answered, and the words of what it shows
   // while one is on, which its header and its headings say.
   const filter = useMemo(() => verificationFilter(answered ? issue : undefined), [answered, issue]);
   useOfferFilter(filter);
-  const filterWords = filterShown(filter, on);
+  const filterWords = useFilterShown(filter, on);
   // Each group's heading (`GroupHead`): each statement drawn, by its number and its first line,
   // with its checks' counts by state as the Checks index counts them (`verification-index.ts`)
   // and its child issues' checks, and last the checks that serve none, with their count. The
   // heading line under the view row names the group whose heading has scrolled under it, by the
   // same words (`heading-line.tsx`).
-  const numbers = useMemo(() => statementNumbers(whole ?? view), [view, whole]);
+  const numbered = whole ?? view;
+  const numbers = useMemo(() => statementNumbers(numbered), [numbered]);
   const heads = useMemo(() => {
     const children = new Map(shown.map((statement) => [statement.node.id, statement.elsewhere]));
     return new Map(
-      verificationIndex({ ...issue, loose, statements: shown }, numbers).map(
-        (line): [string, GroupHead] => [
-          line.node?.id ?? NO_STATEMENT_GROUP,
-          groupHead(line, line.node === undefined ? 0 : (children.get(line.node.id) ?? 0)),
-        ]
-      )
+      verificationIndex(drawn, numbers).map((line): [string, GroupHead] => [
+        line.node?.id ?? NO_STATEMENT_GROUP,
+        groupHead(line, line.node === undefined ? 0 : (children.get(line.node.id) ?? 0)),
+      ])
     );
-  }, [issue, loose, numbers, shown]);
+  }, [drawn, numbers, shown]);
   const headings = useMemo<HeadingGroups>(
     () => ({
       heads: GROUP_HEADS,
@@ -363,7 +365,7 @@ export function VerificationFilterBody({
       new Map(
         issue.statements.flatMap(({ node }): [string, ServedStatement][] => {
           const number = numbers.get(node.id);
-          const to = specPath(node);
+          const to = blockPath(node, "spec");
           return node.reference === undefined || number === undefined || to === undefined
             ? []
             : [[node.reference, { number, to }]];
@@ -579,7 +581,7 @@ export function VerificationFilterBody({
       <Check
         check={check}
         issueKey={view.id}
-        kept={(group.statement?.kept ?? table.kept).get(check.node.id)}
+        kept={(group.statement?.kept ?? drawn.looseKept).get(check.node.id)}
         key={check.node.id}
         loose={group.statement === undefined}
         onPress={press}
@@ -702,7 +704,7 @@ export function VerificationFilterBody({
               ) : (
                 <Statement
                   context={context.has(group.id)}
-                  heading={heading(group.id, specPath(group.statement.node))}
+                  heading={heading(group.id, blockPath(group.statement.node, "spec"))}
                   key={group.id}
                   more={more(group.id, group.entries.length, group.left)}
                   rows={group.entries.map((one) => entry(group, one))}
@@ -722,174 +724,10 @@ export function VerificationFilterBody({
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
 }
 
-/** What one part of the body draws of its checks, a statement's or the checks' that serve none
- *  (`keptChecks`). */
-interface DrawnChecks {
-  /** Each check drawn, as the issue's reading of it says it stands, in the order that reading
-   *  holds them: the part's own checks and each check a result the query kept alone is drawn
-   *  with. */
-  readonly checks: readonly CheckReading[];
-  /** Each check among `checks` the query kept an earlier result of, by its node's id, with the
-   *  ids of those results: the check draws them under its latest result, and no other earlier
-   *  one, with its line of earlier results shut, so the view draws no result the reader neither
-   *  kept by the query nor opened. */
-  readonly kept: ReadonlyMap<string, ReadonlySet<string>>;
-  /** The ids of the results the query kept alone that are drawn with their check in `checks`,
-   *  and so as no row of their own. */
-  readonly lifted: ReadonlySet<string>;
-}
-
-/** A statement as the body draws it: the query's reading of it, with the state the issue's
- *  reading gives it, the count of its child issues' checks, and its checks as `keptChecks` draws
- *  them. */
-interface DrawnStatement extends StatementReading {
-  /** Each of its checks the query kept an earlier result of, with those results
-   *  (`DrawnChecks.kept`). */
-  readonly kept: ReadonlyMap<string, ReadonlySet<string>>;
-  /** How many checks the coverage read counts for the statement beyond every one the view with
-   *  no query holds under it, those behind its group's control included, which serve it from an
-   *  issue under this one. At 0 or less the statement draws no line for them. */
-  readonly elsewhere: number;
-}
-
-/**
- * Each statement of the query's reading (`read`), as the issue's reading (`issue`, the view with
- * no query) says it stands, so a query that leaves out a statement's own check never changes its
- * state, with its checks as `keptChecks` draws them. Its count of child issues' checks is the
- * checks the coverage read counts for it less the distinct checks the issue's reading holds under
- * it, so a query never counts this issue's own checks as a child's. A statement the issue's
- * reading does not hold is read from the query's reading alone. With no query typed (`queried`
- * false) the two readings are one, which keeps no result: every result is a child of its check
- * there, and counted as kept each would be drawn.
- */
-function drawnStatements(
-  read: VerificationReading,
-  issue: VerificationReading,
-  queried: boolean
-): DrawnStatement[] {
-  const standing = new Map(issue.statements.map((statement) => [statement.node.id, statement]));
-  return read.statements.map((statement) => {
-    const held = standing.get(statement.node.id) ?? statement;
-    const drawn = new Set(held.checks.map((check) => check.node.id)).size;
-    const { checks, kept } = queried
-      ? keptChecks(statement.checks, statement.node.children, held.checks)
-      : { checks: statement.checks, kept: NO_KEPT_CHECKS };
-    return {
-      ...statement,
-      checks,
-      elsewhere: (held.node.counts?.checks ?? 0) - drawn,
-      kept,
-      state: held.state,
-    };
-  });
-}
-
-/** The rows the body draws of its own after its statements (`drawnTable`). */
-interface DrawnTable {
-  /** Each check that serves no statement, in the order the issue's reading holds them. */
-  readonly loose: readonly CheckReading[];
-  /** Each of those checks the query kept an earlier result of, with those results
-   *  (`DrawnChecks.kept`). */
-  readonly kept: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Each other row the query's reading holds but a result drawn with its check: a node an
-   *  address named, which outranks the filter. */
-  readonly others: readonly TreeNode[];
-}
-
-/**
- * The rows the body draws after its statements: each check that serves no statement, and each
- * other row of the query's reading (`read`). Under a query (`queried`) its checks are drawn as
- * `keptChecks` draws a statement's, from the issue's reading (`issue`) of them and in the order
- * that reading holds them: the query's own, and each one a result the query kept alone is lifted
- * from. Such a result stands at the top of the query's view with its check as its parent line,
- * where the query's reading holds it among its other rows; it is drawn with its check instead,
- * and not as a row of its own. With no query typed the two readings are one, and the rows are
- * drawn as they read.
- */
-function drawnTable(
-  read: VerificationReading,
-  issue: VerificationReading,
-  queried: boolean
-): DrawnTable {
-  if (!queried) return { kept: NO_KEPT_CHECKS, loose: read.loose, others: read.others };
-  const { checks, kept, lifted } = keptChecks(read.loose, read.others, issue.loose);
-  return { kept, loose: checks, others: read.others.filter((node) => !lifted.has(node.id)) };
-}
-
-/** The `kept` of a part of the body drawn with no query, which keeps no result. */
-const NO_KEPT_CHECKS: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-
-/** What a state leaves of the other rows: one empty list for every render. */
-const NO_ROWS: readonly never[] = [];
-
 /** The pages of a body whose reader pressed no group's control, and the nodes of an address that
  *  names none: one value each for every render. */
 const NO_PAGES: ReadonlyMap<string, number> = new Map();
 const NO_NAMED: ReadonlySet<string> = new Set();
-
-/**
- * The checks one part of the body draws under a query, a statement's or the checks' that serve
- * none, in the order the issue's reading holds them in that part (`held`), each that reading of it
- * with the results the query kept of it: the part's own checks in the query's reading (`own`),
- * and each check whose result the query kept where it did not keep the check (from `rows`, the
- * rows the query's reading holds in that part). So every check drawn reads as it does with no
- * query, its state, its latest result and its count of earlier results alike, and stands where
- * it stands with no query, and matching more of a check never draws less of it. A check of the
- * query's own that the issue's reading does not hold is drawn after those, as the query's reading
- * has it.
- *
- * A query that matches a check's words keeps of its results those whose words it matches too,
- * and the query's reading takes the check's latest and earlier results from those alone
- * (`statement-state.ts`), so it can hold no latest and a short count; the results it does hold,
- * but the latest the issue's reading draws anyway, are the ones the query kept. A query that
- * matches a result's words and not its check's keeps the result and lifts it to where the check
- * stood, with the check as its parent line (`presets.ts`), where the query's reading draws no
- * check for it. That result is drawn with its check instead, read from the issue's reading, once
- * and as a row like any other (`lifted`). Where a result the query kept is not the check's
- * latest, the check draws it under its latest and leaves its other earlier results folded behind
- * their line (`kept`): a query that keeps one of a check's 26 results draws that one, not the 25
- * others.
- */
-function keptChecks(
-  own: readonly CheckReading[],
-  rows: readonly TreeNode[],
-  held: readonly CheckReading[]
-): DrawnChecks {
-  const kept = new Map<string, Set<string>>();
-  const keep = (check: string, result: string) => {
-    const results = kept.get(check);
-    if (results === undefined) kept.set(check, new Set([result]));
-    else results.add(result);
-  };
-  for (const check of own) {
-    const latest = (held.find((one) => one.node.id === check.node.id) ?? check).latest;
-    for (const result of [check.latest, ...check.earlier]) {
-      if (result !== undefined && result.id !== latest?.id) keep(check.node.id, result.id);
-    }
-  }
-  const ownIds = new Set(own.map((check) => check.node.id));
-  // The ids of the checks drawn: the part's own, and each check a kept result is lifted from.
-  const drawn = new Set(ownIds);
-  const lifted = new Set<string>();
-  for (const row of rows) {
-    const parent = row.type === "result" ? row.parentLine?.id : undefined;
-    if (parent === undefined || ownIds.has(parent)) continue;
-    const check = held.find((one) => one.node.id === parent);
-    if (check === undefined) continue;
-    drawn.add(parent);
-    lifted.add(row.id);
-    if (check.latest?.id !== row.id) keep(parent, row.id);
-  }
-  const heldIds = new Set(held.map((check) => check.node.id));
-  return {
-    checks: [
-      ...held.filter((check) => drawn.has(check.node.id)),
-      ...own.filter((check) => !heldIds.has(check.node.id)),
-    ],
-    kept,
-    lifted,
-  };
-}
 
 /** The ids of the rows the tree draws, in the order they stand on the page: the issue's row,
  *  each statement's followed by each check its group draws, each check that serves no statement,
@@ -954,10 +792,6 @@ const FACTS = "mt-1 min-w-0 @max-[30rem]:[&_dl]:grid-cols-[minmax(0,1fr)]";
 /** A group's control for the checks its pages do not draw yet ("10 more"): the page's control
  *  (design part 4), quiet, as the line of earlier results is. */
 const MORE_CONTROL = `inline-flex items-center rounded-md text-sm leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageControlHeight} ${pageControlHitArea} ${pageMutedText} ${focusVisibleRing}`;
-
-/** A link inside a line of words, as every such link of the page is drawn: it stays inside its
- *  line, and the 44 px floor leaves it alone (`styles.css`). */
-const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
 /** What a pointer's press inside a check's words or its results belongs to rather than to the
  *  row: a link or a button, whose press is its own (a link in the words, the copy control, the
@@ -1029,19 +863,6 @@ function moveTarget(
   }
 }
 
-/** The address of `node`'s statement in the Spec view: that view's own address on the issue that
- *  holds it (`presetPath`), with its block as the fragment, as Spec's link to its checks in this
- *  view is built (`SpecFilterBody.tsx`'s `verificationPath`); undefined where its reference names
- *  no block of an issue. */
-function specPath(node: Pick<TreeNode, "reference">): string | undefined {
-  const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
-  if (route === undefined || !("key" in route)) return undefined;
-  const block = "block" in route ? route.block : undefined;
-  return block === undefined
-    ? undefined
-    : `${presetPath(route.key, "spec")}${blockFragment(block.id)}`;
-}
-
 /** The issue and the block a check's reference names: the key of the issue whose Verification
  *  document holds it, and its block's id; undefined where its reference names no block of an
  *  issue. */
@@ -1071,7 +892,7 @@ function VerificationHeader({
   reading: VerificationReading;
   shown: FilterShown | undefined;
 }): ReactNode {
-  const checks = eachCheckOnce(reading).length;
+  const checks = useMemo(() => eachCheckOnce(reading).length, [reading]);
   const statements = reading.statements.length;
   return (
     <div
@@ -1215,12 +1036,8 @@ function headingWords(head: GroupHead): HeadingWords {
   };
 }
 
-/** The pixels a heading spends beside what it names: its own side padding and its link's, and the
- *  gap between its number and its first line, and between that line and its counts. */
-const HEADING_ROOM = { gap: 6, padding: 12 + 8 };
-/** The type of what a heading names, and of its counts, in `rem`: 14 and 12 px. */
-const HEADING_REM = 0.875;
-const COUNTS_REM = 0.75;
+/** The pixels a heading spends on its sides: its own side padding and its link's. */
+const HEADING_PADDING = 12 + 8;
 
 /**
  * A group's one-line heading (design part 5.3): a statement's number in bold and its first line,
@@ -1228,7 +1045,7 @@ const COUNTS_REM = 0.75;
  * outline names it (`referenceStandIns`), as a link to the statement in Spec (`to`); or the page's
  * words for the checks that serve none; then its counts, or while a state of the Filter menu is
  * on, what the view shows. The counts stand beside the whole first line where they fit, measured
- * as the heading line under the view row measures them (`heading-line.tsx`); where they do not,
+ * as the heading line under the view row measures them (`headingLineCut`); where they do not,
  * they give way and the first line is cut to the whole width, so the heading stays one line and
  * the name is cut last. Given way, the counts stay in the heading's text for a reader of the
  * page's text, and are drawn nowhere, so no text of theirs lies over the group's first check. It
@@ -1250,33 +1067,25 @@ function GroupHeading({
   shown: FilterShown | undefined;
   to: string | undefined;
 }): ReactNode {
-  const drawn = useMemo(() => {
-    const references = referenceStandIns(lineNames);
-    const text = head.pageWords ? head.words : references.standIn(head.words);
-    const named = (line: string) => (head.pageWords ? line : references.named(line));
-    const whole = drawnLine(firstLineOf(text));
-    if (box === undefined) return { after: true, name: named(whole) };
-    const lead =
-      head.lead === undefined ? 0 : box.widthOf(head.lead, HEADING_REM, 600) + HEADING_ROOM.gap;
-    const tail =
-      shown !== undefined
-        ? filterShownText(shown)
-        : head.counts.length === 0
-          ? undefined
-          : countsText(head);
-    const cutAt = (after: number) =>
-      oneLineCut({
-        after,
-        before: lead,
-        room: box.width - HEADING_ROOM.padding,
-        text,
-        widthOf: (line) => box.widthOf(named(line), HEADING_REM),
-      });
-    if (tail === undefined) return { after: true, name: named(drawnLine(cutAt(0))) };
-    const beside = cutAt(HEADING_ROOM.gap + box.widthOf(tail, COUNTS_REM, 500));
-    if (!beside.under && drawnLine(beside) === whole) return { after: true, name: named(whole) };
-    return { after: false, name: named(drawnLine(cutAt(0))) };
-  }, [box, head, lineNames, shown]);
+  const drawn = useMemo(
+    () =>
+      headingLineCut({
+        box,
+        lead: head.lead,
+        lineNames,
+        marked: false,
+        padding: HEADING_PADDING,
+        pageWords: head.pageWords,
+        parts:
+          shown !== undefined
+            ? [filterShownText(shown)]
+            : head.counts.length === 0
+              ? []
+              : [countsText(head)],
+        words: head.words,
+      }),
+    [box, head, lineNames, shown]
+  );
   const words = (
     <>
       {head.lead === undefined ? null : (
@@ -1285,7 +1094,7 @@ function GroupHeading({
         </span>
       )}
       <span className="min-w-0 truncate" {...(head.pageWords ? pageChrome : authorText)}>
-        {drawn.name}
+        {drawn.line}
       </span>
     </>
   );
@@ -1738,7 +1547,7 @@ function AlsoServes({
       {named.map((statement, at) => (
         <Fragment key={statement.ref}>
           {at === 0 ? null : <span {...pageChrome}>, </span>}
-          <Link className={INLINE_LINK} to={statement.to} {...authorText}>
+          <Link className={pageInlineLink} to={statement.to} {...authorText}>
             {statement.number}
           </Link>
         </Fragment>
@@ -1767,7 +1576,7 @@ function DrawnUnder({
   tabIndex: 0 | -1;
 }): ReactNode {
   const { pathname, search } = useLocation();
-  const block = checkBlock(check.node)?.block;
+  const block = useMemo(() => checkBlock(check.node)?.block, [check.node]);
   return (
     <div
       aria-level={2}

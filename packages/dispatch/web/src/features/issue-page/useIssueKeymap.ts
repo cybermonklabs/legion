@@ -5,7 +5,7 @@ import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { FILTER_CONTROL, WORDS_BOX } from "./IssuePresets";
 import { bringOnScreen } from "./identity-block";
-import { issueAddress, presetPath } from "./issue-address";
+import { issueAddress, presetPath, wordsQuery } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { focusAsOpening } from "./tree-focus";
 
@@ -249,10 +249,7 @@ export function useIssueKeymap(issueKey: string): void {
           document.querySelector(FILTER_CONTROL) === null
         ) {
           const words = new URLSearchParams(search).get("q") ?? "";
-          const conversation = presetPath(issueKey, "conversation");
-          navigate(
-            words === "" ? conversation : `${conversation}?${new URLSearchParams({ q: words })}`
-          );
+          navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`);
           requestAnimationFrame(() => reachPart("filter"));
           return;
         }

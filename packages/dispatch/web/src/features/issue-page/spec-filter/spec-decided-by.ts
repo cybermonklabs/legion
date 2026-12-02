@@ -21,10 +21,10 @@ import { type StatementStanding, statementStandings } from "../verification-filt
  * What decided each statement of the Spec filter, and the mark each statement carries (R5, R17,
  * R22, R35).
  *
- * The Spec filter draws two columns: the statements, and beside each run of statements one
- * decision shaped, that decision in the words it came from (R5). This module is that reading of
- * the tree, and nothing else: it is pure, holds no React and makes no request, so the body
- * (`SpecFilterBody.tsx`) and the unit tests read one model.
+ * The Spec view draws each statement with the decisions that shaped it, each as one line under
+ * the statement's words, in the words it came from (R5, design part 5.2). This module is that
+ * reading of the tree, and nothing else: it is pure, holds no React and makes no request, so the
+ * body (`SpecFilterBody.tsx`) and the unit tests read one model.
  *
  * What a statement's decisions are, in the order they are drawn:
  *
@@ -79,8 +79,8 @@ import { type StatementStanding, statementStandings } from "../verification-filt
  * `unsure`; the level and the reason arrive with the work that adds them to that read.
  */
 
-/** Whose words a run of statements came from, which the column's heading says: the reader's own,
- *  another person's, or an agent's. */
+/** Whose words a decision came from, which its line opens with (`SpecFilterBody.tsx`'s
+ *  `SAID_WORDS`): the reader's own, another person's, or an agent's. */
 export type SpecSaid = "agent" | "person" | "you";
 
 /** The mark at the right of a statement's row: how its checks stand, each at the commit the
@@ -97,7 +97,7 @@ export function statementMark(node: TreeNode, standing: StatementStanding | unde
     : standing.state;
 }
 
-/** The decision that shaped a run of statements, as the left column draws it (R5). */
+/** The decision that shaped a run of statements, as its line under each of them draws it (R5). */
 export interface SpecDecision {
   /** When it was decided: the person's answer's time, or the decision's last change. */
   readonly at?: string;
@@ -160,19 +160,18 @@ export interface SpecStatement {
   readonly node: TreeNode;
 }
 
-/** One run of statements that one decision shaped, which the bracket in the left column ties
- *  together (R5: "the same decision stands in a column beside the statements it shaped"). */
+/** One run of statements that one decision shaped (R5), each of which draws that decision's
+ *  line. */
 export interface SpecRun {
   /** The decision that shaped every statement of the run; absent where none did (R35), and
    *  where the one that did is a person's whose answer the asks read has not brought yet. Such a
-   *  run is that decision's all the same, and its cell says nothing, as every cell with no
-   *  decision does until what decided each statement is held (`SpecFilterBody.tsx`'s
-   *  `decidedHeld`). */
+   *  run is that decision's all the same, and draws no decision's line, as no statement does
+   *  until what decided each statement is held (`SpecFilterBody.tsx`'s `decidedHeld`). */
   readonly decision?: SpecDecision;
   readonly statements: readonly SpecStatement[];
 }
 
-/** One of a statement's ties as the runs are built: the decision as the column draws it, the
+/** One of a statement's ties as the runs are built: the decision as its line draws it, the
  *  key the runs are split by, and whether the statement changed after the decision named it
  *  (`changedSinceTie`). A person's decision whose answer the asks read has not brought yet keeps
  *  its place by its reference, with no decision drawn for it until the read is in. The answered
@@ -339,7 +338,7 @@ export function firstSentenceOf(text: string): string {
  *  `decisions-filter/decisions-parts.ts`'s `placements`, which reads each node's parent line as
  *  well (`issue-tree.ts`'s `parentLineOf`): the Spec view reads a parent's line by its own rule
  *  (`parentOf`), so this walks the nodes alone. */
-function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
+export function nodesById(root: TreeNode): ReadonlyMap<string, TreeNode> {
   const nodes = new Map<string, TreeNode>();
   const walk = (node: TreeNode): void => {
     if (!nodes.has(node.id)) nodes.set(node.id, node);
@@ -431,7 +430,7 @@ function tieOf(decision: SpecDecision): Tie {
   return { decision, key: decision.id };
 }
 
-/** One decision as the column draws it: a person's by the answer they gave, an agent's by its
+/** One decision as its line draws it: a person's by the answer they gave, an agent's by its
  *  own words. */
 function decisionOf(
   decision: Decision,
@@ -453,7 +452,7 @@ function decisionOf(
   }
 ): SpecDecision {
   const node = nodes.get(nodeIdOf(decision.ref) ?? "");
-  // A person's decision is their answer to a question, so the words the column quotes are the
+  // A person's decision is their answer to a question, so the words its line quotes are the
   // answer's own and never the decision's restatement of them (R4): a person's section that
   // names an answered ask of this issue, as the Decisions filter reads one (`isReading`), is
   // drawn by the first of its asks the tree holds an answer for.
@@ -502,10 +501,11 @@ function decisionOf(
   };
 }
 
-/** A person's answer to `ask` as the column draws it: the first sentence of the words it opens
- *  with (`firstBlockWordsRaw`) with each reference named, or the options they chose where they
- *  wrote none (R5), with the whole answer as stored wherever it is not what the quote draws, and
- *  the question's own first sentence whole, cut by the same rule (`namedFirstSentence`). */
+/** A person's answer to `ask` as the decision's line draws it: the first sentence of the words
+ *  it opens with (`firstBlockWordsRaw`) with each reference named, or the options they chose
+ *  where they wrote none (R5), with the whole answer as stored wherever it is not what the quote
+ *  draws, and the question's own first sentence whole, cut by the same rule
+ *  (`namedFirstSentence`). */
 function answerDecision(
   ask: TreeNode,
   answer: NonNullable<TreeNode["answer"]>,

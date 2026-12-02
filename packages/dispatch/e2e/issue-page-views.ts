@@ -30,7 +30,8 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { gotoIssue } from "./issue-page";
+import { contentsPane, gotoIssue, issuePage, outlineSheet } from "./issue-page";
+import { nodeRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
@@ -179,7 +180,7 @@ export function scrollRoom(page: Page): Promise<number> {
  *  header, where it will not stay. The band is read again after the first scroll, where it has
  *  stuck, and the row is placed under it there. */
 export async function scrollRowToTop(page: Page, id: string): Promise<void> {
-  await expect(rowOf(page, id), `the page draws no row of ${id}`).toHaveCount(1);
+  await expect(nodeRow(page, id), `the page draws no row of ${id}`).toHaveCount(1);
   await page.evaluate(
     async ({ id, sticky }) => {
       const row = document.querySelector(`[data-node-row][data-node-id="${CSS.escape(id)}"]`);
@@ -222,10 +223,9 @@ export function filterControl(page: Page): Locator {
 
 /** Every Filter control the page draws, the view row's and any other. */
 export function everyFilterControl(page: Page): Locator {
-  return page
-    .locator("[data-issue-page]")
+  return issuePage(page)
     .getByRole("button", { name: /^Filter(?: · .+|: .+)?$/ })
-    .or(page.locator("[data-issue-page]").getByRole("searchbox", { exact: true, name: "Filter" }));
+    .or(issuePage(page).getByRole("searchbox", { exact: true, name: "Filter" }));
 }
 
 /** The Filter control's menu: a dialog named "Filter" (part 5). */
@@ -243,16 +243,6 @@ export function stateChoice(page: Page, word: string): Locator {
   return filterMenu(page).getByRole("radio", { name: new RegExp(`^${escaped(word)}(?: |$)`) });
 }
 
-/** The Contents pane, from 1024 px beside every view where it stands (part 3). */
-export function pane(page: Page): Locator {
-  return page.getByTestId("issue-contents");
-}
-
-/** The Outline sheet, below 1024 px and wherever the pane gave way or is hidden (part 3). */
-export function sheet(page: Page): Locator {
-  return page.getByTestId("issue-outline-sheet");
-}
-
 /** A section's heading line in the pane or the sheet, which folds and opens it (part 3.2). */
 export function sectionHeading(scope: Locator, name: string): Locator {
   return scope.getByRole("button", { exact: true, name });
@@ -268,17 +258,12 @@ export const SECTIONS = {
 
 /** Hide, in the pane's head (part 3). */
 export function hideControl(page: Page): Locator {
-  return pane(page).getByRole("button", { exact: true, name: "Hide" });
+  return contentsPane(page).getByRole("button", { exact: true, name: "Hide" });
 }
 
 /** The three sentences and two rows of root R8, wherever the page draws them. */
 export function inShort(page: Page): Locator {
   return page.getByTestId("issue-three-things");
-}
-
-/** The row of node `id`, in the outline or a view. */
-export function rowOf(page: Page, id: string): Locator {
-  return page.locator(`[data-issue-page] [data-node-row][data-node-id="${cssValue(id)}"]`);
 }
 
 /** The Contents entry of node `id`, and the index entry of group `id`. */
@@ -308,12 +293,12 @@ export function viewHeader(page: Page): Locator {
 export const NO_STATEMENT_GROUP = "no-statement";
 
 /** `value` as a CSS attribute value inside double quotes. */
-export function cssValue(value: string): string {
+function cssValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
 /** `words` as a regular expression matching them literally. */
-export function escaped(words: string): string {
+function escaped(words: string): string {
   return words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
@@ -338,7 +323,7 @@ export const STATE_WORDS = {
 
 /** The parts of the page a row of A1 and A2 reads the controls of: the views' own page, less
  *  the header and Details, and every menu and dialog these open, which the page draws over it. */
-export const CONTROL_REGIONS = [
+const CONTROL_REGIONS = [
   "[data-issue-page]",
   '[role="menu"]',
   '[role="dialog"]',
@@ -1325,11 +1310,11 @@ function collect(node: unknown, controls: InventoryEntry[], links: InventoryLink
   collect(children, controls, links);
 }
 
-export function controlKey(entry: InventoryEntry): string {
+function controlKey(entry: InventoryEntry): string {
   return `${entry.role} "${entry.name}"`;
 }
 
-export function linkKey(link: InventoryLink): string {
+function linkKey(link: InventoryLink): string {
   return `link "${link.name}" to ${link.address}`;
 }
 
@@ -1432,7 +1417,7 @@ export const INVENTORY_STATES: readonly InventoryState[] = [
   {
     name: "with a check's facts open",
     open: async (page, seed) => {
-      const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
+      const words = nodeRow(page, seed.command).locator("[data-verification-check-words]").first();
       await expect(words, "the long command's check draws no words to press").toHaveCount(1);
       await settleAfter(page, () => words.click());
       return true;
@@ -1443,9 +1428,7 @@ export const INVENTORY_STATES: readonly InventoryState[] = [
   {
     name: "as Steps",
     open: async (page) => {
-      const steps = page
-        .locator("[data-issue-page]")
-        .getByRole("button", { exact: true, name: PLAN_WORDS.steps });
+      const steps = issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps });
       await expect(steps, "Plan draws no Steps control").toHaveCount(1);
       await settleAfter(page, () => steps.click());
       return true;
@@ -1473,9 +1456,9 @@ export const INVENTORY_STATES: readonly InventoryState[] = [
 async function closeTheSheet(page: Page): Promise<void> {
   // The state this follows has drawn the sheet or not by the time its own open answered, so
   // one count says which: the sheet the Outline control opened is drawn in that same press.
-  if ((await sheet(page).count()) > 0) {
+  if ((await outlineSheet(page).count()) > 0) {
     await page.keyboard.press("Escape");
-    await expect(sheet(page), "Escape did not close the Outline sheet").toHaveCount(0);
+    await expect(outlineSheet(page), "Escape did not close the Outline sheet").toHaveCount(0);
   }
 }
 
@@ -1491,11 +1474,14 @@ async function closeTheSheet(page: Page): Promise<void> {
  * serves (f.1 E6, E7, H4). A check's facts and the seven-parents row's press are states of their
  * own above. Each press answers whether its `at`th place is drawn - a control of the page has one,
  * the decision lines one each - and `false` where the page draws no such control, so the check
- * reads each place where it is drawn and stops at the first that is not.
+ * reads each place where it is drawn and stops at the first that is not. A press that only some
+ * views draw names its first place (`target`), which the check reads on the state it has loaded
+ * already, so it loads the state again only for a press that has something to press there.
  */
 export const PART_SIX_PRESSES: readonly {
   readonly name: string;
   readonly press: (page: Page, at: number) => Promise<boolean>;
+  readonly target?: (page: Page) => Locator;
 }[] = [
   {
     name: "the Filter menu",
@@ -1520,7 +1506,7 @@ export const PART_SIX_PRESSES: readonly {
   {
     name: "a decision line's focus",
     press: async (page, at) => {
-      const line = page.locator("[data-issue-page] [data-decision-line]").nth(at);
+      const line = decisionLine(page, at);
       const shown = await settledState(`decision line ${at + 1}`, [
         ["drawn", line],
         ["none", viewRow(page)],
@@ -1529,32 +1515,44 @@ export const PART_SIX_PRESSES: readonly {
       await line.focus();
       return true;
     },
+    target: (page) => decisionLine(page, 0),
   },
   {
     name: "a chart row that waits on a step",
     press: async (page, at) => {
       if (at > 0) return false;
-      const row = page
-        .locator("[data-issue-page] [data-plan-chart] [data-node-row]")
-        .filter({ has: page.locator("[data-plan-track]", { hasText: /^after / }) })
-        .first();
-      return pressWhereDrawn(page, row.locator("[data-plan-label]"), "a chart row that waits");
+      return pressWhereDrawn(page, waitingChartLabel(page), "a chart row that waits");
     },
+    target: waitingChartLabel,
   },
   {
     name: "Plan's Steps",
     press: async (page, at) => {
       if (at > 0) return false;
-      return pressWhereDrawn(
-        page,
-        page
-          .locator("[data-issue-page]")
-          .getByRole("button", { exact: true, name: PLAN_WORDS.steps }),
-        "Plan's Steps"
-      );
+      return pressWhereDrawn(page, stepsControl(page), "Plan's Steps");
     },
+    target: stepsControl,
   },
 ];
+
+/** The `at`th decision line the page draws (Spec's, part 5.2). */
+function decisionLine(page: Page, at: number): Locator {
+  return page.locator("[data-issue-page] [data-decision-line]").nth(at);
+}
+
+/** The label of the first row of Plan's chart that waits on a step (part 5.5). */
+function waitingChartLabel(page: Page): Locator {
+  return page
+    .locator("[data-issue-page] [data-plan-chart] [data-node-row]")
+    .filter({ has: page.locator("[data-plan-track]", { hasText: /^after / }) })
+    .first()
+    .locator("[data-plan-label]");
+}
+
+/** Plan's Steps, the switch from its chart to its steps (part 5.5). */
+function stepsControl(page: Page): Locator {
+  return issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps });
+}
 
 /** One recorded control or line of words, as a move of part 6 reads it. */
 export type Recorded =
@@ -1565,7 +1563,7 @@ export type Recorded =
  *  it moves, the place that carries it, and whether a reading of the page holds that place. A
  *  recorded entry a move names is carried where the page holds it as it was or where the move's
  *  place is drawn. */
-export const PART_SIX_MOVES: readonly {
+const PART_SIX_MOVES: readonly {
   readonly carried: (reading: PageReading, recorded: Recorded) => boolean;
   readonly moves: (recorded: Recorded) => boolean;
   readonly to: string;

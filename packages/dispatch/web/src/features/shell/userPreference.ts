@@ -16,7 +16,8 @@ export type UserPreference =
   | "inbox.thread-order"
   /** Whether this reader hid the new issue page's Contents pane by its Hide, which the page's
    *  Outline control shows again: `hidden` or `shown` (`issue-page/contents-frame.tsx`'s
-   *  `usePaneHidden`, whose callers share one store as `issue-page/choice.ts`'s do). */
+   *  `usePaneHidden`, which reads and writes it by a store of its own and not by
+   *  `useUserPreference`; its doc says why). */
   | "issue.contents-pane"
   /** Whether this reader keeps today's issue header's Details open. */
   | "issue.details"

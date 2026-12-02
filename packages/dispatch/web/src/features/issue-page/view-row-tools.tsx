@@ -1,10 +1,30 @@
-import { type ReactNode, useLayoutEffect, useSyncExternalStore } from "react";
+import { type ReactNode, useLayoutEffect, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { addressPath } from "../../lib/page-address";
 import { pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
 import { VERIFICATION_WORDS } from "./page-words";
+import { publishedValue, usePublishedValue } from "./published-value";
 import { useFollowing } from "./slots/following";
+
+/**
+ * How a control of the view row writes the address's parameter `name`: in place, keeping the rest
+ * of the address, by a replace marked with the following the reader is in (`slots/following.ts`),
+ * so the stage never swaps a view for the outline while the reader types or presses (decision
+ * 368). Undefined takes `name` out.
+ */
+function useWriteParameter(name: string): (value: string | undefined) => void {
+  const navigate = useNavigate();
+  const { hash, pathname, search } = useLocation();
+  const following = useFollowing();
+  return (value) => {
+    const query = new URLSearchParams(search);
+    if (value === undefined) query.delete(name);
+    else query.set(name, value);
+    navigate(addressPath(pathname, query, hash), { replace: true, state: { words: following } });
+  };
+}
 
 /**
  * How the filter by words writes `?q=`, the words it holds (part N's R4): in place, keeping the
@@ -13,17 +33,8 @@ import { useFollowing } from "./slots/following";
  * (decision 368). No words take `?q=` out.
  */
 export function useWriteWords(): (words: string) => void {
-  const navigate = useNavigate();
-  const { hash, pathname, search } = useLocation();
-  const following = useFollowing();
-  return (words) => {
-    const query = new URLSearchParams(search);
-    if (words === "") query.delete("q");
-    else query.set("q", words);
-    const rest = query.toString();
-    const to = `${pathname}${rest === "" ? "" : `?${rest}`}${hash}`;
-    navigate(to, { replace: true, state: { words: following } });
-  };
+  const write = useWriteParameter("q");
+  return (words) => write(words === "" ? undefined : words);
 }
 
 /**
@@ -77,41 +88,23 @@ export interface ViewFilter {
 
 /** The filter the view drawn now offers, which every reader of it shares; undefined while no
  *  view offers one. */
-let offered: ViewFilter | undefined;
-const offerListeners = new Set<() => void>();
-
-function subscribeOffer(listener: () => void): () => void {
-  offerListeners.add(listener);
-  return () => {
-    offerListeners.delete(listener);
-  };
-}
-
-function publishOffer(next: ViewFilter | undefined): void {
-  if (next === offered) return;
-  offered = next;
-  for (const listener of offerListeners) listener();
-}
+const offered = publishedValue<ViewFilter>();
 
 /** Hands the view row's Filter control `filter`, a view's states, for as long as the caller is
  *  mounted: before the browser paints, so the control names a state that is on in the frame the
  *  view is first drawn in. `filter` is held by identity, so the caller memoises it. */
 export function useOfferFilter(filter: ViewFilter): void {
   useLayoutEffect(() => {
-    publishOffer(filter);
+    offered.publish(filter);
     return () => {
-      if (offered === filter) publishOffer(undefined);
+      if (offered.current() === filter) offered.publish(undefined);
     };
   }, [filter]);
 }
 
 /** The states the view drawn now offers its Filter control (`useOfferFilter`), or undefined. */
 export function useOfferedFilter(): ViewFilter | undefined {
-  return useSyncExternalStore(
-    subscribeOffer,
-    () => offered,
-    () => undefined
-  );
+  return usePublishedValue(offered);
 }
 
 /** The address's parameter that holds the state the Filter menu has on. */
@@ -141,17 +134,7 @@ export function stateIn<T extends string>(
  * the view it draws. Undefined, which is "All", takes `?state=` out.
  */
 export function useWriteState(): (state: string | undefined) => void {
-  const navigate = useNavigate();
-  const { hash, pathname, search } = useLocation();
-  const following = useFollowing();
-  return (state) => {
-    const query = new URLSearchParams(search);
-    if (state === undefined) query.delete(STATE_PARAMETER);
-    else query.set(STATE_PARAMETER, state);
-    const rest = query.toString();
-    const to = `${pathname}${rest === "" ? "" : `?${rest}`}${hash}`;
-    navigate(to, { replace: true, state: { words: following } });
-  };
+  return useWriteParameter(STATE_PARAMETER);
 }
 
 /** The state of `filter` whose token is `on`, with the group it stands in; undefined where `on`
@@ -191,6 +174,16 @@ export function filterShown(
   const unit =
     group.unit === undefined ? {} : { unit: group.total === 1 ? group.unit.one : group.unit.many };
   return { count: state.count, total: group.total, ...unit, word: state.word };
+}
+
+/** `filterShown` of `filter` with `on` on, for a view's render: the same object while neither
+ *  changes, so a memo that reads it - a heading's cut of its line - is not read again at each
+ *  render. */
+export function useFilterShown(
+  filter: ViewFilter | undefined,
+  on: string | undefined
+): FilterShown | undefined {
+  return useMemo(() => filterShown(filter, on), [filter, on]);
 }
 
 /** The words `FilterShownWords` draws, as one run of text, for a line that measures them. */

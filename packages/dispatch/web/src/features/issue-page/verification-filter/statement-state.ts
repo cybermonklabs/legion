@@ -38,9 +38,9 @@ import {
  * one issue compare with different commits, so no check's row is read against the one commit the
  * page names (decision 152): a check whose pass at its own basis is older than the commit the page
  * names reads Passed on its row, and Out of date in its statement's state.
- * The tree's check node holds the same reading (`addChecks`), so this body, the outline's row,
- * the fold's frontier and the filter row's failing count say one word for one check, and it is
- * the word the check's result says of itself (`check-node-facts.ts`'s `resultFacts`).
+ * The tree's check node holds the same reading (`addChecks`), so this body, the outline's row and
+ * the filter row's failing count say one word for one check, and it is the word the check's
+ * result says of itself (`check-node-facts.ts`'s `resultFacts`).
  *
  * A statement is a requirement of the issue's spec (`isStatement`) and a check a check of its
  * Verification document (`isCheck`): a `requirement` or `check` block of any other document is a

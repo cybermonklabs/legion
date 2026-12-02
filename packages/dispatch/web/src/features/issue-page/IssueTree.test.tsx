@@ -6448,14 +6448,9 @@ test("a press on a crumb zooms out with the focus left on the row the reader is 
   }
 });
 
-// The zoom out a crumb's press makes draws open only what something opened: the node the zoom
-// was rooted at is drawn open as the zoom's own row, and folded once the tree is rooted above it
-// unless the reader, the frontier, an address or a filter opened it, and a comment is on no
-// frontier. `.` on a comment opens only the path above it, so a press on the issue's crumb from
-// that comment's reply drew the comment folded, the reply's row nowhere, and the focus went to
-// the row drawn at the reply's place, the second comment's; a press on the thread's crumb from a
-// reply under the reply `.` zoomed into did the same a level down. The press unfolds the path
-// down to the row the reader is on, at both widths, so that row is drawn, keeps the focus, and is
+// The zoom out a crumb's press makes keeps the row the reader is on drawn: every level is drawn,
+// and only the reader's folds hide a branch, but the press unfolds the path down to that row
+// whatever was folded above it, at both widths, so the row is drawn, keeps the focus, and is
 // placed by the zoom. happy-dom lays nothing out, so that row is given a box below the window
 // once each press has started, moved by each scroll.
 test("a press on a crumb keeps the row the reader is on drawn and focused where the zoom out folds the branch above it", async () => {
@@ -7171,13 +7166,8 @@ test("a focus taken off the opening's row while the row stays on the page ends t
 // acts: a later read places the question under a node that has arrived since, which gives its
 // row another key, and the browser drops the focus of the element that leaves the page. The
 // opening gives the focus back to the question's new row. An answer arriving for the question
-// then moves nothing: the question is open no more, so the thread the frontier opened for it
-// alone folds, and its row leaves the page with the focus, which went to the page's body. The
-// opening unfolds the thread again where the outline stands, and the focus stays on the
-// question, not on the outline's first row or on the next question that waits on the reader.
-// At 390 px, where the outline is read one node at a time, it went to the question as a key
-// goes to a node, which zooms to the node's parent there: the answer drew the question's thread
-// alone, under a crumb line.
+// then moves nothing: the focus stays on the question, not on the outline's first row or on the
+// next question that waits on the reader.
 test("the question the page opened on takes back a focus a redraw drops, and keeps it", async () => {
   const question = (open: boolean) =>
     node({ id: "ask-mine", question: open, text: "Yours?", type: "ask", waiting: open });
@@ -7188,8 +7178,7 @@ test("the question the page opened on takes back a focus a redraw drops, and kee
     type: "ask",
     waiting: true,
   });
-  // A later read places the question under a node that has arrived since, whose thread the
-  // frontier opens because the question in it is open.
+  // A later read places the question under a node that has arrived since.
   const placedUnder = (open: boolean) =>
     node({
       children: [
@@ -7268,7 +7257,7 @@ test("the question the opening unfolded again after its answer keeps the focus t
     const { container } = tree.view;
     await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
 
-    // The answer folds the thread the frontier alone opened, and the opening unfolds it again.
+    // The answer moves nothing: the question's row stays drawn, with the focus on it.
     tree.redraw(node({ children: [thread(false)], id: KEY, type: "issue" }));
     await nextFrame();
     expect(focusedRow(container), "the answer moved the focus off the question").toBe("ask-mine");
@@ -8362,8 +8351,8 @@ test("Left on a branch of the address's own path folds it at once after the land
   view.unmount();
 });
 
-// At 390 px the tree is read one node at a time, zoomed to the parent of the node the address
-// names, so the path's own branch on screen is the node itself: its Fold control folds it.
+// At 390 px, where every level is drawn as at every other width, the Fold control of the node
+// the address names folds it at once.
 test("the Fold control of the address's own node folds it at once at 390 px", async () => {
   setViewport(390);
   const user = userEvent.setup();

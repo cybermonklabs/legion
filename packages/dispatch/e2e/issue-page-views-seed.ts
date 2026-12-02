@@ -10,7 +10,7 @@
  *   (`MOST_RESULTS_CHECK`), and stand in six states the server answers - Passed, Failed, Out of
  *   date, Retracted, Cannot tell, No result - and the seventh, Could not read, which no server of
  *   this build sends: a row's context takes `pass_stands` out of the results answer for
- *   `UNREADABLE_CHECK` (`issue-page-views.ts`'s `openViews`), the one way a page meets a server
+ *   `UNREADABLE_CHECK` (`issue-page-views.ts`'s `withViews`), the one way a page meets a server
  *   that does not send it (`issue-page-v.e2e.ts`'s first row does the same).
  * - **Three children**, each with a Verification document whose checks serve the covered
  *   statement, 83 in all, so its coverage counts 143, and each with a plan of its own steps.
@@ -46,7 +46,8 @@
  * **What both trees hold.** The seed and the rows run at this part's base on `main` and, carried
  * by a patch, at part N's head (`legion/INFRA-3940`), so this module imports only what both trees
  * hold alike: `e2e/api.ts`, `e2e/seed.ts`, the issue-layout seed's text and support modules, the
- * fake GitHub's seed, `e2e/editor.ts`'s `blockId` and `web/`'s `statement-rules.ts`.
+ * fake GitHub's seed, `e2e/editor.ts`'s `blockId`, `e2e/issue-page-g.ts`'s `longWords` and
+ * `web/`'s `statement-rules.ts`.
  *
  * **The order of the results.** The states stand on the order of the writes, as
  * `issue-layout-seed-support.ts`'s `recordSeededResults` says: every result but the Cannot tell
@@ -60,7 +61,7 @@
 
 import { expect } from "@playwright/test";
 
-import { checkStanding } from "../web/src/features/issue-page/statement-rules";
+import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
   createAsk,
@@ -69,7 +70,6 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
-  getArtifact,
   getArtifactBlocks,
   getIssue,
   getIssueCoverage,
@@ -412,12 +412,9 @@ export interface ViewsSeed {
   readonly landing: { readonly key: string; readonly question: string };
 }
 
-/** The node id of block `block` of document `slug` (`statement-rules.ts`'s `blockNodeId`). */
-function nodeOf(slug: string, block: string): string {
-  return `${slug}#b-${block}`;
-}
-
-/** `count` requests, ten at a time, each answered at its index. */
+/** `count` requests, ten at a time, each answered at its index. A batch is sent once the one
+ *  before it has answered, so each request is written after every request of the batches before
+ *  its own: the order the page draws asks and comments in. */
 async function inTens<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
   const answers: T[] = [];
   for (let start = 0; start < count; start += 10) {
@@ -426,6 +423,24 @@ async function inTens<T>(count: number, send: (index: number) => Promise<T>): Pr
     );
     answers.push(...batch);
   }
+  return answers;
+}
+
+/** `count` requests of writes whose order nothing draws, ten in flight at a time: each of ten
+ *  workers takes the next index once its last request has answered, so one long request - the
+ *  check of 79 results, each written after the one before - holds up no other. Each answer stands
+ *  at its index. */
+async function tenInFlight<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+  const answers: T[] = new Array(count);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < count) {
+      const at = next;
+      next += 1;
+      answers[at] = await send(at);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(10, count) }, worker));
   return answers;
 }
 
@@ -618,7 +633,7 @@ async function awaitStates(key: string, wanted: ReadonlyMap<string, SeededState>
 /** The 1,200 results in the order their states need (the file's head says why). */
 async function seedResults(key: string, verificationId: string): Promise<void> {
   const first = CHECK_PLANS.filter((plan) => plan.results > 0 && plan.state !== "unmarked");
-  await inTens(first.length, (at) => {
+  await tenInFlight(first.length, (at) => {
     const plan = first[at];
     return plan === undefined ? Promise.resolve() : recordResults(key, plan);
   });
@@ -629,7 +644,7 @@ async function seedResults(key: string, verificationId: string): Promise<void> {
   const withdrawn = recorded
     .filter((check) => retracted.has(check.block_id))
     .flatMap((check) => (check.results ?? []).map((result) => result.id));
-  await inTens(withdrawn.length, (at) =>
+  await tenInFlight(withdrawn.length, (at) =>
     retractCheckResult(
       withdrawn[at] ?? "",
       { reason: "The run was wrong." },
@@ -649,7 +664,7 @@ async function seedResults(key: string, verificationId: string): Promise<void> {
     new Map(first.map((plan) => [checkBlockId(plan.index), plan.state] as const))
   );
   const stray = CHECK_PLANS.filter((plan) => plan.state === "unmarked");
-  await inTens(stray.length, (at) => {
+  await tenInFlight(stray.length, (at) => {
     const plan = stray[at];
     return plan === undefined ? Promise.resolve() : recordResults(key, plan);
   });
@@ -887,16 +902,35 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     .sort();
   held(children.length === VIEWS_SIZES.children, `${key} has ${children.length} children`);
   const issue = await getIssue(key);
-  const slugOf = async (id: string | null | undefined) => (await getArtifact(id ?? "")).slug;
-  const slugs = {
-    decisions: await slugOf(issue.decisions_artifact_id),
-    plan: await slugOf(issue.plan_artifact_id),
-    spec: await slugOf(issue.primary_artifact_id),
-    verification: await slugOf(issue.verification_artifact_id),
+  // Each document's slug, from the issue's own artifacts, which hold every document of a role.
+  const slugOf = new Map((issue.artifacts ?? []).map((artifact) => [artifact.id, artifact.slug]));
+  const slug = (role: string, id: string | null | undefined): string => {
+    const found = slugOf.get(id ?? "");
+    held(found !== undefined, `${key} holds no ${role} document`);
+    return found ?? "";
   };
-  const statement = (index: number) => nodeOf(slugs.spec, requirementBlockId(index));
+  const slugs = {
+    decisions: slug("decisions", issue.decisions_artifact_id),
+    plan: slug("plan", issue.plan_artifact_id),
+    spec: slug("spec", issue.primary_artifact_id),
+    verification: slug("Verification", issue.verification_artifact_id),
+  };
+  const statement = (index: number) => blockNodeId(slugs.spec, requirementBlockId(index));
+  // The reads are independent of each other, so they are sent at once; what each must hold is
+  // checked in the order below.
+  const [coverageRead, resultsRead, planBlocks, comments, asks, decisionsRead, landingAsks] =
+    await Promise.all([
+      getIssueCoverage(key),
+      getIssueResults(key),
+      getArtifactBlocks(issue.plan_artifact_id ?? ""),
+      listComments(key),
+      listIssueAsks(key),
+      getIssueDecisions(key),
+      listIssueAsks(landing?.key ?? ""),
+    ]);
 
-  const coverage = (await getIssueCoverage(key)).requirements ?? [];
+  const coverage = coverageRead.requirements ?? [];
+
   held(
     coverage.length === VIEWS_SIZES.statements,
     `${key}'s spec holds ${coverage.length} statements, not ${VIEWS_SIZES.statements}`
@@ -907,7 +941,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     `the covered statement's coverage counts ${covered?.checks}, not ${VIEWS_SIZES.coveredChecks}`
   );
 
-  const results = (await getIssueResults(key)).checks ?? [];
+  const results = resultsRead.checks ?? [];
   held(
     results.length === VIEWS_SIZES.ownChecks,
     `${key}'s Verification document holds ${results.length} checks, not ${VIEWS_SIZES.ownChecks}`
@@ -921,14 +955,12 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     `${misread.length} checks do not stand as seeded, the first ${checkBlockId(misread[0]?.index ?? 0)}`
   );
 
-  const planBlocks = await getArtifactBlocks(issue.plan_artifact_id ?? "");
   const steps = planBlocks.filter((block) => block.type === "plan_task");
   held(
     steps.length === VIEWS_SIZES.planSteps,
     `${key}'s plan holds ${steps.length} steps, not ${VIEWS_SIZES.planSteps}`
   );
 
-  const comments = await listComments(key);
   held(
     comments.length === VIEWS_SIZES.comments,
     `${key} holds ${comments.length} comments, not ${VIEWS_SIZES.comments}`
@@ -954,7 +986,6 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     "the agent's long comment and its reply, the short thread or the thread under a question is missing"
   );
 
-  const asks = await listIssueAsks(key);
   held(
     asks.length === VIEWS_SIZES.asks,
     `${key} holds ${asks.length} asks, not ${VIEWS_SIZES.asks}`
@@ -969,21 +1000,20 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
   const specQuestion = asks.find((ask) => ask.block_id === SPEC_QUESTION_BLOCK)?.id ?? "";
   const open = asks.find((ask) => ask.state === "open" && ask.block_id == null)?.id ?? "";
 
-  const decided = (await getIssueDecisions(key)).decisions ?? [];
+  const decided = decisionsRead.decisions ?? [];
   const decisionOf = (heading: string) => {
     const block = decided.find((one) => one.heading === heading)?.block_id ?? "";
     held(block !== "", `decisions.md holds no decision headed "${heading}"`);
-    return nodeOf(slugs.decisions, block);
+    return blockNodeId(slugs.decisions, block);
   };
   const decisions = Object.fromEntries(
     Object.entries(DECISIONS).map(([kind, decision]) => [kind, decisionOf(decision.heading)])
   ) as Record<keyof typeof DECISIONS, string>;
 
-  const landingAsks = await listIssueAsks(landing?.key ?? "");
   const landingQuestion = landingAsks.find((ask) => ask.waiting_on_person === VIEWS_READER);
   held(landingQuestion !== undefined, "the landing issue's question waits on nobody");
 
-  const step = (index: number) => nodeOf(slugs.plan, planTaskBlockId(index));
+  const step = (index: number) => blockNodeId(slugs.plan, planTaskBlockId(index));
   // The reader's plain threads, oldest first: a comment under no comment and no ask. A reply in
   // a thread under an ask carries no `reply_to` either, since the server stores the thread's head
   // there and the head of such a thread is the ask (`threadHeadOf` in the API's
@@ -995,11 +1025,11 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     asks: { open, specQuestion },
     changedSince: statement(CHANGED_SINCE_STATEMENT),
     checks: CHECK_PLANS.map((plan) => ({
-      id: nodeOf(slugs.verification, checkBlockId(plan.index)),
+      id: blockNodeId(slugs.verification, checkBlockId(plan.index)),
       state: plan.state,
     })),
     children,
-    command: nodeOf(slugs.verification, checkBlockId(COMMAND_CHECK)),
+    command: blockNodeId(slugs.verification, checkBlockId(COMMAND_CHECK)),
     comments: {
       anchored: byBody("This note of the reader's hangs under the spec's question."),
       change: byBody(DECISIONS.changed.change),
@@ -1020,7 +1050,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     key,
     landing: { key: landing?.key ?? "", question: landingQuestion?.id ?? "" },
     long: statement(LONG_STATEMENT),
-    mostResults: nodeOf(slugs.verification, checkBlockId(MOST_RESULTS_CHECK)),
+    mostResults: blockNodeId(slugs.verification, checkBlockId(MOST_RESULTS_CHECK)),
     needing: step(NEEDING_STEP),
     otherParents: SEVEN_PARENTS.slice(1).map(statement),
     repository: issue.repo ?? "",
@@ -1030,7 +1060,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     steps: Array.from({ length: VIEWS_SIZES.planSteps }, (_unused, at) => step(at + 1)),
     unreadable: {
       block: checkBlockId(UNREADABLE_CHECK),
-      id: nodeOf(slugs.verification, checkBlockId(UNREADABLE_CHECK)),
+      id: blockNodeId(slugs.verification, checkBlockId(UNREADABLE_CHECK)),
     },
     unserving: step(UNSERVING_STEP),
     writtenAt: parent?.created_at ?? "",
@@ -1132,7 +1162,7 @@ export async function writeFocusIssue(title: string): Promise<FocusIssue> {
     words.map((one) => blockId(decisions.artifact.id, one.heading))
   );
   return {
-    decisions: headings.map((heading) => nodeOf(decisions.artifact.slug, heading)),
+    decisions: headings.map((heading) => blockNodeId(decisions.artifact.slug, heading)),
     decisionsArtifactId: decisions.artifact.id,
     headings,
     key,

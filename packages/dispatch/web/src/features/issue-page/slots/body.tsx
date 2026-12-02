@@ -10,7 +10,7 @@ import {
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { pageColumn } from "../../../theme/classes";
+import { pageOutlineColumn } from "../../../theme/classes";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
@@ -158,18 +158,14 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
-      {/* The outline's measure: the width every view draws its content at (`pageColumn`). Beside
-          the Contents pane the column is narrower than that by the pane, and the outline takes
-          the whole of it, so its right edge stands where every view's does. On a phone 4 px from
-          the left edge and 10 px from the right, as the prototype's `#reading` is there, so the
-          bullets keep the picture's place. Its `data-issue-body` is the body's own mark, which
-          tells it from a view drawn in its place (`StageSlot`): a view draws a tree named as the
-          outline is. */}
-      <div
-        className={`${pageColumn} flex min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto`}
-        data-issue-body=""
-        ref={box}
-      >
+      {/* The outline's measure (`pageOutlineColumn`): the width every view draws its content
+          at. Beside the Contents pane the column is narrower than that by the pane, and the
+          outline takes the whole of it, so its right edge stands where every view's does. On a
+          phone 4 px from the left edge and 10 px from the right, as the prototype's `#reading`
+          is there, so the bullets keep the picture's place. Its `data-issue-body` is the body's
+          own mark, which tells it from a view drawn in its place (`StageSlot`): a view draws a
+          tree named as the outline is. */}
+      <div className={pageOutlineColumn} data-issue-body="" ref={box}>
         {fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
           // takes the focus again.

@@ -315,7 +315,10 @@ test("a cycle's row names what it needs from outside it, and its tasks share its
 // above each row from which no row needs a row above it. A chain whose order a step of another
 // chain interrupts is one run, since a line inside it would stand between steps that one needs.
 test("a chain begins where no row from there on needs a row above it", () => {
-  const starts = (tasks: readonly TreeNode[]) => [...chainStarts(planChart(planOrder(tasks)).rows)];
+  const starts = (tasks: readonly TreeNode[]) => {
+    const { rows } = planChart(planOrder(tasks));
+    return [...chainStarts(rows, chartPlaces(rows))];
+  };
   // Two chains, then a step alone.
   expect(
     starts([task("t1"), task("t2", ["t1"]), task("t3"), task("t4", ["t3"]), task("t5")])

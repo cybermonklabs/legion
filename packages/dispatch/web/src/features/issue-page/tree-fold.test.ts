@@ -99,7 +99,6 @@ test("a branch the reader folds shut stays shut with a count of what it holds, a
   expect(rowOf(folded, "other")).toMatchObject({ expanded: false, folded: 3 });
   // The issue is the tree's root, drawn open whatever is closed.
   expect(idsOf(treeRows(root, { closed: new Set(["CORE-1"]) }))).toContain("question");
-  expect(idsOf(treeRows(root, NOTHING_OPENED))).toEqual(idsOf(treeRows(root)));
   expect(idsOf(treeRows(root))).toEqual([
     "CORE-1",
     "doc-1",

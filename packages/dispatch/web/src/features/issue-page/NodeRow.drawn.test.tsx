@@ -2601,7 +2601,6 @@ test("a row draws its words whole, an agent's as much as a person's, and never m
           expect(found?.textContent?.endsWith("word3000"), drawn.id).toBe(true);
           return found;
         });
-        expect(view.container.querySelector("[data-node-more]"), drawn.id).toBeNull();
         expect(words?.style.maxHeight, drawn.id).toBe("");
       } finally {
         view.unmount();

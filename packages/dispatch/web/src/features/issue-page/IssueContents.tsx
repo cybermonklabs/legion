@@ -36,6 +36,8 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { scrollportTop } from "../doc/readers-place";
+import { isPlainClick } from "../refs/picture-lightbox";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -52,7 +54,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
-import { pathTo } from "./tree-fold";
+import { indentOf, pathTo } from "./tree-fold";
 
 /** One entry of the list: a question, or a thread the reader began, with the entries under it,
  *  and what its own branch holds that its marks count (`CONTENTS_MARK_WORDS`). */
@@ -158,10 +160,6 @@ const ROW = {
   waiting: 8,
 };
 
-/** How many levels an entry's indent grows for: from the seventh level down an entry stands at
- *  the sixth's indent, so a deep thread keeps room for its words (design part 3.2, root R16). */
-const INDENT_LEVELS = 6;
-
 /** The line's words are 14 px: 0.875 rem; a mark's count, and the parts after an index line's
  *  words, are 12 px. */
 const ROW_TEXT_REM = 0.875;
@@ -203,6 +201,16 @@ export function useSectionFold(section: ContentsSection): readonly [boolean, () 
 /** The mark the pane's and the sheet's scroller carries (`contents-frame.tsx`), by which the
  *  list finds the box it opens and keeps its current entry in. */
 export const CONTENTS_SCROLLER_ATTRIBUTE = "data-contents-scroller";
+
+/** The Contents pane and the Outline sheet, by the test ids `contents-frame.tsx` draws them with,
+ *  which the heading line and the reader's place find them by (`heading-line.tsx`,
+ *  `current-point.ts`). */
+export const CONTENTS_PANE = '[data-testid="issue-contents"]';
+export const OUTLINE_SHEET = '[data-testid="issue-outline-sheet"]';
+
+/** The entries of the pane and the sheet: an index entry by its group's id, a Contents entry by
+ *  its node's. */
+export const CONTENTS_ENTRIES = "[data-index-entry], [data-contents-entry]";
 
 /** The mark of the scroller's head line, which stays at its top. */
 export const CONTENTS_HEAD_ATTRIBUTE = "data-contents-head";
@@ -355,7 +363,7 @@ export function keptInView({
 
 /** `element`'s box in `scroller`'s content, from the content's top. */
 function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
-  const offset = scroller.getBoundingClientRect().top + scroller.clientTop - scroller.scrollTop;
+  const offset = scrollportTop(scroller) - scroller.scrollTop;
   const box = element.getBoundingClientRect();
   return { bottom: box.bottom - offset, top: box.top - offset };
 }
@@ -399,9 +407,7 @@ function useScrollerPlace(
     if (!opened.current) {
       if (!drawn) return;
       opened.current = true;
-      const entries = [
-        ...scroller.querySelectorAll<HTMLElement>("[data-index-entry], [data-contents-entry]"),
-      ];
+      const entries = [...scroller.querySelectorAll<HTMLElement>(CONTENTS_ENTRIES)];
       const at = marked === null ? -1 : entries.indexOf(marked);
       // The pane's or the sheet's own scroll box, not the page: Contents opens its list in it.
       scroller.scrollTop = openingScroll({
@@ -456,8 +462,8 @@ export function contentsEntryIds(entries: readonly ContentsEntry[]): ReadonlySet
  *
  * It is one tab stop, as the outline is: the arrow keys move inside it, the right and left arrows
  * unfold and fold an entry, and Enter or a press goes to that node. The entry of the reader's
- * place (`current`, `slots/contents.tsx`'s `useReaderPlace`) is marked by a rule and a ground of
- * its own, and is the branch Focus branch draws.
+ * place (`current`, `slots/contents.tsx`'s `useReaderPlaceEntry`) is marked by a rule and a
+ * ground of its own, and is the branch Focus branch draws.
  */
 export function ContentsList({
   current,
@@ -519,58 +525,74 @@ export function ContentsList({
   const box = useOneLineBox(list);
   useScrollerPlace(section, open && rows.length > 0, marked);
   // What each line draws of its entry - its words, their cut and its marks - read again only
-  // when what they are read from changes: a cut measures its words on a canvas.
-  const drawn = useMemo(
+  // when what they are read from changes: a cut measures its words on a canvas. The current
+  // entry's words are bold, so its line is cut again in that weight, and a move of the mark cuts
+  // the lines it leaves and reaches, not every line.
+  const lineOf = useCallback(
+    ({ depth, entry }: { depth: number; entry: ContentsEntry }, isCurrent: boolean) => {
+      const { node } = entry;
+      // The line is cut with each reference it cites unnamed and measured with each named, so
+      // no cut falls inside a word of a name (`referenceStandIns`).
+      const references = referenceStandIns(lineNames);
+      const held = references.standIn(lineWordsRaw(node));
+      const unnamed = held.trim() === "";
+      const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
+      // From the seventh level down an entry stands at the sixth's indent, as an outline row
+      // does, so a deep thread keeps room for its words (design part 3.2, root R16).
+      const level = indentOf(depth + 1);
+      const indent = ROW.inset + level * ROW.indent;
+      const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
+      // What stands after the words: the waiting dot, then each mark, its shape, its count
+      // and the gaps between them, which the words' own line is cut to leave room for.
+      const after =
+        box === undefined
+          ? 0
+          : (node.waiting ? ROW.gap + ROW.waiting : 0) +
+            marks.reduce(
+              (total, { mark }) =>
+                total +
+                (total === 0 ? ROW.gap : ROW.markGap) +
+                ROW.markGlyph +
+                ROW.markInner +
+                box.widthOf(String(entry.marks[mark]), MARK_TEXT_REM, 600),
+              0
+            );
+      // Every other part of the line counts before the words and none after them: where they
+      // leave the words no word, the words stand under all of them on a line of their own
+      // (R3), as wide as the line inside its indent, and `oneLineCut` fits words under the
+      // parts before them to `room` less the parts after them.
+      const cut =
+        box === undefined
+          ? undefined
+          : oneLineCut({
+              after: 0,
+              before: ROW.twisty + ROW.gap + ROW.kind + ROW.gap + after,
+              room: box.width - ROW.margins - ROW.paddingRight - indent,
+              text: words,
+              widthOf: (text) =>
+                box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 600 : undefined),
+            });
+      // Until the list's box is read, the entry draws its first line by R1's rule uncut by
+      // width, never its whole words (`useOneLineBox`).
+      const line = cut ?? { ...firstLineOf(words), under: false, wraps: false };
+      const drawnWords = references.named(drawnLine(line));
+      return { drawnWords, indent, isCurrent, level, line, marks, unnamed };
+    },
+    [box, lineNames]
+  );
+  const regular = useMemo(() => rows.map((row) => lineOf(row, false)), [lineOf, rows]);
+  const bold = useMemo(
     () =>
-      rows.map(({ depth, entry }) => {
-        const { node } = entry;
-        const isCurrent = node.id === marked;
-        // The line is cut with each reference it cites unnamed and measured with each named, so
-        // no cut falls inside a word of a name (`referenceStandIns`).
-        const references = referenceStandIns(lineNames);
-        const held = references.standIn(lineWordsRaw(node));
-        const unnamed = held.trim() === "";
-        const words = unnamed ? NODE_TYPE_NAMES[node.type] : held;
-        const level = Math.min(depth, INDENT_LEVELS - 1);
-        const indent = ROW.inset + level * ROW.indent;
-        const marks = MARKS.filter(({ mark }) => entry.marks[mark] > 0);
-        // What stands after the words: the waiting dot, then each mark, its shape, its count
-        // and the gaps between them, which the words' own line is cut to leave room for.
-        const after =
-          box === undefined
-            ? 0
-            : (node.waiting ? ROW.gap + ROW.waiting : 0) +
-              marks.reduce(
-                (total, { mark }) =>
-                  total +
-                  (total === 0 ? ROW.gap : ROW.markGap) +
-                  ROW.markGlyph +
-                  ROW.markInner +
-                  box.widthOf(String(entry.marks[mark]), MARK_TEXT_REM, 600),
-                0
-              );
-        // Every other part of the line counts before the words and none after them: where they
-        // leave the words no word, the words stand under all of them on a line of their own
-        // (R3), as wide as the line inside its indent, and `oneLineCut` fits words under the
-        // parts before them to `room` less the parts after them.
-        const cut =
-          box === undefined
-            ? undefined
-            : oneLineCut({
-                after: 0,
-                before: ROW.twisty + ROW.gap + ROW.kind + ROW.gap + after,
-                room: box.width - ROW.margins - ROW.paddingRight - indent,
-                text: words,
-                widthOf: (text) =>
-                  box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 600 : undefined),
-              });
-        // Until the list's box is read, the entry draws its first line by R1's rule uncut by
-        // width, never its whole words (`useOneLineBox`).
-        const line = cut ?? { ...firstLineOf(words), under: false, wraps: false };
-        const drawnWords = references.named(drawnLine(line));
-        return { drawnWords, indent, isCurrent, level, line, marks, unnamed };
-      }),
-    [box, lineNames, marked, rows]
+      new Map(
+        rows.flatMap((row, at) =>
+          row.entry.node.id === marked ? [[at, lineOf(row, true)] as const] : []
+        )
+      ),
+    [lineOf, marked, rows]
+  );
+  const drawn = useMemo(
+    () => (bold.size === 0 ? regular : regular.map((line, at) => bold.get(at) ?? line)),
+    [bold, regular]
   );
   // The list's one tab stop, always on a drawn line, so Tab never skips the list: the line the
   // reader last moved to, else the nearest drawn entry at or above the marked one - a fold above
@@ -785,7 +807,10 @@ export interface IndexPart {
  */
 export interface IndexLine {
   readonly after: readonly IndexPart[];
-  /** The address of the view at the group, which the link carries. */
+  /** The address the link carries, which a press with a key that opens it elsewhere follows: for
+   *  a statement, the view's own address with the statement's block as its fragment
+   *  (`issue-address.ts`'s `blockPath`), which opens the view at its row; for a line that names
+   *  no block - the checks that serve no statement, a Decisions part - the view's own address. */
   readonly href: string;
   /** The group's id (`data-index-entry`): a statement's node id, `no-statement`, or a Decisions
    *  part's token. */
@@ -880,15 +905,7 @@ export function IndexSection({
             href={line.href}
             key={line.id}
             onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              ) {
-                return;
-              }
+              if (!isPlainClick(event.nativeEvent)) return;
               event.preventDefault();
               onChosen(line);
             }}

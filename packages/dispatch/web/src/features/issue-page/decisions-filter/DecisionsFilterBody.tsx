@@ -19,6 +19,7 @@ import {
   pageControlHeight,
   pageControlHitArea,
   pageHairBg,
+  pageInlineLink,
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import {
@@ -29,6 +30,7 @@ import {
 } from "../../../theme/shell-classes";
 import { placeInView } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
+import { isPlainClick } from "../../refs/picture-lightbox";
 import {
   PublishedReferenceNames,
   type PublishedReferences,
@@ -64,8 +66,8 @@ import { useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
   FilterShownLine,
-  filterShown,
   stateIn,
+  useFilterShown,
   useOfferFilter,
   useStateOn,
 } from "../view-row-tools";
@@ -251,7 +253,7 @@ export function DecisionsFilterBody({
     [issueParts, readsHeld]
   );
   useOfferFilter(filter);
-  const filterWords = filterShown(filter, on);
+  const filterWords = useFilterShown(filter, on);
   // The parts the view draws, in order, with their counts: what the header counts and links, and
   // what the heading line under the view row names.
   const headerParts = useMemo(() => decisionsIndex(parts), [parts]);
@@ -260,7 +262,7 @@ export function DecisionsFilterBody({
   const headingGroups = useMemo<HeadingGroups>(
     () => ({
       heads: PART_HEADS,
-      idOf: (head) => head.dataset.group ?? head.dataset.decisionsPart,
+      idOf: (head) => head.dataset.group,
       words: new Map(
         headerParts.map(({ count, part }): [string, HeadingWords] => [
           part,
@@ -348,7 +350,7 @@ export function DecisionsFilterBody({
   // (`footRowLeft`).
   const rows = useMemo<DrawnRow[]>(() => {
     const trail = [view.id];
-    return drawn.map((entry) => ({ kind: "node", level: 1, node: entry.node, trail }));
+    return drawn.map((entry) => ({ level: 1, node: entry.node, trail }));
   }, [drawn, view.id]);
 
   // The decision the reader last pressed Keep on, or sent a Change on, on its row here. A press
@@ -768,7 +770,7 @@ export function DecisionsFilterBody({
     // pins a row by its node's id, as the row's own control does.
     onPin: (rowKey) => {
       const row = rows.find((each) => rowKeyOf(each) === rowKey);
-      if (row?.kind === "node") pin(row.node.id);
+      if (row !== undefined) pin(row.node.id);
     },
     onReport: reportHere,
     onReveal: goToOrOpen,
@@ -817,6 +819,17 @@ export function DecisionsFilterBody({
       />
     );
   };
+  /** The rows of `entries`, which stand in `part`, each after the gap between two rows. */
+  const rowsWithGaps = (
+    entries: readonly (DecisionsEntry | NamedEntry)[],
+    part: DecisionsPart
+  ): ReactNode =>
+    entries.map((entry, at) => (
+      <Fragment key={entry.node.id}>
+        {at === 0 ? null : <EntryGap />}
+        {rowFor(entry, part)}
+      </Fragment>
+    ));
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
   const partId = (part: IndexedPart): string => `${headings}-part-${part}`;
@@ -917,12 +930,7 @@ export function DecisionsFilterBody({
         {/* The node the address names where it is neither a question nor a decision stands
             first, at the tree's first level, under no heading and in no part: the address
             outranks the view, and the parts stay four (R1, R6). */}
-        {parts.named.map((entry, at) => (
-          <Fragment key={entry.node.id}>
-            {at === 0 ? null : <EntryGap />}
-            {rowFor(entry, "named")}
-          </Fragment>
-        ))}
+        {rowsWithGaps(parts.named, "named")}
         {HEADED.map((part) => {
           const entries: readonly DecisionsEntry[] = parts[part];
           if (entries.length === 0) return null;
@@ -956,12 +964,7 @@ export function DecisionsFilterBody({
                   {entries.length}
                 </span>
               </div>
-              {entries.map((entry, at) => (
-                <Fragment key={entry.node.id}>
-                  {at === 0 ? null : <EntryGap />}
-                  {rowFor(entry, part)}
-                </Fragment>
-              ))}
+              {rowsWithGaps(entries, part)}
             </div>
           );
         })}
@@ -1024,12 +1027,7 @@ export function DecisionsFilterBody({
               onKeyDown={footRowLeft}
               role="group"
             >
-              {parts.agents.map((entry, at) => (
-                <Fragment key={entry.node.id}>
-                  {at === 0 ? null : <EntryGap />}
-                  {rowFor(entry, "agents")}
-                </Fragment>
-              ))}
+              {rowsWithGaps(parts.agents, "agents")}
             </div>
           ) : null}
         </div>
@@ -1091,7 +1089,6 @@ function DecisionsHeader({
   return (
     <div
       className={`flex min-w-0 flex-col gap-1 text-sm leading-5 ${pageMutedText}`}
-      data-decisions-header=""
       data-view-header=""
     >
       {parts.length === 0 ? null : (
@@ -1104,18 +1101,11 @@ function DecisionsHeader({
                 </span>
               )}
               <a
-                className={`dispatch-inline-link underline decoration-page-hair underline-offset-[3px] hover:decoration-page-ink hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
+                className={`${pageInlineLink} hover:decoration-page-ink hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
                 data-decisions-header-part={part}
                 href={`#${partId(part)}`}
                 onClick={(event) => {
-                  if (
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
+                  if (!isPlainClick(event.nativeEvent)) return;
                   event.preventDefault();
                   onJump(part);
                 }}

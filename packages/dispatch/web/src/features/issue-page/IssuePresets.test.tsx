@@ -665,8 +665,8 @@ test("at 320 px Conversation's row, which has no signal to give, draws Filter's 
       <IssuePresets
         active="conversation"
         filter=""
+        filterMenu={{ onFilterChange: () => {} }}
         issueKey="CORE-1"
-        onFilterChange={() => {}}
         outline={(compact) => (
           <button aria-label={compact ? CONTROL_LABELS.outline : undefined} type="button">
             {compact ? null : CONTROL_LABELS.outline}

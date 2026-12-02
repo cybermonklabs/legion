@@ -342,10 +342,13 @@ export function chartPlaces(rows: readonly PlanChartRow[]): ReadonlyMap<string, 
  * by their index, the first row never: where no row from there on needs a row above it, the
  * steps above and the steps below are chains that need nothing of each other, and the chart draws
  * a line between them (dispatch://INFRA-6968's design part 5.5). Read off the plan's own order
- * (`planOrder`), which puts every task a row needs above it.
+ * (`planOrder`), which puts every task a row needs above it, and the rows' places (`places`,
+ * `chartPlaces`).
  */
-export function chainStarts(rows: readonly PlanChartRow[]): ReadonlySet<number> {
-  const places = chartPlaces(rows);
+export function chainStarts(
+  rows: readonly PlanChartRow[],
+  places: ReadonlyMap<string, number>
+): ReadonlySet<number> {
   // The first row each row needs, by its index, or its own where it needs none above it.
   const earliest = rows.map((row, index) =>
     Math.min(index, ...row.needs.map((needed) => (places.get(needed.id) ?? index + 1) - 1))

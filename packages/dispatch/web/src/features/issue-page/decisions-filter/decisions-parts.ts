@@ -6,12 +6,11 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
-import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
 import { type ChangeComment, inReviewList } from "../decision-review";
-import { presetPath } from "../issue-address";
+import { blockPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
 
@@ -198,7 +197,7 @@ export type DecisionsAsk = Pick<TreeAsk, "id" | "resolution">;
 
 /**
  * The address of `node` in the conversation: an ask's own, and for a block of a document
- * Conversation's own address (`presetPath`, `/conversation`) with the block as its fragment,
+ * Conversation's own address (`blockPath`, `/conversation`) with the block as its fragment,
  * which opens the outline on that block's node (`issue-address.ts`,
  * dispatch://INFRA-5702/spec#b-r-new-page). A decision's own address opens `decisions.md` at
  * its heading, which is the document and not the conversation.
@@ -209,10 +208,7 @@ export function conversationPath(node: Pick<TreeNode, "reference">): string | un
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
     return buildIssuePath({ id: route.id, key: route.key, kind: route.kind });
   }
-  const block = "block" in route ? route.block : undefined;
-  return block === undefined
-    ? undefined
-    : `${presetPath(route.key, "conversation")}${blockFragment(block.id)}`;
+  return blockPath(node, "conversation");
 }
 
 /**

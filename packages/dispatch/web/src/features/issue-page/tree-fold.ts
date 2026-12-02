@@ -24,9 +24,9 @@ export interface OpenedBranches {
   readonly closed: ReadonlySet<string>;
 }
 
-/** One row of the tree as the fold leaves it: the node, how deep it sits, and what its own
- *  twisty says. */
-export interface TreeRow {
+/** One row the tree draws, in reading order: a node's own row as the fold leaves it - the node,
+ *  how deep it sits, and what its own twisty says. */
+export interface DrawnRow {
   /** `true` when its children are drawn, `false` when it holds children the reader folded, and
    *  undefined for a node that holds none. */
   readonly expanded?: boolean;
@@ -40,9 +40,6 @@ export interface TreeRow {
    *  rows apart, down to the rows below them (`rowKeyOf`). */
   readonly trail: readonly string[];
 }
-
-/** Every row the tree draws, in reading order: a node's own row. */
-export type DrawnRow = { readonly kind: "node" } & TreeRow;
 
 /** Nothing folded by hand, which is how the page opens. */
 export const NOTHING_OPENED: OpenedBranches = { closed: new Set() };
@@ -69,7 +66,6 @@ export function treeRows(
     rows.push({
       ...(holds ? { expanded: unfolded } : {}),
       ...(holds && !unfolded ? { folded: node.held } : {}),
-      kind: "node",
       level,
       node,
       trail,

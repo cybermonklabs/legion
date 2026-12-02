@@ -408,7 +408,7 @@ export function IssueTree({
   // is the node the reader reads from there.
   const head = drawn[0];
   const rows =
-    head?.kind === "node" && head.node.id === root.id
+    head?.node.id === root.id
       ? drawn.slice(1).map((row) => ({ ...row, level: row.level - 1 }))
       : drawn;
   const breadcrumb: readonly TreeNode[] = zoom === undefined ? [] : zoomBreadcrumb(root, zoom);
@@ -771,7 +771,7 @@ export function IssueTree({
         ? tabStop === undefined
           ? undefined
           : rowSelectorOf(tabStop)
-        : rows.some((row) => row.kind === "node" && row.node.id === targetId)
+        : rows.some((row) => row.node.id === targetId)
           ? nodeRowSelectorOf(targetId)
           : undefined;
     const row = selector === undefined ? null : body.current?.querySelector<HTMLElement>(selector);
@@ -972,10 +972,8 @@ export function IssueTree({
     // read that draws the placed node nowhere, its parent folded over it, ends the opening, and
     // the focus it dropped goes to the row now at its place (`lost`), as the opening's own
     // placing of the page's first focus rather than a loss of the reader's place (below).
-    const first = rows.find(
-      (row) => row.kind === "node" && (held.placed === undefined || row.node.id === held.placed)
-    );
-    if (first?.kind !== "node") {
+    const first = rows.find((row) => held.placed === undefined || row.node.id === held.placed);
+    if (first === undefined) {
       if (held.placed !== undefined) {
         held.done = true;
         held.lost = true;
@@ -1088,14 +1086,13 @@ export function IssueTree({
   const editingRow = editing?.row;
   useEffect(() => {
     const tree = body.current;
-    const order = rows.flatMap((row) => (row.kind === "node" ? [rowKeyOf(row)] : []));
     const held = heldRow.current;
     const openingLost = opening.current.lost === true;
     opening.current.lost = false;
-    if (editingRow !== undefined && !order.includes(editingRow)) stopEditing();
+    if (editingRow !== undefined && !keys.includes(editingRow)) stopEditing();
     if (
       held !== undefined &&
-      !order.includes(held.key) &&
+      !keys.includes(held.key) &&
       focusIsLoose(tree) &&
       opening.current.done &&
       landingAsked.current?.signal.aborted !== false
@@ -1111,7 +1108,7 @@ export function IssueTree({
         (landed !== undefined && landed.node === held.node && landed.presses === presses.current);
       if (caused || openingLost) {
         // The nearest row is the one now at the dropped row's place, or the last where none is.
-        const nearest = nearestRowIn(tree, order, held.index);
+        const nearest = nearestRowIn(tree, keys, held.index);
         if (nearest !== null) moveToRow(nearest);
       } else {
         leave();
@@ -1121,9 +1118,9 @@ export function IssueTree({
     // The drop check above has read the note: the tree drawn now decides whether it lasts
     // (`noteAfterDraw`).
     ownAct.current = noteAfterDraw(ownAct.current, root, editingRow);
-    const focused = focusedRowNote(tree, order);
+    const focused = focusedRowNote(tree, keys);
     heldRow.current = focused === undefined ? undefined : { ...focused, following, root };
-  }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
+  }, [editingRow, following, keys, leave, root, setFocusedNode, stopEditing]);
 
   // A write from the line at the foot takes the reader to what they wrote: their newest
   // node under what the write answered - the reply, the comment, the question - its branch

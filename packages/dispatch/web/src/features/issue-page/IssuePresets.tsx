@@ -18,12 +18,12 @@ import {
   pageDecisionText,
   pageFailedText,
   pageHairBorder,
-  pageHeaderControl,
   pageInkBg,
   pageInkBorder,
   pageListLine,
   pageMenu,
   pagePaperBg,
+  pageSmallControl,
   pageViewRowMenuItem,
 } from "../../theme/classes";
 import {
@@ -36,7 +36,7 @@ import {
 import { buildIssuePath } from "../refs/page-routes";
 import { dialogOpen, useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
-import { presetPath } from "./issue-address";
+import { presetPath, wordsQuery } from "./issue-address";
 import { NodeGlyph } from "./NodeGlyph";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -49,7 +49,19 @@ import {
 } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 import { useShortcutHelpOpener } from "./shortcut-help-opener";
-import { filterStateOf, type ViewFilter } from "./view-row-tools";
+import { type FilterState, filterStateOf, type ViewFilter } from "./view-row-tools";
+
+/** What the view row's Filter control is drawn from (`FilterControl`), where the view draws
+ *  one: how the words box writes `?q=`, how a press on a state of its menu writes `?state=`
+ *  (undefined is "All"), the address's `?state=`, which the control names where it is one of
+ *  `states`, and the states the view drawn offers (`view-row-tools.tsx`), which its menu draws
+ *  under the words box; none where the view offers none. */
+export interface FilterMenu {
+  readonly onFilterChange: (next: string) => void;
+  readonly onStateChange?: (state: string | undefined) => void;
+  readonly stateOn?: string;
+  readonly states?: ViewFilter;
+}
 
 /**
  * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
@@ -100,23 +112,19 @@ import { filterStateOf, type ViewFilter } from "./view-row-tools";
 export function IssuePresets({
   active,
   filter,
+  filterMenu,
   issueKey,
-  onFilterChange,
-  onStateChange,
   outline,
   signals,
-  stateOn,
-  states,
   threads,
 }: {
   /** What the filter by words holds, which is `?q=`. No Filter control is drawn without it and
-   *  `onFilterChange`. */
+   *  `filterMenu`. */
   filter?: string;
+  /** What the view's Filter control is drawn from, where the view draws one (`FilterMenu`). */
+  filterMenu?: FilterMenu;
   active: Preset;
   issueKey: string;
-  onFilterChange?: (next: string) => void;
-  /** How a press on a state of the Filter menu writes `?state=`; undefined is "All". */
-  onStateChange?: (state: string | undefined) => void;
   /** The Outline control and its sheet (`contents-frame.tsx`'s `OutlineSheet`), drawn first in
    *  the row wherever the Contents pane does not stand (design part 3.1), in its icon form where
    *  the row has no room for its word (`compact`). Where it is not given no Outline control is
@@ -128,11 +136,6 @@ export function IssuePresets({
    *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
    *  then each filter holds its signal's room empty. */
   signals?: Readonly<Record<Filter, PresetSignal>>;
-  /** The address's `?state=`, which the Filter control names where it is one of `states`. */
-  stateOn?: string;
-  /** The states the view drawn offers its Filter control (`view-row-tools.tsx`), which its menu
-   *  draws under the words box; none where the view offers none. */
-  states?: ViewFilter;
   /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
    *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so
    *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
@@ -170,13 +173,14 @@ export function IssuePresets({
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
+  // The state of the view's Filter menu that is on, read once for the row and its control.
+  const chosen = filterStateOf(filterMenu?.states, filterMenu?.stateOn)?.state;
   // How many of the row's parts give way to keep it one line (`YIELDING`), read from the row's
   // own width and its controls' once the browser has laid them out (`useGivingWay`). A part's
   // widths are its own while the words it holds stay the same; a part drawn small is measured
   // small at every reading, so the icon's box, which a finger widens, is always read as drawn.
-  const stateWord = filterStateOf(states, stateOn)?.state.word ?? "";
   const given = useGivingWay(wrapper, {
-    filter: stateWord,
+    filter: chosen?.word ?? "",
     outline: "",
     signal: `${active} ${JSON.stringify(activeSignal?.signal)}`,
   });
@@ -253,18 +257,10 @@ export function IssuePresets({
     ) {
       return;
     }
-    // Part N's words (its R4) go with the reader, as `?q=`, to the control they press.
-    const words =
-      filter === undefined || filter === "" ? "" : `?${new URLSearchParams({ q: filter })}`;
-    // The view pressed draws with the words, and the box keeps them.
-    if (words !== "") {
-      const to = preset === active && preset !== "conversation" ? "conversation" : preset;
-      navigate(`${presetPath(issueKey, to)}${words}`);
-      return;
-    }
-    navigate(
-      presetPath(issueKey, preset === active && preset !== "conversation" ? "conversation" : preset)
-    );
+    // Part N's words (its R4) go with the reader, as `?q=`, to the control they press: the view
+    // pressed draws with the words, and the box keeps them.
+    const to = preset === active && preset !== "conversation" ? "conversation" : preset;
+    navigate(`${presetPath(issueKey, to)}${wordsQuery(filter ?? "")}`);
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);
@@ -308,7 +304,7 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={SMALL_CONTROL} onClick={showKeys} type="button" {...pageChrome}>
+      <button className={pageSmallControl} onClick={showKeys} type="button" {...pageChrome}>
         {CONTROL_LABELS.keys}
       </button>
     );
@@ -316,15 +312,13 @@ export function IssuePresets({
   // Conversation and each filter, and neither on Dashboard nor on Threads (`slots/view-row.tsx`).
   // Opening its menu closes the view menu, so the page has one menu open at a time.
   const filterControl =
-    filter === undefined || onFilterChange === undefined ? null : (
+    filter === undefined || filterMenu === undefined ? null : (
       <FilterControl
+        chosen={chosen}
         compact={small("filter")}
         filter={filter}
-        onFilterChange={onFilterChange}
+        menu={filterMenu}
         onOpen={() => setOpen(undefined)}
-        onStateChange={onStateChange}
-        stateOn={stateOn}
-        states={states}
       />
     );
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
@@ -550,10 +544,6 @@ type OpenMenu = "presets" | undefined;
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
-/** Keys: the header's small bordered control, at the page's control height and with its hit area
- *  by touch (design part 4). */
-const SMALL_CONTROL = `${pageHeaderControl} ${pageControlHeight} ${pageControlHitArea}`;
-
 /**
  * The filter by words (R2's `?q=`, `t f`, part N's R4 and its ST-1), the first control of the
  * Filter menu (`FilterControl`, design part 5), where it is drawn open. The box is `main`'s one
@@ -588,7 +578,7 @@ function WordsFilter({
 
 /** The mark the filter by words carries, on the element that holds its box, by which `t f`
  *  finds it (`useIssueKeymap.ts`). */
-export const WORDS_FILTER_ATTRIBUTE = "data-words-filter";
+const WORDS_FILTER_ATTRIBUTE = "data-words-filter";
 
 /** The filter by words' box: the one input inside the element that carries the mark. */
 export const WORDS_BOX = `[${WORDS_FILTER_ATTRIBUTE}] input`;
@@ -641,26 +631,23 @@ const NONE_OF_THESE = "\u0000";
  * its ends and a press outside it close it, the first two with the focus on the control.
  */
 function FilterControl({
+  chosen,
   compact,
   filter,
-  onFilterChange,
+  menu,
   onOpen,
-  onStateChange,
-  stateOn,
-  states,
 }: {
+  /** The state of `menu`'s states that is on, which the control names. */
+  chosen: FilterState | undefined;
   compact: boolean;
   filter: string;
-  onFilterChange: (next: string) => void;
+  menu: FilterMenu;
   /** Told as the menu opens, which closes the row's other menu. */
   onOpen: () => void;
-  onStateChange: ((state: string | undefined) => void) | undefined;
-  stateOn: string | undefined;
-  states: ViewFilter | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const on = filterStateOf(states, stateOn);
-  const word = on?.state.word;
+  const { onFilterChange, onStateChange, states } = menu;
+  const word = chosen?.word;
   const choose = (state: string) => onStateChange?.(state === "" ? undefined : state);
   const sections: readonly DisplayMenuSection[] =
     states === undefined || states.groups.length === 0 || onStateChange === undefined
@@ -670,7 +657,7 @@ function FilterControl({
             id: "all",
             onChange: choose,
             options: [{ count: states.all, label: VERIFICATION_WORDS.all, value: "" }],
-            value: on === undefined ? "" : NONE_OF_THESE,
+            value: chosen === undefined ? "" : NONE_OF_THESE,
           },
           ...states.groups.map(
             (group): DisplayMenuSection => ({
@@ -686,7 +673,7 @@ function FilterControl({
                 label: state.word,
                 value: state.token,
               })),
-              value: on?.state.token ?? NONE_OF_THESE,
+              value: chosen?.token ?? NONE_OF_THESE,
             })
           ),
         ];
@@ -736,13 +723,21 @@ function FilterControl({
             )}
           </>
         }
-        triggerClassName={`inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold whitespace-nowrap ${
-          compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
-        } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+        triggerClassName={`${rowLayerControl(compact)} whitespace-nowrap`}
         widens
       />
     </span>
   );
+}
+
+/** The look of the view row's two controls that open a layer, the Filter control and the Outline
+ *  control (`contents-frame.tsx`): bordered, at the page's control height with its hit area by
+ *  touch (design part 4), its icon and its word, or in its icon form (`compact`) the icon alone in
+ *  a square box. */
+export function rowLayerControl(compact: boolean): string {
+  return `inline-flex shrink-0 items-center rounded-lg border text-sm leading-5 font-semibold ${
+    compact ? "w-7 justify-center any-pointer-coarse:w-9" : "gap-1 px-3"
+  } ${pageControlHeight} ${pageControlHitArea} ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`;
 }
 
 /**

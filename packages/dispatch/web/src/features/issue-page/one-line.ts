@@ -388,6 +388,67 @@ export function referenceStandIns({
   };
 }
 
+/** The pixels between two parts of a heading's one line, and the shape's width. */
+const HEADING_GAP = 6;
+const HEADING_MARK_WIDTH = 12;
+/** The type of what a heading names and of the parts at its end, in `rem`: 14 and 12 px. */
+const HEADING_WORDS_REM = 0.875;
+const HEADING_PARTS_REM = 0.75;
+
+/**
+ * What a heading draws on its one line - the heading line under the view row
+ * (`heading-line.tsx`) and a Verification group's own heading - of `words`, after its shape where
+ * it has one (`marked`) and its `lead` in bold, with `parts` at the line's end in the type of
+ * counts: the whole first line with the parts beside it where they fit (`after`), else the first
+ * line cut at a word to the whole width with the parts given way, so the name is cut last.
+ * `padding` is the pixels the heading spends on its sides. Every reference is named as the
+ * outline names it (`referenceStandIns`), but in the page's own words (`pageWords`). With no box
+ * to measure in, the whole first line, the parts beside it.
+ */
+export function headingLineCut({
+  box,
+  lead,
+  lineNames,
+  marked,
+  padding,
+  pageWords,
+  parts,
+  words,
+}: {
+  box: OneLineBox | undefined;
+  lead: string | undefined;
+  lineNames: LineNames;
+  marked: boolean;
+  padding: number;
+  pageWords: boolean;
+  parts: readonly string[];
+  words: string;
+}): { readonly after: boolean; readonly line: string } {
+  const references = referenceStandIns(lineNames);
+  const text = pageWords ? words : references.standIn(words);
+  const named = (line: string) => (pageWords ? line : references.named(line));
+  const whole = drawnLine(firstLineOf(text));
+  if (box === undefined) return { after: true, line: named(whole) };
+  const before =
+    (marked ? HEADING_MARK_WIDTH + HEADING_GAP : 0) +
+    (lead === undefined ? 0 : box.widthOf(lead, HEADING_WORDS_REM, 600) + HEADING_GAP);
+  const after = parts.reduce(
+    (sum, part) => sum + HEADING_GAP + box.widthOf(part, HEADING_PARTS_REM, 500),
+    0
+  );
+  const cutAt = (beside: number) =>
+    oneLineCut({
+      after: beside,
+      before,
+      room: box.width - padding,
+      text,
+      widthOf: (line) => box.widthOf(named(line), HEADING_WORDS_REM),
+    });
+  const beside = cutAt(after);
+  if (!beside.under && drawnLine(beside) === whole) return { after: true, line: named(whole) };
+  return { after: false, line: named(drawnLine(cutAt(0))) };
+}
+
 /**
  * The page's rule for an author (`AgentText.author`) as a plain line reads it, which is only
  * through the citation of a post in `cited`, which names its author, and the deleted line of a

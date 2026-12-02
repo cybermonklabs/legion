@@ -1,7 +1,8 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useLayoutEffect } from "react";
 
 import { lineWordsRaw, type TreeNode } from "./issue-tree";
 import { CONTROL_LABELS, GLYPH_TOKENS, NODE_TYPE_NAMES, sentenceCase } from "./page-words";
+import { publishedValue, usePublishedValue } from "./published-value";
 
 /**
  * The interface by which a view hands the heading line under the view row its groups
@@ -51,21 +52,7 @@ export interface HeadingGroups {
 
 /** The groups the view drawn now offers the heading line, which every reader shares; undefined
  *  while no view offers any. */
-let offered: HeadingGroups | undefined;
-const offerListeners = new Set<() => void>();
-
-function subscribeOffer(listener: () => void): () => void {
-  offerListeners.add(listener);
-  return () => {
-    offerListeners.delete(listener);
-  };
-}
-
-function publishOffer(next: HeadingGroups | undefined): void {
-  if (next === offered) return;
-  offered = next;
-  for (const listener of offerListeners) listener();
-}
+const offered = publishedValue<HeadingGroups>();
 
 /** Hands the heading line `groups`, a view's groups, for as long as the caller is mounted, and
  *  nothing while `groups` is undefined. `groups` is held by identity, so the caller memoises
@@ -73,20 +60,16 @@ function publishOffer(next: HeadingGroups | undefined): void {
 export function useOfferHeadings(groups: HeadingGroups | undefined): void {
   useLayoutEffect(() => {
     if (groups === undefined) return;
-    publishOffer(groups);
+    offered.publish(groups);
     return () => {
-      if (offered === groups) publishOffer(undefined);
+      if (offered.current() === groups) offered.publish(undefined);
     };
   }, [groups]);
 }
 
 /** The groups the view drawn now offers the heading line (`useOfferHeadings`), or undefined. */
 export function useOfferedHeadings(): HeadingGroups | undefined {
-  return useSyncExternalStore(
-    subscribeOffer,
-    () => offered,
-    () => undefined
-  );
+  return usePublishedValue(offered);
 }
 
 /** Conversation's groups, its first-level nodes: the outline's rows of the first level. */
@@ -99,16 +82,21 @@ export function conversationHeadings(nodes: readonly TreeNode[]): HeadingGroups 
   return {
     heads: CONVERSATION_HEADS,
     idOf: (head) => head.dataset.nodeId,
-    words: new Map(nodes.map((node): [string, HeadingWords] => [node.id, nodeWords(node)])),
+    words: new Map(
+      nodes.map((node): [string, HeadingWords] => [
+        node.id,
+        { ...nodeHeadingWords(node), mark: { token: GLYPH_TOKENS.types[node.type] } },
+      ])
+    ),
   };
 }
 
-/** A first-level node as the heading line names it: its kind's shape and its first line, or its
- *  kind's word where it has no words. */
-function nodeWords(node: TreeNode): HeadingWords {
+/** What the heading line names a node by, with no counts: its first line as its author wrote it
+ *  (`lineWordsRaw`), or the page's word for its kind where it holds no words. Conversation's
+ *  groups and Plan's steps (`PlanFilterBody.tsx`) are named so. */
+export function nodeHeadingWords(node: TreeNode): HeadingWords {
   const words = lineWordsRaw(node);
-  const mark = { token: GLYPH_TOKENS.types[node.type] };
   return words === ""
-    ? { counts: [], mark, pageWords: true, words: sentenceCase(NODE_TYPE_NAMES[node.type]) }
-    : { counts: [], mark, words };
+    ? { counts: [], pageWords: true, words: sentenceCase(NODE_TYPE_NAMES[node.type]) }
+    : { counts: [], words };
 }

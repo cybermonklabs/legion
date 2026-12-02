@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { compareTimestamps } from "../../lib/timestamps";
 import { whereTheReaderIs } from "../doc/readers-place";
+import { CONTENTS_PANE } from "./IssueContents";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem, type OutlineWriter, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
+import { publishedValue } from "./published-value";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 
@@ -136,11 +138,9 @@ export function currentPath(root: TreeNode, aim: PointAim): readonly string[] | 
  * The depth on `path` of the node `row` stands for: its own id at that depth, and the ids it sits
  * under the path's ids above it, since one node is drawn under several parents and only its edited
  * placement is on the path. Undefined for a row that stands for none of them: a row of another
- * branch, a transcluded placement of a node on the path, and a row standing for a branch below the
- * drawn levels, which is no node's own row.
+ * branch, and a transcluded placement of a node on the path.
  */
 function depthOnPath(row: DrawnRow, path: readonly string[]): number | undefined {
-  if (row.kind !== "node") return undefined;
   const depth = row.trail.length;
   if (row.node.id !== path[depth]) return undefined;
   return row.trail.every((id, index) => id === path[index]) ? depth : undefined;
@@ -185,28 +185,42 @@ export function useCurrentPoint(root: TreeNode): readonly string[] | undefined {
 /**
  * The reader's place (design part 3.2, K7): the row at the top of the content column, and the
  * Contents entry the pane's and the sheet's current mark stands on for it - the nearest entry at
- * or before that row's node in the outline's order (`entryAtOrBefore`), so a statement, a check,
+ * or before that row's node in the outline's order (`entriesAtOrBefore`), so a statement, a check,
  * a plan step or a child issue that stands under no entry marks the entry before it, and a row
  * before the outline's first entry marks none. It is no current point (above): that one is what
  * the reader's next turn answers, and this one is where the page is.
  */
 
-/** The nearest Contents entry at or before node `node` in `root`'s reading order (`entries`, by
- *  id): the outline's order, a parent before its children, each node at its edited placement.
- *  Undefined where `node` is, where the tree holds no such node, and where no entry stands at or
- *  before it. */
+/** The nearest Contents entry at or before each node of `root` in its reading order (`entries`,
+ *  by id), by the node's id: the outline's order, a parent before its children, each node at its
+ *  edited placement, so no transcluded placement nor anything under it is read. A node before
+ *  every entry maps to undefined, and a node the tree does not hold is no key. One walk, which
+ *  the Contents slot makes once per tree rather than once per row that reaches the top. */
+export function entriesAtOrBefore(
+  root: TreeNode,
+  entries: ReadonlySet<string>
+): ReadonlyMap<string, string | undefined> {
+  const nearest = new Map<string, string | undefined>();
+  let last: string | undefined;
+  const walk = (node: TreeNode): void => {
+    if (node.transcluded) return;
+    if (entries.has(node.id)) last = node.id;
+    if (!nearest.has(node.id)) nearest.set(node.id, last);
+    for (const child of node.children) walk(child);
+  };
+  walk(root);
+  return nearest;
+}
+
+/** The nearest Contents entry at or before node `node` in `root`'s reading order
+ *  (`entriesAtOrBefore`). Undefined where `node` is, where the tree holds no such node, and where
+ *  no entry stands at or before it. */
 export function entryAtOrBefore(
   root: TreeNode,
   entries: ReadonlySet<string>,
   node: string | undefined
 ): string | undefined {
-  if (node === undefined) return undefined;
-  let last: string | undefined;
-  for (const { node: placed } of editedPlacements(root)) {
-    if (entries.has(placed.id)) last = placed.id;
-    if (placed.id === node) return last;
-  }
-  return undefined;
+  return node === undefined ? undefined : entriesAtOrBefore(root, entries).get(node);
 }
 
 /**
@@ -232,29 +246,26 @@ export function placeOnScreen({
 
 /** The node of the reader's place on the page drawn now (`useWatchReaderPlace`), which every
  *  reader of it shares; undefined while no page watches it. */
-let placeNode: string | undefined;
-const placeListeners = new Set<() => void>();
+const placeNode = publishedValue<string>();
 
-function subscribePlace(listener: () => void): () => void {
-  placeListeners.add(listener);
-  return () => {
-    placeListeners.delete(listener);
-  };
+/** The node id of the row the reader's place is on now (`placeOnScreen`), for a press that reads
+ *  it as it happens; undefined while no row is on the screen or no page watches. */
+export function readerPlaceNode(): string | undefined {
+  return placeNode.current();
 }
 
-function publishPlace(next: string | undefined): void {
-  if (next === placeNode) return;
-  placeNode = next;
-  for (const listener of placeListeners) listener();
-}
-
-/** The node id of the row the reader's place is on (`placeOnScreen`), for the pane's and the
- *  sheet's current mark and for the heading line under the view row; undefined while no row is
- *  on the screen or no page watches. */
-export function useReaderPlaceNode(): string | undefined {
+/** The Contents entry the reader's place stands on, for the pane's and the sheet's current
+ *  mark: the entry `nearest` maps the place's node to (`entriesAtOrBefore`). The caller draws
+ *  again only when that entry changes, and not at each row that reaches the column's top. */
+export function useReaderPlaceEntry(
+  nearest: ReadonlyMap<string, string | undefined>
+): string | undefined {
   return useSyncExternalStore(
-    subscribePlace,
-    () => placeNode,
+    placeNode.subscribe,
+    () => {
+      const node = placeNode.current();
+      return node === undefined ? undefined : nearest.get(node);
+    },
     () => undefined
   );
 }
@@ -264,7 +275,7 @@ const PLACE_ROWS = "[data-node-row]";
 
 /** What holds rows that are no row of the content column: the Contents pane, and a heading line
  *  that names a row under the view row. */
-const NOT_THE_COLUMN = '[data-testid="issue-contents"], [data-heading-line]';
+const NOT_THE_COLUMN = `${CONTENTS_PANE}, [data-heading-line]`;
 
 /**
  * Watches the reader's place on the issue page (`[data-issue-page]`) for as long as the caller is
@@ -292,18 +303,30 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     if (page === null || typeof IntersectionObserver === "undefined") return;
     const shown = new Set<Element>();
     let rows: readonly HTMLElement[] = [];
+    // The node ids of the rows on the screen, in the page's order, read again only where the
+    // rows or what the observer says of them change; a row is keyed by its node, so its element
+    // never comes to stand for another one.
+    let ids: readonly string[] = [];
+    let atEnd = false;
     let observer: IntersectionObserver | undefined;
     let margin = "";
     let frame = 0;
+    const readEnd = () =>
+      whereTheReaderIs(null) + window.innerHeight >= document.documentElement.scrollHeight - 1;
+    const place = () =>
+      placeNode.publish(placeOnScreen({ addressed: aimed.current, atEnd, shown: ids }));
     const publish = () => {
-      const { scrollHeight } = document.documentElement;
-      publishPlace(
-        placeOnScreen({
-          addressed: aimed.current,
-          atEnd: whereTheReaderIs(null) + window.innerHeight >= scrollHeight - 1,
-          shown: rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : [])),
-        })
-      );
+      ids = rows.flatMap((row) => (shown.has(row) ? [row.dataset.nodeId ?? ""] : []));
+      atEnd = readEnd();
+      place();
+    };
+    // A scroll moves no row in or out of what the observer says is on the screen until its next
+    // callback; it can only bring the page to its end or take it away.
+    const scrolled = () => {
+      const end = readEnd();
+      if (end === atEnd) return;
+      atEnd = end;
+      place();
     };
     const seen: IntersectionObserverCallback = (entries) => {
       for (const entry of entries) {
@@ -343,10 +366,20 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     const later = () => {
       if (frame === 0) frame = requestAnimationFrame(watch);
     };
-    const changes = new MutationObserver(later);
+    // A change inside what holds no row of the column - the pane, the heading line - changes no
+    // row the place is read from.
+    const changes = new MutationObserver((records) => {
+      if (
+        records.some(
+          ({ target }) => !(target instanceof Element) || target.closest(NOT_THE_COLUMN) === null
+        )
+      ) {
+        later();
+      }
+    });
     changes.observe(page, { childList: true, subtree: true });
     changes.observe(document.documentElement, { attributeFilter: ["style"] });
-    window.addEventListener("scroll", publish, { passive: true });
+    window.addEventListener("scroll", scrolled, { passive: true });
     window.addEventListener("resize", later);
     read.current = publish;
     watch();
@@ -354,10 +387,10 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
       cancelAnimationFrame(frame);
       changes.disconnect();
       observer?.disconnect();
-      window.removeEventListener("scroll", publish);
+      window.removeEventListener("scroll", scrolled);
       window.removeEventListener("resize", later);
       read.current = undefined;
-      publishPlace(undefined);
+      placeNode.publish(undefined);
     };
   }, []);
 }

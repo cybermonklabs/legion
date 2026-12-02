@@ -3630,7 +3630,6 @@ test("a long turn is drawn whole, with no more control", async () => {
       return drawn as HTMLElement;
     });
 
-    expect(turn.querySelector("[data-node-more]"), "the long turn draws a more control").toBeNull();
     expect(
       [...turn.querySelectorAll<HTMLElement>("*")].filter(
         (element) => element.style.maxHeight !== ""

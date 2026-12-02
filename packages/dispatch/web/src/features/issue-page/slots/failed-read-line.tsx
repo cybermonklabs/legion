@@ -1,11 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
-import {
-  pageControlHeight,
-  pageControlHitArea,
-  pageFailedText,
-  pageHeaderControl,
-} from "../../../theme/classes";
+import { pageFailedText, pageSmallControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 
@@ -100,7 +95,7 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
-        className={`${pageHeaderControl} ${pageControlHeight} ${pageControlHitArea} aria-busy:opacity-50`}
+        className={`${pageSmallControl} aria-busy:opacity-50`}
         onClick={() => {
           if (!retrying) onRetry();
         }}

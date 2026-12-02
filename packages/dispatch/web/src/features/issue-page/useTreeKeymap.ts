@@ -95,9 +95,6 @@ export interface TreeKeyboard {
   readonly writer: OutlineWriter | undefined;
 }
 
-/** One row of the tree that stands for a node. */
-type NodeRow = Extract<DrawnRow, { kind: "node" }>;
-
 const NODE_ROW = "[data-node-row]";
 
 /** How far a tree reaches when a key steps to its end. */
@@ -219,9 +216,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
 
   /** The rows as the browser holds them, beside the rows as the fold drew them: the nth element
    *  is the nth node row, so one index answers for both. */
-  const drawn = (): { elements: HTMLElement[]; rows: NodeRow[] } => ({
+  const drawn = (): { elements: HTMLElement[]; rows: readonly DrawnRow[] } => ({
     elements: [...(tree.container.current?.querySelectorAll<HTMLElement>(NODE_ROW) ?? [])],
-    rows: tree.rows.filter((row): row is NodeRow => row.kind === "node"),
+    rows: tree.rows,
   });
   /** Which row the reader is on, or -1 when the focus is not on one. A control inside a row
    *  answers with that row: the keys that move the reader are hers wherever she stands in it. */
@@ -242,7 +239,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
    *  moves the tree is not taken from a control somewhere else on the page. */
   const reading = (): boolean => focusOnDocument() || inTheTree();
   /** The node the reader is on, which is what the keys that act on one node ask for. */
-  const focusedRow = (): NodeRow | undefined => {
+  const focusedRow = (): DrawnRow | undefined => {
     const { elements, rows } = drawn();
     return rows[at(elements)];
   };

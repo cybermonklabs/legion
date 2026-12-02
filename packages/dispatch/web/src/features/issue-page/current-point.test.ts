@@ -360,12 +360,12 @@ test("a transcluded placement's rows are never marked", () => {
   const root = placedTwice(true, [waitingAsk("a1", at(1))]);
   const path = currentPath(root, NOTHING_AIMED);
   const open = treeRows(root);
-  expect(open.filter((row) => row.kind === "node" && row.node.id === "a1")).toHaveLength(2);
+  expect(open.filter((row) => row.node.id === "a1")).toHaveLength(2);
   expect(Object.fromEntries(pointMarks(open, path))).toEqual({
     [`CORE-1>spec#b-r2>${CHECK}>a1`]: "here",
   });
   const folded = treeRows(root, closed(CHECK));
-  expect(folded.filter((row) => row.kind === "node" && row.node.id === CHECK)).toHaveLength(2);
+  expect(folded.filter((row) => row.node.id === CHECK)).toHaveLength(2);
   expect(Object.fromEntries(pointMarks(folded, path))).toEqual({
     "CORE-1": "path",
     "CORE-1>spec#b-r2": "path",

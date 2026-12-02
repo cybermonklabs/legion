@@ -22,7 +22,12 @@ import {
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { pageDecisionText, pageFocusedRow, pageWordsText } from "../../../theme/classes";
+import {
+  pageDecisionText,
+  pageFocusedRow,
+  pageInlineLink,
+  pageWordsText,
+} from "../../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -31,7 +36,6 @@ import {
 } from "../../../theme/shell-classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
-import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { standsFailed } from "../../refs/reference-target";
 import {
@@ -41,7 +45,7 @@ import {
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { usePane } from "../contents-frame";
+import { usePaneStands } from "../contents-frame";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
@@ -49,11 +53,11 @@ import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { type BriefCounts, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { presetPath } from "../issue-address";
+import { blockPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { lineWordsRaw, type TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
-import { NodeEdges, useRowOnScreen } from "../NodeRow";
+import { NodeEdges, useRowOnScreen, useViewRowOnScreen } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
@@ -87,17 +91,17 @@ import {
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
-  useOpeningFocus,
 } from "../tree-focus";
-import { nodesInOrder, rowKeyOf } from "../tree-keys";
+import { rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
   FilterShownLine,
-  filterShown,
+  type FilterState,
   stateIn,
+  useFilterShown,
   useOfferFilter,
   useStateOn,
 } from "../view-row-tools";
@@ -106,9 +110,9 @@ import { holdWhereItStands } from "./hold-where-it-stands";
 import { DECISION_BOX, focusedTreeItem, statementWordsAt } from "./pressed-words";
 import { checksWords, type StatementChecks, statementChecks } from "./spec-checks";
 import {
+  nodesById,
   type SpecDecision,
   type SpecGroup,
-  type SpecMark,
   type SpecParent,
   type SpecReading,
   type SpecSaid,
@@ -274,8 +278,8 @@ export function SpecFilterBody({
   const decisionsRead = useQuery(treeRead(decisionsQuery));
   const asksRead = useQuery(treeRead(asksQuery));
   // One predicate per read: whether it holds an answer. Every part of the body that says what
-  // decided a statement or how it stands - the decision cell and its line saying none did, the
-  // line under a statement, the runs, the mark, and what `w` and `q` report - reads the
+  // decided a statement or how it stands - each decision's line and the line saying none did,
+  // the line under a statement, the runs, the mark, and what `w` and `q` report - reads the
   // predicates of the reads it draws from, and draws or reports nothing while one of them is not
   // held, rather than an absence that may be false. A document the issue does not name has no
   // blocks to wait for.
@@ -299,7 +303,8 @@ export function SpecFilterBody({
   // or no check of a statement that is Met, so none is drawn until they are.
   const marked = resultsHeld && coverageHeld && verificationBlocksHeld;
   // What decided each statement comes from the decisions read and the asks read: until both are
-  // held a run whose cell draws no decision may yet have one, so nothing says that none did.
+  // held a statement that draws no decision's line may yet have one, so nothing says that none
+  // did.
   const decidedHeld = decisionsHeld && asksHeld;
   // Each line of the reads that stand failed (`standsFailed`), in the page's words for such a
   // read (`STATE_LINES`), under the key it is drawn by: the coverage's and the spec's blocks' as
@@ -355,7 +360,7 @@ export function SpecFilterBody({
   const lineNames = useIssueNames(issue.key);
   // Where the Contents pane stands it holds the three sentences, and root R8 draws them once
   // (design part 5.2).
-  const paneStands = usePane().stands;
+  const paneStands = usePaneStands();
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
   const reading = useMemo(
     () =>
@@ -387,7 +392,7 @@ export function SpecFilterBody({
   // while one is on, which its header says.
   const filter = useMemo(() => specFilter(marked ? drawnMarks : undefined), [drawnMarks, marked]);
   useOfferFilter(filter);
-  const filterWords = filterShown(filter, on);
+  const filterWords = useFilterShown(filter, on);
   // Whether any statement the view draws has a decision drawn for it: where one has, a statement
   // with none says so at its end; where none has, the header says it once (R35, root R10). Only
   // once what decided each statement is held (`decidedHeld`).
@@ -507,7 +512,7 @@ export function SpecFilterBody({
     [groups, others]
   );
   const { rows, rowKeys } = useMemo(() => {
-    const rows = statements.map((node) => ({ kind: "node" as const, level: 1, node, trail: [] }));
+    const rows = statements.map((node) => ({ level: 1, node, trail: [] }));
     const rowKeys = new Map(rows.map((row) => [row.node.id, rowKeyOf(row)]));
     return { rows, rowKeys };
   }, [statements]);
@@ -563,11 +568,7 @@ export function SpecFilterBody({
   );
   // Each node of the whole tree by its id, at its first placement: the node a decision's line is
   // drawn as, which Details draws while the line holds the focus, and who kept it.
-  const nodes = useMemo(() => {
-    const byId = new Map<string, TreeNode>();
-    for (const node of nodesInOrder(root)) if (!byId.has(node.id)) byId.set(node.id, node);
-    return byId;
-  }, [root]);
+  const nodes = useMemo(() => nodesById(root), [root]);
   // The focus on a decision's line is the reader reading that decision: the statement it stands
   // under draws the focused look no longer, and Details draws the node the line is drawn as. The
   // tab stop stays on the last statement (R9). `open` is the line's key where the line itself has
@@ -843,10 +844,10 @@ export function SpecFilterBody({
           Filter menu is on (design part 5). It scrolls away with the page. */}
       {statementsHeld && drawnMarks.length > 0 ? (
         <SpecHeader
-          marks={marked ? drawnMarks : undefined}
           noDecision={decidedHeld && !anyDecided}
           shown={filterWords}
           statements={drawnMarks.length}
+          states={filter.groups[0].states}
         />
       ) : null}
       {/* The issue's three sentences and the two rows under them, the first group, as part J
@@ -1027,33 +1028,10 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
   };
 }
 
-/** A link inside a line of words, which the hair-coloured underline marks as one. */
-const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
-
 /** The node a decision's line is drawn as: the decision node the tie came from where the tree
  *  holds it, else the node that holds the whole of it (`SpecDecision.node`, `id`). */
 function decisionId(decision: SpecDecision): string {
   return decision.node ?? decision.id;
-}
-
-/**
- * Places the focused statement, other row or decision's line on screen by the page's one rule
- * (`useRowOnScreen`, `bringOnScreen`): clear of what stays at the top of the screen, which the
- * page's `scroll-padding-top` holds, as it takes the focus and again whenever it grows, and never
- * while a press inside it is held.
- *
- * Not while the item holds its view's opening focus (`useOpeningFocus`), so the view opens at the
- * top of the page; an item the reader moves to later is placed as before.
- *
- * Answers the item's own `onPointerDown`, as `useRowOnScreen` does, which marks the press.
- */
-function useOnScreen(
-  item: RefObject<HTMLElement | null>,
-  focused: boolean,
-  placesItself = true
-): () => void {
-  const opening = useOpeningFocus(item);
-  return useRowOnScreen(item, focused, undefined, placesItself && !opening);
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower
@@ -1084,23 +1062,25 @@ const SAID_WORDS: Readonly<Record<SpecSaid, string>> = {
 
 /**
  * The view's header (design part 5.2): how many statements the view draws, then each of the four
- * states by its shape, how many statements stand in it once their marks are read (`marks`), and
- * its word, so the header says what the legend said, since neither colour nor shape alone tells a
- * reader what a state is (R6); once, where no statement the view draws has a decision, that none
- * has (R35, root R10); and what the view shows while a mark of the Filter menu is on. It holds no
- * control: the filter by state is the view row's Filter control (design part 5).
+ * states by its shape, how many statements stand in it once their marks are read, and its word -
+ * the states the view row's Filter menu holds, with the same counts (`states`) - so the header
+ * says what the legend said, since neither colour nor shape alone tells a reader what a state is
+ * (R6); once, where no statement the view draws has a decision, that none has (R35, root R10);
+ * and what the view shows while a mark of the Filter menu is on. It holds no control: the filter
+ * by state is the view row's Filter control (design part 5).
  */
 function SpecHeader({
-  marks,
   noDecision,
   shown,
   statements,
+  states,
 }: {
-  /** The mark of each statement the view draws, once its marks are read; undefined before. */
-  marks: readonly SpecMark[] | undefined;
   noDecision: boolean;
   shown: FilterShown | undefined;
   statements: number;
+  /** The four marks as the Filter menu draws them (`specFilter`), each with no count until the
+   *  marks are read. */
+  states: readonly FilterState[];
 }): ReactNode {
   return (
     <div
@@ -1116,25 +1096,27 @@ function SpecHeader({
             {statements === 1 ? NODE_TYPE_NAMES.requirement : CONTENTS_MARK_WORDS.statements}
           </span>
         </span>
-        {SPEC_STATES.map((mark) => (
+        {states.map((state) => (
           <span
             className="inline-flex items-center gap-[5px]"
-            data-spec-state-count={mark}
-            key={mark}
+            data-spec-state-count={state.token}
+            key={state.token}
           >
-            {/* The word beside it names the shape. */}
-            <span aria-hidden="true" className="inline-flex">
-              <NodeGlyph
-                className={`size-3 shrink-0 ${MARK_TONES[mark]}`}
-                token={markToken(mark)}
-              />
-            </span>
-            {marks === undefined ? null : (
+            {state.glyph === undefined ? null : (
+              // The word beside it names the shape.
+              <span aria-hidden="true" className="inline-flex">
+                <NodeGlyph
+                  className={`size-3 shrink-0 ${state.glyph.tone}`}
+                  token={state.glyph.token}
+                />
+              </span>
+            )}
+            {state.count === undefined ? null : (
               <>
-                <span {...authorText}>{marks.filter((one) => one === mark).length}</span>{" "}
+                <span {...authorText}>{state.count}</span>{" "}
               </>
             )}
-            <span {...pageChrome}>{sentenceCase(markWord(mark))}</span>
+            <span {...pageChrome}>{state.word}</span>
           </span>
         ))}
       </p>
@@ -1310,7 +1292,8 @@ function GroupHeading({ parent }: { parent: SpecParent }): ReactNode {
  * (`SpecDecision.whole`), or an agent's whole words as a row draws a node's (`RowText`), so a
  * decision is whole in Decisions and one press away here (R2f). A focus on its link draws nothing
  * more: words growing around the link would move it from where the reader found it. The open line
- * is placed on screen by the page's rule (`useOnScreen`). Every link it holds is out of the tab
+ * is placed on screen by the page's rule (`useRowOnScreen`); it never holds the view's opening
+ * focus, which goes to a row that is a tab stop. Every link it holds is out of the tab
  * order, as every control inside a row is (R9).
  */
 function DecisionLine({
@@ -1331,7 +1314,7 @@ function DecisionLine({
   open: boolean;
 }): ReactNode {
   const box = useRef<HTMLDivElement | null>(null);
-  const press = useOnScreen(box, open);
+  const press = useRowOnScreen(box, open);
   const agentText = useAgentText();
   // Where the person wrote no answer the quote is the options they chose, which "chose" says, so
   // the line says them once.
@@ -1497,7 +1480,7 @@ function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
   if (route === undefined) return null;
   return (
     <Link
-      className={`${INLINE_LINK} font-semibold ${pageInkText}`}
+      className={`${pageInlineLink} font-semibold ${pageInkText}`}
       data-spec-whole=""
       tabIndex={-1}
       to={buildReferencePath(route)}
@@ -1585,11 +1568,12 @@ function Statement({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
-  const press = useOnScreen(row, focused, editing === undefined && !wordsPress);
+  const press = useViewRowOnScreen(row, focused, editing === undefined && !wordsPress);
   useOutOfTabOrder(words, editing === undefined);
   // The link to the checks that serve it, drawn only where one does, and where its reference
   // names the block the Verification view puts the focus on.
-  const toChecks = checks !== undefined && checks.all > 0 ? verificationPath(node) : undefined;
+  const toChecks =
+    checks !== undefined && checks.all > 0 ? blockPath(node, "verification") : undefined;
   // Every gap and chip on the statement but the gap its state already says: "No check" is the
   // state at the right of its first line, and a chip beside it would say it twice. The rest are
   // drawn as the outline draws them (R4, R10).
@@ -1729,7 +1713,7 @@ function Statement({
  * state (design part 5.2): how many there are, how many of them its child issues hold, and how
  * many of the issue's own failed (`spec-checks.ts`'s `checksWords`), each count the author's
  * number and the rest the page's words. It is a link to the Verification view with the focus on
- * the statement's row (`verificationPath`), out of the tab order as every control inside a row
+ * the statement's row (`blockPath`), out of the tab order as every control inside a row
  * is (R9), so the tree's `f` reaches it. Its words wrap at a space, so it makes no row scroll
  * sideways at 320 px.
  */
@@ -1745,7 +1729,7 @@ function CheckCount({
 }): ReactNode {
   return (
     <Link
-      className={`${INLINE_LINK} ${pageQuietText}`}
+      className={`${pageInlineLink} ${pageQuietText}`}
       data-spec-checks={checks.all}
       tabIndex={-1}
       to={to}
@@ -1757,19 +1741,6 @@ function CheckCount({
       ))}
     </Link>
   );
-}
-
-/** The address of the Verification view with the focus on `node`'s row: that view's own address
- *  on the issue that holds the node (`presetPath`), with the node's block as its fragment
- *  (`/verification#b-<block id>`), as the address of a block in the conversation is built
- *  (`conversationPath`); undefined where its reference names no block of an issue. */
-function verificationPath(node: Pick<TreeNode, "reference">): string | undefined {
-  const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
-  if (route === undefined || !("key" in route)) return undefined;
-  const block = "block" in route ? route.block : undefined;
-  return block === undefined
-    ? undefined
-    : `${presetPath(route.key, "verification")}${blockFragment(block.id)}`;
 }
 
 /** A row the filter kept that is no statement: a node an address named, which outranks the
@@ -1790,7 +1761,7 @@ function OtherRow({
   const row = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const stage = useDocumentStage(editing);
-  const press = useOnScreen(row, focused, editing === undefined);
+  const press = useViewRowOnScreen(row, focused, editing === undefined);
   useOutOfTabOrder(words, editing === undefined);
   return (
     <div

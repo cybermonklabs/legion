@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
+  pageInlineLink,
   pageKindBullet,
   pageKindTag,
   pageOwnWordsRule,
@@ -25,7 +26,7 @@ import {
   RowActs,
   RowMargin,
   type Tone,
-  useRowOnScreen,
+  useViewRowOnScreen,
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
@@ -42,7 +43,6 @@ import {
   NODE_TYPE_NAMES,
 } from "../page-words";
 import { RowText } from "../RowText";
-import { useOpeningFocus } from "../tree-focus";
 import type { AskDeclined, DecisionChange, DecisionsEntry, NamedEntry } from "./decisions-parts";
 import { entryStanding } from "./entry-standing";
 
@@ -171,8 +171,7 @@ export function DecisionsRow({
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
   // Not placed while it holds the view's opening focus, so the view opens at the page's top.
-  const opening = useOpeningFocus(row);
-  const press = useRowOnScreen(row, focused, undefined, !opening);
+  const press = useViewRowOnScreen(row, focused);
   const tone = toneOf(entry);
   // Each statement the entry shaped by its name, and none whose node holds no words: no
   // address, slug or id is drawn in a statement's place (R22).
@@ -507,7 +506,7 @@ function Changed({
         className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
       >
         <Link
-          className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"
+          className={pageInlineLink}
           data-change-link=""
           tabIndex={-1}
           to={change.path}

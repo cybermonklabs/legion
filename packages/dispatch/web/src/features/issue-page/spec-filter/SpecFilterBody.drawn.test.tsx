@@ -1056,7 +1056,6 @@ test("an agent's decision's whole words are drawn under its focused line at any 
     act(() => line.focus());
     expect(whole()?.textContent, "the focused line draws no whole words").toBe(text);
     expect(whole()?.style.maxHeight, "the whole words are cut").toBe("");
-    expect(line.querySelector("[data-node-more]"), 'the line draws "more"').toBeNull();
     act(() => rowOf(view, "spec#b-r2").focus());
     expect(whole(), "the whole words stay once the focus left the line").toBeNull();
   } finally {
@@ -1588,7 +1587,6 @@ test("a statement's words are drawn whole at any length, with no more control, w
     expect(box?.style.maxHeight, `the statement's words are cut ${when}`).toBe("");
     expect(box?.className, `the statement's words are clipped ${when}`).not.toContain("clip");
     expect(box?.querySelector(':scope > span[aria-hidden="true"]'), `a fade ${when}`).toBeNull();
-    expect(row.querySelector("[data-node-more]"), `the statement draws "more" ${when}`).toBeNull();
     expect(
       box?.lastElementChild?.hasAttribute("data-node-trail"),
       `the statement's chips do not follow its last word ${when}`
@@ -1775,7 +1773,6 @@ test("a row the address keeps is drawn whole with the focus elsewhere", () => {
     act(() => row.focus());
     act(() => statementRow.focus());
     expect(statementRow).toHaveFocus();
-    expect(row.querySelector("[data-node-more]")).toBeNull();
     expect(row.querySelector<HTMLElement>("[data-node-words]")?.style.maxHeight).toBe("");
     expect(within(row).getByRole("link", { name: "Guide" })).toHaveAttribute("tabindex", "-1");
   } finally {
@@ -1854,7 +1851,6 @@ test("a gap the mark does not say is drawn after the statement's words, and no c
     ).toEqual([["shaped_disagreement", GAP_WORDS.shaped_disagreement]]);
     expect(rows[0]?.querySelectorAll("[data-node-trail]")).toHaveLength(1);
     expect(rows[0]?.querySelectorAll("[data-gap-kind]")).toHaveLength(1);
-    expect(rows[0]?.querySelector("[data-node-more]")).toBeNull();
     expect(rows[1]?.querySelectorAll("[data-gap-kind]")).toHaveLength(0);
     expect(rows[1]?.querySelector("[data-node-trail]")).toBeNull();
     expect(rows[1]?.getAttribute("data-spec-mark")).toBe("no_check");

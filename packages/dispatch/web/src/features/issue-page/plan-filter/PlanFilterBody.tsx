@@ -12,19 +12,22 @@ import {
 } from "../../../theme/classes";
 import { focusVisibleRing, pageInkFill, pageMutedText } from "../../../theme/shell-classes";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
-import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
+import {
+  type HeadingGroups,
+  type HeadingWords,
+  nodeHeadingWords,
+  useOfferHeadings,
+} from "../heading-groups";
 import { IssueTree } from "../IssueTree";
-import { heldBy, lineWordsRaw, type TreeNode } from "../issue-tree";
+import { heldBy, type TreeNode } from "../issue-tree";
 import type { FailedRead, OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import {
   CONTROL_LABELS,
   FILTER_SIGNAL_WORDS,
-  NODE_TYPE_NAMES,
   PLAN_WORDS,
   PRESET_NAMES,
   STATE_LINES,
-  sentenceCase,
 } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { CycleLine, cycleIds, PlanChart } from "./PlanChart";
@@ -209,31 +212,32 @@ export function PlanFilterBody({
   const empty = inView.size === 0;
   // The groups the heading line under the view row names under Steps (design part 5.5): each
   // step, by its place in the plan and its first line, or the page's word for its kind where it
-  // holds no words. The chart is one line a step already, and offers none.
-  const headings = useMemo<HeadingGroups>(() => {
-    const places = chartPlaces(chart.rows);
-    return {
-      heads: STEP_HEADS,
-      idOf: (head) => head.dataset.nodeId,
-      words: new Map(
-        ordered.children.map((task): [string, HeadingWords] => {
-          const place = places.get(task.id);
-          const words = lineWordsRaw(task);
-          return [
-            task.id,
-            {
-              counts: [],
-              ...(place === undefined ? {} : { lead: String(place) }),
-              ...(words === ""
-                ? { pageWords: true, words: sentenceCase(NODE_TYPE_NAMES[task.type]) }
-                : { words }),
-            },
-          ];
-        })
-      ),
-    };
-  }, [chart, ordered]);
-  useOfferHeadings(steps && !empty ? headings : undefined);
+  // holds no words. The chart is one line a step already, and offers none, so none are built
+  // while it is drawn.
+  const places = useMemo(() => chartPlaces(chart.rows), [chart]);
+  const headings = useMemo<HeadingGroups | undefined>(
+    () =>
+      !steps || empty
+        ? undefined
+        : {
+            heads: STEP_HEADS,
+            idOf: (head) => head.dataset.nodeId,
+            words: new Map(
+              ordered.children.map((task): [string, HeadingWords] => {
+                const place = places.get(task.id);
+                return [
+                  task.id,
+                  {
+                    ...nodeHeadingWords(task),
+                    ...(place === undefined ? {} : { lead: String(place) }),
+                  },
+                ];
+              })
+            ),
+          },
+    [empty, ordered, places, steps]
+  );
+  useOfferHeadings(headings);
   // The lines the body says over the tree: each read that failed before it first answered, in
   // the order the slot hands them on, then the names' line (`namesLine`), as the outline draws
   // it after the lines of the reads its rows come from (`outline-reads.ts`'s `useOutlineReads`).
@@ -321,6 +325,7 @@ export function PlanFilterBody({
           inView={inView}
           land={landing ? revealed : undefined}
           onLanded={setTaken}
+          places={places}
           readings={published.readings}
           reveal={revealed}
         />

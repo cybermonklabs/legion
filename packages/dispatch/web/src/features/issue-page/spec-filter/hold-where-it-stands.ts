@@ -20,7 +20,7 @@ import { abortOnReaderAct } from "../reader-acts";
  *
  * It does not bring the item on screen, as the outline's hold does (`IssueTree.tsx`'s
  * `holdOnScreen`): a key that moves the focus to an item places it by the page's rule as it moves
- * (`SpecFilterBody`'s `useOnScreen`), and the reader pressed what they could see. That rule puts
+ * (`NodeRow.tsx`'s `useRowOnScreen`), and the reader pressed what they could see. That rule puts
  * an item taller than the screen at its top, so a hold that brought the item on screen would take
  * the page to the top of a long statement at `f` to a link deep in it, or at a press on a
  * decision's line under it: what the reader was reading would leave the screen.

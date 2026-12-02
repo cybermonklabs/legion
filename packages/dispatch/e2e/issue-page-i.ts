@@ -779,13 +779,17 @@ export function recordScrolls(page: Page): Promise<void> {
     const entries: string[] = [];
     window.theScrolls = entries;
     const start = performance.now();
-    const note = (what: string): void => {
-      if (entries.length < 80) entries.push(`${Math.round(performance.now() - start)}ms ${what}`);
+    // What an entry says is read only while the record has room for it: past its 80th entry no
+    // stack is taken and no height is read.
+    const note = (what: () => string): void => {
+      if (entries.length < 80) entries.push(`${Math.round(performance.now() - start)}ms ${what()}`);
     };
+    // The frames from the wrapped call on: past the error's own line, this function, the entry's
+    // words and `note`, which reads them.
     const stack = (): string =>
       (new Error().stack ?? "")
         .split("\n")
-        .slice(2, 7)
+        .slice(4, 9)
         .map((line) => line.trim())
         .join(" < ");
     const wrap = <T extends object>(owner: T, name: keyof T & string): void => {
@@ -794,7 +798,7 @@ export function recordScrolls(page: Page): Promise<void> {
       Object.defineProperty(owner, name, {
         configurable: true,
         value(this: unknown, ...args: unknown[]) {
-          note(`${name}(${JSON.stringify(args)}) at ${window.scrollY} by ${stack()}`);
+          note(() => `${name}(${JSON.stringify(args)}) at ${window.scrollY} by ${stack()}`);
           return original.apply(this, args);
         },
         writable: true,
@@ -816,7 +820,7 @@ export function recordScrolls(page: Page): Promise<void> {
         },
         set(this: Element, value: number) {
           if (this === document.documentElement || this === document.body) {
-            note(`scrollTop = ${value} at ${window.scrollY} by ${stack()}`);
+            note(() => `scrollTop = ${value} at ${window.scrollY} by ${stack()}`);
           }
           set.call(this, value);
         },
@@ -831,8 +835,8 @@ export function recordScrolls(page: Page): Promise<void> {
         `document ${document.documentElement.scrollHeight} px`
       );
     };
-    note(`start ${heights()}`);
-    window.addEventListener("scroll", () => note(`scroll ${heights()}`));
+    note(() => `start ${heights()}`);
+    window.addEventListener("scroll", () => note(() => `scroll ${heights()}`));
   });
 }
 

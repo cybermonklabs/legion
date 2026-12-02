@@ -6,7 +6,9 @@ import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageLineBorder } from "../../../theme/shell-classes";
+import { useAddressTarget } from "../address-target";
 import { drawsContents, OutlineSheet, PAGE_INSET, usePane } from "../contents-frame";
+import { useWatchReaderPlace } from "../current-point";
 import { HeadingLine } from "../heading-line";
 import { IssuePresets } from "../IssuePresets";
 import { issueAddress } from "../issue-address";
@@ -52,13 +54,19 @@ import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../v
  * (`useOfferedFilter`), one of which a press turns on as `?state=` (`useWriteState`).
  * Dashboard and Threads draw no outline and so no Outline control (root R14), and no Filter
  * control. Under the row hangs the heading line (`heading-line.tsx`), which names the group at
- * the top of the column once its own first line has scrolled under the row.
+ * the top of the column once its own first line has scrolled under the row, from the tree the
+ * row holds.
+ *
+ * The page's reader's place is watched here, for the whole page, whatever view is on and
+ * whether the Contents pane stands or not (`useWatchReaderPlace`): the node of the row at the
+ * top of the content column, or the node the address names while it is on the screen.
  */
 export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  useWatchReaderPlace(useAddressTarget(root, address).reveal?.at(-1)?.id);
   // Decisions' flag counts the decisions marked `waiting` for the reader.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The four filter signals follow `?q=` and stay hidden until their reads are ready.
@@ -91,15 +99,15 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
       <IssuePresets
         active={on}
         filter={address.filter}
+        filterMenu={
+          drawsContents(on) ? { onFilterChange, onStateChange, stateOn, states } : undefined
+        }
         issueKey={issue.key}
-        {...(on === "dashboard" || on === "threads" ? {} : { onFilterChange, onStateChange })}
         outline={outline ? (compact) => <OutlineSheet compact={compact} slot={props} /> : undefined}
         signals={signals}
-        stateOn={stateOn}
-        states={states}
         threads={threads}
       />
-      <HeadingLine {...props} />
+      <HeadingLine issue={issue} root={root} />
     </div>
   );
 }
