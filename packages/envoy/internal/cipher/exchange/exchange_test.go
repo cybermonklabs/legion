@@ -509,8 +509,9 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 // is. A read entry's decision says that it writes nothing, carries no project, and reads apart
 // from the zero value in a refusal or a log line too. A job entry's decision carries its entry's
 // scope and whole list, the public scope included, which reads apart from every other in a
-// refusal or a log line. A person's own credential uses the person scope, including a limited
-// member's machine login (TestALimitedMembersTokensListTheirProjects).
+// refusal or a log line. A person's own credential (Set.Machine, and a sign-in's trade here) uses
+// the person scope, including a limited member's machine login
+// (TestALimitedMembersTokensListTheirProjects).
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
 	pod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: nil})

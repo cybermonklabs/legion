@@ -11,6 +11,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
+import { GROUPS_HEADING_ID } from "./GroupsSection";
 import { SettingsPage } from "./SettingsPage";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -89,8 +90,12 @@ const SECTION_TOP_UNDER_GRANTS = 1300;
  *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
  *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
  *  what the browser's own `scrollIntoView()` would do and writes it through the page's
- *  `scrollBy`. `placements` is where each of those writes left the page. */
-function installPageLayout(): { placements: number[]; restore: () => void } {
+ *  `scrollBy`. `placements` is where each of those writes left the page. `section` is the id of
+ *  the heading the address names, the one element the layout gives a place down the page. */
+function installPageLayout(section: string = ARCHITECTURE_SOURCES_HEADING_ID): {
+  placements: number[];
+  restore: () => void;
+} {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const scrollBy = window.scrollBy;
   let scrolled = 0;
@@ -107,9 +112,7 @@ function installPageLayout(): { placements: number[]; restore: () => void } {
       (heading) => heading.textContent === "Live grants"
     );
     const top =
-      this.id === ARCHITECTURE_SOURCES_HEADING_ID
-        ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled
-        : 0;
+      this.id === section ? (grantsDrawn ? SECTION_TOP_UNDER_GRANTS : SECTION_TOP) - scrolled : 0;
     return { bottom: top, height: 0, top } as DOMRect;
   });
   return {
@@ -164,12 +167,7 @@ test("Settings scrolls to Groups after the full member identity arrives", async 
   const pending = Promise.withResolvers<WhoamiUser>();
   unrelated.whoAmIDetails.mockReturnValue(pending.promise);
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const scrolled: string[] = [];
-  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
-    this: Element
-  ) {
-    scrolled.push(this.id);
-  });
+  const layout = installPageLayout(GROUPS_HEADING_ID);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
@@ -180,7 +178,7 @@ test("Settings scrolls to Groups after the full member identity arrives", async 
       </MemoryRouter>
     );
     await waitFor(() => expect(unrelated.whoAmIDetails).toHaveBeenCalledTimes(1));
-    expect(scrolled).toEqual([]);
+    expect(layout.placements).toEqual([]);
     pending.resolve({
       admin: false,
       kind: "user",
@@ -188,12 +186,12 @@ test("Settings scrolls to Groups after the full member identity arrives", async 
       member_kind: "full",
       scopes: ["person", "approve"],
     });
-    await waitFor(() => expect(scrolled.at(-1)).toBe("groups-heading"));
+    await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
     expect(screen.queryByRole("heading", { name: "Members" })).not.toBeInTheDocument();
   } finally {
     cleanup();
     queryClient.clear();
-    scrollIntoView.mockRestore();
+    layout.restore();
     getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) spy.mockRestore();
   }

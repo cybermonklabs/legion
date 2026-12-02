@@ -1271,10 +1271,10 @@ func approverUnreachable(err error) error {
 // a list naming no project included. Every other unanswered read fails with temporarily_unavailable
 // rather than guessing whether the shorter lifetime applies. If Dispatch refuses the broker's own
 // account token (refusedByDispatch) or returns an unknown kind (unknownMemberKind), the trade fails
-// with server_error.
-// The read ends at exchangeReadLimit, or exchangeReadReserve before the request's deadline
-// (projectaccess.ReadContext), and one it cuts short is one Dispatch did not answer, so a kept
-// full member's trade goes on with time left for the hold check and the transaction.
+// with server_error. The read ends at exchangeReadLimit, or exchangeReadReserve before the
+// request's deadline (projectaccess.ReadContext), and one it cuts short is one Dispatch did not
+// answer, so a kept full member's trade goes on with time left for the hold check and the
+// transaction.
 func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
 	if strings.TrimSpace(approver) == "" {
 		return exchange.ApproverUnknown, nil

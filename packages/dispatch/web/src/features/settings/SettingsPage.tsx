@@ -58,12 +58,10 @@ export function SettingsPage(): ReactNode {
   // The app routes in the page, so the browser's own scroll to a `#` part never runs: the page
   // scrolls once the target exists. Groups and Members wait for the identity read before drawing.
   // Membership and broker sections can move a target farther down once their reads settle.
-  // Correct the scroll then, unless the reader has already moved, by wheel, touch or keys or by the
-  // scroll position moving from where the first scroll left it: where the reader has gone is
-  // theirs. Each scroll is the page placing what it draws, so it goes through the one call that
-  // records it (`placeInView`, `features/doc/readers-place.ts`), and where it left the reader is
-  // read there too: Settings scrolls as one document, so the box is the page
-  // (`whereTheReaderIs(null)`).
+  // Correct the scroll then, unless the reader has already moved. Each scroll is the page placing
+  // what it draws, so it goes through the one call that records it (`placeInView`,
+  // `features/doc/readers-place.ts`), and where it left the reader is read there too: Settings
+  // scrolls as one document, so the box is the page (`whereTheReaderIs(null)`).
   const { hash } = useLocation();
   const id = fragmentId(hash);
   const waitingForTarget =
