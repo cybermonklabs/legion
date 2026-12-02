@@ -361,10 +361,10 @@ func (g *Guard) curlMissing() error {
 // secrets broker's airlock proxy, which reads inside that TLS session to swap the caller's
 // placeholder for the real token, where the machine's store trusts it; and for a gh directory's
 // token that is the airlock's placeholder, curl keeps that proxy and the airlock's bundle
-// (SSL_CERT_FILE), by which it verifies the airlock. The predicate is made from the one base
-// environment Guard.command reads for this child, since whether curl keeps ALL_PROXY depends on
-// what HTTPS_PROXY names. curl runs in a process group of its own (Guard.run), which the end of ctx
-// stops whole, with anything curl started. Its options are these:
+// (SSL_CERT_FILE and GIT_SSL_CAINFO), by which it verifies the airlock. The predicate is made from
+// the one base environment Guard.command reads for this child, since whether curl keeps ALL_PROXY
+// depends on what HTTPS_PROXY names. curl runs in a process group of its own (Guard.run), which the
+// end of ctx stops whole, with anything curl started. Its options are these:
 //
 //   - `-q`, first as curl requires, so curl reads no .curlrc, and `--no-netrc`, so it reads no
 //     netrc: the token is the one credential the request carries;
