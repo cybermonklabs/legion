@@ -4,8 +4,9 @@ name: CI job envoy-go-race
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
 # this file carries run the forced-order steps in the last leg alone (`matrix.leg == 6`), the
-# timed cold migration in leg 5 alone (`matrix.leg == 5`), and let the job envoy-go-race report a
-# failed leg (`!cancelled()`).
+# timed cold migration in leg 5 alone (`matrix.leg == 5`), the install of PostgreSQL 18's client in
+# the two legs that run the Dispatch store's tests (`matrix.leg == 5 || matrix.leg == 6`), and let
+# the job envoy-go-race report a failed leg (`!cancelled()`).
 #
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
@@ -14,7 +15,8 @@ name: CI job envoy-go-race
 # over the packages .github/go-legs.yaml lists for that leg under envoy-go-race, with the step's one
 # text, and .github/scripts/go_legs.py fails the step when that file does not run each package of
 # the module exactly once. The last leg also runs the forced-order steps, and leg 5 first times a
-# cold migration of Dispatch's migration set; neither runs a leg's packages. The job envoy-go-race
+# cold migration of Dispatch's migration set; neither runs a leg's packages. Legs 5 and 6 first
+# install PostgreSQL 18's client, whose pg_dump the store's tests run. The job envoy-go-race
 # waits for the legs and passes only when every leg passed: it carries the check-run name
 # `envoy-go-race / envoy-go-race` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -69,7 +71,9 @@ jobs:
     # before its race step instead: up to 5 minutes for the race build of
     # internal/dispatch/store/cmd/coldmigration, as for the leg's own race binaries, and a minute
     # for the one migration it times (assumed: its bound is 20 s, and the step stops no slower
-    # one), so 36, 6 and the report's minute make 43 there, under the last leg's 102.
+    # one), so 36, 6 and the report's minute make 43 there, under the last leg's 102. Legs 5 and 6
+    # also install PostgreSQL 18's client, within 2 minutes, which makes 45 in leg 5 and 104 in the
+    # last leg, still under 105.
     timeout-minutes: 105
     services:
       postgres:
@@ -126,6 +130,51 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # Legs 5 and 6 run the Dispatch store's tests (the groups of
+      # .github/go-legs/packages/envoy/internal/dispatch/store.yaml), whose down-file and apply-order
+      # tests (dispatch://INFRA-7446) dump each schema with the pg_dump on PATH
+      # (`packages/envoy/internal/dispatch/store/migration_compare_test.go#schemaDump`), and fail on GitHub Actions where there is
+      # none. The service's own pg_dump is inside its container, not on the runner, and the arm
+      # runner image carries no PostgreSQL (actions/partner-runner-images lists it among the
+      # software that image omits), so this installs postgresql-client-18 alone from
+      # apt.postgresql.org: the service's major, and a pg_dump refuses a server newer than itself.
+      # Both legs install it, since a regeneration of the store's groups can move a test from one to
+      # the other. It holds apt.postgresql.org's signing key to the SHA-256 the worker image pins,
+      # read from `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index that key
+      # signs, as the daemon's install of PostgreSQL 18 does (.github/workflows/ci-job-daemon-go.yaml,
+      # "Install PostgreSQL 18 and pgvector (the launcher's TestPGDisk tests)"). /usr/bin/pg_dump is
+      # Debian's pg_wrapper, which runs the major of a cluster it finds on the machine and the newest
+      # installed one where it finds none, so the step ends by calling `pg_dump --version` as the
+      # tests call pg_dump, with no host, port or cluster named and in the same environment, and
+      # fails unless that prints 18. It writes neither $GITHUB_ENV nor $GITHUB_PATH, which would
+      # move what the race step compiles. Its 2-minute bound holds the key's fetch, the update and
+      # the install: the daemon's step, which installs the server and pgvector as well, took 15 s.
+      - name: Install the PostgreSQL 18 client (the store's schema dumps)
+        if: matrix.leg == 5 || matrix.leg == 6
+        timeout-minutes: 2
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          version=$(pg_dump --version)
+          echo "$version"
+          if [[ $version != "pg_dump (PostgreSQL) 18."* ]]; then
+            echo "::error::pg_dump on PATH ($(command -v pg_dump)) prints '$version', and the store's schema dumps need PostgreSQL 18's" >&2
+            exit 1
+          fi
       # Leg 5 times one cold migration of Dispatch's whole migration set on an empty database,
       # Store.Migrate alone, against its bound of 20 s (R4 of dispatch://INFRA-7446), through
       # internal/dispatch/store/cmd/coldmigration. It runs here because the store's tests build their

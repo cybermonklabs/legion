@@ -13,7 +13,8 @@ import (
 func file(sql string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(sql)} }
 
 // The runners apply what Load returns in the order it returns it, so the order is the versions'
-// even where the file names sort otherwise, and a rollback script is never among them.
+// even where the file names sort otherwise, and a rollback script is never among them: it is read
+// onto its forward migration (TestLoadGivesEachDownFileWithItsForwardMigration).
 func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 	t.Parallel()
 	set := fstest.MapFS{
@@ -27,7 +28,7 @@ func TestLoadReturnsForwardMigrationsInVersionOrder(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := []Migration{
-		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2")},
+		{Version: 2, Name: "0002_second.up.sql", SQL: "select 2", Checksum: sha256Hex("select 2"), Down: "select -2", DownName: "0002_second.down.sql"},
 		{Version: 9, Name: "9_ninth.up.sql", SQL: "select 9", Checksum: sha256Hex("select 9")},
 		{Version: 10, Name: "0010_tenth.up.sql", SQL: "select 10", Checksum: sha256Hex("select 10")},
 	}
@@ -175,6 +176,17 @@ func TestLoadRefusesASetARunnerWouldApplyOtherThanAsWritten(t *testing.T) {
 			want: []string{"read migration 0002_broken.up.sql: input/output error"},
 		},
 		{
+			name: "a rollback script that cannot be read",
+			set: unreadable{
+				MapFS: fstest.MapFS{
+					"migrations/0001_first.up.sql":   file("select 1"),
+					"migrations/0001_first.down.sql": file("select -1"),
+				},
+				name: "migrations/0001_first.down.sql",
+			},
+			want: []string{"read rollback script 0001_first.down.sql: input/output error"},
+		},
+		{
 			name: "every problem at once",
 			set: fstest.MapFS{
 				"migrations/0001_first.up.sql":  file("select 1"),
@@ -299,6 +311,53 @@ func TestLoadReadsACensusBesideItsMigration(t *testing.T) {
 	}
 	if migrations[1].Census != "" || migrations[1].CensusName != "" {
 		t.Errorf("migration 2 declares no census, got %q", migrations[1].CensusName)
+	}
+}
+
+// Each rollback script is read onto its forward migration, its text and its file name, and is
+// never a migration of its own; a migration without one carries none; and a script with no
+// forward migration of its stem is still refused. The store's down-file test runs each script
+// Load gives and is held to that list, so a script Load did not give would go untested.
+func TestLoadGivesEachDownFileWithItsForwardMigration(t *testing.T) {
+	t.Parallel()
+	set := fstest.MapFS{
+		"migrations/0001_first.up.sql":     file("create table a (id integer)"),
+		"migrations/0001_first.down.sql":   file("drop table a"),
+		"migrations/0002_second.up.sql":    file("create table b (id integer)"),
+		"migrations/0003_third.down.sql":   file("drop table c"),
+		"migrations/0003_third.up.sql":     file("create table c (id integer)"),
+		"migrations/0003_third.census.sql": file("select count(*) from b"),
+	}
+	migrations, err := Load(set, "migrations")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	var names []string
+	for _, migration := range migrations {
+		names = append(names, migration.Name)
+	}
+	if want := []string{"0001_first.up.sql", "0002_second.up.sql", "0003_third.up.sql"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("Load returned the migrations %q, want %q: a rollback script is no migration of its own", names, want)
+	}
+	for _, row := range []struct {
+		at             int
+		down, downName string
+	}{
+		{0, "drop table a", "0001_first.down.sql"},
+		{1, "", ""},
+		// Listed before its forward migration and beside a census, as a directory can list them.
+		{2, "drop table c", "0003_third.down.sql"},
+	} {
+		migration := migrations[row.at]
+		if migration.Down != row.down || migration.DownName != row.downName {
+			t.Errorf("%s carries the rollback script %q (%q), want %q (%q)", migration.Name, migration.DownName, migration.Down, row.downName, row.down)
+		}
+	}
+
+	set["migrations/0004_orphan.down.sql"] = file("drop table d")
+	got, err := Load(set, "migrations")
+	if want := "rollback script 0004_orphan.down.sql has no forward migration 0004_orphan.up.sql"; err == nil || !strings.Contains(err.Error(), want) || got != nil {
+		t.Errorf("Load of a set with a rollback script and no forward migration of its stem = %+v, %v; want no migration and an error containing %q", got, err, want)
 	}
 }
 

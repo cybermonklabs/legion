@@ -27,7 +27,8 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// Migration is one forward migration, identified by the version its file name carries.
+// Migration is one forward migration, identified by the version its file name carries, with its
+// census and its rollback script where the set holds them.
 type Migration struct {
 	Version int
 	Name    string
@@ -52,14 +53,24 @@ type Migration struct {
 	Census string
 	// CensusName is the census file's name, for messages; empty when Census is.
 	CensusName string
+	// Down is the text of <version>_<name>.down.sql when the set holds one: the rollback script an
+	// operator runs by hand to take the migration back. Empty when the set holds none. No runner
+	// applies it; the store's down-file test applies it right after its migration and compares the
+	// schema with the one before the migration.
+	Down string
+	// DownName is the rollback script's file name, for messages and for the list of scripts the
+	// down-file test is held to; empty when the set holds none. A script whose text is empty still
+	// carries its name here, so this, not Down, says whether the migration has one.
+	DownName string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
 //
 // An entry is <version>_<name>.up.sql, a forward migration, <version>_<name>.down.sql, a
-// rollback script an operator runs by hand and no runner applies, or <version>_<name>.census.sql,
-// the migration's census (Migration.Census), which a deployment reads with Census and no runner
-// runs. <version> is decimal digits naming a positive number the runners' bigint version column
+// rollback script an operator runs by hand and no runner applies, which Load reads onto its
+// forward migration (Migration.Down), or <version>_<name>.census.sql, the migration's census
+// (Migration.Census), which a deployment reads with Census and no runner runs. <version> is
+// decimal digits naming a positive number the runners' bigint version column
 // holds: a number throughout the broker's set; in Dispatch's set, one of the numbers it grew up
 // with or, for every migration added since its numbered series closed, the UTC moment its author
 // created it, 14 digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
@@ -78,7 +89,7 @@ type Migration struct {
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a forward migration or a census cannot be read.
+//   - a forward migration, a rollback script or a census cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
 // calls it before opening a transaction applies nothing from a set it refuses. The order is the
@@ -119,9 +130,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	var problems []error
 	migrations := make([]Migration, 0, len(entries))
-	// A census can be listed before its migration, so the texts are kept by stem and attached
-	// once every migration is read.
+	// A census or a rollback script can be listed before its migration, so the texts are kept by
+	// stem and attached once every migration is read.
 	censuses := make(map[string]string)
+	downs := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() {
@@ -148,7 +160,14 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		if stem, ok := strings.CutSuffix(name, ".down.sql"); ok {
 			if !present[stem+".up.sql"] {
 				problems = append(problems, fmt.Errorf("rollback script %s has no forward migration %s.up.sql", name, stem))
+				continue
 			}
+			text, err := fs.ReadFile(fsys, path.Join(dir, name))
+			if err != nil {
+				problems = append(problems, fmt.Errorf("read rollback script %s: %w", name, err))
+				continue
+			}
+			downs[stem] = string(text)
 			continue
 		}
 		stem, ok := strings.CutSuffix(name, ".up.sql")
@@ -190,6 +209,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		if text, ok := censuses[stem]; ok {
 			migrations[i].Census = text
 			migrations[i].CensusName = stem + ".census.sql"
+		}
+		if text, ok := downs[stem]; ok {
+			migrations[i].Down = text
+			migrations[i].DownName = stem + ".down.sql"
 		}
 	}
 	// Stable, so files that share a version stay in name order for the refusal that names them.

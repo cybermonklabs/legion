@@ -20,6 +20,10 @@ COLD_MIGRATION_SCRIPT = "\n".join([
     'go build -race -o "$RUNNER_TEMP/coldmigration" ./internal/dispatch/store/cmd/coldmigration',
     '"$RUNNER_TEMP/coldmigration" --database-url "$DISPATCH_TEST_DATABASE_URL" --bound 20s',
 ])
+# The step of legs 5 and 6 that installs PostgreSQL 18's client for the store's schema dumps
+# (dispatch://INFRA-7446): it runs no go command, and reads the worker image's Dockerfile for the
+# SHA-256 it holds apt.postgresql.org's signing key to.
+PG_CLIENT_STEP = "Install the PostgreSQL 18 client (the store's schema dumps)"
 GATE = gate("envoy_go_race", "envoy-go-race",
      runs=[ceiling_run(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)]
      + [forced_order_run(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY, ENVOY_FORCED_ORDER_TEST_PKGS,
@@ -46,7 +50,10 @@ GATE = gate("envoy_go_race", "envoy-go-race",
              (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
              (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from "
                                       f"{GO_LEGS_GROUPS}/<module>/<package>.yaml, one per leg that runs a share of it "
-                                      f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"))
+                                      f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"),
+             (f"{DAEMON}/docker/worker.Dockerfile", f"{at(ENVOY_RACE_LEGS_JOB, PG_CLIENT_STEP, ENVOY_RACE_FILE)} "
+                                                    "reads ARG PGDG_KEY_SHA256, the SHA-256 it holds apt.postgresql.org's "
+                                                    "signing key to before apt reads an index that key signs"))
      + forced_order_reads(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)
      + ENVOY_FORCED_ORDER_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
