@@ -700,6 +700,33 @@ func awaitAckFloor(t *testing.T, client *bus.Client, seq uint64, what string) {
 	})
 }
 
+// stopHolderPastItsHandler stops the holder with the first message still in its handler.
+// The stop takes the queued messages for hand-back as it stops the keyed runner. It does that
+// before it waits for the handler, so waiting for the runner to stop does not need the handler
+// to return. Releasing the handler earlier could let it start the next message on that key.
+// After the stop returns, wait for the server to apply both the unsubscribe and the first
+// message's acknowledgement. The standby must start after the message the holder finished.
+func stopHolderPastItsHandler(t *testing.T, holder *intakeProcess, publisher *bus.Client, first uint64) {
+	t.Helper()
+	holderStopped := make(chan struct{})
+	go func() {
+		defer close(holderStopped)
+		holder.stop()
+	}()
+	waitFor(t, holder.keyedRunnerStopped, func() string {
+		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
+	})
+	holder.release()
+	testwait.Receive(t, "the holder's stop to return once its handler finished", holderStopped)
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && !info.PushBound && info.AckFloor.Stream >= first
+	}, func() string {
+		return fmt.Sprintf("the stopped holder's durable did not become unbound with an ack floor at or past stream sequence %d: %s",
+			first, consumerState(publisher))
+	})
+}
+
 // A holder stopped gracefully, as a rolling release stops the old process, hands the messages it
 // had been delivered and not yet handled back at once, and lets the standby take over at once: the
 // standby takes the durable over at its first try after the holder's stop has released its hold,
@@ -746,30 +773,7 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	awaitAckPending(t, publisher, 1+queued)
 
 	stopped := testwait.Now()
-	holderStopped := make(chan struct{})
-	go func() {
-		defer close(holderStopped)
-		holder.stop()
-	}()
-	// The stop hands the four queued messages back as it stops the keyed runner, and only then
-	// waits for the handler holding the fifth. Released before that, the handler would return
-	// while the runner still ran, and the runner would hand it the next queued message of the
-	// same key rather than leaving it to the standby. The wait for the handler cannot return
-	// while that fetch is held, so waiting for the runner here cannot deadlock.
-	waitFor(t, holder.keyedRunnerStopped, func() string {
-		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
-	})
-	// The message in the holder's handler finishes as the stop waits for it, and the stop then
-	// releases the hold, once its hand-backs have reached the server, before Run returns.
-	holder.release()
-	testwait.Receive(t, "the holder's stop to return once its handler finished", holderStopped)
-	// The stop's drain took the holder's subscription off the durable; the server reports it once it
-	// has handled the unsubscribe.
-	waitFor(t, func() bool { return !deliveryDurableBound(publisher) }, func() string {
-		return "the stopped holder's subscription is still on the durable: " + consumerState(publisher)
-	})
-	// The standby must start after the message the stopped holder finished.
-	awaitAckFloor(t, publisher, first, "the stopped holder's acknowledgement of the first message")
+	stopHolderPastItsHandler(t, holder, publisher, first)
 	if !tries.next(t, "the standby's first try after the holder's stop released its hold") {
 		t.Fatalf("the standby's first try after the holder's stop released its hold did not take the durable over: %s", consumerState(publisher))
 	}

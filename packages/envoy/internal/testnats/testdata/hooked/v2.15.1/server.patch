@@ -12,14 +12,14 @@ index 9467011..b728562 100644
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
 diff --git a/server/consumer.go b/server/consumer.go
-index 25f0b1f..97cd14b 100644
+index 25f0b1f..036f308 100644
 --- a/server/consumer.go
 +++ b/server/consumer.go
 @@ -5325,6 +5325,7 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
  
  			acks := o.ackMsgs.pop()
  			for _, ack := range acks {
-+				measureApply(s, mset, ack.subject, func() uint64 { sseq, _, _, _, _ := ackReplyInfo(ack.subject); return sseq }(), false, "ack.process")
++				measureAck(s, mset, o, ack.subject, "ack.process")
  				o.processAck(ack.subject, ack.reply, ack.hdr, ack.msg)
  				ack.returnToPool()
  			}

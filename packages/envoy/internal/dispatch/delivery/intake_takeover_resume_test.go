@@ -126,23 +126,7 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	sequences = append(sequences, publishMergedPullRequest(t, publisher, inFlight))
 	awaitAckPending(t, publisher, len(sequences))
 
-	holderStopped := make(chan struct{})
-	go func() {
-		defer close(holderStopped)
-		holder.stop()
-	}()
-	// The stop hands the queued message back as it stops the keyed runner, and only then waits for
-	// the handler holding the first; released before that, the handler would return while the
-	// runner still ran and be handed the queued one.
-	waitFor(t, holder.keyedRunnerStopped, func() string {
-		return "the stopping holder has not stopped its keyed runner: " + consumerState(publisher)
-	})
-	holder.release()
-	testwait.Receive(t, "the holder's stop to return once its handler finished", holderStopped)
-	waitFor(t, func() bool { return !deliveryDurableBound(publisher) }, func() string {
-		return "the stopped holder's subscription is still on the durable: " + consumerState(publisher)
-	})
-	awaitAckFloor(t, publisher, sequences[0], "the stopped holder's acknowledgement of the first message")
+	stopHolderPastItsHandler(t, holder, publisher, sequences[0])
 
 	// The move fires the standby's armed try, which takes the hold and the durable over; its first
 	// create answers the resumed durable, and the step waits takeOverFirstRetry on the hold clock
@@ -155,10 +139,10 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	if !tries.ended(t, "the standby's try that took the durable over to end") {
 		t.Fatalf("the standby handled the message, but its try did not leave it delivering: %s", consumerState(publisher))
 	}
-	if got, want := deliveryConsumerInfo(t, publisher).Config.OptStartSeq, sequences[1]; got != want {
+	info := requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
+	if got, want := info.Config.OptStartSeq, sequences[1]; got != want {
 		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, the message the holder handed back", got, want)
 	}
-	requireDeliveredOnceAfterTakeOver(t, publisher, sequences)
 	if got := creates.Load(); got != 2 {
 		t.Fatalf("the standby tried its create %d times, want 2: the resumed answer, and the create that made the durable again", got)
 	}

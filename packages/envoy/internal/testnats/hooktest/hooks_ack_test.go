@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -92,8 +91,8 @@ func TestForcedOrderAnAcknowledgementIsAppliedAfterItReachesTheServer(t *testing
 		t.Fatalf("read the durable %s while its acknowledgement is held: %v", ackDurable, err)
 	}
 	if info.NumAckPending != 1 || info.Delivered.Stream != seq {
-		t.Fatalf("while the acknowledgement of the message at stream sequence %d is held, durable %s reads %s, want that message delivered and outstanding: nats-server %s applies an acknowledgement before its ack queue hands it on, so the reason TestAGracefulStopHandsTheBufferedMessagesToTheStandby gives for waiting for the ack floor should be read again",
-			seq, ackDurable, position(info), natsserver.VERSION)
+		t.Fatalf("while the acknowledgement is held, durable %s reads %s, want delivered stream sequence %d and one outstanding message",
+			ackDurable, position(info), seq)
 	}
 	if ackFloorReaches(info, seq) {
 		t.Fatalf("while the acknowledgement of the message at stream sequence %d is held, durable %s's ack floor reaches it (%s): the graceful-stop row's wait would pass before the acknowledgement is applied",
@@ -128,7 +127,7 @@ func ackAndFlush(t *testing.T, conn *natsgo.Conn, msg *natsgo.Msg, what string) 
 	if err := msg.Ack(); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", what, err)
 	}
 }

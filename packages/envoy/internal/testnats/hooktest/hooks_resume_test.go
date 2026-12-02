@@ -171,7 +171,7 @@ func durableWithState(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContex
 	if err != nil {
 		t.Fatalf("subscribe the new deliver subject: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the new subscription: %v", err)
 	}
 	return &create, sub

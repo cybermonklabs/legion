@@ -520,13 +520,13 @@ func handBackAfterCreation(events []string) bool {
 	return created >= 0 && slices.Contains(events[created+1:], "-NAK")
 }
 
-// requireDeliveredOnceAfterTakeOver waits until the consumer the standby created has delivered
-// every message it had to and the standby has acknowledged them, and fails the test when it
-// delivered one of them more than once. It had to deliver each of the row's messages (sequences)
-// from its start sequence on (OptStartSeq, the durable's ack floor plus one; takeOverConfig): the
-// message the holder's stop handed back, and the one before it too when the stop gave up the
-// holder's handler at its deadline and the handler's deferred answer handed that one back as well
-// (Intake.deliver). Delivered.Consumer counts every delivery, so a hand-back that made the new
+// requireDeliveredOnceAfterTakeOver returns the ConsumerInfo once the standby's consumer has
+// delivered every required message and received its acknowledgement. It fails if the consumer
+// delivered a message more than once. The consumer had to deliver each of the row's messages
+// (sequences) from its start sequence on (OptStartSeq, the durable's ack floor plus one;
+// takeOverConfig). That is the message the holder's stop handed back, and the preceding message
+// if the stop gave up its handler at the deadline and the handler's deferred answer handed it
+// back too (Intake.deliver). Delivered.Consumer counts every delivery, so a hand-back that made the new
 // consumer deliver a message again makes it one more than that count. The recorded order cannot
 // show that hand-back: nats-server v2.15.1 makes a new consumer's ack subscription live (setLeader,
 // consumer.go:1491) before it queues the consumer's create advisory (consumer.go:1504), and sends
@@ -535,7 +535,7 @@ func handBackAfterCreation(events []string) bool {
 // (consumer.go:3802). A -NAK that reaches the new consumer before its first delivery of the
 // message, or after the standby acknowledged it, changes nothing, because the server ignores it
 // (processNak, consumer.go:3255 and :3259), and the row does not fail for it.
-func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequences []uint64) {
+func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequences []uint64) *natsgo.ConsumerInfo {
 	t.Helper()
 	var info *natsgo.ConsumerInfo
 	waitFor(t, func() bool {
@@ -559,6 +559,7 @@ func requireDeliveredOnceAfterTakeOver(t *testing.T, publisher *bus.Client, sequ
 		t.Fatalf("the standby's consumer delivered %d time(s) from stream sequence %d, want %d, once for each of the row's messages from there (stream sequences %v): a hand-back made it deliver one again (last delivered stream sequence %d, redelivered %d)",
 			info.Delivered.Consumer, start, want, sequences, info.Delivered.Stream, info.NumRedelivered)
 	}
+	return info
 }
 
 // requireNoHandBackAfterCreation waits for the standby's creation of the durable and fails the test

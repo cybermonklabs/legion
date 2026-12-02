@@ -773,9 +773,7 @@ func awaitHolderConnectedAgain(t *testing.T, holderClient *bus.Client, hooked <-
 // a row tells which of two processes is delivering the durable, which the server's own
 // ConsumerInfo cannot say.
 func intakeHoldsSubscription(intake *Intake) bool {
-	intake.mu.Lock()
-	defer intake.mu.Unlock()
-	return intake.delivering != nil && intake.delivering.sub.IsValid()
+	return intakeSubscriptionSubject(intake) != ""
 }
 
 // intakeSubscriptionSubject returns intake's own live subscription's subject, or "" if it has none.

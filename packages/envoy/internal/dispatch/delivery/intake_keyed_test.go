@@ -294,7 +294,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	finished := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
+	firstSeq := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	var info *natsgo.ConsumerInfo
@@ -322,7 +322,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 
 	// The ack wait is a day here (ackWaitPastTheRun), so only the message's hand-back brings it to
 	// the second process inside the run.
-	awaitAckFloor(t, natsClient, finished, "the stopping intake's acknowledgement of the first message")
+	awaitAckFloor(t, natsClient, firstSeq, "the stopping intake's acknowledgement of the first message")
 	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
@@ -380,7 +380,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
-	finished := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
+	firstSeq := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 1, mergedPullRequest(1))
 	var info *natsgo.ConsumerInfo
@@ -482,7 +482,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	waitFor(t, func() bool { return !holdLive(t, pool, first.holder) }, func() string {
 		return "the stopped intake still holds the durable's hold"
 	})
-	awaitAckFloor(t, natsClient, finished, "the stopping intake's acknowledgement of the first message")
+	awaitAckFloor(t, natsClient, firstSeq, "the stopping intake's acknowledgement of the first message")
 	// The standby's next try takes the hold, which the stopped intake has let go, and with it the
 	// durable, created again past its ack floor, where the message handed back lies.
 	tries.untilDelivering(t, "the standby to take the durable over at a try made once the stopped intake let the hold go")
@@ -954,13 +954,14 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	// Keep interest on the deliver subject while the client replaces its connection. Otherwise
 	// the old connection's unbind could reach the durable's interest loop just as the stop waits
 	// for the restored subscription to drain. Nothing is published while this subscriber is live.
-	observer := intakeTestClient(t)
+	observer := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(observer.Close)
 	deliverSubject := deliveryConsumerInfo(t, natsClient).Config.DeliverSubject
-	keepInterest, err := observer.Connection().SubscribeSync(deliverSubject)
+	keepInterest, err := observer.SubscribeSync(deliverSubject)
 	if err != nil {
 		t.Fatalf("subscribe to keep interest on %q across the connection replacement: %v", deliverSubject, err)
 	}
-	if err := observer.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription keeping interest across the connection replacement: %v", err)
 	}
 
@@ -974,7 +975,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	if err := keepInterest.Unsubscribe(); err != nil {
 		t.Fatalf("unsubscribe after the client's restored subscription reached the server: %v", err)
 	}
-	if err := observer.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the unsubscribe after the connection replacement: %v", err)
 	}
 	waitFor(t, func() bool { return natsClient.SubOK() && deliveryConsumerInfo(t, natsClient).PushBound }, func() string {

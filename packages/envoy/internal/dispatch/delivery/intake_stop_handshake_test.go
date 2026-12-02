@@ -218,6 +218,7 @@ func watchHandBacks(t *testing.T, uri string) func() int64 {
 	t.Helper()
 	var naks atomic.Int64
 	observer := testnats.Connect(t, uri)
+	t.Cleanup(observer.Close)
 	if _, err := observer.Subscribe("$JS.ACK.>", func(msg *natsgo.Msg) {
 		if strings.HasPrefix(string(msg.Data), "-NAK") {
 			naks.Add(1)

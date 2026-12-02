@@ -37,8 +37,8 @@ import (
 )
 
 // Point names an instrumented point of the hooked server: one of the hold points below, or a
-// point the overlay reports without a constant here (store.loaded, write.done, delete.closed and
-// the others testdata/hooked/v<version>/server.patch calls measure at).
+// point the overlay reports without a constant here (ack.process, store.loaded, write.done,
+// delete.closed and the others testdata/hooked/v<version>/server.patch calls measure at).
 type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
