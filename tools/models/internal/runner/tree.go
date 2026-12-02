@@ -26,7 +26,7 @@ type treeOptions struct {
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
-		if input.Use == use && (input.Depth == "ci" || s.options.Depth == "deep") {
+		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
 			paths = append(paths, input.Path)
 		}
 	}
@@ -47,6 +47,17 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if model.Kind == "quint" {
+		// Each Quint file the model imports from outside its directory, which validation requires
+		// an inputs entry to name, goes into every stage's tree.
+		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
+		if err != nil {
+			return "", err
+		}
+		for _, imp := range imports {
+			paths = append(paths, imp.Path)
+		}
+	}
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
 		paths = append(paths, path)
@@ -201,7 +212,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 				return err
 			}
 			name := entry.Name()
-			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
+			if !verbatim && manifest.SkippedInCopy(name) {
 				continue
 			}
 			p := filepath.Join(source, name)
