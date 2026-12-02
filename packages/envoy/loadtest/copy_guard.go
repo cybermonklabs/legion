@@ -13,17 +13,13 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"golang.org/x/oauth2"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// cloudSQLAdminBase is the default Cloud SQL Admin API base URL.
-const cloudSQLAdminBase = "https://sqladmin.googleapis.com"
 
 // cloudSQLAllowedDatabases are the only databases a Cloud SQL clone target may hold once
 // pre-copy database cleanup has removed broker and legion_*.
@@ -122,56 +118,61 @@ type copyTarget interface {
 	guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error)
 }
 
-// cloudSQLCopyTarget guards a Cloud SQL clone target (-target cloudsql).
+// cloudSQLCopyTarget guards a Cloud SQL clone target (-target cloudsql). It makes no Google read:
+// the instance name is -instance and the instance's private address is the DSN's host.
 // ProdAddress and InstancePrefix are REQUIRED inputs (flags), never defaults or constants in code.
 type cloudSQLCopyTarget struct {
 	DSN            string
-	Project        string
 	Instance       string
 	ProdAddress    string
 	InstancePrefix string
-	// AdminBaseURL overrides cloudSQLAdminBase for httptest Admin API tests.
-	AdminBaseURL string
-	HTTPClient   *http.Client
-	TokenSource  func(context.Context) (oauth2.TokenSource, error)
 }
 
 func (t cloudSQLCopyTarget) targetKind() string          { return "cloudsql" }
 func (t cloudSQLCopyTarget) targetDSN() string           { return t.DSN }
 func (t cloudSQLCopyTarget) existingStore() *store.Store { return nil }
 
-type cloudSQLInstanceResponse struct {
-	Name            string `json:"name"`
-	DatabaseVersion string `json:"databaseVersion"`
-	IPAddresses     []struct {
-		IPAddress string `json:"ipAddress"`
-		Type      string `json:"type"`
-	} `json:"ipAddresses"`
-	Settings struct {
-		Tier           string `json:"tier"`
-		DataDiskSizeGb string `json:"dataDiskSizeGb"`
-	} `json:"settings"`
-}
-
-func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error) {
-	if strings.TrimSpace(t.Project) == "" {
-		return copyTargetInfo{}, errors.New("cloudsql target requires -project (Google Cloud project)")
-	}
+// hostAddr runs the checks that need no database connection, before the database is opened: the
+// instance name's required prefix, and the instance's private address read from the DSN's host
+// (pgx.ParseConfig), which must be an IP address and must not be production's address. It returns
+// that address for the guard to match against inet_server_addr().
+func (t cloudSQLCopyTarget) hostAddr() (netip.Addr, error) {
 	if strings.TrimSpace(t.Instance) == "" {
-		return copyTargetInfo{}, errors.New("cloudsql target requires -instance (Cloud SQL instance name)")
+		return netip.Addr{}, errors.New("cloudsql target requires -instance (Cloud SQL instance name)")
 	}
 	if strings.TrimSpace(t.ProdAddress) == "" {
-		return copyTargetInfo{}, errors.New("cloudsql target requires -prod-address (production Cloud SQL IP to refuse)")
+		return netip.Addr{}, errors.New("cloudsql target requires -prod-address (production Cloud SQL IP to refuse)")
 	}
 	prodAddr, err := netip.ParseAddr(strings.TrimSpace(t.ProdAddress))
 	if err != nil {
-		return copyTargetInfo{}, fmt.Errorf("cloudsql target -prod-address %q is not a valid IP address: %w", t.ProdAddress, err)
+		return netip.Addr{}, fmt.Errorf("cloudsql target -prod-address %q is not a valid IP address: %w", t.ProdAddress, err)
 	}
 	if strings.TrimSpace(t.InstancePrefix) == "" {
-		return copyTargetInfo{}, errors.New("cloudsql target requires -instance-prefix (clone name prefix)")
+		return netip.Addr{}, errors.New("cloudsql target requires -instance-prefix (clone name prefix)")
 	}
 	if !strings.HasPrefix(t.Instance, t.InstancePrefix) {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL instance %q: name does not have required clone prefix %q", t.Instance, t.InstancePrefix)
+		return netip.Addr{}, fmt.Errorf("refusing Cloud SQL instance %q: name does not have required clone prefix %q", t.Instance, t.InstancePrefix)
+	}
+	cfg, err := pgx.ParseConfig(t.DSN)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("cloudsql target DSN does not parse: %w", err)
+	}
+	host := strings.TrimSpace(cfg.Host)
+	hostAddr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("refusing Cloud SQL target: DSN host %q is not an IP address", host)
+	}
+	if hostAddr == prodAddr {
+		return netip.Addr{}, fmt.Errorf("refusing Cloud SQL target: DSN host %s matches production address %s", hostAddr, prodAddr)
+	}
+	return hostAddr, nil
+}
+
+func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error) {
+	// Name and host checks first, before any query touches the database.
+	hostAddr, err := t.hostAddr()
+	if err != nil {
+		return copyTargetInfo{}, err
 	}
 
 	rawAddr, err := probe.serverAddr(ctx)
@@ -185,38 +186,8 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, fmt.Errorf("parse inet_server_addr() %q: %w", rawAddr, err)
 	}
-	if serverAddr == prodAddr {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: inet_server_addr() %s matches production address %s", serverAddr, prodAddr)
-	}
-
-	inst, err := t.fetchInstance(ctx)
-	if err != nil {
-		return copyTargetInfo{}, err
-	}
-	if inst.Name != t.Instance {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: instances.get returned name %q, want %q", inst.Name, t.Instance)
-	}
-	if !strings.HasPrefix(inst.Name, t.InstancePrefix) {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: instances.get name %q does not have required prefix %q", inst.Name, t.InstancePrefix)
-	}
-
-	matchedServer := false
-	var listedAddrs []string
-	for _, entry := range inst.IPAddresses {
-		addr, parseErr := netip.ParseAddr(strings.TrimSpace(entry.IPAddress))
-		if parseErr != nil {
-			continue
-		}
-		listedAddrs = append(listedAddrs, addr.String())
-		if addr == prodAddr {
-			return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL instance %q: instances.get lists production address %s", t.Instance, prodAddr)
-		}
-		if addr == serverAddr {
-			matchedServer = true
-		}
-	}
-	if !matchedServer {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: inet_server_addr() %s is not among instance %q addresses %v", serverAddr, t.Instance, listedAddrs)
+	if serverAddr != hostAddr {
+		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: inet_server_addr() %s is not the DSN host %s", serverAddr, hostAddr)
 	}
 
 	dbs, err := probe.listDatabases(ctx)
@@ -239,66 +210,12 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	var diskBytes int64
-	if gb, err := strconv.ParseInt(strings.TrimSpace(inst.Settings.DataDiskSizeGb), 10, 64); err == nil && gb > 0 {
-		diskBytes = gb << 30
-	}
 	return copyTargetInfo{
-		Instance:        inst.Name,
-		Tier:            inst.Settings.Tier,
+		Instance:        t.Instance,
+		Tier:            "cloudsql",
 		PostgresVersion: pgVer,
 		DatabaseName:    curDB,
-		DataDiskBytes:   diskBytes,
 	}, nil
-}
-
-func (t cloudSQLCopyTarget) fetchInstance(ctx context.Context) (cloudSQLInstanceResponse, error) {
-	tsFn := t.TokenSource
-	if tsFn == nil {
-		tsFn = googleTokenSource
-	}
-	ts, err := tsFn(ctx)
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("cloudsql guard token source: %w", err)
-	}
-	bearer, err := cloudsqlBearer(ts)
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("cloudsql guard token: %w", err)
-	}
-	base := strings.TrimSuffix(t.AdminBaseURL, "/")
-	if base == "" {
-		base = cloudSQLAdminBase
-	}
-	endpoint, err := url.JoinPath(base, "sql", "v1beta4", "projects", t.Project, "instances", t.Instance)
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("build Cloud SQL instances.get URL: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("build Cloud SQL instances.get request: %w", err)
-	}
-	req.Header.Set("Authorization", bearer)
-	client := t.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("Cloud SQL instances.get %s/%s: %w", t.Project, t.Instance, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("read Cloud SQL instances.get response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("Cloud SQL instances.get %s/%s answered HTTP %d: %s", t.Project, t.Instance, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var out cloudSQLInstanceResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-		return cloudSQLInstanceResponse{}, fmt.Errorf("decode Cloud SQL instances.get response: %w", err)
-	}
-	return out, nil
 }
 
 // inClusterRunLabels holds the run labels observed on the Postgres Service and the copy's lock

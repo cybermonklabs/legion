@@ -385,7 +385,6 @@ type copyCLIConfig struct {
 	dsnFile          string
 	target           string
 	checkTarget      bool
-	project          string
 	instance         string
 	prodAddress      string
 	instancePrefix   string
@@ -416,9 +415,8 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
-	fs.StringVar(&cfg.project, "project", "", "Google Cloud project of the Cloud SQL clone (required for -target cloudsql)")
 	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL clone instance name (required for -target cloudsql)")
-	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address that the guard must refuse (required for -target cloudsql)")
+	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
 	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL clone instance name prefix (required for -target cloudsql)")
 	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
 	fs.StringVar(&cfg.pgService, "pg-service", "postgres", "Postgres Service name in -namespace (for -target incluster)")
@@ -555,9 +553,6 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.target)) {
 	case "cloudsql":
-		if strings.TrimSpace(cfg.project) == "" {
-			return nil, errors.New("-project is required for -target cloudsql")
-		}
 		if strings.TrimSpace(cfg.instance) == "" {
 			return nil, errors.New("-instance is required for -target cloudsql")
 		}
@@ -567,13 +562,17 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 		if strings.TrimSpace(cfg.instancePrefix) == "" {
 			return nil, errors.New("-instance-prefix is required for -target cloudsql")
 		}
-		return cloudSQLCopyTarget{
+		target := cloudSQLCopyTarget{
 			DSN:            dsn,
-			Project:        strings.TrimSpace(cfg.project),
 			Instance:       strings.TrimSpace(cfg.instance),
 			ProdAddress:    strings.TrimSpace(cfg.prodAddress),
 			InstancePrefix: strings.TrimSpace(cfg.instancePrefix),
-		}, nil
+		}
+		// Name and host checks run here, before copyDatabase opens the DSN.
+		if _, err := target.hostAddr(); err != nil {
+			return nil, err
+		}
+		return target, nil
 	case "incluster":
 		if strings.TrimSpace(cfg.namespace) == "" {
 			return nil, errors.New("-namespace is required for -target incluster")
