@@ -411,6 +411,30 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
+		{"workflow taskStopped and stopTask: the owner's stop_task of the held parent, the hold it writes, where the stopped parent then stands, and what it tells", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				mark, err := lastOutboxIDIn(ctx, tx)
+				if err != nil {
+					return nil, err
+				}
+				result, err := h.r.engine.taskStopped(ctx, tx, intake.TaskStopped{Issue: key, Task: "a",
+					By: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), Generation: issue.Generation})
+				if err != nil {
+					return nil, err
+				}
+				stopped, err := h.r.engine.store.Issue(ctx, tx, key)
+				if err != nil || stopped == nil {
+					return nil, fmt.Errorf("read %s after the stop: %+v, %w", key, stopped, err)
+				}
+				notices, err := noticesSince(ctx, tx, mark)
+				if err != nil {
+					return nil, err
+				}
+				return fmt.Sprintf("refused %q; %s held %+v, stands at %s, stands in merging %t, retro task holds %t, stopped step %q; notices %v",
+					refusalCode(result), stopped.Phase, *stopped.Hold, record.StandsAt(*stopped), record.StandsIn(*stopped, phase.Merging),
+					record.RetroTaskHolds(*stopped, 1), StoppedStepRole(*stopped), notices), nil
+			})
+		}},
 		{"workflow tellChecks: the roles a settlement of the head's checks tells", func(t *testing.T, h heldParent) any {
 			mark := h.r.mark(t)
 			applyRefusingNothing(t, h.r.pool, h.r.engine, settledAt("head", 1, "unit"))
