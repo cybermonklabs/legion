@@ -717,6 +717,23 @@ def legion_release_paths_runs():
     return out
 
 
+# lint's boundary step: golangci-lint, at the version the quality report installs
+# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
+# module's boundary configuration, over Dispatch's server
+# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
+# step whole. The install names a version, so go builds golangci-lint outside the workspace and
+# reads no file of this repository; the run loads BOUNDARY_PACKAGES with their tests.
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
+BOUNDARY_PACKAGES = ["./internal/dispatch/...", "./cmd/dispatch/..."]
+BOUNDARY_SCRIPT = r"""version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+GOBIN="$RUNNER_TEMP/golangci-boundaries" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+"$RUNNER_TEMP/golangci-boundaries/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/..."""
+
+
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
 # pack step, envoy-smoke's schema step, and the tag steps below.
 PACK_STEP = "Pack envoy binaries"
