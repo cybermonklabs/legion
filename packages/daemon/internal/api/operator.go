@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -78,8 +79,10 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 }
 
 // spawn creates the claim — or finds it, when it exists — and posts the launch to its machine,
-// then the task, so a claim the machine will not launch is given no task either. While the project
-// is paused it creates and launches nothing (refusedWhilePaused).
+// then the task, so a claim the machine will not launch is given no task either. A launch that
+// waits for its pod's update round is no refusal (waitsForPodRound): the claim waits launching, and
+// it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
+// the project is paused it creates and launches nothing (refusedWhilePaused).
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -166,7 +169,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
-	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
@@ -182,6 +185,15 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.operatorDone(r, token)
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
+}
+
+// waitsForPodRound reports whether the launch is waiting for the live pod's update round.
+// The operator's spawn takes built-in roles only but can wait for an exchange identity.
+// Supervision keeps the claim launching without charging the attempt and retries until the pod
+// can run it. Report a start under way only if the machine actually recorded the wait.
+func waitsForPodRound(m *supervise.Machine, err error) bool {
+	pod, _ := m.AwaitsPod()
+	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
 // workflowIssue says whether issue is the workflow's rather than the operator's: the daemon records

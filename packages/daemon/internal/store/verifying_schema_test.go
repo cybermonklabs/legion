@@ -13,10 +13,9 @@ import (
 // the release before the one that adds versions, with each migration that sorts above them and
 // landed beside it. A caller names each version it leaves out, and with each every version that
 // depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
-// leaving out 20261201223437 leaves out 20261201223438 too. On this branch the kind check after
-// the merge holds (kindsAfterTheMergeHoldsVersion) stands above both and writes outbox_kind_check
-// last, so a database that lacks one of main's two never recorded it either, and a caller that
-// leaves out one of them leaves it out too.
+// leaving out 20261201223437 leaves out 20261201223438 too. Task copies and the branch's
+// final kind check also follow those migrations; leave both out when modeling a release
+// before either close migration, so the upgrade installs the checks in release order.
 func migrateAllBut(t *testing.T, store *Store, versions ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -52,23 +51,9 @@ func recordKindCheckVersion(t *testing.T, store *Store) {
 // reads its kinds from the lanes, leaves them out.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
-// The outbox check admits every kind of a lane, project_controller_publish among them, and the
-// three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape that
-// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and upgraded as it
-// does them, and on one more: a database with every migration but
-// 20261201223437_done_by_checks, 20261201223438_merged_new_work and this branch's
-// 20261202111609_outbox_kinds_after_the_merge_holds. That is the shape of a database main
-// migrated before the two, since all three stand above every other migration, so the upgrade
-// applies them after main's lists, as a fresh database does.
-// This branch's 20261202111609 is the last migration that writes outbox_kind_check: it stands
-// above the merged-new-work migration's 20261201223438, the done-by-checks 20261201223437, the
-// controller publication's 20261201022639, the removal of the merge holds' 20261129041016, the run
-// retros' 20261126164240, the state events' 20261126163320, the merge holds' 20261126110259,
-// main's 20261122154643, the design news's 20261119203047 and main's 20261119003157, which write
-// it too. So its list is the last word on every shape: it must name every kind 20261201223438
-// names, project_controller_publish, close_read, close_wait_publish and merge_read among them, and
-// it must not name merge_holds_changed. All three versions stand in thisRelease, since a database
-// main migrated runs each of them after main's earlier lists, which leave out the three kinds.
+// The final outbox check admits every kind of a lane, including project_controller_publish
+// and task_branch, and the kinds in verifyingOutboxKinds, and refuses merge_holds_changed.
+// Check this both on fresh databases and when upgrading databases with existing outbox rows.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -92,8 +77,9 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
 		}},
-		{"a database with every migration but done_by_checks, merged_new_work and the kind check after the merge holds", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != kindsAfterTheMergeHoldsVersion
+		{"a database before done_by_checks, merged_new_work, task_copies and the final kind check", func(m migrations.Migration) bool {
+			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion &&
+				m.Version != migrations.TaskCopies && m.Version != kindsAfterTheMergeHoldsVersion
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -48,6 +48,8 @@ type Call struct {
 	Known    []runtime.Known
 	Grace    time.Duration
 	Identity runtime.GitIdentity
+	// Branch is the task's branch for AdoptWorkingCopy, or "" for the issue's own branch.
+	Branch string
 	// Issue is IssuePod's, WorkspaceWork's, ReplaceIssuePod's and CleanupIssue's issue.
 	Issue string
 	// PodUID is ReplaceIssuePod's pod, and the pod a launch replaced as its round's own
@@ -806,10 +808,10 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity) error {
+func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id})
+	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
 	return r.failures["AdoptWorkingCopy"]
 }
 

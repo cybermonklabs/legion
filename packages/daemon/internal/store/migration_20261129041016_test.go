@@ -26,15 +26,10 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds main's outbox lanes ran at that release: the kinds of
-// record.OutboxLanes but project_controller_publish, which the later publication migration
-// admits, and dispatch://INFRA-4730's retention_end, which neither file, as main wrote them,
-// names, and which 20261202111609, applied after both on every database, adds (its file says
-// why). No kind main's release queues is refused, and no kind this release cannot run is admitted.
-// Its way back, the last paragraph of the migration's header (migrations.WayBack), writes the
-// check again with merge_holds_changed, which the release before queues at each change of the
-// document, and deletes the migration's version row, so the roll-forward applies the file again
-// and deletes what that release queued.
+// admits exactly the kinds the lanes ran at that release, excluding the later
+// project_controller_publish and task_branch and this branch's retention_end.
+// Its way back restores the former constraint and removes its version, so the
+// roll-forward applies the file again and deletes what that release queued.
 func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,7 +82,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindRetentionEnd {
+			if kind != record.OutboxKindRetentionEnd && kind != record.OutboxKindTaskBranch {
 				lanes = append(lanes, string(kind))
 			}
 		}

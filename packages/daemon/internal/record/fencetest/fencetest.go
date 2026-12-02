@@ -51,4 +51,5 @@ var runBeforeFence = map[record.OutboxKind]bool{
 	record.OutboxKindIssueBundle:      true,
 	record.OutboxKindIssueRelease:     true,
 	record.OutboxKindIssueBranch:      true,
+	record.OutboxKindTaskBranch:       true,
 }

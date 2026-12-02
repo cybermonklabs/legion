@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -11,11 +12,12 @@ import (
 )
 
 type searchBatch struct {
-	rows    []report.Row
-	kind    string
-	elapsed *time.Duration
-	settled string        // A check another stage decided, so this stage records no row for it.
-	held    time.Duration // A combined hold run's own checker time, without the transpile it ran.
+	rows         []report.Row
+	kind, limits string // limits replaces the stage's own in the batch's timing label.
+	elapsed      *time.Duration
+	settled      string        // A check another stage decided, so this stage records no row for it.
+	held         time.Duration // A combined hold run's own checker time, without the transpile it ran.
+	completed    bool          // Its call completed, though a row may have no result: a witness no trace reached.
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
@@ -120,18 +122,37 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	}
 	now := make(chan struct{})
 	close(now)
-	ready := make([]<-chan struct{}, len(tasks), len(tasks)+len(waiting))
+	ready := make([]<-chan struct{}, len(tasks), len(tasks)+len(waiting)+1)
 	for i := range ready {
 		ready[i] = now
 	}
 	tasks, ready = append(tasks, waiting...), append(ready, waits...)
+	var order []int
+	if q.faultModule != nil {
+		// The fault module's one call is independent of the baseline, so it starts first, beside
+		// the property checks. Collection, which an interrupt stops at a check it cut short, reaches
+		// it last, so an interrupt during the stage's longest call keeps the property rows that
+		// finished. Its rows wait for their properties' verdicts below.
+		order = make([]int, 0, len(tasks)+1)
+		order = append(order, len(tasks))
+		for i := range tasks {
+			order = append(order, i)
+		}
+		tasks = append(tasks, func(ctx context.Context) searchBatch { return q.faultModule.batch(ctx, tree) })
+		ready = append(ready, now)
+	}
 	rows := make(map[string]report.Row, len(props))
+	var faultRows []report.Row
 	settled := make(map[string]bool)
 	var held time.Duration
 	collect := func(_ int, batch searchBatch, used report.Usage) {
-		q.time(q.model.ID, q.stage, batch.kind+" "+q.limits, batch.elapsed, used)
+		q.time(q.model.ID, q.stage, batch.kind+" "+cmp.Or(batch.limits, q.limits), batch.elapsed, used)
 		for _, row := range batch.rows {
-			rows[row.Property] = row
+			if row.Fault != "" {
+				faultRows = append(faultRows, row)
+			} else {
+				rows[row.Property] = row
+			}
 		}
 		if batch.settled != "" {
 			settled[batch.settled] = true
@@ -155,6 +176,9 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 			return batch
 		}
 		for _, row := range batch.rows {
+			if row.Fault != "" {
+				continue // A fault module's row names the property its fault breaks, but decides none.
+			}
 			if i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == row.Property }); i >= 0 {
 				final := finish(props[i], row)
 				q.decided(row.Property, &final)
@@ -166,8 +190,10 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		return batch
 	}
 	workers := max(1, q.workers)
-	unfinished := func(batch searchBatch) bool { return batch.settled == "" && unfinishedRows(batch.rows) }
-	runCheckPoolWhenReady(ctx, q.options.Jobs, workers, ready, func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
+	unfinished := func(batch searchBatch) bool {
+		return batch.settled == "" && !batch.completed && unfinishedRows(batch.rows)
+	}
+	runCheckPoolWhenReady(ctx, q.options.Jobs, workers, ready, order, func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
 	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
@@ -187,6 +213,16 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		} // A plain interruption does not start queued checks.
 		row = finish(p, row)
 		rows[p.Name] = row
+		q.record(row)
+	}
+	for _, row := range faultRows {
+		base, ok := rows[row.Property]
+		if !ok {
+			continue // A plain interruption left the property unchecked.
+		}
+		if base.Verdict.Status != verdict.Pass {
+			row.Verdict, row.Seed, row.Elapsed = noResult(limitDetail(ctx, unpatched)), "", nil
+		}
 		q.record(row)
 	}
 	return rows

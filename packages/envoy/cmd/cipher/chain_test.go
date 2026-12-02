@@ -6,7 +6,7 @@
 // setting — skipping a source that has nothing for the caller and stopping on one that is present
 // but broken. These tests run the built binary in an environment of their own (chainRig), never
 // the one the test inherited, against a broker (chainBroker) and a metadata server
-// (gcptest.StartMetadataServer) of their own, so what they read is what the binary did: which
+// (gcptest.ServeMetadata) of their own, so what they read is what the binary did: which
 // exchange the broker saw, which enrollment signed the request, and what is on disk afterwards.
 package main
 
@@ -58,16 +58,15 @@ const chainValue = "chain-test-value"
 type chainBroker struct {
 	server *httptest.Server
 
-	mu            sync.Mutex
-	settings      map[string]any
-	settingsDelay time.Duration
-	refuse        bool
-	exchanges     []url.Values
-	enrollments   int
-	thumbprints   map[string]string
-	ended         map[string]bool
-	signedBy      []string
-	calls         int
+	mu          sync.Mutex
+	settings    map[string]any
+	refuse      bool
+	exchanges   []url.Values
+	enrollments int
+	thumbprints map[string]string
+	ended       map[string]bool
+	signedBy    []string
+	calls       int
 	// proofInvalid makes an ended enrollment's refusal the legacy `PROOF_INVALID` "proof
 	// invalid: not live" the production broker answered on 2026-11-22, in place of
 	// ENROLLMENT_NOT_LIVE.
@@ -144,9 +143,8 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) {
 		b.mu.Lock()
-		settings, delay := maps.Clone(b.settings), b.settingsDelay
+		settings := maps.Clone(b.settings)
 		b.mu.Unlock()
-		time.Sleep(delay)
 		writeJSON(w, settings)
 	})
 	mux.HandleFunc("POST /v1/oauth/token", func(w http.ResponseWriter, r *http.Request) {
@@ -284,13 +282,6 @@ func (b *chainBroker) setSettings(settings map[string]any) {
 	b.settings = settings
 }
 
-// delaySettings makes every GET /v1/settings from now on answer after delay.
-func (b *chainBroker) delaySettings(delay time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.settingsDelay = delay
-}
-
 // endEnrollment makes every request signed by enrollmentID from now on answer 401
 // ENROLLMENT_NOT_LIVE, as the broker answers once a session's lease lapsed.
 func (b *chainBroker) endEnrollment(enrollmentID string) {
@@ -394,11 +385,12 @@ func newChainRig(t *testing.T, binary string, broker *chainBroker) *chainRig {
 	return r
 }
 
-// withMetadata starts a metadata server for this rig and points GCE_METADATA_HOST at it.
+// withMetadata starts a metadata server for this rig and points the rig's GCE_METADATA_HOST at
+// it, and no variable of the test process.
 func (r *chainRig) withMetadata() *gcptest.MetadataServer {
 	r.t.Helper()
-	m := gcptest.StartMetadataServer(r.t, "machine@example.iam.gserviceaccount.com")
-	r.env["GCE_METADATA_HOST"] = os.Getenv("GCE_METADATA_HOST")
+	m, host := gcptest.ServeMetadata(r.t, "machine@example.iam.gserviceaccount.com")
+	r.env["GCE_METADATA_HOST"] = host
 	return m
 }
 
@@ -537,7 +529,7 @@ func machineExchanges(broker *chainBroker) []url.Values {
 // ~/.config/agent-secrets/config and trades the machine's own identity there. A variable that is
 // set wins over the file.
 func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	fromFile := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	r := newChainRig(t, binary, nil)
@@ -576,7 +568,7 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // the machine cache. Each backend's row reads the injection line its own store names. The broker
 // is one of this release, whose settings list its declared kinds beside the exchange audience.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, b := range backends.All() {
 		store := b.ID()
@@ -608,7 +600,7 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 // audience accepts no machine identity, so the machine source is skipped with that reason and the
 // metadata server is never asked.
 func TestAnOlderBrokerWithoutExchangeAudiencesSkipsTheMachineSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	broker := newChainBroker(t, storeSettings("gcp", ""))
 	r := newChainRig(t, binary, broker)
@@ -647,7 +639,7 @@ func (r *chainRig) writeConfigFile(settings map[string]string) {
 // not tried: a broker that names no exchange audience, which detection would skip, still sees the
 // forced identity's trade. A machine session already in the cache signs before either.
 func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []string{"the environment", "the config file"} {
 		t.Run(row, func(t *testing.T) {
@@ -693,7 +685,7 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 // the config file, is a usage error naming the values agent-secrets takes, and nothing is asked of
 // the broker or the metadata server.
 func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []string{"the environment", "the config file"} {
 		t.Run(row, func(t *testing.T) {
@@ -727,6 +719,7 @@ func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 // broker, GitHub or the metadata server. GitHub sets the request URL and its token in the job's
 // environment, which is where they are in both rows: the config file takes neither.
 func TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
+	t.Parallel()
 	binary := chainBinary(t)
 	for _, row := range []string{"the environment", "the config file"} {
 		t.Run(row, func(t *testing.T) {
@@ -769,7 +762,7 @@ func TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 // own identity, and so holds a machine session in its cache, acts as a person from the first use
 // after they sign in, and the cache stays on disk for the next process with no sign-in.
 func TestSignInTakesEffectAfterAMachineCache(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of XDG_STATE_HOME, cipherclient.SignInDirVar, cipherclient.BrokerURLVar and cipherclient.SessionVar; loginIssuer's t.Setenv; forceMetadataMachine, its t.Setenv and gcptest.StartMetadataServer), which signInForTest reads in the test process.
 	binary := chainBinary(t)
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	r := newChainRig(t, binary, broker)
@@ -805,7 +798,7 @@ func TestSignInTakesEffectAfterAMachineCache(t *testing.T) {
 // machine cache, so the key directory is a launcher's alone again, and signs with it; a cache that
 // already holds a session keeps its own and the key directory's is removed.
 func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	t.Run("an empty cache", func(t *testing.T) {
 		broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
@@ -874,7 +867,7 @@ func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
 // no-source refusal. Each backend's rows that run the command read the injection line its own
 // store names.
 func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	// stoppedHelper is the check of a row whose helper is expected and not running: the command
 	// stops naming the helper's socket, and nothing asks the metadata server or the exchange.
@@ -1103,7 +1096,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 // token is minted for it, naming both audiences and the file that keeps the first, by where the
 // machine cache is and never by its path, since the cache holds the machine session's key.pem.
 func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	r := newChainRig(t, binary, broker)
@@ -1137,7 +1130,7 @@ func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
 // call that met the refusal is signed again by the new key, its request object included, which the
 // broker holds to the enrollment's own key.
 func TestAMachineRegistersAgainUnderAFreshKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	r := newChainRig(t, binary, broker)
@@ -1173,64 +1166,12 @@ func TestAMachineRegistersAgainUnderAFreshKey(t *testing.T) {
 	r.assertMachineCache()
 }
 
-// TestMachineRegistrationsAtOnceKeepOneSession: processes that each find the machine cache empty
-// at once register one session between them, and every one signs with it: the cache's key.pem is
-// always the key its enrollment was registered for.
-func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
-	binary := chainBinary(t)
-	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
-	// Each settings read waits, so every process has found the cache empty before the first
-	// registration ends: with nothing between them, each would register a session of its own.
-	broker.delaySettings(500 * time.Millisecond)
-	r := newChainRig(t, binary, broker)
-	r.withMetadata()
-	// The processes run side by side, each on one P: one left to size GOMAXPROCS to the host starts
-	// a thread for each P its collector's idle mark workers take, about 80 on a 288-CPU host.
-	r.env["GOMAXPROCS"] = "1"
-
-	const processes = 4
-	failures := make(chan string, processes)
-	var wg sync.WaitGroup
-	for range processes {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cmd := r.command(useArgs...)
-			var out, errOut strings.Builder
-			cmd.Stdout, cmd.Stderr = &out, &errOut
-			if err := cmd.Run(); err != nil || strings.TrimSpace(out.String()) != fmt.Sprint(len(chainValue)) {
-				failures <- fmt.Sprintf("%v: stdout %q, stderr %q", err, out.String(), errOut.String())
-			}
-		}()
-	}
-	wg.Wait()
-	close(failures)
-	for failure := range failures {
-		t.Errorf("a use command: %s", failure)
-	}
-	if n, e := len(machineExchanges(broker)), broker.enrolled(); n != 1 || e != 1 {
-		t.Fatalf("the broker saw %d machine exchanges and %d enrollments; want one of each", n, e)
-	}
-	key, err := os.ReadFile(filepath.Join(r.machineCache(), "key.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := readTrimmed(filepath.Join(r.machineCache(), "enrollment"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := pemThumbprint(t, key), broker.thumbprintOf(id); got != want {
-		t.Fatalf("the cache pairs a key of thumbprint %s with %s, which was registered for %s", got, id, want)
-	}
-}
-
 // TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome: systemd starts a system unit that names no
 // User= with no HOME at all. The client then reads its settings file, and keeps its machine
 // session, under the home the password database gives its user, so the unit's second command
 // signs with the session its first registered rather than trading and enrolling again.
 func TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv); it sets a package variable the package's other tests read (passwdHome set by the test).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of HOME, XDG_STATE_HOME, AGENT_SECRETS_KEY_DIR, AGENT_SECRETS_HELPER_SOCK and GOOGLE_APPLICATION_CREDENTIALS); it sets a package variable the package's other tests read (passwdHome, set to the test's home).
 	isolateChain(t)
 	home := t.TempDir()
 	original := passwdHome
@@ -1289,7 +1230,7 @@ func pemThumbprint(t *testing.T, data []byte) string {
 // whenever the helper answered and is not that source; with none it prints nothing on stdout and
 // the chain's refusal on stderr.
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
+	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name  string

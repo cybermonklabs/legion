@@ -199,6 +199,8 @@ func FenceOf(payload OutboxPayload) (Fence, bool) {
 		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID, Returns: value.Returns}, true
 	case IssueBranch:
 		return Fence{Generation: value.Generation}, true
+	case TaskBranch:
+		return Fence{Generation: value.Generation, Entry: value.Entry, Returns: value.Returns}, true
 	case CheckWakeDue:
 		return Fence{Generation: value.Generation}, true
 	case CheckLook:
@@ -254,6 +256,9 @@ func withReturns(payload OutboxPayload, returns int64) OutboxPayload {
 		value.Returns = returns
 		return value
 	case IssueRelease:
+		value.Returns = returns
+		return value
+	case TaskBranch:
 		value.Returns = returns
 		return value
 	case RoleMessage:
@@ -322,6 +327,7 @@ var fenceShapes = map[OutboxKind]FenceKeys{
 	OutboxKindIssueBundle:       {Generation: true, Entry: true, PodUID: true},
 	OutboxKindIssueRelease:      {Generation: true, Entry: true, PodUID: true},
 	OutboxKindIssueBranch:       {Generation: true},
+	OutboxKindTaskBranch:        {Generation: true, Entry: true},
 	OutboxKindCheckWake:         {Generation: true},
 	OutboxKindCheckLook:         {Generation: true},
 	OutboxKindCheckBound:        {Generation: true},
@@ -458,6 +464,10 @@ func fenced(payload OutboxPayload, fence Fence) (OutboxPayload, fenceStamp) {
 		return value, stamp
 	case IssueBranch:
 		generation(&value.Generation)
+		return value, stamp
+	case TaskBranch:
+		generation(&value.Generation)
+		entry(&value.Entry)
 		return value, stamp
 	case CheckWakeDue:
 		generation(&value.Generation)

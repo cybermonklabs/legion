@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -133,15 +132,14 @@ type phaseOwners struct {
 // the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
 // work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
 //
-// The phase's owner is the role that works the issue's phase (phase.RoleFor) on an issue in the
-// workflow whose tree has started — this generation of it (record.StartedRoots,
+// The phase's owner is the worker of the issue's open phase (OpenRoleOf) on an issue in the
+// workflow whose gate root has started — this generation of it (record.StartedRoots,
 // record.TreeStarted): its root is in Legion's work and does not wait in the line for its first
-// start, whose promotion starts the root's architect and the tree. It is not whether the tree runs
-// (record.TreeRuns, R4 of dispatch://INFRA-3320): a root waiting in the line for the slot of its
-// own returned work, or one whose phase worker a stop or a crash left suspended while it holds no
-// row, runs nothing by R4, and the resume is what puts its worker's start back, marked for the
-// issue's slot where it holds none (StartOrOwe), so it waits in the line for that slot rather than
-// standing in no part of it with no start owed.
+// start. This is not whether the gate root runs (record.TreeRuns, R4 of dispatch://INFRA-3320):
+// a root waiting in the line for the slot of its own returned work, or one whose phase worker a
+// stop or a crash left suspended while it holds no row, runs nothing by R4. The resume puts its
+// worker's start back, marked for the issue's slot where it holds none (StartOrOwe), so it waits
+// in the line for that slot rather than standing in no part of it with no start owed.
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
 // merged issue stands in merging until each of its Dispatch children is done, and resuming its
 // merger there would hand it the same phase again at every boot, for days.
@@ -174,8 +172,8 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	owners := phaseOwners{issues: issues, chains: facts.Chains, running: record.RunningRoots(issues, slots, facts)}
 	started := record.StartedRoots(issues, facts)
 	for _, issue := range issues {
-		role := phase.RoleFor(issue.Phase)
-		if role == "" || role == claim.RoleArchitect || record.OutOfWorkflow(issue.Status) {
+		role := OpenRoleOf(issue)
+		if role == "" || record.OutOfWorkflow(issue.Status) {
 			continue
 		}
 		// The tree is the issue's gate root on the pass's Dispatch chains (record.Chains.StateTree).

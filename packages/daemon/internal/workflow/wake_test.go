@@ -735,30 +735,38 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenPhaseRole is the one statement of "the worker of the
-// open phase" — which role a release arms a backstop for, which worker a CI settlement wakes, and
-// which live claim has a phase reminder armed in it — and it answers none for a phase the
-// architect works and none for a phase no role works. Admitted and accepting are the two the
-// architect works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that
-// owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
+// R5: an architect gets no backstop. OpenRoleOf is the one statement of "the worker of the open
+// phase" — which role a release arms a backstop for, which worker a CI settlement wakes, and which
+// ready or suspended claim is given its phase's work — and it answers none for a phase the
+// architect works, none for a phase no role works, and at step the role of the running step, read
+// with the issue (record.Issue.StepRole). OpenPhaseRole, its reading of the phase alone, answers
+// the same but at step, where it names none. Admitted and accepting are the two the architect
+// works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that owns its
+// acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		p    phase.Phase
-		want claim.Role
+		name  string
+		p     phase.Phase
+		step  claim.Role
+		want  claim.Role
+		alone claim.Role
 	}{
-		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer},
-		{name: "testing", p: phase.Testing, want: claim.RoleTester},
+		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer, alone: claim.RoleImplementer},
+		{name: "testing", p: phase.Testing, want: claim.RoleTester, alone: claim.RoleTester},
 		{name: "admitted is the architect's", p: phase.Admitted},
 		{name: "accepting is the architect's", p: phase.Accepting},
 		{name: "awaiting a person", p: phase.AwaitingPerson},
 		{name: "awaiting its children, which no role works", p: phase.AwaitingChildren},
 		{name: "done", p: phase.Done},
+		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenPhaseRole(tc.p); got != tc.want {
-				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.want)
+			if got := OpenRoleOf(record.Issue{Phase: tc.p, StepRole: tc.step}); got != tc.want {
+				t.Fatalf("OpenRoleOf(%s, step role %q) = %q, want %q", tc.p, tc.step, got, tc.want)
+			}
+			if got := OpenPhaseRole(tc.p); got != tc.alone {
+				t.Fatalf("OpenPhaseRole(%s) = %q, want %q", tc.p, got, tc.alone)
 			}
 		})
 	}

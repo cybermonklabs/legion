@@ -206,56 +206,20 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions this head embeds that main at e95fb04f has not
-// recorded, read off that commit as releaseDatabase says:
-// dispatch://INFRA-4730's three (20261122154644, 20261122154645 and 20261126035722), the earlier
-// union of the kind lists (20261128030241) and the decline work key (20261129055642), every one of
-// them below main's newest, 20261201223438, and the merge's kind check after the merge holds
-// (20261202111609), which stands above main's newest. Every other embedded version is one main's
-// run applied, #6133's told columns of step_starts (20261128211638), #6207's removal of the merge
-// holds (20261129041016), #6233's pull request conflict notice (20261129140936), #6377's claim
-// review launch (20261130050204), #6451's claim start work (20261130114611), #6258's pause hold of
-// a pod replacement's record (20261129151407), #6622's controller publication (20261201022639
-// and 20261201022640), #6420's stacked check waits (20261130100000) and #6610's done-by-checks
-// and merged-new-work migrations (20261201223437 and 20261201223438) among them.
-// 20261122154645 and 20261128030241 rewrite outbox_kind_check over the rows main's daemon left,
-// a project_controller_publish row among them, which both name for that reason, as both name
-// close_read, close_wait_publish and merge_read, the kinds main's 20261201223437 and
-// 20261201223438 admit, and 20261202111609 rewrites it last without merge_holds_changed and with
-// retention_end, as it does on every database this release upgrades.
-// The upgrade applies all six whatever main's newest version is: Store.apply asks each migration
-// whether its own version is recorded.
+// thisBranchsMigrationsMainLacks is the embedded migration set difference against main at
+// cef0916a. The two earlier branch kind rewrites must preserve rows main already queued,
+// including task_branch. The final branch rewrite advances the announced schema version.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	holdsGateVersion: true, issueFactsVersion: true, claimsIssueVersion: true,
 	kindsAfterTheStateEventsVersion: true, declineWorkKeyVersion: true,
 	kindsAfterTheMergeHoldsVersion: true,
 }
 
-// A daemon of this release is also deployed over the database main at 5dd96109 migrated, and that
-// database's outbox can hold a row of each of main's newest kinds: main's daemon queues a
-// step_record at each start and end of a step, its roll forward (20261117064152) queues one for
-// each run a rollback left open, it queues a plan_record for each retro that rates its plan, a
-// conflict_confirm for the second read of each head a first read found conflicting, a
-// merge_forward for each message of a merge forward, a design_changes row for each reconcile of a
-// tree's news of its approved design (20261119203047), a phase_ended row for each parent the
-// admission pass moves into awaiting_children in the middle of its worker's phase, a
-// pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
-// re-parented root (20261122154643), a retro_bound for each retro it runs after a close
-// (20261126164240), and a project_controller_publish at each boot of a daemon that writes Dispatch
-// with its broker's credential and at each change of its controller (20261201022639), which waits
-// while Dispatch serves no route for it. Its check admits a close_read, a close_wait_publish and a
-// merge_read row too (20261201223437 and 20261201223438), which nothing in main's release at
-// e95fb04f queues yet. The upgrade applies 20261122154645's kind list,
-// 20261128030241's kind list, and then 20261202111609's kind list over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the
-// thirteen kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The
-// embedded lists main's run applied are main's own text, none of which names retention_end, so no
-// row of that kind is queued before the upgrade, and the rows the upgrade meets are rows main's
-// schema admits. After the upgrade the outbox takes a retention_end row and refuses a
-// merge_holds_changed row: 20261202111609's list, which names retention_end and omits
-// merge_holds_changed, is the last word of the check. The upgrade moves the store's schema version
-// from the one main's daemon announced, 20261201223438, to 20261202111609, which the release's
-// first boot announces (20261202111609's file says why).
+// Upgrade a database migrated by main at cef0916a with its newer outbox kinds pending.
+// The final check also admits retention_end and refuses merge_holds_changed.
+// The two lower branch rewrites must already admit every pending kind.
+//
+// The fixture explicitly checks its pre-upgrade schema version.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,12 +236,12 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
 		}
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version >= kindsAfterTheMergeHoldsVersion {
-		t.Fatalf("the database main migrated reports schema version %d (%v), want one below the merge's %d, which main's run never applied", version, err, kindsAfterTheMergeHoldsVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != migrations.TaskCopies {
+		t.Fatalf("schema version before upgrading main at cef0916a = %d (%v), want %d", version, err, migrations.TaskCopies)
 	}
 	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
 		"phase_ended", "pending_basis_seed", "reparent_seed", "retro_bound", "project_controller_publish",
-		"close_read", "close_wait_publish", "merge_read"}
+		"close_read", "close_wait_publish", "merge_read", "task_branch"}
 	for _, kind := range kinds {
 		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
@@ -681,14 +645,11 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // Main's database holds an outbox row of each kind its own kind check admits (queueKinds):
 // the basis seeds' list rewrites the check, which validates every row the table holds, so a kind
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
-// two basis seeds as well. Main's database at e0d5db543e06 holds a row of each kind its check
-// admits and two architect's notices, one of the merge holds and one of another kind, and the
-// upgrade applies 20261129041016 and each list above it, 20261202111609 last: it deletes the
-// merger's merge_holds_changed
-// row and the notice of the merge holds, keeps every other row, refuses merge_holds_changed and
-// takes retention_end after it. This branch's database at 10e98a85ef53 and dispatch://INFRA-4730's
-// at 910fabb572 each hold a row of the copy of Dispatch's issues as the release before
-// 20261121170714 writes one, and the upgrade gives it applied_seq at 0. This branch's database at
+// two basis seeds as well. At e0d5db543e06 it also holds a merge-holds row and notice and an
+// unrelated notice. The upgrade removes the first two, keeps the unrelated rows and admits
+// retention_end. At cef0916a it holds task_branch, which all three branch rewrites preserve.
+// This branch's databases at 10e98a85ef53 and 910fabb572 hold an older copy of a Dispatch issue,
+// and the upgrade gives it applied_seq at 0. This branch's database at
 // 03ac783258da holds a phases row as the release before 20261117034837 writes one, and the upgrade
 // leaves the row as it was, running no step (migration_20261117034837_test.go). Its database at
 // dc73ab2f7f06 holds an experiment's draw as the release before 20261123165139 writes one, and the
@@ -1583,6 +1544,26 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				}
 				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
 					t.Errorf("schema version after upgrading main at e95fb04f = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
+				}
+				keepsMainsStateRows(t, store)
+			},
+		},
+		{
+			name:   "main at cef0916a",
+			newest: migrations.TaskCopies,
+			lacks: []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion,
+				kindsAfterTheStateEventsVersion, declineWorkKeyVersion},
+			seed: queueKinds,
+			check: func(t *testing.T, store *Store) {
+				var pending int
+				if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'task_branch'`).Scan(&pending); err != nil || pending != 1 {
+					t.Errorf("task_branch rows after the upgrade = %d (%v), want the one main held", pending, err)
+				}
+				if err := queueRowOfKind(store, "task_branch"); err != nil {
+					t.Errorf("queue task_branch after upgrading main at cef0916a: %v", err)
+				}
+				if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
+					t.Errorf("schema version after upgrading main at cef0916a = %d (%v), want %d", version, err, kindsAfterTheMergeHoldsVersion)
 				}
 				keepsMainsStateRows(t, store)
 			},

@@ -345,7 +345,7 @@ run_tolerations='[]'
 admitted_scheduling=
 # The daemon's log text the children's and tree 1's Sandboxes are judged by: the delete a child's
 # stop logs — its close as done here, once the retro after that close has reported, and a park the
-# same way, since SuspendIssue deletes the Sandbox and the six role Secrets it owns once the pod is
+# same way, since SuspendIssue deletes the Sandbox and the role Secrets it owns once the pod is
 # gone, and the disk went with that pod (internal/runtime/sandbox/issue_suspend.go).
 deleted_msg="sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned"
 # How long a planner the driver has told to plan gets to finish: before its handoff it runs its two
@@ -509,7 +509,7 @@ rk() { timeout --foreground 300 kubectl --kubeconfig "$runtime_kubeconfig" --con
 # No pod asks for or keeps off another pod's node (LEGION-632: every issue pod owns its volume and
 # shares nothing with another pod), so the scheduler bin-packs the run's pods wherever a node their
 # scheduling admits has room, and the cluster adds nodes when none has. An issue pod's one `roles`
-# container reserves cpu and memory for all six roles (run_resources' `issue`), so the room is
+# container reserves cpu and memory for all its roles (run_resources' `issue`), so the room is
 # counted in pods of that one reservation, against what those nodes have free.
 
 # run_pod_room prints, as JSON, the room for the run's pods on the nodes they may use
@@ -4071,7 +4071,7 @@ pass
 begin child-release
 # Acceptance 3, both paths, while the parent keeps running. Child 2 set backlog: a park reaches
 # SuspendIssue as a close does (leave.go enqueues an IssueSuspend for every stop that spares no
-# role), so its Sandbox is deleted with the six role Secrets it owned once its pod is gone, and its
+# role), so its Sandbox is deleted with the role Secrets it owned once its pod is gone, and its
 # disk went with that pod; nothing of the parked child is left to keep, and its next todo
 # (child-reentered) makes the Sandbox afresh. The slot it held is freed with it, and the line's
 # first issue takes it: tree 3, waiting since issue-independence. A child's slot going to a root is
@@ -4323,7 +4323,7 @@ begin repository-tools
 pod=$(claim_sandbox "$tree2" planner) || fail "tree 2's planner has no Sandbox"
 fixture_dir=/legion/workspaces/$repo/${tree2,,}
 # The shim warms the index after the agent starts, so the planner's first turn can end before the
-# index is built. One of the pod's six role shims wins the warm-up lease and builds while the others
+# index is built. One of the pod's role shims wins the warm-up lease and builds while the others
 # skip. Every role's shim writes to the pod's one `roles` container's log, behind the launcher's
 # `<role>: ` prefix (internal/launcher/launcher.go prefixWriter), so the success line is read from
 # that log, and every role's warm-up lines are kept as codegraph-warm-up.txt, which the fail line
@@ -4717,7 +4717,7 @@ for role in implementer reviewer; do
     fail "could not read /proc in the $role's namespaces of $gh_pod"
   [ "$(grep -c . <<<"$shims")" = 1 ] || fail "the $role's namespaces of $gh_pod list worker-shims $(tr '\n' ' ' <<<"$shims"), want its own alone"
 done
-note "in $gh_pod's roles container $roles_dir holds all six roles' directories; the implementer and the reviewer each see their own gh-<role> copy at $gh_config_dir (hashes match the container's), an empty $roles_dir and one worker-shim in /proc"
+note "in $gh_pod's roles container $roles_dir holds every role's directory; the implementer and the reviewer each see their own gh-<role> copy at $gh_config_dir (hashes match the container's), an empty $roles_dir and one worker-shim in /proc"
 # Every role's Secret got its gh files when the pod was made, and no daemon route serves a token.
 for role in architect planner implementer tester reviewer merger; do
   gh_log_line written "$gh_pod" "$role" >/dev/null || fail "the daemon log has no 'github credential written' line for $role of $gh_pod"
@@ -6795,7 +6795,7 @@ timeout_hook=limit_pending_blocked # clean_smoke_main leaves the hook empty
 # A look took up to 10 minutes from its task to its report in acceptance runs.
 on_issue "$tree1" until_true 600 "the tester's pending report on the first look of $tree1's production check" check_look_reported "$tree1" 1
 # root_parked: the root keeps no Sandbox, no pod and no disk between its looks. The pending report
-# suspends the tester's claim and queues an IssueSuspend, which deletes the Sandbox with the six
+# suspends the tester's claim and queues an IssueSuspend, which deletes the Sandbox with the
 # role Secrets it owned once the pod is gone (internal/workflow/check.go endLookPending), exactly as
 # any other stop of an issue does, so there is no mode left to read: the gone-read of child 1's
 # release (issue_gone) is the signal here too, the pod's disk inside it for the reason
@@ -6862,7 +6862,7 @@ pass
 
 begin node-release
 # No issue of tree 1 keeps a Sandbox or a pod: each issue's own stop queued the IssueSuspend that
-# deletes its Sandbox, with the six role Secrets it owned, once its pod is gone, and the disk went
+# deletes its Sandbox, with the role Secrets it owned, once its pod is gone, and the disk went
 # with the pod — the root's at its close and its production check's, those of children 2, 3 and 4
 # at their parks and again at the reports of the retros their closes opened (R20 of
 # dispatch://INFRA-3320; no tree lingers) — and no pod of tree 1 is left on any node a pod of tree
@@ -6962,7 +6962,7 @@ pass
 
 begin close
 # No tree lingers (R20 of dispatch://INFRA-3320): each issue of tree 1 took its own Sandbox and the
-# six role Secrets it owned at its own stop, once its pod was gone — child 1's at the report of the
+# role Secrets it owned at its own stop, once its pod was gone — child 1's at the report of the
 # retro its done opened, child 2's at its parks, those of children 3 and 4 at the parks that let
 # the sign-off land, and each of children 2, 3 and 4 again at the report of the retro its done
 # opened, the root's at its close and again when its production check closed — and each disk went

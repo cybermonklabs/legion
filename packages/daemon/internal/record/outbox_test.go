@@ -362,7 +362,7 @@ func unrecordedRow(issue string, payload OutboxPayload, at time.Time) (OutboxRow
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
@@ -446,6 +446,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// workspace, which starts no turn, as a stop does (dispatch://INFRA-4730).
 		OutboxKindRetentionEnd:             "",
 		OutboxKindIssueBranch:              "",
+		OutboxKindTaskBranch:               "",
 		OutboxKindIssueBundle:              "",
 		OutboxKindIssueRelease:             "",
 		OutboxKindGatedStepsPublish:        "",
@@ -656,6 +657,8 @@ func TestEveryOutboxKindNamesItsRunOrSaysWhyNot(t *testing.T) {
 		OutboxKindIssueBranch: {carries("Generation"),
 			lacks("the branch is the run's and stays across a stop (R20), so a branch row of the run acts at any entry"),
 			lacks("it creates a branch on GitHub, which no pod and no claim of the daemon's holds"), IssueBranch{}},
+		OutboxKindTaskBranch: {carries("Generation"), carries("Entry"),
+			lacks("it joins a task's branch on GitHub and records conflicts on the task, not on a claim or pod"), TaskBranch{Task: "b"}},
 		OutboxKindCheckWake:  {carries("Generation"), lacks(checkAfterClose), lacks("the start of the look it wakes names the claim"), CheckWakeDue{Look: 1, Reason: "the agent's own wake"}},
 		OutboxKindCheckLook:  {carries("Generation"), lacks(checkAfterClose), lacks("it ends a look of the check, and acts on no claim"), CheckLook{Look: 1}},
 		OutboxKindCheckBound: {carries("Generation"), lacks(checkAfterClose), lacks("the start of the last look it starts names the claim"), CheckBound{}},

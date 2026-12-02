@@ -288,6 +288,7 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 		record.IssueSuspend{Tree: key, Generation: 2, TreeGeneration: 2, PodUID: "pod-read-208"},
 		record.IssueRelease{Tree: key, Generation: 2, TreeGeneration: 2, PodUID: "pod-read-208"},
 		record.IssueBranch{},
+		record.TaskBranch{Generation: 2, Task: "build"},
 		record.CheckWakeDue{Look: 1, Reason: "the agent's own wake"},
 		record.CheckLook{Look: 1},
 		record.CheckBound{},

@@ -43,7 +43,7 @@ func TestTheTreeConversionWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 // release left.
 func TestTheTreeConversionMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, treeConversionVersion)[0]
-	if err := entryLinkIn(shippedText(t, wayBackGuide), migration, treeConversionWayBackSection); err != nil {
+	if err := entryLinkIn(shippedPages(t), migration, treeConversionWayBackSection); err != nil {
 		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 			"a rollback to a release before %s runs that section's step first",
 			wayBackGuide, phaseEntryMigration, err, treeConversionWayBackSection,

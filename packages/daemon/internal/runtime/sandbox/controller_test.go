@@ -333,8 +333,8 @@ func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 		t.Fatalf("the store holds Sandbox %v (%v)", s, err)
 	}
 	kept := launch{roles: []claim.Role{claim.RoleController}}
-	if bound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || !bound || kept.gitHubDefault != "" {
-		t.Errorf("launcherBound = %t, %v, default %q; want the kept pod bound with no default", bound, err, kept.gitHubDefault)
+	if unbound, err := g.r.launcherBound(g.ctx, s, pod, &kept); err != nil || unbound != "" || kept.gitHubDefault != "" {
+		t.Errorf("launcherBound = %q, %v, default %q; want the kept pod bound with no default", unbound, err, kept.gitHubDefault)
 	}
 	g.clearActions()
 	before := len(logs.String())

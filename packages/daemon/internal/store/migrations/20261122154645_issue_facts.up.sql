@@ -66,16 +66,17 @@
 -- retention_end added, main's merge_holds_changed (20261126110259), main's three state kinds,
 -- state_change, state_admission and state_boot (20261126163320), main's retro_bound
 -- (20261126164240), main's project_controller_publish (20261201022639) and main's close_read,
--- close_wait_publish and merge_read (20261201223437 and 20261201223438), forty-two in all.
+-- close_wait_publish and merge_read (20261201223437 and 20261201223438), and main's task_branch
+-- (20261202072600), forty-three in all.
 -- Migrate applies every unrecorded migration in version order, so of the lists a database has not
 -- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
 -- last word because of its version; this file stands above it. Main's 20261126110259,
 -- 20261126163320, 20261126164240, 20261129041016, 20261201022639, 20261201223437 and
--- 20261201223438 stand above this file, and this branch leaves each as main wrote it, without
+-- 20261201223438 and 20261202072600 stand above this file, and this branch leaves each as main wrote it, without
 -- retention_end. The merge's 20261128030241 names the same kinds as this list, and the merge's
 -- 20261202111609, which stands above every other migration that writes the kind check, names
 -- them all but merge_holds_changed, so its list is applied last on every database. None of
--- main's seven refuses a row of this file's kind: a
+-- main's rewrites refuses a row of retention_end: a
 -- database main migrated at or after one's version recorded it before this file and never applies
 -- it again, and one main migrated at an earlier release applies it in the same boot as this file,
 -- before the daemon queues any retention_end row. No deployment runs a build of this branch, so a
@@ -87,8 +88,8 @@
 -- while Dispatch serves no route for it), and whose check, where it recorded 20261201223437 and
 -- 20261201223438 too, admits a close_read, a close_wait_publish and a merge_read row, this file
 -- is applied after them, so it names merge_holds_changed, the three state kinds, retro_bound,
--- project_controller_publish and the three kinds of the close: a list without one of them would
--- fail the upgrade over a pending row of it before 20261128030241 ran.
+-- project_controller_publish, the three kinds of the close and task_branch from 20261202072600.
+-- A list without any of them would fail the upgrade over a pending row before 20261128030241 ran.
 -- A list here that left out design_changes, pending_basis_seed or reparent_seed would fail the
 -- upgrade of a database that holds one pending in the same way.
 --
@@ -202,6 +203,8 @@
 -- update outbox set payload = payload - 'generation' - 'entry'
 --   where kind in ('dispatch_message', 'role_message', 'phase_ended', 'hook_prompt', 'update_ask', 'merge_forward',
 --     'merge_queue_removal') and split_part(issue, '-', 1) = '<PROJECT>';
+-- update outbox set payload = payload - 'entry'
+--   where kind = 'task_branch' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation'
 --   where kind in ('check_wake', 'check_look', 'check_bound') and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'entry' - 'podUid' - 'readPodUid'
@@ -340,7 +343,8 @@ alter table outbox add constraint outbox_kind_check check (kind in (
   'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
   'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
   'retention_end', 'merge_holds_changed', 'state_change', 'state_admission', 'state_boot',
-  'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read'));
+  'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read',
+  'task_branch'));
 
 -- design_news_counts is the one rule of which news of a delivery's copy still counts: an item or
 -- an opening rendered for told_issue at told_generation, under the gate root told_root standing at

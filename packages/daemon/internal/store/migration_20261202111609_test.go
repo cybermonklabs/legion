@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
@@ -19,31 +20,22 @@ const (
 	// controllerPublicationRevisionVersion is main's controller publication revision migration
 	// (20261201022640, #6622), the newest migration main at 5da5c22c embeds.
 	controllerPublicationRevisionVersion = 20261201022640
-	// kindsAfterTheMergeHoldsVersion is the version of the migration this file tests, standing
-	// above main's 20261129140936, 20261130050204, 20261130114611, 20261130141605, 20261130141611,
-	// 20261201022639, 20261201022640, 20261201074923, 20261201223437 and 20261201223438 so the
-	// first boot announces a newer schema version than main's and every upgraded database ends
-	// with the 41-kind list.
+	// kindsAfterTheMergeHoldsVersion is newer than main's task copies, so the first boot's
+	// schema version is distinct and the final outbox check includes retention_end.
 	kindsAfterTheMergeHoldsVersion = 20261202111609
 )
 
-// 20261202111609 writes outbox_kind_check again above main's 20261129140936, 20261130050204,
-// 20261130114611, 20261130141605, 20261130141611, 20261201022639, 20261201022640, 20261201223437
-// and 20261201223438 with main's 20261201223438 list and dispatch://INFRA-4730's retention_end (41
-// kinds, without merge_holds_changed). Migrating through it moves the store's schema version from
-// main's 20261201223438 to 20261202111609. Before it the check is main's 20261201223438 list,
-// which refuses retention_end, the negative control; every pending row of that list's 40 kinds,
-// project_controller_publish and the three kinds of the close (verifyingOutboxKinds) among them,
-// is kept through it, and after it the check admits exactly the kinds of record.OutboxLanes(),
-// retention_end among them, and the three kinds of the close, which stand on no lane, and refuses
-// merge_holds_changed and unknown kinds.
+// The final migration advances the schema version past main's task copies. Before it,
+// the check admits every kind main uses, including task_branch, but not retention_end.
+// Every pending row survives it, and afterward the check adds retention_end and still
+// refuses merge_holds_changed and unknown kinds.
 func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != mergedNewWorkVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's merged new work %d", version, err, mergedNewWorkVersion)
+	if version, err := store.SchemaVersion(ctx); err != nil || version != migrations.TaskCopies {
+		t.Fatalf("the schema version before the migration = %d, %v; want main's task copies %d", version, err, migrations.TaskCopies)
 	}
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
@@ -52,8 +44,8 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 		}
 	}
 	slices.Sort(lanes)
-	if len(lanes) != 38 {
-		t.Fatalf("OutboxLanes() names %d kinds, want 38", len(lanes))
+	if len(lanes) != 39 {
+		t.Fatalf("OutboxLanes() names %d kinds, want 39", len(lanes))
 	}
 	queue := func(kind string) error {
 		issue := "LEGION-208"
@@ -66,7 +58,7 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	retentionEnd := string(record.OutboxKindRetentionEnd)
 	if err := queue(retentionEnd); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a %s row before the migration = %v, want main's 20261201223438 list to refuse it", retentionEnd, err)
+		t.Fatalf("queueing a %s row before the migration = %v, want main's task copies list to refuse it", retentionEnd, err)
 	}
 	mains := slices.DeleteFunc(slices.Clone(lanes), func(kind string) bool { return kind == retentionEnd })
 	for _, kind := range verifyingOutboxKinds {
@@ -79,7 +71,7 @@ func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotic
 	}
 	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
-		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's merged new work", version, err, kindsAfterTheMergeHoldsVersion)
+		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's task copies", version, err, kindsAfterTheMergeHoldsVersion)
 	}
 	for _, kind := range mains {
 		var pending int
