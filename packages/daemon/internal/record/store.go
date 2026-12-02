@@ -82,11 +82,11 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
 // mirror with its claims (DispatchIssuesOf, DispatchChildren), and the plan rows each issue's
-// record reads the role of the step its task stands at from (issueColumns' last column,
-// Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to
-// this list.
+// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
+// Issue.Running): whether its run has a plan (issue_plans), its tasks and their steps.
+// TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "plan_tasks", "plan_steps"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -158,15 +158,16 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue_holds, which only the engine's three moves into held write (MarkHoldBegan: a failed
 // claim's hold, the stop of a task and a parent's hold before its retro); scanIssue keeps it for a
 // held issue alone, so the lookup runs for a held issue alone too. Its last column is no column
-// of issues: it is the role of the step the issue's task stands at (Issue.StepRole,
-// pods.StepRoleSQL over the issue's key and generation). So issueColumns is no constant, and each
-// statement that selects it is a package variable built once (issueByKeySQL and those beside each
-// reader below), never text built again at every call.
+// of issues: it is the read of the issue's running steps from the plan rows of its generation
+// (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads as
+// Issue.Running. So issueColumns is no constant, and each statement that selects it is a package
+// variable built once (issueByKeySQL and those beside each reader below), never text built again
+// at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, claim_left, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
-	pods.StepRoleSQL("issues.key", "issues.generation")
+	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -849,7 +850,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
-	var claimLeft []byte
+	var claimLeft, running []byte
 	var mergedAt *time.Time
 	var closeWait []byte
 	var nextChange, branchStarted int64
@@ -864,7 +865,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&claimLeft, &heldSince, &issue.StepRole); err != nil {
+		&claimLeft, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -950,7 +951,188 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
+	// so its column is not decoded.
+	if standsAtStep(issue.WorkingPhase()) {
+		rows, planned, err := pods.DecodeRunning(running)
+		if err != nil {
+			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
+		}
+		issue.Running = RunningOf(issue, planned, rows)
+	}
 	return &issue, nil
+}
+
+// runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and
+// the step its stop ended, from its plan rows alone (RunningSteps, StoppedStep).
+var (
+	runningStepsSQL = "select " + pods.RunningColumn("$1::text", "$2::bigint")
+	stoppedStepSQL  = "select " + pods.StoppedColumn("$1::text", "$2::bigint")
+)
+
+// RunningSteps is the running steps of issue as a fresh read of it would answer them
+// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
+// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
+// changed (workflow's moveTask), before its write of the issue.
+func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
+	if err != nil {
+		return nil, err
+	}
+	return RunningOf(issue, planned, rows), nil
+}
+
+// readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
+// (runningStepsSQL, stoppedStepSQL), decoded as pods.DecodeRunning reads it; what names what the
+// read is of in its error.
+func readStepRows(ctx context.Context, tx pgx.Tx, query, what string, issue Issue) ([]pods.RunningRow, bool, error) {
+	var raw []byte
+	if err := tx.QueryRow(ctx, query, issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
+		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
+	}
+	return rows, planned, nil
+}
+
+// StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
+// issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
+// read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
+// phase is the one the hold is from. A run with no plan rows walks the one task default on today's
+// line, as its running steps are read (RunningOf), so the step its stop ended is that task's step
+// at the phase the hold is from, with the role of that phase. A stopped task's step is no running
+// step (Issue.Running), and its role still answers for the step the stop ended: the role a stop
+// stopped and that starts again only with its task, and the role a late report, a failed claim and
+// an operator's retry of that step each meet the stop with. ok is false for any other issue, and
+// for a stop at no act.
+func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
+	if !HeldFor(issue, HoldTaskStopped) {
+		return RunningStep{}, false, nil
+	}
+	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
+	if err != nil {
+		return RunningStep{}, false, err
+	}
+	if !planned {
+		standing := RunningOf(Issue{Key: issue.Key, Phase: issue.Hold.From}, false, nil)
+		if len(standing) == 0 {
+			return RunningStep{}, false, nil
+		}
+		return standing[0], true, nil
+	}
+	for _, row := range rows {
+		if step := stepOfRow(row); step.Phase == issue.Hold.From {
+			return step, true, nil
+		}
+	}
+	return RunningStep{}, false, nil
+}
+
+// WorkingRoles is the role of each step that works issue at p: each running step there, held or
+// not (Issue.RolesAt), and, where issue is held at p for its stopped task, the step the stop
+// ended (Store.StoppedStep, read in tx on s; the architect at accepting among them). A stopped
+// task's step is no running step, and its role still answers for the step the stop ended: a late
+// report of it, its claim's failure, an operator's retry of it and a CI settlement each meet that
+// stop rather than a phase another role works.
+func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
+	roles := issue.RolesAt(p)
+	if StandsAt(issue) != p {
+		return roles, nil
+	}
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	if err != nil || !ok {
+		return roles, err
+	}
+	return append(roles, stopped.Role), nil
+}
+
+// WorksAt says whether role works a step of issue at p (WorkingRoles).
+func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
+	roles, err := WorkingRoles(ctx, s, tx, issue, p)
+	return slices.Contains(roles, role), err
+}
+
+// PutMergeSnapshot writes merge on issue's row where no snapshot stands or merge is the later one,
+// in one statement that reads the stored snapshot under the row's lock: a known merged_at later
+// than the stored one, or than a stored one nobody read, replaces it, and an older or an unknown
+// one never replaces a snapshot that stands — save one case. A merge whose own pull request row is
+// the issue's row in state merged replaces a snapshot of another pull request whatever its time:
+// every clear deletes the rows of the generation it leaves (clearPullRequests), so only the
+// current generation's pull request has such a row, and its merge is the issue's newest, though
+// the report of it may name no merged_at. The row is matched by the issue and the number alone:
+// pull_requests has one row per issue, and under a configured rename the merge names the
+// repository's new spelling while the row holds the old one. A snapshot of that same pull request
+// is kept unless the merge carries a known merged_at that fills a missing time or is later, so a
+// clear's save of its merged row — which reads the row's merged_at, and saves no time when the row
+// holds none — never erases the time the merge's own report gave. It answers whether it wrote the
+// snapshot, and refuses an issue with no record: false is a snapshot the stored one refuses, which
+// leaves the snapshot as it stands. A written snapshot keeps the records mark (noteRowsWritten).
+// Taking a standing never-merged confirmation is a write too, made whether or not the snapshot
+// changes, so either sets the mark that runs the admission pass (RecordsWritten).
+func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error) {
+	if !merge.Merged() {
+		return false, fmt.Errorf("record the merge of %s: a merge names the pull request that merged", issue)
+	}
+	// A merge is positive evidence, and positive evidence wins over a person's confirmation that
+	// the work never merged: the confirmation goes, whether or not this merge replaces the stored
+	// one.
+	if _, err := s.ConsumeNeverMergedConfirmation(ctx, tx, issue); err != nil {
+		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
+	}
+	var mergedAt any
+	if !merge.MergedAt.IsZero() {
+		mergedAt = merge.MergedAt
+	}
+	tag, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = nullif($3::text, ''), merge_sha = nullif($4::text, ''),
+		merge_base = nullif($5::text, ''), merge_repo = nullif($6::text, ''), merged_at = $7::timestamptz
+		where key = $1 and (merge_number is null or ($7::timestamptz is not null and (merged_at is null or merged_at < $7::timestamptz))
+			or (merge_number is distinct from $2 and exists (select 1 from pull_requests p
+				where p.issue = $1 and p.number = $2 and p.state = 'merged')))`,
+		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt)
+	if err != nil {
+		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
+	}
+	if tag.RowsAffected() == 1 {
+		noteRowsWritten(ctx, tag)
+		return true, nil
+	}
+	var recorded bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&recorded); err != nil {
+		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
+	}
+	if !recorded {
+		return false, fmt.Errorf("record the merge of %s: the issue has no record", issue)
+	}
+	return false, nil
+}
+
+// ConfirmNeverMerged records, on issue key's row, that a person confirmed its work never merged
+// (issues.never_merged_confirmed), and refuses a key the record holds no issue of.
+func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = true where key = $1`, key)
+	if err != nil {
+		return fmt.Errorf("confirm that the work of %s never merged: %w", key, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("confirm that the work of %s never merged: the issue has no record", key)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// ConsumeNeverMergedConfirmation takes issue key's confirmation that its work never merged, in one
+// statement, and answers whether one stood: the statement that finds it true sets it false, so a
+// confirmation set once is taken once. PutMergeSnapshot and every clear of a generation take it as
+// well, and PutIssue keeps it.
+func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where key = $1 and never_merged_confirmed`, key)
+	if err != nil {
+		return false, fmt.Errorf("take the never-merged confirmation of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() == 1, nil
 }
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
@@ -1440,10 +1622,30 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 	return requests, nil
 }
 
+// PutPullRequest writes pr as its issue's one pull request row. A later pull request opened from
+// the issue's branch replaces the stored row with no clear: where the stored row is merged and pr
+// names another number, the stored row's merge is saved as the issue's snapshot first
+// (PutMergeSnapshot), as a clear saves it (clearPullRequests), so the merge outlives the row.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequest, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps", pr.Issue, pr.readBy)
+	}
+	var (
+		stored      Merge
+		storedState PullRequestState
+		storedAt    *time.Time
+	)
+	switch err := tx.QueryRow(ctx, `select state, number, head_sha, merge_sha, base, repo, merged_at from pull_requests where issue = $1 for update`, pr.Issue).
+		Scan(&storedState, &stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("put pull request for %s: read the row it replaces: %w", pr.Issue, err)
+	case storedState == PullRequestMerged && stored.Number != pr.Number:
+		stored.MergedAt = utcOrZero(storedAt)
+		if _, err := s.PutMergeSnapshot(ctx, tx, pr.Issue, stored); err != nil {
+			return fmt.Errorf("put pull request for %s: keep the merge of the row it replaces: %w", pr.Issue, err)
+		}
 	}
 	failing, err := json.Marshal(pr.Failing)
 	if err != nil {
@@ -2397,30 +2599,28 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, where, key string) ([]QueuedC
 // clearGeneration runs each statement with key as $1, where selecting the cleared issues' rows by
 // their issue column (clearedIssue, clearedTree). The design gates go with them, in a statement
 // of their own (clearGates), whose emptied issues it answers, and the rows of what each issue's
-// holders took of those gates go beside them.
+// holders took of those gates go beside them. A person's confirmation that the issue's work never
+// merged goes too (clearNeverMergedConfirmations): a clear starts a generation, and the
+// confirmation of the one it leaves authorizes nothing of the next.
 //
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
 // every clear's, with the issue whose row the latest clear deleted and the moment of the clear's
-// transaction: GitHub can deliver an opened or a reopen of it after the clear, late or replayed
-// from a message the intake gave up on, however late, and the workflow records such an event only
-// when it is newer than that clock (workflow's pullRequestOpened, ClearedPullRequestClock). The
-// row is never deleted: a pull request recorded again is fenced by its own row from then on. The
-// one-time rename pass moves it to a configured rename's new name with the issue's other rows, and
-// where it merges the moved row into one the new name already holds, that row names the moved
-// row's issue (RenameIssueRepository).
+// transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
+// late or replayed from a message the intake gave up on, however late, and the workflow records
+// such an event only when it is newer than that clock (workflow's pullRequestOpened,
+// ClearedPullRequestClock). A merged row's merge is saved as the issue's snapshot before the row
+// goes, so the merge outlives it (PutMergeSnapshot). The row is never deleted: a pull request
+// recorded again is fenced by its own row from then on. The one-time rename pass moves it to a
+// configured rename's new name with the issue's other rows, and where it merges the moved row into
+// one the new name already holds, that row names the moved row's issue (RenameIssueRepository).
 func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	tag, err := tx.Exec(ctx, `with cleared as (
-			delete from pull_requests where `+where+` and state <> 'open' returning issue, repo, number, head_updated_at)
-		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
-		select distinct on (repo, number) repo, number, issue, head_updated_at, now() from cleared order by repo, number, head_updated_at desc
-		on conflict (repo, number) do update set issue = excluded.issue,
-			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at), cleared_at = excluded.cleared_at`,
-		key)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key); err != nil {
+		return nil, err
 	}
-	noteRowsWritten(ctx, tag)
+	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	for _, statement := range []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
 		// not: its checks settlement is of a head nobody has judged since, and the
@@ -2491,6 +2691,89 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, where, key, d
 		noteRowsWritten(ctx, tag)
 	}
 	return s.clearGates(ctx, tx, where, key, describe)
+}
+
+// clearNeverMergedConfirmations resets the never-merged confirmation of each issue where selects,
+// with key as $1: a clear starts a generation, and a confirmation given for the one it leaves
+// authorizes nothing of the next (ConsumeNeverMergedConfirmation). where reads the issue column,
+// as every other statement of a clear does, so the issues table is read under that name.
+func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where never_merged_confirmed
+		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
+	if err != nil {
+		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// notOpen is where, a clear's predicate over its issues' rows, narrowed to the pull requests that
+// are not open: a clear keeps an open pull request across a new generation, and clears its own
+// stale reading of it beside the generation's other facts (clearGeneration).
+func notOpen(where string) string {
+	return where + " and state <> 'open'"
+}
+
+// clearPullRequests deletes the pull requests where selects, with args from $1, and keeps each
+// deleted row's clock, in the caller's transaction. It is the one writer of a clear's clocks, so
+// the clock of a deleted row is recorded one way whichever writer deleted it: the clear of a
+// generation, which takes the rows of the issues it covers that are not open (notOpen), and the
+// rename pass's delete of a pull request a configured rename would hold twice
+// (RenameIssueRepository), which takes the row whatever its state.
+//
+// Before the delete it locks those rows and saves the merge of each merged one as its issue's
+// snapshot (PutMergeSnapshot): the row's number, repository, merge commit, base, final head and
+// merged_at. A row written before pull_requests had merged_at holds none and saves no time; a known
+// merged_at lets PutMergeSnapshot replace an older snapshot or fill a missing time as its rule
+// says. The snapshot is on the issue's own row (Issue.Merge), which no clear touches, so the merge
+// outlives the row this deletes and the issue keeps its positive evidence (MergeHistoryOf).
+func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe string, args ...any) error {
+	rows, err := tx.Query(ctx, `select issue, state, number, head_sha, merge_sha, base, repo, merged_at from pull_requests
+		where `+selects+` order by issue for update`, args...)
+	if err != nil {
+		return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
+	}
+	type mergedRow struct {
+		issue string
+		merge Merge
+	}
+	var merged []mergedRow
+	for rows.Next() {
+		var (
+			row      mergedRow
+			state    PullRequestState
+			mergedAt *time.Time
+		)
+		if err := rows.Scan(&row.issue, &state, &row.merge.Number, &row.merge.Head, &row.merge.SHA, &row.merge.Base, &row.merge.Repo, &mergedAt); err != nil {
+			rows.Close()
+			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
+		}
+		if state == PullRequestMerged {
+			row.merge.MergedAt = utcOrZero(mergedAt)
+			merged = append(merged, row)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
+	}
+	for _, row := range merged {
+		if _, err := s.PutMergeSnapshot(ctx, tx, row.issue, row.merge); err != nil {
+			return fmt.Errorf("%s: keep the merge of the pull request to delete: %w", describe, err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `with cleared as (
+			delete from pull_requests where `+selects+` returning issue, repo, number, head_updated_at)
+		insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
+		select distinct on (repo, number) repo, number, issue, head_updated_at, now() from cleared order by repo, number, head_updated_at desc
+		on conflict (repo, number) do update set issue = excluded.issue,
+			head_updated_at = greatest(cleared_pull_requests.head_updated_at, excluded.head_updated_at), cleared_at = excluded.cleared_at`,
+		args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 // clearGates deletes the design gates of every issue the clear covers and answers each issue it
@@ -4317,7 +4600,8 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // unwritten as though a human had moved it. A start of an issue's role waits while an older
 // issue_branch row of the issue is unfinished, so no role starts before its issue's branch exists
 // on GitHub (IssueBranch), and a create GitHub keeps refusing holds the issue's roles back while
-// the row retries. A start of an issue's role also waits while an older issue_release row of the
+// the row retries. A task_branch row holds no start: a task's branch serves the steps of that task
+// alone (TaskBranch). A start of an issue's role also waits while an older issue_release row of the
 // issue is in the outbox, and, once that release is committed, while its teardown row is, whatever
 // the start's age, so no role starts in the pod the release's teardown is about to take
 // (IssueRelease). And a start marked as waiting for the issue's admission slot

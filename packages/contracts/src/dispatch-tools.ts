@@ -475,7 +475,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -514,6 +514,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "advances_revision",
   "components",
   "repo",
+  "due_date",
   "before",
   "after",
 ] as const;
@@ -600,6 +601,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
+    readonly due_date?: unknown;
     readonly before?: unknown;
     readonly after?: unknown;
   };
@@ -628,6 +630,8 @@ function issueUpdateProblem(value: unknown): string | undefined {
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
+    typeof input.due_date === "string" ||
+    input.due_date === null ||
     typeof input.before === "string" ||
     typeof input.after === "string";
   return changesAField ? undefined : ISSUE_UPDATE_FIELDS_RULE;
@@ -1310,6 +1314,15 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` of
+      // dispatch_issue_update does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it, so the new issue has no due date, as when it is left out. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
     }),
   },
   {
@@ -1326,8 +1339,8 @@ export const dispatchToolSpecs = [
       "run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
-      "architecture components, set the repository it targets, or move it on its project's " +
-      "board. Status is one of " +
+      "architecture components, set the repository it targets, set or clear its due date, or move " +
+      "it on its project's board. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1490,6 +1503,14 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
       before: z
         .string()
         .describe(
@@ -2382,11 +2403,12 @@ export const dispatchToolSpecs = [
       "token names: what the document header's Approve and Request changes record. A review " +
       "records an approval or a changes request in the person's name at that version, so it " +
       "works only with a token that names a person who holds approve; Dispatch refuses it to " +
-      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. On a box where " +
-      "the person signed in with agent-secrets login, the review goes through Cipher's proxy " +
-      "instead, with the approve placeholder the session trades that sign-in for; a secrets " +
-      "broker that serves no approve capability refuses that trade 400 invalid_request, with a " +
-      "reason that says so, and nothing is sent to Dispatch. --version is the " +
+      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
+      "whose person confirmed approve in Dispatch after agent-secrets login --approve sends " +
+      "the review straight to Dispatch. Any other box sign-in sends the review through Cipher's " +
+      "proxy with the approve placeholder. A broker that serves no approve capability refuses " +
+      "the placeholder trade with 400 invalid_request and explains why. The session sends no " +
+      "review to Dispatch in that case. --version is the " +
       "version you read, sent in the review route's path, and it must be the version the review " +
       "would record: the document's latest settled version, or, while an approval request is " +
       "open on it, the version that request names for it. Any other is refused 409 " +
@@ -2396,8 +2418,7 @@ export const dispatchToolSpecs = [
       "answers it when that build was stamped with one. With a request open the review answers " +
       "it, and records the same verdict on every document the " +
       "request names, each at the version the request names. A later version makes an approval " +
-      "stale. A review is the one browser action this command takes for a person; every other " +
-      "browser action is dispatch://INFRA-910's. " +
+      "stale. A review is the one browser action this command takes for a person. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),

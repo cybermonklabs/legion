@@ -310,6 +310,9 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Referenced by** lists every issue, document, ask, comment, and message that links here.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
+- **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
+  change saves when you leave the box or press Enter; Escape puts back the day the issue holds.
+  A closed issue's due date can't be changed until the issue is reopened.
 - **Components** shows which parts of the project's architecture the issue belongs to. When the
   project has an architecture source you can change them, picking from the components of every
   source of the project.
