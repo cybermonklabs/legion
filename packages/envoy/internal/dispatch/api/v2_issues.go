@@ -750,10 +750,10 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 // an issue whose components attachment gives a reason for touching none
 // (Components.Mode == "none"), also reads that reason's stored display tree
 // (components_reason_tree, readDisplayTrees).
-// At a cut it reads them as that route reads them at the cut, an issue made after the cut being
-// 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out what the records at the
-// cut do not give (issueV2AtTheCut); include=legion is refused before the handler runs
-// (refuseCutElements).
+// At a cut it reads them as GET /api/v1/issues/{key} reads them at the cut, an issue made after
+// the cut being 404 ISSUE_NOT_FOUND, with no route roster read for reach, and leaves out what the
+// records at the cut do not give (issueV2AtTheCut); include=legion is refused before the handler
+// runs (refuseCutElements).
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
