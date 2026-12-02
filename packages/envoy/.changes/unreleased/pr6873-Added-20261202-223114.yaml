@@ -1,0 +1,5 @@
+kind: Added
+body: The proof frontier service can pull and acknowledge events from two named JetStream consumers. Upgrade the broker and verify the exact consumer filters before adding its service entry. Remove the entry before rolling the broker back.
+time: 2026-12-02T22:31:14.001407135Z
+custom:
+    Issue: pr6873
