@@ -1353,7 +1353,7 @@ func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 // the server's address as the URL spells it. Each client reads an environment of its own
 // (WithEnvironment), one that names nothing directly, whatever the shell running the test set.
 func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
-	// Serial (busTestParallelism): its rows read every goroutine of the process (callbackDispatchersIdle).
+	// Not parallel: its rows read every goroutine of the process (callbackDispatchersIdle).
 	t.Run("direct", func(t *testing.T) {
 		closedConnectionIsReplacedOnce(t, nil)
 	})

@@ -656,9 +656,10 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 // the one listed - a load or reread has listed a new value since, or a retag a new type for the
 // same value - is not refused, since that key is decoded afresh; nor is a name Current holds no
 // type secret for. A secret it newly refuses, or refuses for other words, is published, writing
-// one RefusedMessage line. It waits on the writer lock for as long as ctx lives, the release's
-// own request: one whose caller has gone marks nothing, and the next mint of the secret, or the
-// next load that reads a new version, marks it then.
+// one RefusedMessage line. It waits on the writer lock for as long as ctx lives: the release
+// gives it its request's bound without its caller's cancellation, so a release whose caller has
+// gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
+// secret, or the next load that reads a new version, to mark it then.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
 	// A profile has no value of its own: what a release of it decoded is its source's, so the
 	// refusal is the source's, as a load's would be, and every profile of the source is refused

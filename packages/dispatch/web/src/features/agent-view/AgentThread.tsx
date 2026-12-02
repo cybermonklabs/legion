@@ -20,10 +20,17 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
+  cardHoverBorder,
+  selectedCardBg,
+  selectedCardBorder,
+  textMutedOnCanvas,
+  textOptionDescription,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   calloutDangerBorder,
   card,
-  cardHoverBorder,
   dangerText,
   disclosureButtonText,
   inputClasses,
@@ -32,20 +39,16 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  selectedCardBg,
-  selectedCardBorder,
   surfaceMutedBg,
-  textMutedOnCanvas,
   textMutedOnSurfaceMuted,
-  textOptionDescription,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
@@ -435,7 +438,8 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const row = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (highlighted) row.current?.scrollIntoView({ block: "nearest" });
+    const highlightedRow = row.current;
+    if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
   }, [highlighted]);
   const note =
     itemMode(item) !== undefined
@@ -813,7 +817,7 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDown={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}

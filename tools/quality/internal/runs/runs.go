@@ -42,7 +42,7 @@ type Options struct {
 	Repo  string    // owner/name
 	Since time.Time // the window's start
 	Store string    // the directory of stored reports, one <run id>.json each
-	GH    string    // the gh program
+	GH    string
 	Out   io.Writer
 }
 
@@ -54,7 +54,7 @@ type listed struct {
 // budget is what the last answer said of the hour's API calls.
 type budget struct {
 	mu        sync.Mutex
-	remaining int // -1 until an answer says
+	remaining int
 }
 
 func (b *budget) spend() bool {
