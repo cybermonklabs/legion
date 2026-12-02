@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type askBlock struct {
@@ -708,6 +709,8 @@ func (s *Service) reconcileAskBlocks(
 		}
 		reconciled.repair(invalid.node, invalid.id, unread)
 	}
+	// The blocks whose ask this settlement opens, which a `#id` of the document can name.
+	var opened []string
 	for _, block := range blocks {
 		reconciled.copiedFrom[block.id] = ""
 		ask, exists := rows[block.id]
@@ -747,17 +750,7 @@ func (s *Service) reconcileAskBlocks(
 				return settlementReconciliation{}, err
 			}
 			reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
-			// The document is the one source of a mention inside an ask block
-			// (refs.AskIndexedText), and a `#id` naming this new block resolves only once the
-			// block's ask has a row: the version that declares the block was written before
-			// this settlement opened that ask, and a settlement that opens one writes no
-			// version of its own where the stored markdown is unchanged (commitVersion). So the
-			// document is owed a block index here, and the reconciliation that drains it
-			// re-reads the latest version with the ask stored and writes the document's own
-			// edges and its blocks' (indexOwedDocument).
-			if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
-				return settlementReconciliation{}, err
-			}
+			opened = append(opened, block.id)
 			// The question and the parts through one reader: the ask's parts hold its question,
 			// so the database answers once per kind for the write (refs.NewReaderInScope). The
 			// ask's row is queued (createAskBlock), so the document its `#id`s resolve against -
@@ -921,6 +914,19 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", &repaired)
 		}
 	}
+	// The document is the one source of a mention inside an ask block (refs.AskIndexedText), and
+	// a `#id` naming a block this settlement opened resolves only once that block's ask has a
+	// row: the version that declares the block was written before this settlement opened its
+	// ask, and a settlement that opens one writes no version of its own where the stored markdown
+	// is unchanged (commitVersion). So where a text of the tree names an opened block by `#id`,
+	// the document is owed a block index, and the reconciliation that drains it re-reads the
+	// latest version with the asks stored and writes the document's own edges and its blocks'
+	// (indexOwedDocument). A document that names none of them is indexed as its version left it.
+	if citesAnyBlock(tree, opened) {
+		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+			return settlementReconciliation{}, err
+		}
+	}
 	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -953,6 +959,48 @@ func (s *Service) reconcileAskBlocks(
 		}
 	}
 	return reconciled, nil
+}
+
+// citesAnyBlock reports whether a text of tree writes `#` and a run that can name one of ids as
+// text.Mentions reads a `#id` against a document's question map (questionPrefix): the whole id,
+// or a short id of it (text.IsIDPrefix), each read without case. It reads every `#` of every
+// text, in code too, so it answers true for every tree whose scan can name one of ids, and for a
+// few more; an ask block's own `#id` is an attribute of its node, not a text.
+func citesAnyBlock(tree *pmdoc.Node, ids []string) bool {
+	if len(ids) == 0 {
+		return false
+	}
+	cited := false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		cited = textCitesAnyBlock(node.Text, ids)
+		return !cited
+	})
+	return cited
+}
+
+// textCitesAnyBlock is citesAnyBlock's reading of one text.
+func textCitesAnyBlock(value string, ids []string) bool {
+	for from := 0; from < len(value); {
+		at := strings.IndexByte(value[from:], '#')
+		if at < 0 {
+			return false
+		}
+		start := from + at + 1
+		end := start
+		for end < len(value) && text.IsBlockIDByte(value[end]) {
+			end++
+		}
+		if run := value[start:end]; run != "" {
+			for _, id := range ids {
+				if strings.EqualFold(run, id) ||
+					text.IsIDPrefix(run) && len(run) <= len(id) && strings.EqualFold(id[:len(run)], run) {
+					return true
+				}
+			}
+		}
+		from = max(end, start)
+	}
+	return false
 }
 
 type invalidAskBlock struct {
