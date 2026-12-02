@@ -201,6 +201,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"related_terms.go RefreshEverySearchTermStats WithSystemWork#1":             {apiSystemWork, "the term statistics pass, which RunSearchTermStatsRefresh and cmd/dispatch-seed run: " + whyMarkedEntry},
 	"related_terms.go RunSearchTermStatsRefresh WithSystemWork#1":               {apiSystemWork, whyMarkedEntry},
 	"embedding_project_key_fill.go RunEmbeddingProjectKeyFill WithSystemWork#1": {apiSystemWork, whyMarkedEntry},
+	"search_items.go RunSearchItemsWorker WithSystemWork#1":                     {apiSystemWork, whyMarkedEntry},
+	"search_items.go RunSearchItemsFill WithSystemWork#1":                       {apiSystemWork, whyMarkedEntry},
 	"issue_ask_repair.go RepairIssueAsks WithSystemWork#1":                      {apiSystemWork, "the boot's pass of the ask repair (cmd/dispatch repairIssueAsks): " + whyMarkedEntry},
 	"issue_ask_repair.go RunIssueAskRepair WithSystemWork#1":                    {apiSystemWork, whyMarkedEntry},
 	"parent_status_fix.go RunParentStatusFixAtBoot WithSystemWork#1":            {apiSystemWork, whyMarkedEntry},
