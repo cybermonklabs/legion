@@ -1,5 +1,8 @@
 package main
 
+//ci:builds packages/envoy ./cmd/listener TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRest's cmdtest.BuildCommand builds envoy-listener (go build ../cmd/listener in packages/envoy)
+//ci:reads packages/envoy/loadtest/cluster/manifests/oidc-issuer.yaml readIssuerManifest opens cluster/manifests/oidc-issuer.yaml, for TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder and the other oidc-mint tests
+
 import (
 	"bytes"
 	"crypto"

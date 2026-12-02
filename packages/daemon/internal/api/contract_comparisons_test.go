@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/daemon/**/*.go !**/*_test.go !**/testdata/** TestEveryContractComparisonHasARow's walkContractComparisons walks the daemon module root (daemonModuleRoot) and parses every non-test .go file, skipping testdata and dot directories
+
 import (
 	"go/ast"
 	"go/parser"
