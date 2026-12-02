@@ -59,16 +59,21 @@ rpc_state() {
 # rpc_ms is the jq definition of an instant's epoch milliseconds, for the stand-in's `at`.
 rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fromdateiso8601) * 1000 + ((.f // "") + "000" | .[0:3] | tonumber);'
 
-# rpc_turn SINCE prints the session's turn as `<state> <its agent_end's ms> <its agent_start's ms>`:
-# none (no turn yet), running (agent_start last), ended (agent_end last, and both at or after
-# SINCE, epoch milliseconds: the turn ran after SINCE), or before (its last turn ran before SINCE).
+# rpc_turn SINCE prints `<state> <agent_end ms> <agent_start ms>` and, for a fresh end that has
+# more work, `awaitingAsyncWork` or `willContinue` from that end. The state is none (no turn yet),
+# running (agent_start last), ended (agent_end last, with both frames at or after SINCE in epoch
+# milliseconds), or before (its last turn ran before SINCE).
 rpc_turn() {
   jq -rs --argjson since "$1" '
     [.[] | select((.got | type) == "object" and (.got.type == "agent_start" or .got.type == "agent_end"))] as $turns
     | ($turns | last) as $last | ([$turns[] | select(.got.type == "agent_start")] | last) as $start
     | if $last == null then "none 0 0"
       elif $last.got.type == "agent_start" then "running 0 \($start.ms)"
-      elif $last.ms >= $since and $start.ms >= $since then "ended \($last.ms) \($start.ms)"
+      elif $last.ms >= $since and $start.ms >= $since then
+        "ended \($last.ms) \($start.ms)" +
+        (if $last.got.awaitingAsyncWork == true then " awaitingAsyncWork"
+         elif $last.got.willContinue == true then " willContinue"
+         else "" end)
       else "before \($last.ms) \($start.ms // 0)" end' "$R/rpc-events.jsonl"
 }
 
@@ -89,13 +94,17 @@ rpc_activity() {
 # SINCE, ended before EPOCH_DEADLINE if given, and get_state says no turn runs. For a claim
 # that reports activity, the newest report since the turn began must say no background work
 # runs and name no reminder. The plugin reports at session_stop, before agent_end.
+# For a claim that sends no activity report, the latest end must be terminal.
 rpc_settled() {
-  local state ended started activity
-  read -r state ended started < <(rpc_turn "$1")
+  local state ended started continuation activity
+  read -r state ended started continuation < <(rpc_turn "$1")
   [ "$state" = ended ] || return 1
   [ -z "${2:-}" ] || [ "$ended" -lt "$2" ] || return 1
   [ "$(rpc_state)" = false ] || return 1
-  [ "$rpc_reports_activity" = 0 ] && return 0
+  if [ "$rpc_reports_activity" = 0 ]; then
+    [ -z "$continuation" ]
+    return
+  fi
   activity=$(rpc_activity "$started")
   [[ $activity == "false null"* ]]
 }
@@ -161,8 +170,8 @@ rpc_reminders() {
 # rpc_bound BOUND SINCE [EPOCH_DEADLINE] ends a run at its bound: held.txt says what held it
 # and out.txt ends exit=bound.
 rpc_bound() {
-  local state ended started activity running at kinds reason
-  read -r state ended started < <(rpc_turn "$2")
+  local state ended started continuation activity running at kinds reason
+  read -r state ended started continuation < <(rpc_turn "$2")
   activity=none
   if [ "$rpc_reports_activity" != 0 ] && [ "$state" != none ]; then
     activity=$(rpc_activity "$started")
@@ -179,7 +188,11 @@ rpc_bound() {
   elif [ "$state" = none ] || [ "$state" = before ]; then
     reason="no turn started"
   elif [ "$rpc_reports_activity" = 0 ]; then
-    reason="get_state did not confirm the session was idle"
+    case $continuation in
+    willContinue) reason="Oh My Pi said it would continue after agent_end" ;;
+    awaitingAsyncWork) reason="Oh My Pi was waiting for async work after agent_end" ;;
+    *) reason="get_state did not confirm the session was idle" ;;
+    esac
   else
     reason="no activity report of the session since its turn began"
   fi

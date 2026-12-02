@@ -4205,6 +4205,30 @@ describe("owner_walk_case", () => {
   });
 });
 
+test("controller-p0 rig takes one literal family from controller-p0.ts cases", () => {
+  const pick = (family: string) =>
+    bash(
+      [
+        defs("fail", "controller_p0_case"),
+        "here=$1",
+        String.raw`bun() {
+  [ "$1" = "$here/controller-p0.ts" ] && [ "$2" = cases ] || return 9
+  printf 'claude 5\nnova 7\n'
+}`,
+        'SKILL_SCENARIOS_FAMILY="$2" controller_p0_case',
+      ].join("\n"),
+      [scenarios, family]
+    );
+  expect(pick("nova")).toEqual({ code: 0, stdout: "nova\n", stderr: "" });
+  for (const family of ["", "gpt", ".*", "--help", "claude 5\nnova"]) {
+    expect(pick(family)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `skill-scenarios: SKILL_SCENARIOS_FAMILY is '${family}': a controller-p0 case is claude or nova\n`,
+    });
+  }
+});
+
 describe("batch_scored", () => {
   // Catches: a cell that launches without end while its label cannot boot, one that reads a cell
   // short of its count as anything but UNKNOWN, a SKILL_SCENARIOS_LAUNCHES the cell ignores, and a
@@ -6401,56 +6425,91 @@ describe("launch_rpc", () => {
     }
   });
 
-  test.each([
-    ["before", -1, "exit=0"],
-    ["exactly at", 0, "exit=bound"],
-    ["after", 1, "exit=bound"],
-  ] as const)("controller-p0 RPC deadline (%s)", (_when, offset, exit) => {
-    const run = freshDir("controller-rpc-deadline");
-    const launched = 1_700_000_000_000;
-    const ready = launched + 1_000;
-    const bound = 30;
-    const deadline = ready + bound * 1_000;
-    writeFileSync(
-      path.join(run, "turn.jsonl"),
-      [
-        { ms: launched + 1, got: { type: "agent_start" } },
-        { ms: deadline + offset, got: { type: "agent_end" } },
-      ]
-        .map((frame) => `${JSON.stringify(frame)}\n`)
-        .join("")
-    );
-    // Plant the frames at the next poll. Only the recorded end, not the poll's time, decides
-    // whether this idle turn was within the bound.
+  const launched = 1_700_000_000_000;
+  const ready = launched + 1_000;
+  const bound = 30;
+  const deadline = ready + bound * 1_000;
+  const start = { ms: launched + 1, got: { type: "agent_start" } };
+  const end = (ms: number, flags?: { willContinue?: boolean; awaitingAsyncWork?: boolean }) => ({
+    ms,
+    got: { type: "agent_end", ...flags },
+  });
+
+  function controllerRpcPoll(initial: object[], next: object[], nextPoll = deadline + 2) {
+    const run = freshDir("controller-rpc");
+    for (const [name, frames] of Object.entries({ initial, next }))
+      writeFileSync(
+        path.join(run, `${name}.jsonl`),
+        frames.map((frame) => `${JSON.stringify(frame)}\n`).join("")
+      );
+    // Append the next frames only if the first poll did not settle.
     const result = bash(
       [
         "set -euo pipefail",
-        "R=$1 clock_ms=$3 ready_ms=$4 boundary_ms=$5",
+        "R=$1 clock_ms=$3 ready_ms=$4 next_poll_ms=$5",
         '. "$2/rpc.sh"',
         "rpc_reports_activity=0 pin=unused pin_sha256=unused",
         "rig_omp() { echo /unused; }",
         "start_process() { omp_pid=$$; }",
         'rpc_now() { printf "clock %s\\n" "$clock_ms"; }',
-        "rpc_ready() { clock_ms=$ready_ms; }",
+        `rpc_ready() {
+  clock_ms=$ready_ms
+  cp "$R/initial.jsonl" "$R/rpc-events.jsonl"
+}`,
         "rpc_state() { echo false; }",
         `sleep() {
   [ "$clock_ms" = "$ready_ms" ] || exit 9
-  clock_ms=$((boundary_ms + 2))
-  cp "$R/turn.jsonl" "$R/rpc-events.jsonl"
+  clock_ms=$next_poll_ms
+  cat "$R/next.jsonl" >>"$R/rpc-events.jsonl"
 }`,
         "rpc_end() { exec {rpc_fd}>&-; }",
         'launch_rpc "$6"',
       ].join("\n"),
-      [run, scenarios, String(launched), String(ready), String(deadline), String(bound)]
+      [run, scenarios, String(launched), String(ready), String(nextPoll), String(bound)]
     );
     expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(readFileSync(path.join(run, "out.txt"), "utf8")).toBe(`${exit}\n`);
     const held = path.join(run, "held.txt");
-    expect(existsSync(held) ? readFileSync(held, "utf8") : "").toBe(
+    return {
+      out: readFileSync(path.join(run, "out.txt"), "utf8"),
+      held: existsSync(held) ? readFileSync(held, "utf8") : "",
+      frames: jsonLines(path.join(run, "rpc-events.jsonl")),
+    };
+  }
+
+  test.each([
+    ["before", -1, "exit=0"],
+    ["exactly at", 0, "exit=bound"],
+    ["after", 1, "exit=bound"],
+  ] as const)("controller-p0 RPC deadline (%s)", (_when, offset, exit) => {
+    // Only the recorded end, not the time of the poll that reads it, decides the verdict.
+    const run = controllerRpcPoll([], [start, end(deadline + offset)]);
+    expect(run.out).toBe(`${exit}\n`);
+    expect(run.held).toBe(
       exit === "exit=bound"
         ? `the run did not end within ${bound} seconds: the turn ended at or after the deadline\n`
         : ""
     );
+  });
+
+  test.each([
+    ["willContinue", "Oh My Pi said it would continue after agent_end"],
+    ["awaitingAsyncWork", "Oh My Pi was waiting for async work after agent_end"],
+  ] as const)(
+    "controller-p0 T30: an idle controller cannot settle on agent_end with %s",
+    (flag, why) => {
+      const run = controllerRpcPoll([start, end(ready - 1, { [flag]: true })], []);
+      expect(run.out).toBe("exit=bound\n");
+      expect(run.held).toBe(`the run did not end within ${bound} seconds: ${why}\n`);
+    }
+  );
+
+  test("controller-p0 T30: the next terminal agent_end settles before the bound", () => {
+    const continuing = end(ready - 1, { awaitingAsyncWork: true });
+    const terminal = end(deadline - 1);
+    const run = controllerRpcPoll([start, continuing], [terminal], terminal.ms);
+    expect(run.frames).toEqual([start, continuing, terminal]);
+    expect(run.out).toBe("exit=0\n");
+    expect(run.held).toBe("");
   });
 
   test("launch_rpc still needs an activity report for an owner whose turn is ended and idle", () => {
@@ -7090,7 +7149,9 @@ esac
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\nroot-B-gpt 3\n' ;;
-*"/controller-p0.ts cases") printf 'claude 5\ngpt 5\n' ;;
+*"/controller-p0.ts cases")
+  if [ -n "$CONTROLLER_CASES" ]; then printf '%s\n' "$CONTROLLER_CASES"; else printf 'claude 5\ngpt 5\n'; fi
+  ;;
 *"/score.ts cells")
   printf 'cells %s\n' "$4" >>"$SKILL_SCENARIOS_WORK/rig-calls"
   if [ "$4" = controller-p0 ]; then printf '%s\n' "$5" >"$SKILL_SCENARIOS_WORK/cells-counts"; fi
@@ -7173,6 +7234,25 @@ esac
       const refused = plantedJob().run(standin, [...args]);
       expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
       expect(refused.stderr).toContain(why);
+    }
+  });
+
+  test("controller-p0 Job takes one literal family from controller-p0.ts cases", () => {
+    const standin = {
+      ...pod,
+      SKILL_SCENARIOS_MODEL: "standin",
+      CONTROLLER_CASES: "claude 5\nnova-alt 7",
+    };
+    const job = plantedJob().run(standin, ["controller-p0", "pair", "--case", "nova-alt"]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.env).toBe("family=nova-alt owner_case= plans=\n");
+    expect(job.calls).toContain("batch-scored controller-p0 7 head base-step3\n");
+    for (const family of ["gpt", ".*", "--help", "claude 5\nnova-alt"]) {
+      const refused = plantedJob().run(standin, ["controller-p0", "pair", "--case", family]);
+      expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
+      expect(refused.stderr).toBe(
+        "scored-job: controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to claude or nova-alt, or name --case claude or nova-alt\n"
+      );
     }
   });
 

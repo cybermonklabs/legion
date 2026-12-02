@@ -1,6 +1,6 @@
 # Controller P0 Dispatch writes
 
-`controller-p0-writes.jsonl` comes from the scratch Dispatch and its proxy on a builds-linux Job. The rig's `services_up` and `own_dispatch project` started the services and the label's `run-server.sh`. In the rig's script directory, the Job ran these steps with an unscoped run credential. Angle brackets stand for the run's scratch files and local addresses.
+`controller-p0-writes.jsonl` comes from the scratch Dispatch and its proxy on a build Job. The rig's `services_up` and `own_dispatch project` started the services and the label's `run-server.sh`. In the rig's script directory, the Job ran these steps with an unscoped run credential. Angle brackets stand for the run's scratch files and local addresses.
 
 ```bash
 DISPATCH_E2E_PORT='<upstream-port>' bun seed.ts controller-p0 '<fixture.json>' W012345678

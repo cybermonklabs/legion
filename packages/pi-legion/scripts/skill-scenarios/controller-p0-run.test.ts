@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
+import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import {
@@ -254,13 +255,61 @@ test.skipIf(skip)(
   () => {
     const work = path.join(workRoot, "writes");
     try {
-      const source = readFileSync(rig, "utf8");
-      const entry = `\ncase "\${1:-}" in\nprofile)`;
-      const end = source.lastIndexOf(entry);
-      expect(end).toBeGreaterThan(0);
-      // This prelude exceeds Linux's per-argument limit, so feed bash -s on stdin.
-      // The rig's ordinary here uses BASH_SOURCE[0]; the probe takes it from $1 instead.
-      const prelude = source.slice(0, end).replace(/^here=.*$/m, "here=$1");
+      const fn = scriptFunctions(rig);
+      const assignment = scriptAssignments(rig);
+      const prelude = [
+        "set -euo pipefail",
+        // Like rig.sh, keep the caller's endpoints and credentials out of the scratch services.
+        `for name in $(compgen -e); do
+  case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
+done`,
+        "here=$1",
+        assignment("root"),
+        assignment("work"),
+        'work=$(realpath -m -- "$work")',
+        'mkdir -p "$work"',
+        ...[
+          "evidence",
+          "timeout_hook",
+          "tag",
+          "tmux_socket",
+          "maps",
+          "R",
+          "proxy_pid",
+          "S",
+          "services_env",
+          "services_postgres",
+        ].map(assignment),
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
+        ...[
+          "fail",
+          "note",
+          "tmux",
+          "owner_only",
+          "run_env_pids",
+          "stop_env_processes",
+          "stop_panes",
+          "stop_run",
+          "on_exit",
+          "start_listener",
+          "listener_up",
+          "listener_answers",
+          "start_dispatch",
+          "lock_services",
+          "given_services",
+          "safe_url",
+          "pg_sql",
+          "nats_ready",
+          "connections_needed",
+          "services_up",
+          "services_down",
+          "own_dispatch",
+          "seed_ts",
+          "map_run",
+          "stop_batch",
+        ].map(fn),
+      ].join("\n");
       runShell(work, ["-s", "--", here], `${prelude}\n${capture}`);
       const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");

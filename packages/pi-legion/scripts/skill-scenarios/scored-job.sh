@@ -31,8 +31,8 @@
 #
 # Controller-p0 takes the group `pair`: `head` is the label checkout and `base-step3` is a
 # tree of that same commit with the previous step 3 (controls/controller-p0-base-step3.txt).
-# The case is `claude` or `gpt` from --case or SKILL_SCENARIOS_FAMILY. One batch runs both
-# labels at --count, or the case's count from controller-p0.ts cases. It captures no plans.
+# --case or SKILL_SCENARIOS_FAMILY names one family from controller-p0.ts cases. One batch runs
+# both labels at --count, or the case's count from that list. It captures no plans.
 #
 # In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored); `bun
 # install --frozen-lockfile`; the pod's own Postgres and NATS (LEGION_TEST_PG_DSN,
@@ -146,10 +146,17 @@ all_cases=$(bun "$here/$scenario.ts" cases) || refuse "$scenario.ts cases failed
 selected=()
 if [ "$scenario" = controller-p0 ]; then
   family=${one_case:-${SKILL_SCENARIOS_FAMILY:-}}
-  case $family in
-  claude | gpt) selected=("$family") ;;
-  *) refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to claude or gpt, or name --case claude or gpt" ;;
-  esac
+  families=''
+  while read -r name _; do
+    [ -n "$name" ] || continue
+    if [ "$family" = "$name" ]; then
+      selected=("$family")
+      break
+    fi
+    families=${families:+$families or }$name
+  done <<<"$all_cases"
+  [ ${#selected[@]} -gt 0 ] ||
+    refuse "controller-p0 takes one family: set SKILL_SCENARIOS_FAMILY to $families, or name --case $families"
 elif [ -n "$one_case" ]; then
   grep -q "^$one_case " <<<"$all_cases" ||
     refuse "--case '$one_case' is no case of owner-walk; its cases are $(cut -d' ' -f1 <<<"$all_cases" | paste -sd' ')"
@@ -165,7 +172,7 @@ else
   done <<<"$all_cases"
 fi
 [ ${#selected[@]} -gt 0 ] || refuse "owner-walk.ts cases names no case of the forms ${forms[*]}"
-family=${selected[0]##*-}
+[ "$scenario" = controller-p0 ] || family=${selected[0]##*-}
 case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
 
 # The pod's own services and Oh My Pi, as the rig's inputs.

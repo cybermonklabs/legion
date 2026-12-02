@@ -2650,12 +2650,19 @@ owner_walk_case() {
   printf '%s\n' "$value"
 }
 
-# The controller's case names only the model family.
+# The controller's case is a model family listed by controller-p0.ts cases.
 controller_p0_case() {
-  case ${SKILL_SCENARIOS_FAMILY:-} in
-  claude | gpt) printf '%s\n' "$SKILL_SCENARIOS_FAMILY" ;;
-  *) fail "SKILL_SCENARIOS_FAMILY is '${SKILL_SCENARIOS_FAMILY:-}': a controller-p0 case is claude or gpt" ;;
-  esac
+  local cases family names='' value=${SKILL_SCENARIOS_FAMILY:-}
+  cases=$(bun "$here/controller-p0.ts" cases) || fail "controller-p0.ts cases failed"
+  while read -r family _; do
+    [ -n "$family" ] || continue
+    if [ "$value" = "$family" ]; then
+      printf '%s\n' "$value"
+      return
+    fi
+    names=${names:+$names or }$family
+  done <<<"$cases"
+  fail "SKILL_SCENARIOS_FAMILY is '$value': a controller-p0 case is $names"
 }
 
 # world_request FIXTURE prints the world request (C2's WorldRequest) of owner-walk's world as
