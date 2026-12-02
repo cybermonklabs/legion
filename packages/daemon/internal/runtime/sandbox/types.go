@@ -63,19 +63,28 @@ type SandboxConfig struct {
 	// issues, so they never move the controller's pod, which has none.
 	CanaryIssues []string
 	// MicroVM is where a microVM pod runs, its disk and its metadata endpoint; nil when the
-	// configuration names none. New refuses a nil one, or one naming no ComputeClass or no
-	// StorageClass, while an issue pod runs in a microVM (AnyMicroVM), which every project whose
-	// controller's pod runs in one has: its type is microvm.
+	// configuration names none. New refuses a nil one, or one naming no ComputeClass, no
+	// StorageClass, no RuntimeClass or no positive DefaultMemory, while an issue pod runs in a
+	// microVM (AnyMicroVM), which every project whose controller's pod runs in one has: its type is
+	// microvm.
 	MicroVM *MicroVM
 }
 
 // MicroVM is runtime.kubernetes.sandbox.microvm: the GKE ComputeClass whose nodes run the microVM
 // pods; the StorageClass of the microVM issue pods' disks, runtime.kubernetes.storage_class where
 // the block names none, which the loader fills in (the controller's disk stays on
-// runtime.kubernetes.storage_class in either sandbox, diskSpec); whether an issue pod keeps its
+// runtime.kubernetes.storage_class in either sandbox, diskSpec); the RuntimeClass and the guest
+// memory of every microVM pod, an issue's and the controller's; whether an issue pod keeps its
 // volume; and the metadata endpoint their launchers serve, nil for none.
 type MicroVM struct {
 	ComputeClass, StorageClass string
+	// RuntimeClass is microvm.runtime_class, the RuntimeClass every microVM pod runs under, which
+	// the loader settles for a block that names none.
+	RuntimeClass string
+	// DefaultMemory is microvm.default_memory, the guest memory in MiB that every microVM pod asks
+	// its Kata hypervisor for (kataDefaultMemoryAnnotation), which the loader settles for a block
+	// that names none.
+	DefaultMemory int
 	// KeepVolume is microvm.keep_volume. It applies to an issue pod that runs in a microVM alone:
 	// that pod's volume is then a claim that the issue's Sandbox owns, and the claim outlives the
 	// pod. A gVisor pod and the controller's pod ignore it.
