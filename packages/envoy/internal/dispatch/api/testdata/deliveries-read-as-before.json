@@ -1,0 +1,2378 @@
+[
+  {
+    "row": "a mention answered 200 connected",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-connected",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected",
+        "envelope_id": "envelope-s-connected-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-connected",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected",
+        "envelope_id": "envelope-s-connected-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "session:s-connected",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-connected"
+      }
+    ]
+  },
+  {
+    "row": "a role mention whose holder answered 200 connected",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-holder",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-role-holder",
+        "envelope_id": "envelope-s-role-holder-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-holder",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-role-holder",
+        "envelope_id": "envelope-s-role-holder-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "role:mention-holder",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-role-holder"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered 200 no_receiver",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-no-receiver",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-no-receiver",
+        "envelope_id": "envelope-s-no-receiver-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-no-receiver",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-no-receiver",
+        "envelope_id": "envelope-s-no-receiver-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "session:s-no-receiver",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-no-receiver"
+      }
+    ]
+  },
+  {
+    "row": "a mention of a stopped session answered 200 stopped",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-stopped",
+        "envelope_id": "envelope-s-stopped-1",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-stopped",
+        "envelope_id": "envelope-s-stopped-1",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "ask_id": null,
+        "target": "session:s-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-stopped"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered 200 duplicate",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-duplicate",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-duplicate",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "session:s-duplicate",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "duplicate": true,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-duplicate"
+      }
+    ]
+  },
+  {
+    "row": "a mention of a stopped session answered 200 duplicate",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-duplicate-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate-stopped",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "queued",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-duplicate-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate-stopped",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "queued",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "ask_id": null,
+        "target": "session:s-duplicate-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "duplicate": true,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-duplicate-stopped"
+      }
+    ]
+  },
+  {
+    "row": "a role mention answered 202 kept by the role-marked send",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-kept",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-kept",
+        "envelope_id": "kept-envelope-s-kept-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-kept",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-kept",
+        "envelope_id": "kept-envelope-s-kept-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "role:mention-kept",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-kept"
+      }
+    ]
+  },
+  {
+    "row": "a mention of a session the listener has no record of, past the take-over window",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-gone",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-gone",
+        "resolve_error": "no live session s-gone",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-gone",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-gone",
+        "resolve_error": "no live session s-gone",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "no live session s-gone",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-gone",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": null
+      }
+    ]
+  },
+  {
+    "row": "a mention whose send the listener answered 404 no live session, past the take-over window",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-vanished",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-vanished",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-vanished",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-vanished",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-vanished",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-vanished",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "no live session s-vanished",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-vanished",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-vanished"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered a listener outage 503, past the take-over window",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-outage",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-outage",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: listener returned 503: service starting",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-outage",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-outage",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: listener returned 503: service starting",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "envoy listener: listener returned 503: service starting",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-outage",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-outage"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered 503 maybe_stored, past the take-over window",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-maybe-stored",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-maybe-stored",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-maybe-stored",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-maybe-stored",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-maybe-stored",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-maybe-stored"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered 403 for its delivery mode",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-mode-refused",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-mode-refused",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-mode-refused",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-mode-refused",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-mode-refused",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-mode-refused"
+      }
+    ]
+  },
+  {
+    "row": "a mention of a session that does not advertise its delivery mode",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-btw-only",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-btw-only",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "resolve_error": "session s-btw-only (btw only) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-btw-only",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-btw-only",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "resolve_error": "session s-btw-only (btw only) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-btw-only",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-btw-only"
+      }
+    ]
+  },
+  {
+    "row": "a mention answered 400 by the listener",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-other",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-other",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "message is required",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-other",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-other",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "message is required",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "message is required",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-other",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-other"
+      }
+    ]
+  },
+  {
+    "row": "a role mention answered 404 role_not_kept past the role holder wait",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-unkept",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-unkept",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "role:mention-unkept",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-unkept",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "state": "failed",
+        "ask_id": null,
+        "target": "role:mention-unkept",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-unkept"
+      }
+    ]
+  },
+  {
+    "row": "a mention whose comment was deleted before its send",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-comment-deleted",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "ended by the post's delete",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-comment-deleted",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "ended by the post's delete",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "ended by the post's delete",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-comment-deleted",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": null
+      }
+    ]
+  },
+  {
+    "row": "a mention's older attempt whose mention a Retry's attempt delivered",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-superseded",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-superseded",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      },
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-superseded",
+        "attempt": 2,
+        "delivery": "steer",
+        "session_id": "s-superseded",
+        "envelope_id": "envelope-s-superseded-2",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:02Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-superseded",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-superseded",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      },
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-superseded",
+        "attempt": 2,
+        "delivery": "steer",
+        "session_id": "s-superseded",
+        "envelope_id": "envelope-s-superseded-2",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:02Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "not sent: a later attempt of this mention superseded it",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-superseded",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-superseded"
+      },
+      {
+        "state": "sent",
+        "ask_id": null,
+        "target": "session:s-superseded",
+        "attempt": 2,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-superseded"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 200 connected",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected",
+        "envelope_id": "envelope-s-connected-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected",
+        "envelope_id": "envelope-s-connected-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "connected",
+        "target": "session:s-connected",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-connected"
+      }
+    ]
+  },
+  {
+    "row": "a role message whose holder answered 200 connected",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-role-holder",
+        "envelope_id": "envelope-s-role-holder-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-role-holder",
+        "envelope_id": "envelope-s-role-holder-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "role holder",
+        "target": "role:message-holder",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-role-holder"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 200 no_receiver",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-no-receiver",
+        "envelope_id": "envelope-s-no-receiver-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-no-receiver",
+        "envelope_id": "envelope-s-no-receiver-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "no receiver",
+        "target": "session:s-no-receiver",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-no-receiver"
+      }
+    ]
+  },
+  {
+    "row": "a direct message to a stopped session answered 200 stopped",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-stopped",
+        "envelope_id": "envelope-s-stopped-1",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-stopped",
+        "envelope_id": "envelope-s-stopped-1",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "title": "stopped",
+        "target": "session:s-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-stopped"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 200 duplicate",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "duplicate",
+        "target": "session:s-duplicate",
+        "attempt": 1,
+        "delivery": "steer",
+        "duplicate": true,
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-duplicate"
+      }
+    ]
+  },
+  {
+    "row": "a direct message to a stopped session answered 200 duplicate",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate-stopped",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-duplicate-stopped",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "title": "duplicate stopped",
+        "target": "session:s-duplicate-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "duplicate": true,
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-duplicate-stopped"
+      }
+    ]
+  },
+  {
+    "row": "a role message answered 202 kept by the role-marked send",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-kept",
+        "envelope_id": "kept-envelope-s-kept-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-kept",
+        "envelope_id": "kept-envelope-s-kept-1",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "kept",
+        "target": "role:message-kept",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-kept"
+      }
+    ]
+  },
+  {
+    "row": "a direct message to a session the listener has no record of, queued by Dispatch itself",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-gone",
+        "envelope_id": "00000000000000000000000000000001",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-gone",
+        "envelope_id": "00000000000000000000000000000001",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "title": "",
+        "target": "session:s-gone",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-gone"
+      }
+    ]
+  },
+  {
+    "row": "a direct message whose send the listener answered 404 no live session, queued by Dispatch itself",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-vanished",
+        "envelope_id": "00000000000000000000000000000001",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-vanished",
+        "envelope_id": "00000000000000000000000000000001",
+        "duplicate": false,
+        "state": "queued",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "queued",
+        "title": "vanished",
+        "target": "session:s-vanished",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-vanished"
+      }
+    ]
+  },
+  {
+    "row": "a direct message asking for a running session the listener has no record of, past the take-over window",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected-only-gone",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-connected-only-gone",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected-only-gone",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no live session s-connected-only-gone",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "no live session s-connected-only-gone",
+        "state": "failed",
+        "title": "",
+        "target": "session:s-connected-only-gone",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-connected-only-gone"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered a listener outage 503, past the take-over window",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-outage",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: listener returned 503: service starting",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-outage",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: listener returned 503: service starting",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "envoy listener: listener returned 503: service starting",
+        "state": "failed",
+        "title": "outage",
+        "target": "session:s-outage",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-outage"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 503 maybe_stored, past the take-over window",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-maybe-stored",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-maybe-stored",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "The listener sent the message but could not confirm it was stored; the message may already have been delivered.",
+        "state": "failed",
+        "title": "maybe stored",
+        "target": "session:s-maybe-stored",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-maybe-stored"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 403 for its delivery mode",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-mode-refused",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-mode-refused",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "session s-mode-refused (mode refused) does not advertise steer",
+        "state": "failed",
+        "title": "mode refused",
+        "target": "session:s-mode-refused",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-mode-refused"
+      }
+    ]
+  },
+  {
+    "row": "a direct message to a session that does not advertise its delivery mode",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-btw-only",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-btw-only",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "session s-btw-only (btw only) does not advertise steer",
+        "state": "failed",
+        "title": "btw only",
+        "target": "session:s-btw-only",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-btw-only"
+      }
+    ]
+  },
+  {
+    "row": "a direct message asking for a running session answered 409 the session is stopped",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected-only-stopped",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "the session is stopped",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-connected-only-stopped",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "the session is stopped",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "the session is stopped",
+        "state": "failed",
+        "title": "connected only stopped",
+        "target": "session:s-connected-only-stopped",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-connected-only-stopped"
+      }
+    ]
+  },
+  {
+    "row": "a direct message answered 400 by the listener",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-other",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "message is required",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-other",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "message is required",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "message is required",
+        "state": "failed",
+        "title": "other",
+        "target": "session:s-other",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-other"
+      }
+    ]
+  },
+  {
+    "row": "a role message answered 404 role_not_kept past the role holder wait",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-unkept",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-unkept",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
+        "state": "failed",
+        "title": "unkept",
+        "target": "role:message-unkept",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-unkept"
+      }
+    ]
+  },
+  {
+    "row": "an issue message deleted before its send",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "ended by the post's delete",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "ended by the post's delete",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "ended by the post's delete",
+        "state": "failed",
+        "title": "",
+        "target": "session:s-message-deleted",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": ""
+      }
+    ]
+  },
+  {
+    "row": "a message's older attempt sent after a Retry's attempt of the same mode landed",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-message-retried",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      },
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 2,
+        "delivery": "steer",
+        "session_id": "s-message-retried",
+        "envelope_id": "envelope-s-message-retried-2",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:02Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-message-retried",
+        "envelope_id": null,
+        "duplicate": true,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      },
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 2,
+        "delivery": "steer",
+        "session_id": "s-message-retried",
+        "envelope_id": "envelope-s-message-retried-2",
+        "duplicate": false,
+        "state": "sent",
+        "error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:02Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "state": "sent",
+        "title": "message retried",
+        "target": "session:s-message-retried",
+        "attempt": 1,
+        "delivery": "steer",
+        "duplicate": true,
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-message-retried"
+      },
+      {
+        "state": "sent",
+        "title": "message retried",
+        "target": "session:s-message-retried",
+        "attempt": 2,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-message-retried"
+      }
+    ]
+  },
+  {
+    "row": "a direct message whose send the listener never answered, past the take-over window",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-silent",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-silent",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "state": "failed",
+        "title": "silent",
+        "target": "session:s-silent",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-silent"
+      }
+    ]
+  },
+  {
+    "row": "a mention whose send the listener never answered, past the take-over window",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-silent",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-silent",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-silent",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "s-silent",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "resolve_error": null,
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "The listener didn't answer within the send window; the message may already have been delivered.",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-silent",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": "s-silent"
+      }
+    ]
+  },
+  {
+    "row": "a mention on a server with no listener configured",
+    "v1_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-nowhere",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "resolve_error": "envoy listener: ENVOY_URL is not configured",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "target": "session:s-nowhere",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": null,
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "resolve_error": "envoy listener: ENVOY_URL is not configured",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z"
+      }
+    ],
+    "receipts": [
+      {
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "state": "failed",
+        "ask_id": null,
+        "target": "session:s-nowhere",
+        "attempt": 1,
+        "delivery": "steer",
+        "reply_id": null,
+        "comment_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": null
+      }
+    ]
+  },
+  {
+    "row": "an issue message to a session on a server with no listener configured",
+    "v1_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "v2_deliveries": [
+      {
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "attempt": 1,
+        "delivery": "steer",
+        "session_id": "",
+        "envelope_id": null,
+        "duplicate": false,
+        "state": "failed",
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "reply_id": null,
+        "created_at": "2026-01-01T00:00:01Z",
+        "requested_by": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "accepted_at": null,
+        "accepted_as": null
+      }
+    ],
+    "receipts": [
+      {
+        "error": "envoy listener: ENVOY_URL is not configured",
+        "state": "failed",
+        "title": "",
+        "target": "session:s-nowhere",
+        "attempt": 1,
+        "delivery": "steer",
+        "message_id": "00000000-0000-4000-8000-000000000001",
+        "session_id": ""
+      }
+    ]
+  },
+  {
+    "row": "the comment create's 201 answer for a role mention whose lookup the listener did not answer",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "GLD-1",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "body": "a role mention whose holder answered 200 connected",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": null,
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-01-01T00:00:01Z",
+      "mentions": [
+        {
+          "target": "role:mention-holder",
+          "delivery": "steer",
+          "session_id": null
+        }
+      ],
+      "deliveries": [
+        {
+          "comment_id": "00000000-0000-4000-8000-000000000001",
+          "target": "role:mention-holder",
+          "attempt": 1,
+          "delivery": "steer",
+          "session_id": null,
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "pending",
+          "error": null,
+          "resolve_error": null,
+          "reply_id": null,
+          "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "reply_block": null,
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      }
+    }
+  },
+  {
+    "row": "the comment.created payload of a role mention whose lookup the listener did not answer",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "body": "a role mention whose holder answered 200 connected",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "answers": null,
+      "mentions": [
+        {
+          "target": "role:mention-holder",
+          "delivery": "steer",
+          "session_id": null
+        }
+      ],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "GLD-1",
+      "created_at": "2026-01-01T00:00:01Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": [
+        "alice"
+      ],
+      "suppress_route": false
+    }
+  },
+  {
+    "row": "the comment.created payload of a session mention whose lookup pinned its session",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "body": "a mention answered 200 connected",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "answers": null,
+      "mentions": [
+        {
+          "target": "session:s-connected",
+          "delivery": "steer",
+          "session_id": "s-connected"
+        }
+      ],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "GLD-1",
+      "created_at": "2026-01-01T00:00:01Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": [
+        "alice"
+      ],
+      "suppress_route": false
+    }
+  },
+  {
+    "row": "the comment create's 201 answer for a session mention whose lookup pinned its session",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "GLD-1",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "body": "a mention answered 200 connected",
+      "anchor": null,
+      "reply_to": null,
+      "answers": null,
+      "ask_id": null,
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-01-01T00:00:01Z",
+      "mentions": [
+        {
+          "target": "session:s-connected",
+          "delivery": "steer",
+          "session_id": "s-connected"
+        }
+      ],
+      "deliveries": [
+        {
+          "comment_id": "00000000-0000-4000-8000-000000000001",
+          "target": "session:s-connected",
+          "attempt": 1,
+          "delivery": "steer",
+          "session_id": "s-connected",
+          "envelope_id": null,
+          "duplicate": false,
+          "state": "pending",
+          "error": null,
+          "resolve_error": null,
+          "reply_id": null,
+          "created_at": "2026-01-01T00:00:02Z"
+        }
+      ],
+      "reply_block": null,
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      }
+    }
+  }
+]

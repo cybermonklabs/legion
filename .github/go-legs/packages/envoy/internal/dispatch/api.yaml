@@ -1785,6 +1785,7 @@
   - TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone  # 0.1 s
   - TestTheCrossProjectQuestionStatementReadsTheHNSWIndex  # 1.0 s
   - TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote  # 1.8 s
+  - TestTheDeliveriesOfACommentAndAMessageReadAsBefore  # ~10 s
   - TestTheDeliverySweepFinishesEveryDeliveringRouteOnce  # 6.3 s
   - TestTheDeliverySweepLeavesWhatIsNotOwed  # 0.3 s
   - TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound  # 0.0 s
