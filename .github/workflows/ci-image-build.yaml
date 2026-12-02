@@ -134,6 +134,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     strategy:
+      # One leg's failure leaves the others running. A runner shutdown cancels no sibling, so
+      # runner-shutdown.sh sees only the killed leg's failure and the report job's restatement.
+      fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     # Each leg runs natively; no emulation.
