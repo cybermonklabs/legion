@@ -521,7 +521,8 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := startUnansweredRelayOn(t, grant.URL, openSubject(bucket))
-	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)))
+	// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+	conn, js := relayedJetStream(t, relay, fake, WithEnvironment(testnats.SeedOnly(seed)), WithStartHangGuard(startHangGuard))
 	owner := clientOwning(conn)
 	if owner == nil {
 		t.Fatal("no client owns the connection the start looks the bucket up on, so nothing records the server's refusals")

@@ -314,14 +314,16 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
 				return struct{}{}, err
@@ -708,25 +710,33 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
-// answered is options with a request wait (WithRequestWait) of the time left to the test's give-up
-// (testwait.GiveUpAt) put first, for a client whose JetStream requests the row needs answered. The
-// bus's own wait, RequestTimeout's ten seconds, which a client that sets none takes
-// (jetStreamWait), is a margin a loaded runner can pass: a request answered after it would end as
-// one nobody answered and fail the row on a timeout of no one's making. The time left to the
-// give-up is past every guard of the row, so a request left unanswered ends at the shared give-up,
-// where the row's own wait fails naming what it waited for. The span is read once, here, and
-// nats.go gives it to every request of the client, so a request made later can run past the
-// give-up by that much, where the test binary's -timeout still ends it. Under -timeout 0, whose
-// waits have no end, it puts no wait first and the client keeps the bus's. An option the row names
-// in options wins over it, a WithRequestWait of its own among them, such as the short wait of a
-// client whose requests the row expects to go unanswered: parseConnectOptions applies the options
-// in order, each over what the ones before it set.
+// answered is options with a request wait (WithRequestWait) and a start's hang guard
+// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
+// first, for a client whose JetStream requests and start the row needs answered. The bus's own
+// wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
+// margin a loaded runner can pass: a request answered after it would end as one nobody answered
+// and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
+// which a client that sets none takes (ownStartGuard), is such a margin too: a step of a start
+// that waits on the cluster and is answered after it would fail the row the same way. The time left
+// to the give-up is past every guard of the row, so a request left unanswered ends at the shared
+// give-up, where the row's own wait fails naming what it waited for, and a start whose server never
+// answers ends there too, with the guard's error naming what it waited for. The span is read once,
+// here: nats.go gives it to every request of the client, and each step a start makes on the
+// client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
+// the step begins, so a request or a step made later can run past the give-up by that much, where
+// the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
+// neither first and the client keeps the bus's wait and guard. An option the row names in options
+// wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
+// requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
+// that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
+// what the ones before it set.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
-	return append([]ConnectOption{WithRequestWait(time.Until(end))}, options...)
+	left := time.Until(end)
+	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 
 // cutUntilDisconnected stops server and waits until client's disconnect hook has run, so the
