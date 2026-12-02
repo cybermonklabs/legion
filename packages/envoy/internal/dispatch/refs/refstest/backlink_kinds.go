@@ -17,6 +17,11 @@
 // make the count cheaper is held to them in both parts. A change that means a count to answer
 // otherwise keeps them as the refs cases' control, changes what the two api equality cases expect
 // for the counts it alters, and lists in its pull request which counts differ and why.
+//
+// It also holds the SQL-only helpers of the block-text rule's tests (block_texts.go): the
+// history turned into main's shape (AsMainLeavesThem), the contract migrations applied
+// (ApplyContract), the spans held to the rule (RequireSpansConsistent) and to the old table, and
+// main's statements of the block texts at e4cb76f8, frozen (main_e4cb76f8_block_texts.go).
 package refstest
 
 // BacklinkKinds is every node kind refs.BacklinkCounts answers for, sorted, a fresh slice for each

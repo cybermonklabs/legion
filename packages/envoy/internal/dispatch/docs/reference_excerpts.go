@@ -24,8 +24,8 @@ import (
 // Deps.DeferBlockIndexBlocks names another number. Not every document defers: one of this many
 // blocks or fewer is indexed by its own write, as every document was.
 //
-// The in-request index costs about 46 µs a block on a two-core pod: refs.BlockIndexing.Queue
-// writes two rows a block, one in document_blocks and one in document_block_texts. At the bound
+// The in-request index cost about 46 µs a block on a two-core pod when refs.BlockIndexing.Queue
+// wrote two rows a block, one in document_blocks and one in document_block_texts. At the bound
 // itself a write of a list of 1,999 blocks took 234, 239 and 252 ms against 144, 145 and 157 ms
 // for the same list one block longer, which defers - 92 ms for 2,000 blocks - and the same
 // difference at 5,000 blocks is 239 ms, 48 µs a block. The heavy write measured for
@@ -34,18 +34,26 @@ import (
 // write is held to. A bullet list is one block for the list and one for each item's paragraph; the
 // list item itself is no block.
 //
+// The block-text rule (refs.HoldTexts) writes each text to document_block_spans as well, and a
+// same-version re-index reads the version's rows first. TestTheInRequestBlockIndexKeepsItsBudget
+// times the index of a list at the bound against the same index in main's shape, five runs of
+// each, on three paths. Its medians on the pod, over six runs of the test, put the rule at 0.94 to
+// 1.08 times main's for a new version that changes one item, 1.02 to 1.18 for one that rewrites
+// every item, and 1.09 to 1.30 for a same-version re-index: at worst 46 µs × 1.30, about 60 µs a
+// block.
+//
 // The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
 // inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
-// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 48 µs a
-// block is 2,083 blocks, and the bound is 2,000 of them, the 92 ms measured above. A document of
-// 1,999 blocks is indexed by its own write and pays that there; one of 2,001 pays nothing in the
-// request, and its blocks reach the index out of it, through the block-index reconciliation,
+// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 60 µs a
+// block is 1,672 blocks, and the bound is 1,600 of them. A document of 1,600 blocks is indexed by
+// its own write and pays that there; one of 1,601 pays nothing in the request, and its blocks
+// reach the index out of it, through the block-index reconciliation,
 // which indexes every document owed one and runs every BlockIndexReconcileInterval, 30 s
 // (RunBlockIndexReconciliation, block_index.go). The settlement the write queues indexes them
 // only where it writes a version of its own, which it does only where the document changed after
 // that write (contentChangedSinceVersion, mutation.go), so an upload nothing follows is the
 // reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
-const deferBlockIndexBlocks = 2000
+const deferBlockIndexBlocks = 1600
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and

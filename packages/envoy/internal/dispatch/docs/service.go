@@ -108,9 +108,9 @@ type Deps struct {
 	MaxDocConnections int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
-	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// Zero or less means deferBlockIndexBlocks, 1,600, and a deployment leaves it zero. Only a
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
-	// than two thousand.
+	// than sixteen hundred.
 	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
