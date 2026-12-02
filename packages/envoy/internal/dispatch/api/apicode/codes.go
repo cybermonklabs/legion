@@ -364,6 +364,12 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (store.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)

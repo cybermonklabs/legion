@@ -508,8 +508,9 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the
 // listener could not run its own half of the check, so nothing was decided about the token. It
 // is the same 503 with the same Retry-After the broker's silence gets, and for the same reason
-// Dispatch answers that failure 503 BROKER_UNAVAILABLE: a client does not retry a 401, so a
-// NATS fault of a few seconds answered as one would fail every send a live token makes.
+// Dispatch answers the same failure of its own proof store 503 PROOF_STORE_UNAVAILABLE: a client
+// does not retry a 401, so a NATS fault of a few seconds answered as one would fail every send a
+// live token makes.
 func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

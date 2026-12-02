@@ -970,11 +970,13 @@ type openAPIAuthority struct {
 // callerCodes are the codes the resolution of a request's caller can answer (optionalActor,
 // through writeAuthenticationError): a bearer that is no token, a revoked one or an expired one, a
 // service-account token refused or its issuer out of reach, each refusal of a broker-issued token
-// (brokerTokenActor), and the identity layer's own (identity.Refusal).
+// and the proof store's own failure to record its proof (brokerTokenActor), and the identity
+// layer's own (identity.Refusal).
 var callerCodes = []apicode.Code{
 	apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+	apicode.ProofStoreUnavailable,
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 

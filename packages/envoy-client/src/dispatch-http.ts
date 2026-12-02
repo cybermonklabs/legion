@@ -1767,15 +1767,18 @@ class AirlockOutcomeUnknownError extends Error {
 }
 
 /**
- * Dispatch's two answers of its check of a broker token that judged nothing, before any handler
- * ran (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
+ * Dispatch's answers of its check of a broker token that judged nothing, before any handler ran
+ * (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
  * BROKER_TOKEN_RATE_LIMITED`, the address's bucket of checks is spent and nothing was asked of
- * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. A request answered so did
- * nothing, so a write answered so stored nothing, though one of them is a 5xx.
+ * the broker; `503 BROKER_UNAVAILABLE`, the broker answered nothing; and `503
+ * PROOF_STORE_UNAVAILABLE`, Dispatch's own DPoP proof store did not record the request's proof,
+ * failing or not answering within its bound. A request answered so did nothing, so a write
+ * answered so stored nothing, though two of them are 5xx.
  */
 const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
   BROKER_TOKEN_RATE_LIMITED: 429,
   BROKER_UNAVAILABLE: 503,
+  PROOF_STORE_UNAVAILABLE: 503,
 };
 
 /** Whether status and code are one of {@link TOKEN_NOT_CHECKED}'s answers. */

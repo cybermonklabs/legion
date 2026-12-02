@@ -232,8 +232,9 @@ func githubReadRefusal(err error, what, why string, notShown, unreadable apicode
 
 // githubUnanswered is the 503 under code of a result whose read of what, GitHub's, failed with err
 // and was not answered: the result was not judged, so the 503 asks for the write again. Every 503
-// the route answers of a read of GitHub is this one; the 503s of the broker's token and of the
-// database (BROKER_UNAVAILABLE, DATABASE_UNAVAILABLE) are answered by the layers that read them.
+// the route answers of a read of GitHub is this one; the 503s of the broker's token, of its
+// proof's store and of the database (BROKER_UNAVAILABLE, PROOF_STORE_UNAVAILABLE,
+// DATABASE_UNAVAILABLE) are answered by the layers that read them.
 func githubUnanswered(what string, code apicode.Code, err error) *apiError {
 	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
 }

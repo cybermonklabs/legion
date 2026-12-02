@@ -19,7 +19,11 @@ import { routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { type StubProxy, startStubProxy } from "../../test/stub-proxy";
 import { runDispatchCli } from "../dispatch-cli";
-import { DISPATCH_TOKEN_CHECK_WAIT_MS, type ResultBound } from "../dispatch-commands/job-result";
+import {
+  DISPATCH_PROOF_SPEND_WAIT_MS,
+  DISPATCH_TOKEN_CHECK_WAIT_MS,
+  type ResultBound,
+} from "../dispatch-commands/job-result";
 import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 
 const makeDirectory = temporaryDirectories("dispatch-job-result");
@@ -994,9 +998,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   /** The results writes Dispatch got so far, the one it answers now included. */
   const posts = (): number => written.filter((seen) => seen.method === "POST").length;
-  /** Dispatch's two answers of its check of a broker token that judged nothing, before any
-   *  handler ran (`brokerTokenActor`): a spent bucket of checks, and a broker that answered
-   *  nothing. */
+  /** Dispatch's answers of its check of a broker token that judged nothing, before any handler
+   *  ran (`brokerTokenActor`): a spent bucket of checks, a broker that answered nothing, and its
+   *  own DPoP proof store that did not record the proof. */
   const tokenNotChecked = {
     limited: () =>
       Response.json(
@@ -1014,10 +1018,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
         },
         { status: 503 }
       ),
+    proofStore: () =>
+      Response.json(
+        {
+          code: "PROOF_STORE_UNAVAILABLE",
+          error:
+            "Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second",
+        },
+        { status: 503, headers: { "Retry-After": "1" } }
+      ),
   };
   /** The ways a call is turned away before anything is stored: Dispatch's check of the token, its
-   *  429 and its 503 for a broker that answered nothing. Each sets the stand-in up to turn away
-   *  `times` calls, then to answer as usual. */
+   *  429, its 503 for a broker that answered nothing and its 503 for a proof store that recorded
+   *  nothing. Each sets the stand-in up to turn away `times` calls, then to answer as usual. */
   const turnedAway: readonly (readonly [name: string, setUp: (times: number) => void])[] = [
     [
       "Dispatch's 429 of its token check",
@@ -1029,6 +1042,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
       "Dispatch's 503 for a broker that answered nothing",
       (times) => {
         dispatchAnswer = () => (posts() <= times ? tokenNotChecked.unavailable() : storedAnswer());
+      },
+    ],
+    [
+      "Dispatch's 503 for a proof store that recorded nothing",
+      (times) => {
+        dispatchAnswer = () => (posts() <= times ? tokenNotChecked.proofStore() : storedAnswer());
       },
     ],
   ];
@@ -1066,6 +1085,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   const turnedAwayLines = (seconds: number): Record<string, string> => ({
     "Dispatch's 429 of its token check": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_TOKEN_RATE_LIMITED: too many access tokens checked from this address; try again in 200ms`,
     "Dispatch's 503 for a broker that answered nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: BROKER_UNAVAILABLE: the secrets broker cannot be reached; try again in a minute`,
+    "Dispatch's 503 for a proof store that recorded nothing": `Dispatch's check of the job's token turned the write away, and the ${seconds} s this command may take leave no time to ask again: PROOF_STORE_UNAVAILABLE: Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second`,
   });
 
   // Turned away for ever, the call ends at its one bound with one line that says which turned it
@@ -1110,6 +1130,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
   // have stored.
   for (const [name, answer, code] of [
     ["503 BROKER_UNAVAILABLE", tokenNotChecked.unavailable, "BROKER_UNAVAILABLE"],
+    ["503 PROOF_STORE_UNAVAILABLE", tokenNotChecked.proofStore, "PROOF_STORE_UNAVAILABLE"],
     ["429 BROKER_TOKEN_RATE_LIMITED", tokenNotChecked.limited, "BROKER_TOKEN_RATE_LIMITED"],
   ] as const) {
     test(`Dispatch's token check turning every write away with ${name}, against the keyed layer, ends at the one bound naming ${code}`, async () => {
@@ -1502,9 +1523,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  // The reserve of the one bound is set from the wait of Dispatch's check of a token on the broker,
-  // which the command copies: the copy is held to Go's own constant, so a change of that wait
-  // changes the reserve with it.
+  // The reserve of the one bound is set from the waits Dispatch's check of a token takes before any
+  // handler runs, on the broker and then on its proof store, which the command copies: each copy is
+  // held to Go's own constant, so a change of either wait changes the reserve with it.
   test("the reserve's copy of Dispatch's token-check wait is Go's introspectTimeout", () => {
     const go = readFileSync(
       join(import.meta.dir, "..", "..", "..", "envoy", "internal", "ciphertoken", "introspect.go"),
@@ -1513,6 +1534,27 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const seconds = /^const introspectTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
     expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
       DISPATCH_TOKEN_CHECK_WAIT_MS
+    );
+  });
+
+  test("the reserve's copy of Dispatch's proof-spend wait is Go's proofSpendTimeout", () => {
+    const go = readFileSync(
+      join(
+        import.meta.dir,
+        "..",
+        "..",
+        "..",
+        "envoy",
+        "internal",
+        "dispatch",
+        "store",
+        "dpop_proofs.go"
+      ),
+      "utf8"
+    );
+    const seconds = /^const proofSpendTimeout = (\d+) \* time\.Second$/m.exec(go)?.[1];
+    expect(seconds === undefined ? undefined : Number(seconds) * 1_000).toBe(
+      DISPATCH_PROOF_SPEND_WAIT_MS
     );
   });
 

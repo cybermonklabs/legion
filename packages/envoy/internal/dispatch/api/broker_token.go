@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -187,9 +189,17 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
 //     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
 //     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
+//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged
+//     (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps). It
 //     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
 //     would discard a token that may be perfectly live, where a 503 asks it to come back.
+//   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (store.DPoPProofs) did not
+//     record the proof: it failed, or did not answer within its bound. The broker had answered,
+//     so the answer names the store and never the broker, and it is a 503 with Retry-After: 1
+//     for the reason BROKER_UNAVAILABLE is: nothing was judged and nothing ran, and a client does
+//     not retry a 401. Its log line names the store and the failure's class alone
+//     (proofStoreFault), as the Envoy listener logs the same failure of its own store
+//     (cmd/listener, brokerTokenReason's check_failed).
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -217,12 +227,23 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// own 429s included, so a caller reads one wait the same way whichever refused it.
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		return model.Actor{}, false, refusal
-	default:
-		// The class only, as serviceTokenActor logs one: this runs before any authorization, so
-		// anything the caller chose would be theirs to write into the operator's log.
+	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+		// The introspection's error names the broker and how it failed, never the token or the
+		// proof (ciphertoken's introspect).
 		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
 		return model.Actor{}, false, errorf(apicode.BrokerUnavailable,
 			"the secrets broker cannot be reached; try again in a minute")
+	default:
+		// The residue is Dispatch's own failure to run the check: the replay store did not record
+		// the proof, which ciphertoken reports as neither the broker's nor the caller's (its
+		// refused, the library's server_error). The class only, as serviceTokenActor logs one:
+		// this runs before any authorization, so anything the caller chose, the proof's jti and
+		// htu among it, would be theirs to write into the operator's log.
+		slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+		refusal := errorf(apicode.ProofStoreUnavailable,
+			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
+		refusal.retryAfter = 1
+		return model.Actor{}, false, refusal
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do. No
@@ -351,4 +372,27 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
+}
+
+// proofStoreFault is the class a failure of the DPoP proof store goes into the log under, the
+// vocabulary an operator filters on: timeout (the spend's bound, store.DPoPProofs'
+// proofSpendTimeout, or the request's own deadline, ran out), canceled (the request went away),
+// unreachable (no connection to the primary), sqlstate <code> (Postgres refused the statement), or
+// failed for anything else. It names what went wrong and never what was presented: the error
+// itself is left out, since a store's error may quote what its statement was given, the proof's
+// jti and htu, which the caller chose.
+func proofStoreFault(err error) string {
+	var refused *pgconn.PgError
+	var unconnected *pgconn.ConnectError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.As(err, &unconnected):
+		return "unreachable"
+	case errors.As(err, &refused):
+		return "sqlstate " + refused.Code
+	}
+	return "failed"
 }
