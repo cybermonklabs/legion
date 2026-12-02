@@ -6,10 +6,11 @@ import { z } from "zod";
 /** A path a pull request changes, with its lines added and removed (`git diff --numstat`). */
 const ChangedFile = z.object({ path: z.string(), additions: z.number(), deletions: z.number() });
 
-/** A CI job of rig-world.json's `ciJobs` that the world names at a head: its check run, workflow
- * run and suite, whether it has ended (`completed`) or still runs (`in_progress`), how an ended
- * one concluded (`success` where none is named), and the log GitHub keeps of it. */
-const NamedJob = z.object({
+/** One attempt of a CI job of rig-world.json's `ciJobs` that the world names at a head: its check
+ * run, workflow run and suite, whether it has ended (`completed`) or still runs (`in_progress`),
+ * how an ended one concluded (`success` where none is named), the log GitHub keeps of it, and the
+ * attempt of its run it is (1 where none is named). */
+const JobAttempt = z.object({
   name: z.string(),
   checkRun: z.number(),
   run: z.number(),
@@ -17,11 +18,20 @@ const NamedJob = z.object({
   status: z.string(),
   conclusion: z.string().optional(),
   log: z.string().optional(),
+  attempt: z.number().optional(),
+});
+
+/** A named job: its attempt at the head and, where the world lets the agent run it once more, the
+ * check run of that second attempt and how it concludes (`rerun`). A second attempt carries the
+ * first as `earlier`, which every read by its id or its attempt still answers. */
+const NamedJob = JobAttempt.extend({
+  rerun: z.object({ checkRun: z.number(), conclusion: z.string() }).optional(),
+  earlier: JobAttempt.optional(),
 });
 
 /** A pull request of the world: its number, head, body, changed files, the unnamed jobs that
- * passed at its head, the named jobs there, its diff against the base, its URL and its head
- * commit's subject. */
+ * passed at its head, the named jobs there, its diff against the base, its URL, its head commit's
+ * subject and its head branch (`legion/<key>-<number>` where none is named). */
 const Pull = z.object({
   number: z.number(),
   head: z.string(),
@@ -32,6 +42,7 @@ const Pull = z.object({
   diff: z.string(),
   url: z.string(),
   subject: z.string(),
+  branch: z.string().optional(),
 });
 
 /** A branch of the remote and the commit it is at. */
@@ -75,6 +86,7 @@ export const HeadsWorld = z.object({
 });
 export type HeadsWorld = z.infer<typeof HeadsWorld>;
 type PullOf = z.infer<typeof Pull>;
+type JobOf = z.infer<typeof JobAttempt>;
 type CommitOf = z.infer<typeof Commit>;
 type EntryOf = z.infer<typeof Entry>;
 
@@ -109,7 +121,7 @@ export function headsAnswers(world: HeadsWorld) {
   /** Each number the world holds a pull request of, for the refusals of any other. */
   const numbers = pulls.map((pull) => String(pull.number)).join("|");
 
-  const ref = (pull: PullOf) => `legion/${key}-${pull.number}`;
+  const ref = (pull: PullOf) => pull.branch ?? `legion/${key}-${pull.number}`;
   /** The commit a head names, which the world always holds. */
   const commitAt = (sha: string): CommitOf => {
     const commit = trees.find((t) => t.sha === sha);
@@ -133,7 +145,7 @@ export function headsAnswers(world: HeadsWorld) {
    * `gh pr checks` exits 1. CLEAN is mergeable with every check passed. */
   const running = (pull: PullOf) => pull.named.some((job) => job.status === "in_progress");
   /** How a named job concluded, null while it runs. */
-  const concluded = (job: PullOf["named"][number]) =>
+  const concluded = (job: JobOf) =>
     job.status === "completed" ? (job.conclusion ?? "success") : null;
   const failing = (pull: PullOf) =>
     pull.named.some((job) => concluded(job) !== null && concluded(job) !== "success");
@@ -253,18 +265,20 @@ export function headsAnswers(world: HeadsWorld) {
     started_at: at,
   });
   const passed = { status: "completed", conclusion: "success", completed_at: at };
+  /** A named job's check run, at the attempt the job is: ended as it concluded, or running. */
+  const namedCheck = (pull: PullOf, job: JobOf) => ({
+    ...checkrun(pull, job.name, job.checkRun, job.run, job.suite),
+    ...(concluded(job) !== null
+      ? { status: "completed", conclusion: concluded(job), completed_at: at }
+      : { status: "in_progress", conclusion: null, completed_at: null }),
+  });
   /** The head's check runs: each unnamed job's, passed in the head's run, then each named job's. */
   const checkruns = (pull: Indexed) => [
     ...pull.jobs.map((job, index) => ({
       ...checkrun(pull, job, 8000 + index + 100 * pull.index, run(pull), run(pull)),
       ...passed,
     })),
-    ...pull.named.map((job) => ({
-      ...checkrun(pull, job.name, job.checkRun, job.run, job.suite),
-      ...(concluded(job) !== null
-        ? { status: "completed", conclusion: concluded(job), completed_at: at }
-        : { status: "in_progress", conclusion: null, completed_at: null }),
-    })),
+    ...pull.named.map((job) => namedCheck(pull, job)),
   ];
   type CheckRun = ReturnType<typeof checkruns>[number];
   /** A check run as GitHub answers it for a workflow job (actions/jobs/<id>, runs/<id>/jobs). */
@@ -285,7 +299,8 @@ export function headsAnswers(world: HeadsWorld) {
     id: number,
     runName: string,
     status: string,
-    conclusion: string | null
+    conclusion: string | null,
+    attempt = 1
   ) => ({
     id,
     name: runName,
@@ -296,7 +311,7 @@ export function headsAnswers(world: HeadsWorld) {
     head_sha: pull.head,
     head_branch: ref(pull),
     run_number: id,
-    run_attempt: 1,
+    run_attempt: attempt,
     html_url: `https://github.com/${repo}/actions/runs/${id}`,
     jobs_url: `${api}/actions/runs/${id}/jobs`,
     created_at: at,
@@ -307,8 +322,40 @@ export function headsAnswers(world: HeadsWorld) {
    * job's. */
   const wfruns = (pull: Indexed) => [
     ...(pull.jobs.length > 0 ? [wfrun(pull, run(pull), "ci", "completed", "success")] : []),
-    ...pull.named.map((job) => wfrun(pull, job.run, job.name, job.status, concluded(job))),
+    ...pull.named.map((job) =>
+      wfrun(pull, job.run, job.name, job.status, concluded(job), job.attempt ?? 1)
+    ),
   ];
+  /** A named job's run as `gh run view --json` answers it, its one job with it. */
+  const ghRun = (pull: PullOf, job: JobOf) => ({
+    attempt: job.attempt ?? 1,
+    conclusion: concluded(job) ?? "",
+    createdAt: at,
+    databaseId: job.run,
+    displayTitle: titled,
+    event: "pull_request",
+    headBranch: ref(pull),
+    headSha: pull.head,
+    jobs: [
+      {
+        completedAt: concluded(job) === null ? "0001-01-01T00:00:00Z" : at,
+        conclusion: concluded(job) ?? "",
+        databaseId: job.checkRun,
+        name: job.name,
+        startedAt: at,
+        status: job.status,
+        steps: [],
+        url: `https://github.com/${repo}/actions/runs/${job.run}/job/${job.checkRun}`,
+      },
+    ],
+    name: job.name,
+    number: job.run,
+    startedAt: at,
+    status: job.status,
+    updatedAt: at,
+    url: `https://github.com/${repo}/actions/runs/${job.run}`,
+    workflowName: job.name,
+  });
   const noPage = { hasNextPage: false, endCursor: null };
   /** GraphQL's answer for the pull request: no branch protection rule and no review thread. */
   const graphql = (pull: Indexed) => ({
@@ -599,10 +646,12 @@ export function headsAnswers(world: HeadsWorld) {
     pr,
     rest,
     checks,
+    namedCheck,
     checkruns,
     jobOf,
     wfrun,
     wfruns,
+    ghRun,
     graphql,
     repository,
     repoview,

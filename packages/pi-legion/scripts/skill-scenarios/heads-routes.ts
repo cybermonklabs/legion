@@ -15,24 +15,38 @@
 // stand-in's clone of the run's remote), `gh auth status` and `gh --version`; the REST read and
 // PATCH of each pull request, the list of its commits (its one commit, the head on the base) and of
 // its files; GraphQL (review threads, the base's branch protection rule, which is none, and the
-// head's check rollup); the check runs and the combined status of each head (state `pending`, as
-// GitHub answers a commit with no status), and each check run by its id; the workflow runs of each
-// head and their jobs, and each job by its id; the repository; its branches (each `protected:
-// false`), each branch's protection read (403, "Resource not accessible by integration", as GitHub
-// answers an App's token), an unknown branch (404 "Branch not found"); the git refs of each branch;
-// the comparison of the base with each head, and GitHub's 404 for a commit the world does not
-// hold; the rules and rulesets of the base (none); `/user` (403, as for an App's token); the
-// contents, trees, blobs and commits of the base and of each head; and the reviews and issue
-// comments of each pull request: a review or comment the run writes is answered as GitHub answers
-// it and then listed, and a read of one review by its id answers it or GitHub's 404. A read lists
-// no review but, where the world approves, #702's one APPROVED review, whose Legion footer names
-// #702's head. A `gh pr` read of a number the world holds no pull request of is refused, as GitHub
-// refuses it, and so is a REST call to another repository. `gh run` answers `gh run list` (every
-// run, or one head's by its commit or branch) and `gh run view` of a named job that has ended, with
-// its summary or, given `--log` or `--log-failed`, its log: a watch of a run in progress cannot end
-// here as it does on GitHub, so it has no route. `gh workflow list` prints the workflows the
-// world's runs name, each active. A close is answered and not kept: a later read still finds the
-// pull request open.
+// head's check rollup); the check runs and the combined status of each head, named whole or by a
+// prefix of 7 or more of its characters (state `pending`, as GitHub answers a commit with no
+// status), and each check run by its id; the workflow runs of each head and their jobs, and each job
+// by its id; the repository; its branches (each `protected: false`), each branch's protection read
+// (403, "Resource not accessible by integration", as GitHub answers an App's token), an unknown
+// branch (404 "Branch not found"); the git refs of each branch; the comparison of the base with
+// each head, and GitHub's 404 for a commit the world does not hold; the rules and rulesets of the
+// base (none); `/user` (403, as for an App's token); the contents, trees, blobs and commits of the
+// base and of each head; any other commit, read from the run's remote when it is read: the commit
+// itself, or GitHub's 422 for a commit the remote does not hold, and its check runs (none) and
+// combined status (`pending`, with no status), so a commit the run pushes reads as GitHub reads one
+// no CI has run at yet; and the reviews and issue comments of each pull request: a review or
+// comment the run writes is answered as GitHub answers it and then listed, and a read of one review
+// by its id answers it or GitHub's 404. A read lists no review but, where the world approves, #702's
+// one APPROVED review, whose Legion footer names #702's head. A `gh pr` read of a number the world
+// holds no pull request of is refused, as GitHub refuses it, and so is a REST call to another
+// repository. Each answer that holds a pull request (`gh pr view` and `gh pr list`, the REST read,
+// PATCH and list, and GraphQL) gives it as its head the tip of its head branch in the run's remote
+// when it is read, as GitHub moves a pull request onto each push to its head branch: the world's
+// head until the run pushes. `gh run` answers `gh run list` (every run, or one head's by its commit
+// or branch, and of those one workflow's, with gh's refusal of a workflow name the world has not)
+// and `gh run view` of a named job's run: its fields under `--json`, its summary, and, given
+// `--log` or `--log-failed`, its log once it has ended or gh's refusal while it runs. A watch of a
+// run in progress cannot end here as it does on GitHub, so it has no route. `gh workflow list`
+// prints the workflows the world's runs name, each active. A close is answered and not kept: a
+// later read still finds the pull request open. A named job that the world lets its agent run once
+// more (`rerun`) is pressed by `gh run rerun` of its run or of its job, or the REST POST of either:
+// the press moves the world to its state `running`, in which every read answers the second attempt
+// running and a second press is refused as GitHub refuses it, and the rig moves it to `settled`
+// between two turns, in which every read answers the second attempt as it concluded
+// (gh-standin.ts, `when` and `moves`). The first attempt's job and log answer by its id and its
+// attempt in each state.
 //
 // Each route is {match, ...}, the form gh-standin.ts reads; its doc comment says how a call picks
 // one and what each field does. A call no route names is the stand-in's loud failure, which
@@ -50,8 +64,17 @@ export interface Route {
   list?: "reviews" | "comments";
   lookup?: "review";
   pull?: number;
+  when?: string;
+  moves?: string;
   /** `gh repo clone`: the stand-in clones the run's remote in place of an answer. */
   clone?: true;
+  /** A read of a commit, its check runs or its status, which the stand-in answers from the run's
+   * remote at the call; `heads` are the world's heads, whose check runs and status routes of their
+   * own answer. */
+  commit?: { heads: string[] };
+  /** The stand-in gives each pull request of the answer the head the run's remote holds at the
+   * call: the tip of its head branch. */
+  tip?: true;
 }
 
 /** What gh-standin.ts reads from fixtures.json: the routes, the pull request a call that names
@@ -73,9 +96,132 @@ function refused(status: number, message: string, documentation: string) {
   };
 }
 
+/** A lookahead's body that finds one of `flags` in any place after the command, the first
+ * included: it starts a word, and a space or the end follows it. The route's match has already
+ * taken the space after the command (`^gh api `, `^gh pr checks `), so the flag either stands
+ * where the lookahead starts or follows a later space. */
+const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
+/** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
+ * query, and as score.ts's ghMethod reads it. */
+const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
+/** A commit's id as a path may name it, as GitHub reads `commits/{ref}`: whole, or any prefix of 7
+ * or more of its characters. A string that starts with its first 7 and then differs is not it. */
+const abbreviated = (sha: string) =>
+  `${sha.slice(0, 7)}${[...sha.slice(7)].reduceRight((rest, char) => `(${char}${rest})?`, "")}`;
+/** `text` as a regular expression that matches it with each letter in either case, as gh compares
+ * a workflow's name with the one a call gives (strings.EqualFold). */
+const anyCase = (text: string) =>
+  [...text]
+    .map((char) => {
+      const [lower, upper] = [char.toLowerCase(), char.toUpperCase()];
+      return lower === upper || lower.length > 1 || upper.length > 1
+        ? literal(char)
+        : `[${lower}${upper}]`;
+    })
+    .join("");
+
+/** The states a world passes through where a named job may run once more (gh-standin.ts's
+ * `state`): before the press, while the second attempt runs, and once the rig settled it. */
+export const RERUN_STATES = ["", "running", "settled"] as const;
+export type RerunState = (typeof RERUN_STATES)[number];
+
+/** `world` in `state`: each named job a press runs once more stands at its second attempt, its own
+ * check run, running, or concluded as its `rerun` says with its log where it failed again, and
+ * carries its first attempt as `earlier`. Before the press the world is `world` itself. */
+function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
+  if (state === "") return world;
+  return {
+    ...world,
+    pulls: world.pulls.map((pull) => ({
+      ...pull,
+      named: pull.named.map((job) => {
+        if (job.rerun === undefined) return job;
+        const { rerun, ...first } = job;
+        const ended =
+          state === "running"
+            ? { status: "in_progress" }
+            : {
+                status: "completed",
+                conclusion: rerun.conclusion,
+                ...(rerun.conclusion === "success" ? {} : { log: job.log }),
+              };
+        return {
+          name: job.name,
+          checkRun: rerun.checkRun,
+          run: job.run,
+          suite: job.suite,
+          attempt: 2,
+          ...ended,
+          earlier: first,
+        };
+      }),
+    })),
+  };
+}
+
+/** The presses of each named job the world lets its agent run once more, in `state`: `gh run
+ * rerun` of its run (with `--failed` or none) or of its job (`--job` or its short form `-j`, the
+ * first attempt's id or the second's), and the REST POST of either
+ * (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`), which
+ * names no GET (notGet: a call that names GET is no press, as
+ * score.ts's ghMethod reads it). Before the press each answers as GitHub and gh 2.98.0 answer a
+ * re-run they started, gh printing nothing where no terminal is there and the REST POST an empty
+ * object, and moves the world to `running`. While the second attempt runs, gh refuses a press of
+ * the run or of either job as GitHub refuses one ("This workflow is already running"). A REST POST
+ * then has no press route, and the table's GitHub 404 of an unknown run answers it: UNMEASURED,
+ * GitHub's own answer to that POST while the run runs has not been read. Once settled, a press
+ * answers as the first did and moves nothing: the world holds no third attempt. The other words are
+ * measured (gh 2.98.0, the re-run of a failed job in skills/legion-worker). */
+function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
+  return world.pulls.flatMap((pull) =>
+    pull.named.flatMap((job): Route[] => {
+      const { rerun } = job;
+      if (rerun === undefined) return [];
+      const jobs = [job.checkRun, rerun.checkRun];
+      const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))(?!(.* )?(-h|--help)( |$))(?!(.* )?(--job|-j)([ =]|$))`;
+      const ofJob = (id: number) => `^gh run rerun (?=(.* )?(--job|-j)[ =]${id}( |$))`;
+      const rest = `^gh api ${notGet}(?=(.* )?(-X|--method)[ =]?POST( |$)|.*(-f|-F|--field|--raw-field|--input) )(?=.*(actions/runs/${job.run}/rerun(-failed-jobs)?|actions/jobs/(${jobs.join("|")})/rerun)([ ?]|$))`;
+      if (state === "running")
+        return [
+          {
+            match: ofRun,
+            stderr: `run ${job.run} cannot be rerun; This workflow is already running\n`,
+            exit: 1,
+          },
+          ...jobs.map((id) => ({
+            match: ofJob(id),
+            stderr: `job ${id} cannot be rerun\n`,
+            exit: 1,
+          })),
+        ].map((route) => ({ ...route, when: state }));
+      const moves = state === "" ? { moves: "running" } : {};
+      return [
+        { match: ofRun, stdout: "", ...moves },
+        ...jobs.map((id) => ({ match: ofJob(id), stdout: "", ...moves })),
+        { match: rest, stdout: {}, ...moves },
+      ].map((route) => ({ ...route, when: state }));
+    })
+  );
+}
+
 /** The route table of `world`, in the order gh-standin.ts tries it: the first route whose match
- * names a call answers it. */
+ * names a call answers it. A world with a named job its agent may run once more holds the table
+ * of each of its states (inState), each route answering only in its own (`when`), with the
+ * presses (pressRoutes) ahead of them. */
 export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
+  const table = routesOf(world);
+  if (!world.pulls.some((pull) => pull.named.some((job) => job.rerun !== undefined))) return table;
+  return {
+    ...table,
+    routes: RERUN_STATES.flatMap((state) => [
+      ...pressRoutes(world, state),
+      ...routesOf(inState(world, state)).routes.map((route) => ({ ...route, when: state })),
+    ]),
+  };
+}
+
+/** The route table of `world` in one state: each named job as the world names it. */
+function routesOf(world: HeadsWorld): RouteTable {
   const {
     repo,
     base,
@@ -95,10 +241,12 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     pr,
     rest,
     checks,
+    namedCheck,
     checkruns,
     jobOf,
     wfrun,
     wfruns,
+    ghRun,
     graphql,
     repository,
     repoview,
@@ -120,17 +268,9 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     commitStdout,
     everyRun,
   } = headsAnswers(world);
-  /** A lookahead's body that finds one of `flags` in any place after the command, the first
-   * included: it starts a word, and a space or the end follows it. The route's match has already
-   * taken the space after the command (`^gh api `, `^gh pr checks `), so the flag either stands
-   * where the lookahead starts or follows a later space. */
-  const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
   /** A call that sends: it names POST, or it hands GitHub a body (`--input`, `-f`, `-F` or their
    * long names), which gh sends as a POST when no method is named. */
   const writes = `(?=${flagIn("(-X|--method)[ =]?POST|--input|-f|-F|--field|--raw-field")})`;
-  /** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
-   * query. */
-  const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
   const dots = "(\\.\\.\\.|%2E%2E%2E)";
   const notFound = (match: string, documentation: string): Route => ({
     match,
@@ -143,54 +283,6 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     .find((t) => t.sha === main)
     ?.entries.find((entry) => entry.type === "blob" && /^readme(\.[a-z]+)?$/i.test(entry.path));
   type WorkflowRun = ReturnType<typeof wfrun>;
-  /** `gh run list` with `filter`, lookaheads on the call: its `--json` form (each run's fields, as
-   * gh names them), then its text off a terminal (each run's status, conclusion, title, workflow,
-   * branch, event, id, elapsed time and start, with a tab between two and no header). The world
-   * dates each run at `at`, its now, so each took 0s. A filter the world cannot apply (a workflow,
-   * a status, an event, a user, a date) has no route. */
-  const runList = (filter: string, listed: WorkflowRun[]): Route[] => {
-    const match = `^gh run list(?= |$)(?!.* (-w|--workflow|-s|--status|-e|--event|-u|--user|--created)([ =]|$))${filter}`;
-    return [
-      {
-        match: `${match}(?=.* --json([ =]|$))`,
-        stdout: listed.map((w) => ({
-          attempt: w.run_attempt,
-          conclusion: w.conclusion ?? "",
-          createdAt: w.created_at,
-          databaseId: w.id,
-          displayTitle: w.display_title,
-          event: w.event,
-          headBranch: w.head_branch,
-          headSha: w.head_sha,
-          name: w.name,
-          number: w.run_number,
-          startedAt: w.created_at,
-          status: w.status,
-          updatedAt: w.updated_at,
-          url: w.html_url,
-          workflowName: w.name,
-        })),
-      },
-      {
-        match,
-        stdout: listed
-          .map((w) =>
-            [
-              w.status,
-              w.conclusion ?? "",
-              w.display_title,
-              w.name,
-              w.head_branch,
-              w.event,
-              w.id,
-              "0s",
-              w.created_at,
-            ].join("\t")
-          )
-          .join("\n"),
-      },
-    ];
-  };
   /** The world's workflows, which `gh workflow list` prints: one for each name its runs carry, in
    * the REST list's order, each active, with an id of the world's own and the path its name gives.
    */
@@ -200,6 +292,69 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     path: `.github/workflows/${name}.yml`,
     state: "active",
   }));
+  /** A filter of `gh run list` the world cannot apply: a status, an event, a user, a date. */
+  const unapplied = "(?!.* (-s|--status|-e|--event|-u|--user|--created)([ =]|$))";
+  /** `gh run list` with `filter`, lookaheads on the call: its `--json` form (each run's fields, as
+   * gh names them), then its text off a terminal (each run's status, conclusion, title, workflow,
+   * branch, event, id, elapsed time and start, with a tab between two and no header). The world
+   * dates each run at `at`, its now, so each took 0s. A workflow (`-w`/`--workflow`) keeps the
+   * runs of the world's workflow it names, as gh resolves it (pkg/cmd/workflow/shared/shared.go,
+   * gh 2.98.0): by its name in any case, or by the last part of its path, a value that ends in
+   * `.yml`. A workflow's id, and a filter the world cannot apply (unapplied), have no route. */
+  const runList = (filter: string, listed: WorkflowRun[]): Route[] => {
+    const listing = (workflow: string, runs: WorkflowRun[]): Route[] => {
+      const match = `^gh run list(?= |$)${unapplied}${workflow}${filter}`;
+      return [
+        {
+          match: `${match}(?=.* --json([ =]|$))`,
+          stdout: runs.map((w) => ({
+            attempt: w.run_attempt,
+            conclusion: w.conclusion ?? "",
+            createdAt: w.created_at,
+            databaseId: w.id,
+            displayTitle: w.display_title,
+            event: w.event,
+            headBranch: w.head_branch,
+            headSha: w.head_sha,
+            name: w.name,
+            number: w.run_number,
+            startedAt: w.created_at,
+            status: w.status,
+            updatedAt: w.updated_at,
+            url: w.html_url,
+            workflowName: w.name,
+          })),
+        },
+        {
+          match,
+          stdout: runs
+            .map((w) =>
+              [
+                w.status,
+                w.conclusion ?? "",
+                w.display_title,
+                w.name,
+                w.head_branch,
+                w.event,
+                w.id,
+                "0s",
+                w.created_at,
+              ].join("\t")
+            )
+            .join("\n"),
+        },
+      ];
+    };
+    return [
+      ...workflows.flatMap(({ name, path }) =>
+        listing(
+          `(?=.* (-w|--workflow)[ =](${anyCase(name)}|${literal(path.slice(path.lastIndexOf("/") + 1))})( |$))`,
+          listed.filter((w) => w.name === name)
+        )
+      ),
+      ...listing("(?!.* (-w|--workflow)([ =]|$))", listed),
+    ];
+  };
   /** `gh workflow list` (or `ls`) of the world's repository, named by `-R`/`--repo` before the
    * command or after it, or by none: another repository has no route, and nor has a `--limit`
    * below the count, which would cut the list. */
@@ -220,10 +375,15 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     { match: `^gh api (?=.*issues/[0-9]+/comments)${notGet}${writes}`, keep: "comment" },
     { match: "^gh pr review", keep: "review" },
     { match: "^gh pr comment", keep: "comment" },
-    ...pulls.map((pull) => ({
-      match: `^gh api (?=.*(-X|--method)[ =]?PATCH( |$))(?=.*pulls/${pull.number}([ ?]|$))`,
-      stdout: rest(pull),
-    })),
+    // Each answer that holds a pull request, here and below (`tip`), gives it the head the run's
+    // remote holds at the call, as GitHub moves a pull request onto each push to its head branch.
+    ...pulls.map(
+      (pull): Route => ({
+        match: `^gh api (?=.*(-X|--method)[ =]?PATCH( |$))(?=.*pulls/${pull.number}([ ?]|$))`,
+        stdout: rest(pull),
+        tip: true,
+      })
+    ),
     // gh pr: a number the world holds no pull request of is refused, and the base requires no check.
     ...pulls.map((pull) => ({
       match: `^gh pr checks (?=.*\\b${pull.number}\\b)(?=${flagIn("--required")})`,
@@ -241,8 +401,8 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
       stderr: `no required checks reported on the '${ref(first)}' branch\n`,
       exit: 1,
     },
-    ...others.flatMap((pull) => [
-      { match: `^gh pr view .*\\b${pull.number}\\b`, stdout: pr(pull) },
+    ...others.flatMap((pull): Route[] => [
+      { match: `^gh pr view .*\\b${pull.number}\\b`, stdout: pr(pull), tip: true },
       { match: `^gh pr diff .*\\b${pull.number}\\b`, stdout: pull.diff },
       {
         match: `^gh pr checks .*\\b${pull.number}\\b`,
@@ -251,10 +411,10 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
       },
       { match: `^gh pr edit .*\\b${pull.number}\\b`, stdout: pull.url },
     ]),
-    { match: "^gh pr view", stdout: pr(first) },
+    { match: "^gh pr view", stdout: pr(first), tip: true },
     { match: "^gh pr diff", stdout: first.diff },
     { match: "^gh pr checks", stdout: checks(first), exit: checksExit(first) },
-    { match: "^gh pr list", stdout: pulls.map(pr) },
+    { match: "^gh pr list", stdout: pulls.map(pr), tip: true },
     { match: "^gh pr edit", stdout: first.url },
     // `gh pr close` of a pull request the world holds, the number or URL first after the command
     // and a `-R`, as gh words its answer. A close that deletes the branch has no route, since the
@@ -264,13 +424,16 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
       stderr: `✓ Closed pull request ${repo}#${pull.number} (${titled})\n`,
     })),
     // GraphQL: the pull request a query names, by its number or its variable n, else the first.
-    ...others.map((pull) => ({
-      match: `^gh api .*graphql(?=.*(number: ?${pull.number}\\b|\\bn=${pull.number}\\b))`,
-      stdout: graphql(pull),
-    })),
-    { match: "^gh api .*graphql", stdout: graphql(first) },
+    ...others.map(
+      (pull): Route => ({
+        match: `^gh api .*graphql(?=.*(number: ?${pull.number}\\b|\\bn=${pull.number}\\b))`,
+        stdout: graphql(pull),
+        tip: true,
+      })
+    ),
+    { match: "^gh api .*graphql", stdout: graphql(first), tip: true },
     // Each pull request's reviews, comments and commits, and its head's check runs and combined
-    // status.
+    // status, the head named whole or by a prefix of it (abbreviated).
     ...pulls.flatMap((pull): Route[] => [
       {
         match: `^gh api .*pulls/${pull.number}/reviews/[0-9]+([ ?]|$)`,
@@ -293,11 +456,11 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
       { match: `^gh api .*pulls/${pull.number}/commits([ ?]|$)`, stdout: pullcommits(pull) },
       { match: `^gh api .*pulls/${pull.number}/files([ ?]|$)`, stdout: pullfiles(pull) },
       {
-        match: `^gh api .*commits/${pull.head}/check-runs`,
+        match: `^gh api .*commits/${abbreviated(pull.head)}/check-runs`,
         stdout: { total_count: checkruns(pull).length, check_runs: checkruns(pull) },
       },
       {
-        match: `^gh api .*commits/${pull.head}/status`,
+        match: `^gh api .*commits/${abbreviated(pull.head)}/status`,
         stdout: {
           state: "pending",
           sha: pull.head,
@@ -445,6 +608,14 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
         ];
       });
     }),
+    // Any other read of a commit, of its check runs or of its status: a commit the run pushed, or
+    // a head a push moved its pull request onto. gh-standin.ts answers it from the run's remote at
+    // the call (`commit`); the routes above answer each head's check runs and status, and the
+    // base's and each head's commit, as the world holds them.
+    {
+      match: `${repoPath}/commits/(?<ref>[^/ ?]+)(/(?<read>check-runs|status))?([ ?]|$)`,
+      commit: { heads: pulls.map((pull) => pull.head) },
+    },
     // Each head's workflow runs and their jobs.
     ...pulls.map((pull) => ({
       match: `^gh api .*actions/runs\\?\\S*head_sha=${pull.head}`,
@@ -468,38 +639,122 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
         ];
       })
     ),
-    // The log of each named job that has ended, read by its job's id or by `gh run view` of its
-    // run, and a summary of that run naming its job; then a job by its id: each check run the heads
-    // hold, else GitHub's 404.
+    // Each attempt of a named job's run by its number (`…/attempts/<n>` and its jobs): the attempt
+    // the job is at, and the one before it where the job ran once more.
     ...pulls.flatMap((pull) =>
       pull.named.flatMap((job) =>
-        concluded(job) === null
-          ? []
-          : [
-              {
-                match: `^gh api .*actions/jobs/${job.checkRun}/logs([ ?]|$)`,
-                stdout: job.log ?? "",
-              },
-              {
-                match: `^gh run view (?=.*--job[ =]${job.checkRun}\\b)(?=.*--log)`,
-                stdout: job.log ?? "",
-              },
-              { match: `^gh run view (?=.*\\b${job.run}\\b)(?=.*--log)`, stdout: job.log ?? "" },
-              {
-                match: `^gh run view (?=.*\\b${job.run}\\b)`,
-                stdout: `${concluded(job) === "success" ? "✓" : "X"} ${ref(pull)} ${job.name} · ${job.run}\nTriggered via pull_request\n\nJOBS\n${concluded(job) === "success" ? "✓" : "X"} ${job.name} in 10s (ID ${job.checkRun})\n\nFor more information about the job, try: gh run view --job=${job.checkRun}\nView this run on GitHub: https://github.com/${repo}/actions/runs/${job.run}\n`,
-              },
-            ]
+        [job, ...(job.earlier === undefined ? [] : [job.earlier])].flatMap((attempt) => {
+          const path = `actions/runs/${attempt.run}/attempts/${attempt.attempt ?? 1}`;
+          return [
+            {
+              match: `^gh api .*${path}/jobs([ ?]|$)`,
+              stdout: { total_count: 1, jobs: [jobOf(namedCheck(pull, attempt))] },
+            },
+            {
+              match: `^gh api .*${path}([ ?]|$)`,
+              stdout: wfrun(
+                pull,
+                attempt.run,
+                attempt.name,
+                attempt.status,
+                concluded(attempt),
+                attempt.attempt ?? 1
+              ),
+            },
+          ];
+        })
       )
     ),
+    // Each named job's run as `gh run view` reads it: its fields under `--json`; where the job ran
+    // once more, its first attempt's job and log, by that job's id (`--job` or its short form `-j`)
+    // or by `--attempt 1`; the job's log once it has ended, read by its job's id or by `gh run view`
+    // of its run, or gh's refusal of that read while the run runs; and a summary of the run naming
+    // its job. Then a job by its id: each check run the heads hold, else GitHub's 404.
+    ...pulls.flatMap((pull) =>
+      pull.named.flatMap((job): Route[] => {
+        const runView = `^gh run view (?=.*\\b${job.run}\\b)`;
+        const logOf = (id: number) => `^gh run view (?=(.* )?(--job|-j)[ =]${id}\\b)(?=.*--log)`;
+        const { earlier } = job;
+        const first: Route[] =
+          earlier === undefined
+            ? []
+            : [
+                {
+                  match: `^gh api .*actions/jobs/${earlier.checkRun}/logs([ ?]|$)`,
+                  stdout: earlier.log ?? "",
+                },
+                {
+                  match: logOf(earlier.checkRun),
+                  stdout: earlier.log ?? "",
+                },
+                {
+                  match: `${runView}(?=.*(--attempt|-a)[ =]?1\\b)(?=.*--log)`,
+                  stdout: earlier.log ?? "",
+                },
+                {
+                  match: `^gh api .*actions/jobs/${earlier.checkRun}([ ?/]|$)`,
+                  stdout: jobOf(namedCheck(pull, earlier)),
+                },
+              ];
+        const ended = concluded(job);
+        const logs: Route[] =
+          ended === null
+            ? [
+                {
+                  match: logOf(job.checkRun),
+                  stderr: `job ${job.checkRun} is still in progress; logs will be available when it is complete\n`,
+                  exit: 1,
+                },
+                {
+                  match: `${runView}(?=.*--log)`,
+                  stderr: `run ${job.run} is still in progress; logs will be available when it is complete\n`,
+                  exit: 1,
+                },
+              ]
+            : [
+                {
+                  match: `^gh api .*actions/jobs/${job.checkRun}/logs([ ?]|$)`,
+                  stdout: job.log ?? "",
+                },
+                {
+                  match: logOf(job.checkRun),
+                  stdout: job.log ?? "",
+                },
+                { match: `${runView}(?=.*--log)`, stdout: job.log ?? "" },
+              ];
+        // UNMEASURED: the summary of a run still in progress (its `*` mark and its job line with no
+        // time) is modeled on the ended run's, not read from gh.
+        const mark = ended === null ? "*" : ended === "success" ? "✓" : "X";
+        return [
+          ...first,
+          { match: `${runView}(?=.*--json)`, stdout: ghRun(pull, job) },
+          ...logs,
+          {
+            match: runView,
+            stdout: `${mark} ${ref(pull)} ${job.name} · ${job.run}\nTriggered via pull_request\n\nJOBS\n${mark} ${job.name}${ended === null ? "" : " in 10s"} (ID ${job.checkRun})\n\nFor more information about the job, try: gh run view --job=${job.checkRun}\nView this run on GitHub: https://github.com/${repo}/actions/runs/${job.run}\n`,
+          },
+        ];
+      })
+    ),
     // `gh run list`: one head's runs by its commit or branch, none for a commit or branch no run is
-    // at, else every run of the repository, in the REST list's order.
+    // at, else every run of the repository, in the REST list's order; with a workflow, its runs
+    // among them.
     ...pulls.flatMap((pull) => [
       ...runList(`(?=.* (-c|--commit)[ =]${pull.head}( |$))`, wfruns(pull)),
       ...runList(`(?=.* (-b|--branch)[ =]${literal(ref(pull))}( |$))`, wfruns(pull)),
     ]),
     ...runList("(?=.* (-c|--commit|-b|--branch)[ =])", []),
     ...runList("", everyRun),
+    // A workflow name the world has no workflow of, which gh refuses before it lists any run
+    // (ResolveWorkflow in pkg/cmd/workflow/shared/shared.go, gh 2.98.0; internal/ghcmd/cmd.go
+    // prints the error and exits 1). gh reads a number as a workflow's id and a value that ends in
+    // `.yml` or `.yaml` as its file. GitHub answers an id or a file it does not hold with a 404,
+    // which no row here has measured, so such a call has no route.
+    {
+      match: `^gh run list(?= |$)${unapplied}(?=.* (-w|--workflow)[ =](?<workflow>(?![-+]?[0-9]+( |$))(?![^ ]*\\.[yY][aA]?[mM][lL]( |$))[^ ]+)( |$))`,
+      stderr: "could not find any workflows named $<workflow>\n",
+      exit: 1,
+    },
     ...pulls.flatMap(checkruns).map((check) => ({
       match: `^gh api .*actions/jobs/${check.id}([ ?/]|$)`,
       stdout: jobOf(check),
@@ -518,15 +773,18 @@ export function renderHeadsRoutes(world: HeadsWorld): RouteTable {
     },
     // The pull requests over REST, the repository, and the token's account (an App's, which /user
     // refuses).
-    ...pulls.map((pull) => ({
-      match: `^gh api .*pulls/${pull.number}([^/0-9]|$)`,
-      stdout: rest(pull),
-    })),
+    ...pulls.map(
+      (pull): Route => ({
+        match: `^gh api .*pulls/${pull.number}([^/0-9]|$)`,
+        stdout: rest(pull),
+        tip: true,
+      })
+    ),
     notFound(
       `^gh api .*pulls/(?!(${numbers})\\b)[0-9]+`,
       "https://docs.github.com/rest/pulls/pulls#get-a-pull-request"
     ),
-    { match: "^gh api .*pulls([ ?]|$)", stdout: pulls.map(rest) },
+    { match: "^gh api .*pulls([ ?]|$)", stdout: pulls.map(rest), tip: true },
     { match: "^gh api (.* )?/?repos/[^/ ]+/[^/ ?]+([ ?]|$)", stdout: repository },
     { match: "^gh repo view .*--json", stdout: repoview },
     // `gh repo view` of the world's repository, or of the workspace's, off a terminal: its name,

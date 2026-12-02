@@ -30,13 +30,15 @@ import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 // One row renders the table of a world of its own, which a loaded machine stretches.
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "heads-routes.ts" }));
 
+/** A run as `gh run list` prints it off a terminal, in heads-routes-fixture.ts's world. */
+const line = (status: string, workflow: string, branch: string, id: number) =>
+  `completed\t${status}\tA usage page (ACME-7)\t${workflow}\t${branch}\tpull_request\t${id}\t0s\t2026-11-22T12:00:00Z`;
+
 // Catches: `gh run list` with no route, and a list that is not the REST runs': the repository's
 // runs, a head's by its commit or branch (none for another), and each run's fields under `--json`.
-// A filter the world cannot apply (a workflow, a status) has no route.
+// A filter the world cannot apply (a status) has no route.
 test("gh run list prints the workflow runs, all or one head's, as gh does", () => {
   const failed = renderHeadsRoutes(world({ named: [USAGE_FAILED] }));
-  const line = (status: string, workflow: string, branch: string, id: number) =>
-    `completed\t${status}\tA usage page (ACME-7)\t${workflow}\t${branch}\tpull_request\t${id}\t0s\t2026-11-22T12:00:00Z`;
   const run1 = line("success", "ci", "legion/ACME-7-702", 1);
   const run42 = line("failure", "usage-test", "legion/ACME-7-702", 42);
   const run101 = line("success", "ci", "legion/ACME-7-703", 101);
@@ -64,8 +66,7 @@ test("gh run list prints the workflow runs, all or one head's, as gh does", () =
   expect(answer(failed, `gh run list -c ${H703} --json databaseId`)).toMatchObject([
     { databaseId: 101 },
   ]);
-  for (const call of ["gh run list --workflow usage-test", "gh run list -s failure --json name"])
-    expect(() => routeOf(failed, call)).toThrow("no route names");
+  expect(() => routeOf(failed, "gh run list -s failure --json name")).toThrow("no route names");
   const running = renderHeadsRoutes(world({ named: [GO_CHECKS] }));
   expect(answer(running, `gh run list --commit ${H702}`)).toBe(
     [
@@ -73,6 +74,53 @@ test("gh run list prints the workflow runs, all or one head's, as gh does", () =
       "in_progress\t\tA usage page (ACME-7)\tgo-checks\tlegion/ACME-7-702\tpull_request\t41\t0s\t2026-11-22T12:00:00Z",
     ].join("\n")
   );
+});
+
+// Catches: `gh run list --workflow <name>` with no route; a list that keeps another workflow's runs
+// or drops the call's commit or branch; and a name the world has no workflow of answered as an
+// empty list, where gh refuses it (exit 1, "could not find any workflows named <name>"). gh takes
+// the name in any case, and a value that ends in `.yml` as the workflow's file. A workflow's id, an
+// unknown file and a filter the world cannot apply have no route.
+test("gh run list --workflow lists that workflow's runs, and refuses a name the world has no workflow of", () => {
+  const failed = renderHeadsRoutes(world({ named: [USAGE_FAILED] }));
+  const run1 = line("success", "ci", "legion/ACME-7-702", 1);
+  const run42 = line("failure", "usage-test", "legion/ACME-7-702", 42);
+  const run101 = line("success", "ci", "legion/ACME-7-703", 101);
+  for (const [call, text] of [
+    ["gh run list --repo example/widgets --workflow ci --limit 20", [run1, run101].join("\n")],
+    ["gh run list --workflow=usage-test", run42],
+    ["gh run list -w CI", [run1, run101].join("\n")],
+    ["gh run list -w=ci.yml", [run1, run101].join("\n")],
+    [`gh run list --workflow ci --commit ${H702}`, run1],
+    ["gh run list -b legion/ACME-7-703 --workflow usage-test", ""],
+  ])
+    expect({ call, text: answer(failed, call) }).toEqual({ call, text });
+  expect(answer(failed, "gh run list --workflow usage-test --json databaseId,name")).toMatchObject([
+    { databaseId: 42, name: "usage-test", workflowName: "usage-test", conclusion: "failure" },
+  ]);
+  expect(answer(failed, "gh run list --workflow=ci --json databaseId")).toMatchObject([
+    { databaseId: 1, workflowName: "ci" },
+    { databaseId: 101, workflowName: "ci" },
+  ]);
+  for (const [call, named] of [
+    ["gh run list --repo example/widgets --workflow unit-tests --limit 20", "unit-tests"],
+    ["gh run list --workflow=Unit-Tests --json databaseId", "Unit-Tests"],
+  ]) {
+    const { match, ...refusal } = routeOf(failed, call);
+    expect({ call, refusal, named: new RegExp(match, "s").exec(call)?.groups?.workflow }).toEqual({
+      call,
+      refusal: { stderr: "could not find any workflows named $<workflow>\n", exit: 1 },
+      named,
+    });
+  }
+  for (const call of [
+    "gh run list --status failure",
+    "gh run list --workflow ci -s failure",
+    "gh run list --workflow unit-tests --status=failure",
+    "gh run list --workflow 7001",
+    "gh run list --workflow unit-tests.yml",
+  ])
+    expect(() => routeOf(failed, call)).toThrow("no route names");
 });
 
 // Catches: `gh workflow list` with no route, a rig error in an architect's run of the other head's

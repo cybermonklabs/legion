@@ -19,6 +19,9 @@
 // body as GitHub sent it, unfiltered and with no newline, then the route's `stderr`, and exits with
 // the route's `exit` (1). A route with an `exit` and no such status is a porcelain command's own
 // answer, such as `gh pr checks` exiting 8 while a check runs: its output is filtered as any other.
+// A route's `stderr` may name a group of its match as `$<name>`: the stand-in prints there the
+// call's text in that group, or nothing where the group took no part, as gh repeats in a refusal
+// what the call named (`could not find any workflows named <name>`).
 //
 // A call is read as gh reads it: a `-R`/`--repo <repo>` typed before a `pr` or `run` command (`gh
 // -R o/r pr diff 702`), which gh takes as that command's flag, is moved behind the command's two
@@ -26,6 +29,19 @@
 // A route with `clone` answers `gh repo clone <repo> [<dir>] [-- <git flags>]` with a clone of the
 // run's remote ($SKILL_SCENARIO_RUN/remote.git) into <dir> (the repository's name when none is
 // named), as gh runs `git clone` with the git flags, and exits with git's status.
+// A route with `commit` answers a read of a commit, `gh api …repos/<repo>/commits/<ref>`, of its
+// check runs (`…/check-runs`) or of its combined status (`…/status`), the groups `ref` and `read` of
+// the route's match, from the run's remote when it is called, as `clone` reads it. A ref the remote
+// holds (`git rev-parse --verify <ref>^{commit}`) is answered with the commit's fields read from
+// there, and its check runs with none and its status `pending` with no status, as GitHub answers a
+// commit no CI has run at; a ref it does not hold is GitHub's 422, "No commit found for SHA: <ref>".
+// The check runs and status of a head of the world (the route's `commit.heads`), which the world's
+// own routes answer by its id, and of a ref the remote does not hold, whose answer from GitHub has
+// not been read, have no answer here: such a call is the no-route failure above.
+// A route with `tip` gives each pull request of its answer (an object, at any depth, with
+// `headRefName` and `headRefOid`, or with a `head` that has a `ref` and a `sha`) the tip of that
+// branch in the run's remote when it is called as its head, as GitHub moves a pull request onto
+// each push to its head branch, and keeps the route's head where the remote holds no such branch.
 //
 // Writes a later read sees, as GitHub's next read would:
 //   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
@@ -36,14 +52,20 @@
 //     write is answered with the object GitHub returns, and appended to each route that lists that
 //     pull request's reviews or comments (`list` and `pull`) and to the `reviews` or `comments` of
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
-//     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold.
+//     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold;
+//   - a press that moves the world on (a route with `moves`, such as the re-run of a failed job):
+//     the world's `state` becomes the route's `moves`, and from then on a route with `when`
+//     answers only while the state is its `when` ("" before any press), as GitHub answers every
+//     read of the run after a re-run with the attempt it started. A route with no `when` answers
+//     in every state. The rig moves the state on between two turns of a run the same way, so a
+//     later turn reads the attempt as it settled.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 
 /** rig.sh (and heads-routes.ts, for a heads scenario) writes each route as {match, stdout?,
- * stderr?, exit?, status?, keep?, list?, lookup?, pull?, clone?}. `status` is the HTTP status `-i`
- * prints (200 for a route that exits 0). */
+ * stderr?, exit?, status?, keep?, list?, lookup?, pull?, when?, moves?, clone?, commit?, tip?}.
+ * `status` is the HTTP status `-i` prints (200 for a route that exits 0). */
 const Route = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -54,16 +76,22 @@ const Route = z.looseObject({
   list: z.enum(["reviews", "comments"]).optional(),
   lookup: z.literal("review").optional(),
   pull: z.number().optional(),
+  when: z.string().optional(),
+  moves: z.string().optional(),
   clone: z.literal(true).optional(),
+  commit: z.object({ heads: z.array(z.string()) }).optional(),
+  tip: z.literal(true).optional(),
 });
 /** `current` is the pull request a call that names none is about (the workspace's branch); `login`
- * the account the run's token is; `kept` how many reviews and comments the run has written. */
+ * the account the run's token is; `kept` how many reviews and comments the run has written;
+ * `state` the world's state, which a route's `when` names ("" when it names none). */
 const Fixtures = z.looseObject({
   routes: z.array(Route),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
   kept: z.object({ reviews: z.number(), comments: z.number() }).optional(),
+  state: z.string().optional(),
 });
 
 /** The status every route of a world can give gh's `-i`. */
@@ -160,12 +188,18 @@ if (input !== undefined) {
 }
 if (prPatch && typeof sent?.body === "string") body = sent.body;
 const joined = `${as} ${args.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
-/** Records the call with the status it exits with, then exits. */
+/** The world's state as the call finds it: "" until a press moved it. */
+const state = fixtures.state ?? "";
+const route = routes.find(
+  (candidate) =>
+    (candidate.when === undefined || candidate.when === state) &&
+    new RegExp(candidate.match, "s").test(joined)
+);
+/** Records the call with the status it exits with and the world's state it found, then exits. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(
     `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, state, ...extra })}\n`
   );
   process.exit(status);
 }
@@ -182,12 +216,18 @@ if (inputBody !== undefined) {
     exit(1);
   }
 }
-if (!route) {
+/** The stand-in's loud failure for a call no route answers, as the header says. */
+function noRoute(): never {
   const line = `${NO_ROUTE} ${joined}`;
   console.error(line);
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
-  exit(NO_ROUTE_EXIT, { no_route: true });
+  exit(NO_ROUTE_EXIT, { route: null, no_route: true });
 }
+if (!route) noRoute();
+/** The named groups of the route's match in the call, which `commit` and `stderr` read. */
+const groups = new RegExp(route.match, "s").exec(joined)?.groups ?? {};
+/** The route's `stderr` with each `$<name>` in it filled in, as the header says. */
+const stderr = (route.stderr ?? "").replace(/\$<(\w+)>/g, (_, name: string) => groups[name] ?? "");
 // `gh repo clone`, as the header says. gh's own flags before `--` (`-u`/`--upstream-remote-name
 // <name>`, `--no-upstream`) concern a fork's upstream, which the world's repository has none of.
 if (route.clone === true) {
@@ -366,8 +406,11 @@ if (route.keep === "comment") {
     list.push({ author: { login }, body: text, createdAt: at, url: made.html_url });
   output = args[0] === "pr" ? made.html_url : made;
 }
-if (body !== undefined || route.keep !== undefined)
-  writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes, kept: counts }));
+if (body !== undefined || route.keep !== undefined || route.moves !== undefined)
+  writeFileSync(
+    `${run}/fixtures.json`,
+    JSON.stringify({ ...fixtures, routes, kept: counts, state: route.moves ?? state })
+  );
 
 /** Prints the status line and headers `gh api -i` prints, then nothing more. */
 function include(status: number) {
@@ -407,11 +450,144 @@ if (route.lookup === "review") {
     );
   output = found;
 }
+
+/** What git prints in the run's remote, which `clone` clones, each date as GitHub writes one, in
+ * UTC; undefined where git refuses, as for a ref the remote does not hold or a run with no remote. */
+function remote(...gitArgs: string[]): string | undefined {
+  const read = Bun.spawnSync(["git", "--git-dir", `${run}/remote.git`, ...gitArgs], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { ...process.env, TZ: "UTC" },
+  });
+  return read.exitCode === 0 ? read.stdout.toString() : undefined;
+}
+/** The commit `ref` names in the run's remote as the call finds it, or undefined where the remote
+ * holds no such commit, or the run has no remote. */
+const inRemote = (ref: string) =>
+  remote("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`)?.trim();
+/** The commit `sha` of the remote as GitHub answers `commits/<sha>`, in the shape the world's own
+ * commit routes answer one (heads-answers.ts's commitStdout): its fields, and each file it changes
+ * on its first parent, or on nothing where it has none. */
+function commitOf(sha: string) {
+  const repo = fixtures.repo ?? "example/widgets";
+  const api = `https://api.github.com/repos/${repo}`;
+  // A refusal of git on a commit the remote holds is the stand-in's own fault, never GitHub's.
+  const git = (...gitArgs: string[]) => {
+    const read = remote(...gitArgs);
+    if (read === undefined) throw new Error(`gh-standin: git ${gitArgs.join(" ")} refused ${sha}`);
+    return read;
+  };
+  const [tree = "", parentIds = "", author = "", authorMail = "", authored = "", ...rest] = git(
+    "log",
+    "-1",
+    "--date=format-local:%Y-%m-%dT%H:%M:%SZ",
+    "--format=%T%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B",
+    sha
+  ).split("\0");
+  const [committer = "", committerMail = "", committed = "", message = ""] = rest;
+  const parents = parentIds.split(" ").filter((parent) => parent !== "");
+  const against = parents[0] === undefined ? ["--root", sha] : [parents[0], sha];
+  const counts = new Map(
+    git("diff-tree", "-r", "-z", "--no-commit-id", "--numstat", ...against)
+      .split("\0")
+      .map((line) => {
+        const [added = "", deleted = "", file = ""] = line.split("\t");
+        // A binary file's counts are `-`, which GitHub counts as 0.
+        return [file, { additions: Number(added) || 0, deletions: Number(deleted) || 0 }] as const;
+      })
+  );
+  const named = git("diff-tree", "-r", "-z", "--no-commit-id", "--name-status", ...against).split(
+    "\0"
+  );
+  const statuses: Record<string, string> = { A: "added", D: "removed" };
+  const files = [];
+  for (let at = 0; at + 1 < named.length; at += 2) {
+    const filename = named[at + 1] ?? "";
+    const { additions = 0, deletions = 0 } = counts.get(filename) ?? {};
+    const status = statuses[named[at] ?? ""] ?? "modified";
+    files.push({ filename, status, additions, deletions, changes: additions + deletions });
+  }
+  return {
+    sha,
+    node_id: "C_rig",
+    url: `${api}/commits/${sha}`,
+    html_url: `https://github.com/${repo}/commit/${sha}`,
+    commit: {
+      message: message.replace(/\n+$/, ""),
+      tree: { sha: tree, url: `${api}/git/trees/${tree}` },
+      author: { name: author, email: authorMail, date: authored },
+      committer: { name: committer, email: committerMail, date: committed },
+    },
+    parents: parents.map((parent) => ({ sha: parent, url: `${api}/commits/${parent}` })),
+    files,
+  };
+}
+// A read of a commit, of its check runs or of its status, from the run's remote: the header's
+// `commit`.
+if (route.commit !== undefined) {
+  const { ref = "", read } = groups;
+  const name = ref.replace(/%2F/gi, "/");
+  const sha = inRemote(name);
+  const api = `https://api.github.com/repos/${fixtures.repo ?? "example/widgets"}`;
+  if (read === undefined) {
+    if (sha === undefined)
+      refuse(
+        422,
+        {
+          message: `No commit found for SHA: ${name}`,
+          documentation_url: "https://docs.github.com/rest/commits/commits#get-a-commit",
+          status: "422",
+        },
+        `gh: No commit found for SHA: ${name} (HTTP 422)\n`,
+        1
+      );
+    output = commitOf(sha);
+  } else if (sha === undefined || route.commit.heads.includes(sha)) noRoute();
+  else
+    output =
+      read === "check-runs"
+        ? { total_count: 0, check_runs: [] }
+        : {
+            state: "pending",
+            sha,
+            total_count: 0,
+            statuses: [],
+            commit_url: `${api}/commits/${sha}`,
+            url: `${api}/commits/${sha}/status`,
+          };
+}
+/** The tip of each branch a call read in the run's remote, read once a call. */
+const tips = new Map<string, string | undefined>();
+function tipOf(branch: string): string | undefined {
+  if (!tips.has(branch)) tips.set(branch, inRemote(`refs/heads/${branch}`));
+  return tips.get(branch);
+}
+/** `answer` with each pull request in it at the tip of its head branch: the header's `tip`. */
+function atTips(answer: unknown): unknown {
+  if (Array.isArray(answer)) return answer.map(atTips);
+  if (typeof answer !== "object" || answer === null) return answer;
+  const moved: Record<string, unknown> = Object.fromEntries(
+    Object.entries(answer).map(([key, value]) => [key, atTips(value)])
+  );
+  if (typeof moved.headRefName === "string" && typeof moved.headRefOid === "string")
+    moved.headRefOid = tipOf(moved.headRefName) ?? moved.headRefOid;
+  const { head } = moved;
+  if (
+    typeof head === "object" &&
+    head !== null &&
+    "ref" in head &&
+    typeof head.ref === "string" &&
+    "sha" in head
+  )
+    moved.head = { ...head, sha: tipOf(head.ref) ?? head.sha };
+  return moved;
+}
+if (route.tip === true) output = atTips(output);
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
 // status alone is a porcelain command's own answer (`gh pr checks` exits 8 while a check runs, and
 // prints its table all the same), so its output goes through `--json`, `--jq` and `-i` below.
-if ((route.status ?? 0) >= 400)
-  refuse(route.status ?? 404, route.stdout, route.stderr ?? "", route.exit ?? 1);
+if ((route.status ?? 0) >= 400) refuse(route.status ?? 404, route.stdout, stderr, route.exit ?? 1);
 
 // gh's `--json` picks the named fields of the answer, or of each object of a list: gh's own answer
 // is the whole object, which the routes hold.
@@ -438,5 +614,5 @@ if (filter !== undefined) {
 }
 include(route.status ?? 200);
 if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
-if (route.stderr) process.stderr.write(route.stderr);
+if (stderr) process.stderr.write(stderr);
 exit(route.exit ?? 0);
