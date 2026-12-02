@@ -2073,6 +2073,10 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
   expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
 });
 
+test("a project.controller_changed refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2161,6 +2165,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "project.access_changed": event(
     "project.access_changed",
     { change: "owner", project: "PROJ" },
+    { issue_key: null, project: "PROJ" }
+  ),
+  "project.controller_changed": event(
+    "project.controller_changed",
+    { previous_session: null, session: "controller-session", written_at: "2026-01-01T00:00:00Z" },
     { issue_key: null, project: "PROJ" }
   ),
   "project.created": event("project.created", {}, { issue_key: null }),

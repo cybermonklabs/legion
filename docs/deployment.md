@@ -863,6 +863,8 @@ Dispatch identity the broker can issue").
 The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
 `worker_backends` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of the deployment yet.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
+Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
+The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
