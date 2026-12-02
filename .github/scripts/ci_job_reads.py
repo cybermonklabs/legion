@@ -3088,6 +3088,22 @@ def parity_fuzz_reads():
     )
 
 
+# The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
+# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+GO_CPU_START = "Record the runner's facts and start its CPU sample"
+GO_CPU_REPORT = "Report the CPU time of each test binary"
+
+
+def go_cpu_reads(job, workflow=""):
+    """The CPU record's two actions, and the script both run, in `job`'s two steps of them."""
+    start, report = at(job, GO_CPU_START, workflow), at(job, GO_CPU_REPORT, workflow)
+    return reads(
+        (".github/actions/go-cpu-start/**", start),
+        (".github/actions/go-cpu-report/**", report),
+        (".github/scripts/go-cpu-runner.py", f"{start} and {report} run it through their actions"),
+    )
+
+
 # The check that no migration a database may have run is edited without its replaces line: a
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the

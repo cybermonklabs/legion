@@ -3954,6 +3954,93 @@ satisfy, would name each file. The package's untagged tests run in a unit leg;
 `.github/scripts/ci_job_reads.py#BASEBUILD_COMPILE_SCRIPT` pins the step, and
 `.github/scripts/ci_job_reads.py#TAG_RUNS` names that leg.
 
+## Why envoy-go-race-impossible starts a second Postgres
+
+The priorities read's four tests over its corpus of production's counts run on a Postgres that
+preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
+bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
+on such a server. A server loads that module only at its start, and the job's Postgres service
+starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
+which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
+nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
+(.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
+which the runner already holds, on port 5433, with the settings those checks name, and holds it
+to preloading the module before the step "Test what the race build cannot run at all or at full
+size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
+## The CPU time of each envoy-go test binary
+
+Each Go job of `.github/workflows/ci-job-envoy-go.yaml` but envoy-go-differential records, for each
+test binary its go tests run, the package, the wall seconds and the user and system CPU seconds, so
+that a job's time can be split by package and compared across the runners of one label, whose CPUs
+differ. envoy-go-differential runs no go test whose binary go starts: `differential.sh` builds
+each revision's test binary with `go test -c`, which builds it under the job's GOFLAGS as it would
+without them, and runs it itself, so no row is written for it and the job has neither step below.
+
+The file's workflow-level `env:` sets GOFLAGS to
+`-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py`. go applies a GOFLAGS entry only to a
+command that takes the flag: `go test` and `go run` take `-exec` and run each binary through the
+wrapper, and `go vet`, `go list`, `go build` and `go env` ignore it (go-cpu.test.sh's W12 holds
+this of go test, go run, go vet and go list). So that one line reaches every go test of the five
+other jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those
+the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's
+own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the
+pins of `.github/ci-gates/envoy-go.py` and the hashes
+`.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
+the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
+exits as the binary did; its header says what it passes on and what a row holds.
+`database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
+(control 1's loop over four packages runs two of them four times each, and the loop over the two
+variables, each unset and then empty, runs one four times), each replacing the job's, so it puts
+the job's `-exec=` entry first in each of them, and points GO_CPU_DIR at the job's directory.
+
+The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
+It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
+It takes the value only whole, and only in a workflow's or a job's `env:`.
+It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
+`.github/ci-gates/envoy-go.py` reads the wrapper, so a change to the wrapper alone selects envoy-go, and the value is taken for the steps envoy-go runs.
+The grant is the job's, not the file's.
+`.github/workflows/ci.yaml` holds the envoy-go job beside every other job, and a file that two jobs call runs its steps for each of them.
+In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
+Another `-exec`, the value beside another entry and the value in a step's `env:` are refused.
+
+Two steps around each job's tests print what the rows add up to:
+
+- "Record the runner's facts and start its CPU sample" (`.github/actions/go-cpu-start`), right after
+  the cache restore, runs `go-cpu-runner.py start`. It prints one `go-cpu runner:` line (the CPU
+  parts and their counts, the CPUs the job may use, the memory, the kernel, a fixed SHA-256 probe on
+  one CPU and on all of them, the Go build cache's entries, GOFLAGS and the CPU model) and the raw
+  lscpu and /proc/cpuinfo in a collapsed group, keeps the same under
+  `$RUNNER_TEMP/go-test-events/cpu/runner/` with /proc/stat as the job's start, and leaves a sampler
+  appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
+  (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
+  be one more process there.
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
+  job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
+  /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
+  `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
+  entries the job added and the CPU of the job's Postgres containers (the service, and
+  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
+  "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+
+The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
+too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
+`timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
+and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
+from failing the job or its tests, since no test result may depend on the record. Each job's
+`timeout-minutes` and `JOB_TIMEOUT_MINUTES` grew by those 3: the
+legs and envoy-go-skips from 35 to 38, envoy-go-race-impossible from 45 to 48, envoy-go-natslive from 50 to 53 and
+envoy-go-alone from 175 to 178. envoy-go-checks, which runs no go test, runs the same two steps, its
+report printing the usage line alone (`rows: "false"`, with no Postgres and no upload), and its
+limit went from 30 to 33.
+
+With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
+cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
+`-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
+
 ## The envoy-infra module, its own workspace and its live tests
 
 The envoy-infra Pulumi plugin's module (packages/envoy/infra). It is not in the root go.work:
