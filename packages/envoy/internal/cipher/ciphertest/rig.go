@@ -512,14 +512,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// (enroll.Service.podUnderTokenLogin).
 	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
 	if cluster := config.cluster; cluster != nil {
-		// One key cache serves the verifier, as the broker's own wiring keeps one per issuer
-		// (oidc.NewWithKeys); its discovery and its key reads both go out through the client.
-		keys, err := oidc.NewKeys(gooidc.ClientContext(context.Background(), cluster.client), cluster.issuer)
-		if err != nil {
-			t.Fatalf("oidc.NewKeys(%s): %v", cluster.issuer, err)
-		}
-		keys.HTTPClient = cluster.client
-		podVerifier = oidc.NewWithKeys(cluster.issuer, cluster.audience, keys)
 		serviceLogins, servicesByAccount = cluster.logins, cluster.services
 	}
 	// BROKER_POD_REGISTRARS: DaemonAccount, the one registrar, listed for WorkerAccount and both
@@ -538,9 +530,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer)
+	identities, audience := newIdentities(t, issuer, config.cluster)
 	enr := &enroll.Service{
-		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
+		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{audience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}
@@ -660,14 +652,32 @@ func Caller(t *testing.T, name string) api.Account {
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
 
 // newIdentities is the identity registry a rig's broker trades on, built as cmd/cipherd builds it
-// from its identity settings: its one stand-in issuer is both the cluster, whose tokens a pod
-// enrolls and a listed caller authenticates with at podAudience, and GitHub; it lists the four
-// accounts and the one workflow the Rig's constants name, and it lists no machine, so there is no
-// box a person could have signed in on and no domain to hold one to.
-func newIdentities(t *testing.T, issuer *oidctest.Issuer) *identity.Registry {
+// from its identity settings, and the audience its pods enroll at: its one stand-in issuer is both
+// the cluster, whose tokens a pod enrolls and a listed caller authenticates with at podAudience,
+// and GitHub; it lists the four accounts and the one workflow the Rig's constants name, and it
+// lists no machine, so there is no box a person could have signed in on and no domain to hold one
+// to. Under WithClusterIssuer the cluster is that cluster in place of the stand-in, at its
+// audience, its discovery document and its keys read through its client.
+func newIdentities(t *testing.T, issuer *oidctest.Issuer, cluster *clusterIssuer) (*identity.Registry, string) {
 	t.Helper()
+	k8sIssuer, audience := issuer.URL(), podAudience
+	keysFor := func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) }
+	if cluster != nil {
+		k8sIssuer, audience = cluster.issuer, cluster.audience
+		keysFor = func(ctx context.Context, url string) (*oidc.Keys, error) {
+			if url != cluster.issuer {
+				return oidc.NewKeys(ctx, url)
+			}
+			keys, err := oidc.NewKeys(gooidc.ClientContext(ctx, cluster.client), url)
+			if err != nil {
+				return nil, err
+			}
+			keys.HTTPClient = cluster.client
+			return keys, nil
+		}
+	}
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
-		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
+		"BROKER_K8S_OIDC_ISSUER": k8sIssuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE": githubAudience,
@@ -676,11 +686,11 @@ func newIdentities(t *testing.T, issuer *oidctest.Issuer) *identity.Registry {
 			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	}), keysFor)
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
-	return identities.Registry
+	return identities.Registry, audience
 }
 
 // Identities is a broker's identity registry with no issuer and no entry, built through
@@ -778,7 +788,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer)
+		identities, _ = newIdentities(t, issuer, nil)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
