@@ -397,10 +397,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 }
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone and its
-// upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
-// clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer and
-// `jj new <head>` in the clone, in a checkout place.
+// the stale locks under its git directory removed, its github remote set to the repository's URL
+// under the request's GitHub base (restoreGitHubRemote), origin set again to the shared clone and
+// its upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the
+// shared clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer
+// and `jj new <head>` in the clone, in a checkout place.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
 	if log == nil {
@@ -408,6 +409,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 	}
 	why := "a review clone's only writer is its reviewer, which is not running while its launch provisions"
 	if err := removeLocksUnder(filepath.Join(request.Dir, ".git"), time.Now(), log, why); err != nil {
+		return err
+	}
+	if err := restoreGitHubRemote(ctx, run, request.Dir, request.Repo, request.GitHubURL); err != nil {
 		return err
 	}
 	head, err := func() (string, error) {
@@ -456,6 +460,17 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone string) err
 		}
 	}
 	return nil
+}
+
+// restoreGitHubRemote sets the URL of the review clone's github remote (ReviewGitHubRemote) at dir
+// to repository's URL under the base github, as the one value of its key, as addGitHubRemote made
+// it: a clone made under another base names that base's URL, which the reviewer's credential
+// helper, scoped to the base it is told now, answers nothing for, so its `git fetch github` and gh
+// would fail.
+func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository ghrepo.Repository, github GitHubBase) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "config", "--replace-all", "remote." + ReviewGitHubRemote + ".url", github.RepositoryURL(repository)}
+	_, err := RunChecked(ctx, run, argv, reviewProvisionEnv, dir)
+	return err
 }
 
 // addGitHubRemote adds the review clone's remote of repository on GitHub under the base github

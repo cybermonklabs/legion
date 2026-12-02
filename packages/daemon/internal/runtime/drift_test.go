@@ -9,8 +9,8 @@ import (
 // stands where the declarations put it, with the reason beside it.
 var (
 	drainingKinds = []DriftKind{
-		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed,
+		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftGitHubBase,
+		DriftRoleOverlays, DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
@@ -20,7 +20,7 @@ var (
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
-// mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
+// mounts, the disk, the sandbox class, the GitHub base, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks and an exchange identity its roles are still served a credential under drain; the
 // account, the two gh layouts from before contract 152, the enrollment, the exchange identity a
 // launch into the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape

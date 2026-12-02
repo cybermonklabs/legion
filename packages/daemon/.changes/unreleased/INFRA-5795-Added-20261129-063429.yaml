@@ -19,9 +19,13 @@ body: |-
     `workspace-init` and a repository cache pod are handed it as `--github-url`, and each role is
     told it as `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh` read, taking a
     value that is no base as `https://github.com`; the name is the runtime's own, so a
-    `runtime.kubernetes.pod.env` entry naming it is refused. A change of the key reaches a pod as
-    it is next started, and a repository cache as the daemon's next ensure of it makes its pod
-    again.
+    `runtime.kubernetes.pod.env` entry naming it is refused. A pod records the base it was made
+    under in its shape (a `github` member, left out for GitHub's own base, so no pod made before
+    the key drifts), and a change of the key is drift of each pod made under the other base
+    (`github_base`, which drains): the pod keeps its base, whose URL its clones name, a role
+    started in it is told that base, and the issue's next pod after its release is made under the
+    base now. A reviewer's clone provisioned again names the base now as its `github` remote. A
+    repository cache takes the key as the daemon's next ensure of it makes its pod again.
 time: kubernetes`, an
     issue pod's `workspace-init` and a repository cache pod are handed it as `--github-url`, and
     each role is told it as `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh`

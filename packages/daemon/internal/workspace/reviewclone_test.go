@@ -790,6 +790,35 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	}
 }
 
+// A review clone made under one GitHub base and provisioned again under the other names the
+// repository's URL under the base of the provision as its github remote, in both directions, as a
+// clone made under that base does: the reviewer's credential helper is scoped to the base it is
+// told now, and gh and `git fetch github` read that remote. origin stays the shared clone.
+func TestAReviewCloneMadeUnderOneGitHubBaseIsProvisionedUnderTheOther(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	remotes := func() (string, string) {
+		return f.setup.Run(f.request.Dir, f.git, "config", "--local", "--get-all", "remote."+ReviewGitHubRemote+".url"),
+			f.setup.Run(f.request.Dir, f.git, "config", "--local", "--get-all", "remote.origin.url")
+	}
+	f.provision(t, f.request)
+	if github, _ := remotes(); github != (GitHubBase{}).RepositoryURL(f.request.Repo) {
+		t.Fatalf("the review clone made under GitHub's own base names %s as its %s remote, want %s", github, ReviewGitHubRemote, GitHubBase{}.RepositoryURL(f.request.Repo))
+	}
+	for _, base := range []GitHubBase{HTTPGitHub, {}} {
+		request := f.request
+		request.GitHubURL = base
+		f.provision(t, request)
+		github, origin := remotes()
+		if want := base.RepositoryURL(request.Repo); github != want {
+			t.Errorf("the review clone provisioned again under %s names %s as its %s remote, want %s", base.URL(), github, ReviewGitHubRemote, want)
+		}
+		if origin != "file://"+request.Clone {
+			t.Errorf("the review clone provisioned again under %s names %s as origin, want the shared clone's file://%s", base.URL(), origin, request.Clone)
+		}
+	}
+}
+
 // gitCommandLog runs every command through Runner and keeps each git command it ran, its argv and
 // its environment.
 type gitCommandLog struct {

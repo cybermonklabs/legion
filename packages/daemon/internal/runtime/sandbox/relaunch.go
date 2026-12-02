@@ -728,7 +728,7 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	kind, _, _ := heldSessionStore(spec)
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, l.spec.Role), trades: r.tradesIn(&spec, l.spec.Role), store: kind,
-		checker: checker, recorded: recorded}
+		checker: checker, recorded: recorded, github: recordedGitHubBase(s, r.github)}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -93,5 +94,50 @@ func TestTheRuntimeRefusesAnOperatorsBase(t *testing.T) {
 	}
 	if !runtimeOwned[workspace.GitHubURLVar] {
 		t.Errorf("runtimeOwned holds no %s, so a spec could point a role at another base", workspace.GitHubURLVar)
+	}
+}
+
+// A pod's shape records the GitHub base the pod was made under, its URL where it is not GitHub's
+// own and nothing for GitHub's own (whose encoding the manifest goldens hold byte for byte), and a
+// daemon restarted under the other base reads the pod as drifted on the base alone, a kind that
+// drains. A role started in that kept pod is told the base its pod was made under, the one its
+// clones name, in both directions: its LEGION_GITHUB_URL and its git credential settings.
+func TestAKeptPodsRoleIsToldTheGitHubBaseThePodWasMadeUnder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		made, now workspace.GitHubBase
+	}{
+		{name: "made under http://github.com, restarted under GitHub's own", made: workspace.HTTPGitHub},
+		{name: "made under GitHub's own, restarted under http://github.com", now: workspace.HTTPGitHub},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) { o.GitHubURL = tc.made }))
+			loc := g.spawn(workerSpec(t))
+			if recorded := recordedGitHubBase(g.sandbox(loc.Sandbox.Name), tc.now); recorded != tc.made {
+				t.Fatalf("the pod's shape records the base %s, want %s, the one it was made under", recorded.URL(), tc.made.URL())
+			}
+			r2 := restartedOver(t, g, loc, func(o *Options) { o.GitHubURL = tc.now })
+			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Equal(kinds, []runtime.DriftKind{runtime.DriftGitHubBase}) {
+				t.Fatalf("PodDrift names the kinds %v, want the GitHub base alone", kinds)
+			}
+			if kept := resumeTester(t, g, r2, loc); kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("Resume replaced the pod %s with %s; the GitHub base drains, so the launch keeps it", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+			}
+			env := startEnv(startSent(t, g, 2))
+			if value, told := env[workspace.GitHubURLVar]; told != !tc.made.IsZero() || (told && value != tc.made.URL()) {
+				t.Errorf("the role started in the kept pod is told %s=%q (told: %t), want the pod's base %s", workspace.GitHubURLVar, value, told, tc.made.URL())
+			}
+			pairs := GitConfigPairs(tc.made)
+			if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(pairs)) {
+				t.Errorf("the role started in the kept pod is told GIT_CONFIG_COUNT=%s, want %d, the pairs of the pod's base", env["GIT_CONFIG_COUNT"], len(pairs))
+			}
+			for i, pair := range pairs {
+				if env["GIT_CONFIG_KEY_"+strconv.Itoa(i)] != pair[0] || env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)] != pair[1] {
+					t.Errorf("the role's GIT_CONFIG pair %d is %q=%q, want %q, the pod's base's", i, env["GIT_CONFIG_KEY_"+strconv.Itoa(i)], env["GIT_CONFIG_VALUE_"+strconv.Itoa(i)], pair)
+				}
+			}
+		})
 	}
 }

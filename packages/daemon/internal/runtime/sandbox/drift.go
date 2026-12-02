@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var (
@@ -93,7 +95,12 @@ const podShapeAnnotation = "legion.dev/pod-shape"
 // value, never the daemon's own derivation of it, which the daemon changes with its own releases:
 // volumes and mounts are runtime.kubernetes.pod's alone (Options.Pod), and resources the pod
 // kind's one reservation. Sandbox is where a microVM pod runs (sandboxShape), and nil for a gVisor
-// pod, which so records exactly what it recorded before the sandbox setting existed.
+// pod, which so records exactly what it recorded before the sandbox setting existed. GitHub is the
+// deployment's GitHub base the pod was made under (Options.GitHubURL), which its clones name as
+// their remotes: its URL where it is not GitHub's own, and empty, left out (omitempty), for GitHub's
+// own, so a shape under GitHub's own base encodes byte for byte as it did before the setting
+// existed, which the manifest goldens hold. A role started in a kept pod is told that base
+// (recordedGitHubBase).
 //
 // The field order is fixed and encoding/json's own: Go sorts a map's keys, so a ResourceList
 // encodes the same whatever order it was built in, and a resource.Quantity marshals as its own
@@ -107,6 +114,7 @@ type podShapeRecord struct {
 	Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
 	Disk      string                      `json:"disk"`
 	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
+	GitHub    string                      `json:"github,omitempty"`
 }
 
 // sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass
@@ -148,7 +156,7 @@ type sandboxMetadataShape struct {
 // operator's volumes and mounts, the size of the pod's disk, and, for a pod that runs in a
 // microVM, where that microVM runs and whether the pod keeps its volume (microVM, launch.microVM;
 // nil for a gVisor pod, which records no sandbox), its disk's class an issue pod's alone
-// (microVMDiskClass). An encoding failure is unreachable — every field is an API object, a string
+// (microVMDiskClass), and the GitHub base where it is not GitHub's own. An encoding failure is unreachable — every field is an API object, a string
 // or a bool — and is logged and recorded as no shape, compared by image alone.
 //
 // Every field is settled when the runtime is built and never written again, so the runtime calls
@@ -166,6 +174,10 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
+	var github string
+	if !r.github.IsZero() {
+		github = r.github.URL()
+	}
 	encoded, err := json.Marshal(podShapeRecord{
 		Image:     r.image,
 		Resources: kind.resources(r),
@@ -173,6 +185,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 		Mounts:    r.pod.VolumeMounts,
 		Disk:      r.volumeSize.String(),
 		Sandbox:   where,
+		GitHub:    github,
 	})
 	if err != nil {
 		r.log.Error("sandbox runtime: the pod shape cannot be encoded; pods will be compared by image alone", "error", err)
@@ -296,7 +309,34 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk " + was.Disk + ", now " + now.Disk})
 	}
 	named(runtime.DriftSandbox, was.Sandbox, now.Sandbox)
+	if was.GitHub != now.GitHub {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftGitHubBase,
+			Text: "GitHub base " + cmp.Or(was.GitHub, workspace.DefaultGitHubURL) + ", now " + cmp.Or(now.GitHub, workspace.DefaultGitHubURL)})
+	}
 	return drifted
+}
+
+// recordedGitHubBase is the GitHub base the pod of the Sandbox read as s was made under, as its
+// template's shape records it (podShapeRecord.GitHub), which a role started in that kept pod is
+// told (keptPod.github): its clones name that base. A template whose shape names none was made
+// under GitHub's own base, as was one that records no shape at all, written before the shape
+// existed and so before github_url did. A shape this daemon cannot read, or a base it does not
+// take, is the configuration now: that shape breaks (DriftUnreadableShape), and its round
+// replaces the pod.
+func recordedGitHubBase(s *sandbox, now workspace.GitHubBase) workspace.GitHubBase {
+	held := s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
+	if held == "" {
+		return workspace.GitHubBase{}
+	}
+	var record podShapeRecord
+	if err := json.Unmarshal([]byte(held), &record); err != nil {
+		return now
+	}
+	base, err := workspace.ParseOptionalGitHubURL("the pod's recorded GitHub base", record.GitHub)
+	if err != nil {
+		return now
+	}
+	return base
 }
 
 // shapeValue is one part of a shape as a drift reason names it: its own JSON, which is how the

@@ -522,6 +522,11 @@ type keptPod struct {
 	// served tarball for the reconnected session, then tells that digest to the role.
 	checker  string
 	recorded bool
+	// github is the GitHub base this pod was made under, as its shape records it
+	// (recordedGitHubBase), which its clones name as their remotes; and so the one its role is
+	// told (launch.githubBase), until a release of the pod builds the next one under the base now
+	// (DriftGitHubBase, which drains).
+	github workspace.GitHubBase
 }
 
 // leakCheckerAnnotation records on a pod template's metadata the manifest digest of the
@@ -534,6 +539,16 @@ type keptPod struct {
 // pod builds the next one under the setting (leakCheckDrift, which drains); told the digest now it
 // would start no agent at all.
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
+
+// githubBase is the GitHub base this launch's generation is told (gitConfigEnvFor,
+// workspace.GitHubURLVar): the one the live pod it keeps was made under (keptPod.github), and the
+// deployment's own for a launch that builds the pod itself.
+func (l launch) githubBase(r *Runtime) workspace.GitHubBase {
+	if l.kept != nil {
+		return l.kept.github
+	}
+	return r.github
+}
 
 // leakChecker is the manifest digest this launch's generation is told (leakguard.CheckerVar): the
 // one the live pod it keeps records (keptPod.checker), and the deployment's own for a launch that
@@ -2025,9 +2040,9 @@ func (r *Runtime) LaunchBound() time.Duration {
 // would run a program another role planted in the clone, the fsmonitor and the hooks, turned off
 // (GitConfigEnv); other settings of the shared clone can still run one. The reviewer's git reads
 // no global or system configuration either, and the fsmonitor off and the hooks at /dev/null
-// after those pairs (gitConfigEnvFor). The deployment's GitHub base, where it is not GitHub's
-// own, is LEGION_GITHUB_URL (workspace.GitHubURLVar). A Claude Code role, and no other, is also
-// told Claude Code's own three (claudelaunch.Environment, runsClaude) and the
+// after those pairs (gitConfigEnvFor). The launch's GitHub base (launch.githubBase), where it is
+// not GitHub's own, is LEGION_GITHUB_URL (workspace.GitHubURLVar). A Claude Code role, and no
+// other, is also told Claude Code's own three (claudelaunch.Environment, runsClaude) and the
 // session its launcher keeps (claudelaunch.SessionVariable). An Oh My Pi role that resumes a
 // recorded session, and no other launch, is told last that the session is its alone
 // (runtime.SessionExclusiveVariable=1).
@@ -2055,15 +2070,16 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, gitConfigEnvFor(spec.Role, r.github)...)
-	// The deployment's GitHub base (Options.GitHubURL), told where it is not GitHub's own, so the
-	// `legion` processes the role runs that reach GitHub reach the base: `legion git-credential`,
-	// `legion gh`'s child and the leak guard's read of a push's destination
-	// (workspace.GitHubURLVar). GitHub's own base tells nothing, and its roles reach
-	// https://github.com. The name is the runtime's (runtimeOwned) in every pod, so neither a spec
-	// nor an operator's pod env may point a role at another base.
-	if !r.github.IsZero() {
-		add(workspace.GitHubURLVar, r.github.URL())
+	github := l.githubBase(r)
+	env = append(env, gitConfigEnvFor(spec.Role, github)...)
+	// The GitHub base of the launch (launch.githubBase: the deployment's, or the one a kept pod was
+	// made under), told where it is not GitHub's own, so the `legion` processes the role runs that
+	// reach GitHub reach the base: `legion git-credential`, `legion gh`'s child and the leak guard's
+	// read of a push's destination (workspace.GitHubURLVar). GitHub's own base tells nothing, and
+	// its roles reach https://github.com. The name is the runtime's (runtimeOwned) in every pod, so
+	// neither a spec nor an operator's pod env may point a role at another base.
+	if !github.IsZero() {
+		add(workspace.GitHubURLVar, github.URL())
 	}
 	// The shared public leak check every write of this role runs first: its `legion gh` and its
 	// pushes each resolve PUBLIC_LEAK_CHECK before anything else (leakguard's Resolve) and, told
