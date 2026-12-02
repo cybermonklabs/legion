@@ -60,10 +60,12 @@ const (
 	aloneProcessAckWait = 2 * aloneProcessWindow
 	// processStoreRequestWait is the JetStream request wait for the spent-proof bucket, session
 	// registry, known-session store, interest and role claim registry and Legion agent registry
-	// store in the listener binaries these rigs start (storeRequestWaitBuild, aloneListenerBinary
-	// and send_state_test.go's secondListenerBinary), so no store call a row needs answered ends at
-	// 10 s. It is past every guard that runs these rows, today envoy-go-race's 30-minute -timeout
-	// for cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml).
+	// store, and each other bound main.go's storeRequestWaitBuild names, in the listener binaries
+	// these rigs start (storeRequestWaitBuild, aloneListenerBinary and send_state_test.go's
+	// secondListenerBinary), so no store call a row needs answered ends at 10 s; it is also the
+	// alone rigs' route budget (sendRequestBudgetBuild, aloneListenerBinary). It is past every guard
+	// that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+	// (.github/workflows/ci-job-envoy-go-race.yaml); a guard raised to reach the value moves it.
 	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
@@ -434,27 +436,32 @@ func (r *processRig) readWakes(t *testing.T) {
 // aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
 // -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>
 // -X main.consumerAckWaitBuild=<aloneProcessAckWait>
-// -X main.storeRequestWaitBuild=<processStoreRequestWait>". publishAckWaitBuild bounds a wake report
-// attempt, and the main client's wait for the stream's acknowledgement of it, by an hour, longer
-// than any run of a test, where a deployment's are bounded by wakeReportAttempt and the bus's own
-// bound. A report the stream stored and acknowledged only after that bound would be sent back and
-// stored again at the next delivery, so on a loaded machine a row would read two reports, or a
-// NAK where it waits for the listener's acknowledgement of the delivery that reported the wake.
+// -X main.storeRequestWaitBuild=<processStoreRequestWait>
+// -X main.sendRequestBudgetBuild=<processStoreRequestWait>". publishAckWaitBuild bounds a wake
+// report attempt, and the main client's wait for the stream's acknowledgement of it, by an hour,
+// longer than any run of a test, where a deployment's are bounded by wakeReportAttempt and the
+// bus's own bound, and it is the floor of the Legion hand-off's window (legionHandoffWindow). A
+// report the stream stored and acknowledged only after that bound would be sent back and stored
+// again at the next delivery, so on a loaded machine a row would read two reports, or a NAK where
+// it waits for the listener's acknowledgement of the delivery that reported the wake.
 // consumerAckWaitBuild makes the ack wait of the listener's durable aloneProcessAckWait, where a
 // deployment's is consumerAckWait, 60 s: a listener that held a delivery past 60 s would have the
 // server deliver it again, and that delivery would end the agent wait before the row moved it, so
 // row e would read a wake report stored before its session registered again. storeRequestWaitBuild
 // sets the JetStream request wait of the listener's spent-proof bucket, session registry,
-// known-session store, interest and role claim registry and Legion agent registry store to
-// processStoreRequestWait, so no bucket call during start or serving ends at 10 s. Built so, no
-// row's verdict depends on how soon an acknowledgement comes or how long a delivery's work takes.
-// No row reads any of these build values.
+// known-session store, interest and role claim registry and Legion agent registry store, and each
+// other bound main.go's storeRequestWaitBuild names, to processStoreRequestWait, so no bucket call
+// during start or serving ends at 10 s. sendRequestBudgetBuild sets the routes' budget to the same
+// value, and scales each bound the routes wrap with it (sendRequestBound), so no route ends a call
+// a row needs answered at 3.5 s. Built so, no row's verdict depends on how soon an acknowledgement
+// comes or how long a delivery's work takes. No row reads any of these build values.
 func aloneListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name: "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() +
-			" -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String() + " -X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+			" -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String() + " -X main.storeRequestWaitBuild=" + processStoreRequestWait.String() +
+			" -X main.sendRequestBudgetBuild=" + processStoreRequestWait.String()},
 	})
 }
 
@@ -800,12 +807,20 @@ func unmovedClock() *clocktest.Fake {
 
 // heldToTheGiveUp is a clock nothing moves before the shared give-up (testwait.GiveUpAt), for a
 // clock of the test's own process whose bounds no verdict of the row reads: none of them ends a
-// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). At the
-// give-up it moves past every bound armed on it since it was made, on a goroutine of its own
+// call the row needs answered, however slowly the machine runs (INFRA-3149's R4). Once the give-up
+// has come, a function on the real clock runs: it reads what is armed on the fake, a reading that
+// moves nothing, first fails the test, naming the move and those deadlines, and only then moves
+// the fake past every bound armed on it since it was made, on a goroutine of its own
 // (clocktest.Fake.StartMove, which nobody joins), so a call that is never answered still ends
-// there and the row's own wait fails naming it: a start whose server never answers ends at its
-// hang guard (startGuardAtGiveUp), a route held open at its budget. A run that reaches no
-// give-up never moves it, and under -timeout 0 there is no give-up to move it.
+// there: a start whose server never answers ends at its hang guard (startGuardAtGiveUp), a route
+// held open at its budget. The row has failed before anything moves, so nothing the move makes
+// happen can turn into a pass: a row's own waits (testwait) give up at the same moment and read
+// their condition once more, and a bound that the move fires must not be read as the answer the
+// row waited for. The moment is read once, here, and a cleanup stops the function, so a row that
+// ends before it is neither failed nor moved by it: the function runs under a lock it shares with
+// the cleanup and does nothing once the cleanup has run, so it never calls t after the row has
+// ended, and it fails the test with Errorf, since it runs off the test goroutine. A run that
+// reaches no give-up never moves it, and under -timeout 0 there is no give-up to move it.
 func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
 	fake := unmovedClock()
 	end, bounded := testwait.GiveUpAt(t)
@@ -818,14 +833,33 @@ func heldToTheGiveUp(t testing.TB) *clocktest.Fake {
 	// timer, a report's five-minute budget under a short -timeout) ends there too.
 	left := end.Sub(testwait.Now())
 	span := left + time.Minute
+	// mu orders the function against the cleanup, and done is whether the cleanup has run.
+	var mu sync.Mutex
+	done := false
 	move := time.AfterFunc(left, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return
+		}
+		armed := fake.Armed()
+		past := "none is armed on it now"
+		if len(armed) > 0 {
+			past = fmt.Sprintf("the deadlines armed on it now: %v", armed)
+		}
+		t.Errorf("the test's give-up passed with a clock held to the give-up still held: heldToTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; %s", past)
 		target := fake.Now().Add(span)
-		if armed := fake.Armed(); len(armed) > 0 && armed[len(armed)-1].After(target) {
+		if len(armed) > 0 && armed[len(armed)-1].After(target) {
 			target = armed[len(armed)-1]
 		}
 		fake.StartMove("the move of a clock held to the give-up past every bound armed on it", target)
 	})
-	t.Cleanup(func() { move.Stop() })
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+		move.Stop()
+	})
 	return fake
 }
 

@@ -252,22 +252,30 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // interest and role claim registry (store.WithRequestWait) and Legion agent registry store
 // (legionagents.WithOpenWait, legionagents.WithReadWait), and for each bus connection of the start
 // (natsStart.options), as the wait of the JetStream requests nats.go runs for its client
-// (bus.WithRequestWait) and as the start's hang guard of each bucket opened on it, its stream's
-// ensure and its keeper's steps (bus.WithStartHangGuard). It is also a registration's budget
+// (bus.WithRequestWait), as the start's hang guard of each bucket opened on it, its stream's
+// ensure and its keeper's steps (bus.WithStartHangGuard), and as the bound of each bucket read the
+// bus bounds itself on it (bus.WithBucketReadTimeout). It is also a registration's budget
 // (listenerDeps.registrationBudget) and the bound of a registration's own consumer call
 // (sessionDelivery.registrationCallBudget), the two bounds budgetsUntilTheDeadline sets in a
-// test's own process. The rigs that run the listener's binary set it with -ldflags
+// test's own process, and, through storeRequestWaitOr, each other bound that waits for the server's
+// answers on a path the rows need answered: /healthz's bus checks (healthzBudget), the HTTP
+// server's header read and answer write (newHTTPServer), the Legion hand-off's registry read
+// (legionRegistryReadBound), a kept lane's head read and holder resolution and a role's claim read
+// (role_keep.go), and a relay restart's consumer calls (session_relay.go). The rigs that run the
+// listener's binary set it with -ldflags
 // "-X main.storeRequestWaitBuild=2h0m0s" (agent_subject_wake_test.go's aloneListenerBinary, which
 // new_durable_replay_test.go's rig builds too, and send_state_test.go's secondListenerBinary). No
 // shared test give-up reaches a child process, so those rigs set a value past every guard that runs
 // their rows: envoy-go-race's 30-minute -timeout for cmd/listener, the job that runs its untagged
 // tests (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (.github/go-legs.yaml). It is empty in every deployed
-// build, where each of those stores keeps its default, legionagents.ReadTimeout for the Legion
-// agent registry's reads and 10 s for the rest, each bus connection the bus's own waits, 10 s for a
-// JetStream request and 36 s for the start's hang guard, and a registration the route's budget
-// (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s).
+// that leave cmd/listener to the race lane (.github/go-legs.yaml); a guard raised past it moves it
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). It is empty in
+// every deployed build, where each of those stores keeps its default, legionagents.ReadTimeout for
+// the Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
+// 10 s for a JetStream request and 36 s for the start's hang guard, a registration the route's
+// budget (3.5 s) and its consumer call sessionConsumerCallTimeout (5 s), and each other bound its
+// own value.
 var storeRequestWaitBuild string
 
 // storeRequestWait is storeRequestWaitBuild when a test build set it, and 0 otherwise, which leaves
@@ -282,6 +290,15 @@ func storeRequestWait() time.Duration {
 		panic("main.storeRequestWaitBuild is " + strconv.Quote(storeRequestWaitBuild) + ", which is no positive duration")
 	}
 	return wait
+}
+
+// storeRequestWaitOr is storeRequestWait in a test build that set storeRequestWaitBuild, and bound
+// in every other build.
+func storeRequestWaitOr(bound time.Duration) time.Duration {
+	if wait := storeRequestWait(); wait > 0 {
+		return wait
+	}
+	return bound
 }
 
 // warnIgnoredEnv writes one WARN naming an environment variable this listener no longer reads,
@@ -763,7 +780,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func() map[strin
 			writeHealth(w, http.StatusOK, map[string]any{"status": "starting"}, issuers)
 			return
 		}
-		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), storeRequestWaitOr(healthzBudget))
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats unavailable"}, issuers)
@@ -879,7 +896,9 @@ func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) roleClaimRepair
 	return health
 }
 
-// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk().
+// healthzBudget bounds the bus checks of one /healthz or /readyz answer, armed on d.clk(). A test
+// build that set storeRequestWaitBuild bounds them by that wait instead (storeRequestWaitOr),
+// since the rigs that run the listener's binary wait for /healthz to answer healthy.
 const healthzBudget = 3 * time.Second
 
 // busAnswers is the bus check /healthz and /readyz share: a flush of the listener's connection, a
@@ -987,15 +1006,18 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header within
 // ReadHeaderTimeout, 10 s, and its body within readTimeout from the request's start (main passes
 // 10 s; slowbody_test.go passes a short one, a value no verdict reads), and writes its answer
-// within WriteTimeout, 10 s from the end of the header. The GitHub webhook route alone moves its
-// own connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take
-// longer than that to arrive; every other route keeps these.
+// within WriteTimeout, 10 s from the end of the header. A test build that set
+// storeRequestWaitBuild gives the header read and the answer's write that wait instead
+// (storeRequestWaitOr), so neither ends a request a row needs answered while its route runs within
+// the build's longer budget. The GitHub webhook route alone moves its own connection's deadlines
+// (webhook.GitHubHandler), since a large delivery's body can take longer than that to arrive;
+// every other route keeps these.
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
 		ReadTimeout:       readTimeout,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      storeRequestWaitOr(10 * time.Second),
 		IdleTimeout:       60 * time.Second,
 	}
 }
@@ -1450,7 +1472,7 @@ func main() {
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
 	// Phase 4: Start HTTP server on the listener Phase 2 holds.
-	server := newHTTPServer(mux, 10*time.Second)
+	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 1)
 	go func() {
 		if err := server.Serve(ln); err != http.ErrServerClosed {
@@ -1847,8 +1869,8 @@ func main() {
 		followedWakes:  &followedWakeMemo{},
 		handoff:        handoff,
 		// One agent-subject hand-off's bound, well inside the durable's ack wait
-		// (legionHandoffGiveUpWindow).
-		handoffGiveUpWindow: legionHandoffGiveUpWindow,
+		// (legionHandoffWindow).
+		handoffGiveUpWindow: legionHandoffWindow(),
 		// The listener's one clock for a kept copy's hour: the keep's answer, and the
 		// handovers the claim route, the keep, the registration and the sweep start
 		// (role_keep.go).

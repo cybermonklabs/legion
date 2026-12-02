@@ -72,6 +72,9 @@ type connectOpts struct {
 	keeperStepGuard time.Duration
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard.
 	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout.
+	bucketReadTimeout time.Duration
 	// credentialWait, credentialRefused and credentialAdmitted are WithCredentialWait's bound and
 	// reports, startClock the clock that start reads and waits on (WithStartClock; clock.Real by
 	// default), and startCheck WithStartCheck's check.
@@ -490,7 +493,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // through testwait. A request the test needs answered may share it only when the test sends it
 // again after a wait that ended with no answer, and the resend changes no state the row reads;
 // each answer is judged at once, and no verdict reads how many tries a request took (refusedWait,
-// kv_denied_test.go). No deployment sets it, and no caller outside a test may.
+// kv_denied_test.go). A caller outside this package reads it through RequestWait. No deployment
+// sets it, and no caller outside a test may.
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -770,6 +774,10 @@ type Client struct {
 	// startGuard is WithStartHangGuard's start's hang guard, zero or less for startHangGuard, read
 	// through ownStartGuard. It is set before the client connects and never changed.
 	startGuard time.Duration
+	// bucketReadTimeout is WithBucketReadTimeout's bound of a bucket read the bus bounds itself,
+	// zero or less for RequestTimeout, read through ownBucketReadTimeout. It is set before the
+	// client connects and never changed.
+	bucketReadTimeout time.Duration
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
@@ -1030,6 +1038,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
+		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
@@ -1423,6 +1432,18 @@ func (c *Client) jetStreamWait() time.Duration {
 	return cmp.Or(c.requestWait, RequestTimeout)
 }
 
+// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
+// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
+// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
+// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
+// for one answer of the NATS server (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+func (c *Client) RequestWait() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.requestWait
+}
+
 // ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
 // client that set none or one of zero or less, a zero-value Client, and a nil one (clientOwning's
 // for a connection no client owns).
@@ -1431,6 +1452,16 @@ func (c *Client) ownStartGuard() time.Duration {
 		return startHangGuard
 	}
 	return c.startGuard
+}
+
+// ownBucketReadTimeout is the bound of a bucket read the bus bounds itself on the client's
+// connection (WithBucketReadTimeout): RequestTimeout for a client that set none or one of zero or
+// less, a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
+func (c *Client) ownBucketReadTimeout() time.Duration {
+	if c == nil || c.bucketReadTimeout <= 0 {
+		return RequestTimeout
+	}
+	return c.bucketReadTimeout
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this

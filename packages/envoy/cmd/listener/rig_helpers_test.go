@@ -124,9 +124,9 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 // (listenerDeps.clock), and with them the registration consumer calls of the session-consumer
 // connection d holds, if any (sessionDelivery.clock): every budget and read bound timed on either
 // clock then stands still, so none of them ends a request because the machine is slow, the send
-// route's budget (listenerSendRequestBudget) among them. A bound a route times on the wall clock
-// (the publish route's role delivery window, publishDeliveryWindow, and GET /v1/sessions' read
-// bound) runs as it does in production. It is called before d serves its first request. A row
+// route's budget (listenerSendRequestBudget) and the publish route's role delivery window
+// (publishDeliveryWindow) among them. A bound a route times on the wall clock (GET /v1/sessions'
+// read bound) runs as it does in production. It is called before d serves its first request. A row
 // that waits one of the bounds on still out passes a fake of its own and moves it itself. It
 // answers d.
 func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {

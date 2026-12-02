@@ -77,8 +77,24 @@ type KeyValue struct {
 // start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
 // costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
-// nats.go still reads a deadline, and on the wall clock for a connection no client owns.
+// nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
+// that set WithBucketReadTimeout bounds each such send by that bound instead
+// (ownBucketReadTimeout).
 const RequestTimeout = 10 * time.Second
+
+// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, for one send of
+// a bucket read on the client's connection whose caller holds no deadline of its own, in place of
+// RequestTimeout: a handle's open (wrapKeyValue), ReadStreamState, a read from the stream's leader
+// (leaderMessage) and the stream read behind a too-large write (tooLarge). A d of zero or less
+// keeps RequestTimeout. It is for a test build of a program that connects through this package,
+// whose process no clock or option of a test reaches: cmd/listener sets it only from its
+// test-build variable (storeRequestWaitBuild), which is empty in every deployed build
+// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2). A test's own
+// client holds that bound on its clock instead (WithClock). No deployment sets it, and production
+// keeps RequestTimeout's 10 s.
+func WithBucketReadTimeout(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
+}
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
 // as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
@@ -168,7 +184,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// The open is one STREAM.INFO of the bucket's stream, read for the server's refusal as every
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	open := func() (jetstream.KeyValue, error) {
-		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, RequestTimeout)
+		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
 		defer cancel()
 		return refusedBy(owner, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.KeyValue, error) {
 			return js.KeyValue(ctx, kv.Bucket())
@@ -523,7 +539,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, streamErr := kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	if streamErr != nil {
@@ -912,14 +928,15 @@ type StreamState struct {
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
-// within RequestTimeout and ctx, fetching the stream afresh so no read shares state with another
+// within RequestTimeout (WithBucketReadTimeout's bound where the owning client set one) and ctx,
+// fetching the stream afresh so no read shares state with another
 // (KeyValue.streams): the read before every watcher a kvwatch.Watcher installs, its stream probe,
 // gate, completion check and Check, and each read of the interest marker collector. The legacy
 // handle's Status would wait out that handle's JetStream MaxWait, which its opener chose for its
 // own reads, however short, so this read bounds itself. A stream that is gone is
 // nats.ErrStreamNotFound, however the jetstream package names it.
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())

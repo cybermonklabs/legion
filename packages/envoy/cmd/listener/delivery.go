@@ -224,8 +224,10 @@ type listenerDeliveryHandlerConfig struct {
 	// under a message id the stream refused as still in process (inProcessPause,
 	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
 	// successor (handOverDirectFrame) and a takeover's copy and withdrawal mark
-	// (keepTakenRoleFrame, withdrawLateForward), and the kept-role sweep's loop, which reads the
-	// time and waits for each pass on it (startKeptRoleSweep, startSweep). It is nil in main.go
+	// (keepTakenRoleFrame, withdrawLateForward), the window of a keep and of the session relay's
+	// copy of a frame (roleKeepPublishWindow: keepRoleMessage, relayCopyFrame), and the kept-role
+	// sweep's loop, which reads the time and waits for each pass on it (startKeptRoleSweep,
+	// startSweep). It is nil in main.go
 	// and in every test that does not drive time, and clk reads it as clock.Real then. A test
 	// that asserts one of those bounds or pauses sets a clocktest.Fake here before it wires the
 	// role forwarder (wireRoleForwarder copies the configuration), waits for the deadline armed

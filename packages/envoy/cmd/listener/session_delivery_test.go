@@ -58,7 +58,14 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 // unless their options set a wait of their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+}
+
+// newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
+// harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
+	t.Helper()
+	client := harness.client
 	answered := answeredRequests(t)
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -32,8 +33,9 @@ import (
 // to the shared give-up (answeredRequests); its own timers, its start's hang guard
 // (startGuardAtGiveUp) among them, its bound on an acknowledgement and the rig's routes are held
 // to the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's
-// clock: each 503 a row reads is the bus's refusal before it sends, and the 504 the send's
-// window's end (publishDeliveryWindow), on the wall clock.
+// clock but one: each 503 a row reads is the bus's refusal before it sends, and the 504 the send's
+// window's end (publishDeliveryWindow), on the wall clock. The window is armed on the routes'
+// clock, which the 504's row sets back to the real clock, where it measures the window.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -394,6 +396,10 @@ func TestARoleSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndStoresN
 		what   = "a role send kept while the stream lacks the role's kept lane"
 	)
 	rig := newNotDeployedRig(t)
+	// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the
+	// keep's window (roleKeepPublishWindow) and its read of the role's holder
+	// (roleHolderReadTimeout) end when the bus answers them.
+	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	kept, original := rig.narrowKeptLane(t, role)
 	baseline := rig.subscribe(t)
 
@@ -448,7 +454,8 @@ func TestARoleMarkedSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndS
 	)
 	rig := newNotDeployedRig(t)
 	// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the keep's
-	// read of the role's holder (roleHolderReadTimeout) ends when the bus answers it.
+	// window (roleKeepPublishWindow) and its read of the role's holder (roleHolderReadTimeout) end
+	// when the bus answers them.
 	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	useDispatchPrincipal(rig.deps, notDeployedDispatchPrincipal)
 	rig.live(t, target, nil)
@@ -591,6 +598,10 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
+	// The routes run on the real clock in this row, since the row measures the send's window
+	// (publishDeliveryWindow, armed on the routes' clock) there: INFRA-3149's lane map keeps that
+	// verdict on the wall clock (dispatch://INFRA-3149/artifact/lane-rows-md, row 50).
+	rig.deps.clock = clock.Real()
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
 		return forward()

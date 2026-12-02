@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -76,6 +78,9 @@ type Registry struct {
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
+	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
+	// this package's tests build as a literal, is clock.Real() (timerClock).
+	timers clock.Clock
 }
 
 // OpenOption configures the registry.
@@ -84,6 +89,7 @@ type OpenOption func(*openOpts)
 type openOpts struct {
 	replicas       int
 	now            func() time.Time
+	timers         clock.Clock
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
@@ -121,6 +127,18 @@ func WithReplicas(n int) OpenOption {
 // move it to end a window without waiting for it.
 func WithClock(now func() time.Time) OpenOption {
 	return func(o *openOpts) { o.now = now }
+}
+
+// WithTimerClock sets the clock the registry's own timers run on: a claim's tries
+// (claimTriesContext) read the time left to their caller's deadline on it and arm their own deadline
+// on it, since it is to be the clock that armed the caller's deadline. It is a test seam: the
+// listener passes none, and the default is clock.Real(), the clock the listener's routes arm their
+// budgets on. A test whose routes run on a clocktest fake (cmd/listener's listenerDeps.clock) hands
+// the registry the same fake, so a claim those routes make ends its tries only where the test moves
+// that fake (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88). WithClock is the
+// time the registry records and judges windows by.
+func WithTimerClock(c clock.Clock) OpenOption {
+	return func(o *openOpts) { o.timers = c }
 }
 
 // WithRoleClaimWatch adds options to the role claim watcher's own, after them, so a test sets the
@@ -203,6 +221,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		log:                   opts.log,
 		index:                 newSubjectIndex(),
 		now:                   opts.now,
+		timers:                opts.timers,
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
@@ -301,6 +320,13 @@ func (r *Registry) logger() *slog.Logger {
 		return slog.Default()
 	}
 	return r.log
+}
+
+// timerClock is the clock the registry's own timers run on (WithTimerClock): the one a test gave,
+// or clock.Real() for the listener's Open and for a Registry the package's own tests build as a
+// literal and give none.
+func (r *Registry) timerClock() clock.Clock {
+	return cmp.Or[clock.Clock](r.timers, clock.Real())
 }
 
 // Logger is the logger the registry logs through: the listener's own, which it passes to Open, so

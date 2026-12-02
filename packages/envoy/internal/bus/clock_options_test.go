@@ -182,7 +182,8 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 // sites (jetStreamOn, ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads
 // the MaxWait nats.go holds, which nats.go keeps unexported. A client built without the option, or
 // with 0, answers the bus's ten seconds, and so do a zero-value client and a connection no client
-// owns.
+// owns. RequestWait, the read a caller outside the package makes, answers the option's own wait:
+// 0 for each client that set none, a zero-value client and a nil one.
 func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -190,10 +191,11 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 		name    string
 		options []ConnectOption
 		want    time.Duration
+		set     time.Duration
 	}{
 		{name: "without the option", want: 10 * time.Second},
 		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, want: 10 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
+		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, want: 50 * time.Millisecond, set: 50 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,6 +207,9 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 			if got := client.jetStreamWait(); got != row.want {
 				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.want)
 			}
+			if got := client.RequestWait(); got != row.set {
+				t.Fatalf("the client's RequestWait is %s, want %s", got, row.set)
+			}
 		})
 	}
 	if got := (&Client{}).jetStreamWait(); got != 10*time.Second {
@@ -212,6 +217,12 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	}
 	if got := clientOwning(nil).jetStreamWait(); got != 10*time.Second {
 		t.Fatalf("a connection no client owns waits %s for a stream message read, want 10s", got)
+	}
+	if got := (&Client{}).RequestWait(); got != 0 {
+		t.Fatalf("a zero-value client's RequestWait is %s, want 0", got)
+	}
+	if got := (*Client)(nil).RequestWait(); got != 0 {
+		t.Fatalf("a nil client's RequestWait is %s, want 0", got)
 	}
 }
 
@@ -373,7 +384,10 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 // the leader's read of a key (GetFromLeader) and the open of a handle's jetstream side
 // (WrapKeyValue). Each call's request goes unanswered, from a stream context that answers nothing
 // or a server whose replies the row holds (FreezeReplies); it is still waiting while the fake stands
-// just before RequestTimeout, and ends with context.DeadlineExceeded once the fake reaches it.
+// just before RequestTimeout, and ends with context.DeadlineExceeded once the fake reaches it. A
+// client that set WithBucketReadTimeout arms its bound in RequestTimeout's place for each of the
+// four, so with a bound of a minute each call is still waiting at RequestTimeout and ends at the
+// minute; a bound of zero keeps RequestTimeout.
 func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -423,27 +437,38 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			}
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			start := time.Now()
-			fake := clocktest.New(start)
-			var (
-				client *Client
-				server *testnats.Server
-			)
-			if row.freezes {
-				client, server = ownServerClient(t, WithClock(fake))
-			} else {
-				client = sharedServerClient(t, WithClock(fake))
-			}
-			call := row.call(t, client.Connection(), server)
-			ended := runCall(func() (struct{}, error) { return struct{}{}, call() })
-			endsOnlyAt(t, fake, start.Add(RequestTimeout), "the call's RequestTimeout", ended.done)
-			_, err := ended.await(t, "the call that its RequestTimeout ended")
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("the call ended with %v, want its deadline passed", err)
-			}
-		})
+		for _, bound := range []struct {
+			name    string
+			options []ConnectOption
+			ends    time.Duration
+		}{
+			{name: "RequestTimeout", ends: RequestTimeout},
+			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0)}, ends: RequestTimeout},
+			{name: "WithBucketReadTimeout(1m)", options: []ConnectOption{WithBucketReadTimeout(time.Minute)}, ends: time.Minute},
+		} {
+			t.Run(row.name+" on "+bound.name, func(t *testing.T) {
+				t.Parallel()
+				start := time.Now()
+				fake := clocktest.New(start)
+				var (
+					client *Client
+					server *testnats.Server
+				)
+				options := append([]ConnectOption{WithClock(fake)}, bound.options...)
+				if row.freezes {
+					client, server = ownServerClient(t, options...)
+				} else {
+					client = sharedServerClient(t, options...)
+				}
+				call := row.call(t, client.Connection(), server)
+				ended := runCall(func() (struct{}, error) { return struct{}{}, call() })
+				endsOnlyAt(t, fake, start.Add(bound.ends), "the call's "+bound.name, ended.done)
+				_, err := ended.await(t, "the call that its "+bound.name+" ended")
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("the call ended with %v, want its deadline passed", err)
+				}
+			})
+		}
 	}
 }
 

@@ -294,10 +294,10 @@ func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*sen
 }
 
 // newSenderLimitRigOn is a senderLimitRig over client, a listener's connection to the server url
-// names.
-func newSenderLimitRigOn(t *testing.T, client *bus.Client, url string) *senderLimitRig {
+// names, with stores on the Open of its interest and role claim registry (newKnownSessionRigWith).
+func newSenderLimitRigOn(t *testing.T, client *bus.Client, url string, stores ...store.OpenOption) *senderLimitRig {
 	t.Helper()
-	rig := &senderLimitRig{knownSessionRig: newKnownSessionRigOn(t, client, url), now: senderLimitStart}
+	rig := &senderLimitRig{knownSessionRig: newKnownSessionRigWith(t, client, url, nil, stores...), now: senderLimitStart}
 	rig.deps.wakes = newRigWakeReporter(t, url)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -480,8 +480,9 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 
 // frozenForwardWait is the wait for the stream's acknowledgement a row gives a role forward it
 // makes into a server that answers nothing (interceptForwardWaits), in place of the route's own
-// (forwardWindow, up to roleForwardTimeout). It ends the forward's own wait, nats.go's, which no
-// module clock reaches, and no acknowledgement can come whatever its length, so the forward ends
+// (forwardWindow: the client's request wait, the time left to the shared give-up, where the rig's
+// client sets one, else up to roleForwardTimeout). It ends the forward's own wait, nats.go's, which
+// no module clock reaches, and no acknowledgement can come whatever its length, so the forward ends
 // unacknowledged wherever the wait ends.
 const frozenForwardWait = 50 * time.Millisecond
 
@@ -680,9 +681,14 @@ func TestSenderLimitRoutes(t *testing.T) {
 	t.Parallel()
 	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
 	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	// The interest and role claim registry takes the routes' clock as its timer clock
+	// (store.WithTimerClock), so a claim the claim route makes reads and arms its tries' deadline on
+	// the clock that armed the route's budget (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88).
+	routes := heldToTheGiveUp(t)
+	rig := newSenderLimitRigOn(t, setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))),
+		testnats.URL(t), store.WithTimerClock(routes))
 	budgetsUntilTheDeadline(t, rig.deps)
-	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.clock = routes
 
 	t.Run("send after the burst: 429, Retry-After, body, sentence, line naming the sender, nothing stored", func(t *testing.T) {
 		rig.limit(4, 2)
@@ -843,12 +849,15 @@ func TestSenderLimitRoutes(t *testing.T) {
 // sender's next message, and off the field sender on the message's own line.
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
-	// the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's clock.
-	// A row on a rig of its own says which of those clocks it holds, moves or keeps real.
+	// The listener client's own timers, its bound on an acknowledgement, the routes and the delivery
+	// configuration are held to the give-up (heldToTheGiveUp), so no answer a row reads ends at a
+	// bound on the machine's clock: a keep's window (roleKeepPublishWindow) and its read of the
+	// role's holder among them. A row on a rig of its own says which of those clocks it holds, moves
+	// or keeps real.
 	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.delivery.clock = heldToTheGiveUp(t)
 	logs := rig.harness.logs.String
 	steer := map[string]any{"payload": `{"delivery":{"mode":"steer"}}`}
 
@@ -1135,8 +1144,28 @@ func TestSenderLimitCost(t *testing.T) {
 			}
 			return ack, err
 		}
+		// The keep pauses inProcessPause after the stream's refusal before it sends again, on the
+		// delivery configuration's clock, here a fake of the row's own that the row moves past the
+		// pause once the keep has armed it. The keep's window (roleKeepPublishWindow) runs on the
+		// same fake, armed before the pause and due after it, so the move ends the pause alone.
+		pauses := clocktest.New(senderLimitStart)
+		delivery.clock = pauses
 		rig.deps.delivery = &delivery
-		kept := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
+		pending := rig.start(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil))
+		pauseEnds := pauses.Now().Add(inProcessPause)
+		pauses.AwaitArmedAt(t, "the keep's pause after the stream refused its first send as in process", pauseEnds)
+		armed, moved := pauses.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				if at.Before(pauseEnds) {
+					return pauseEnds, false
+				}
+			}
+			return pauseEnds, true
+		})
+		if !moved {
+			t.Fatalf("the keep's clock holds the deadlines %v, want none due before its pause ends at %s, which the move past the pause would end too", armed, pauseEnds)
+		}
+		kept := pending.answer(t)
 		kept.requireStatus(t, "the kept message whose first send went unanswered", http.StatusAccepted)
 		if !kept.Kept || sends != 2 {
 			t.Fatalf("the message answered %s after %d keep sends, want kept after two", kept.raw, sends)
@@ -1399,8 +1428,8 @@ func TestSenderLimitCost(t *testing.T) {
 			return wait, err
 		})
 		before := len(frozen.harness.logs.String())
-		// The request's end stands in for the send's window (publishDeliveryWindow, on the wall
-		// clock): the same 504 wherever it lands after the first forward.
+		// The request's end stands in for the send's window (publishDeliveryWindow, on the routes'
+		// clock, here held to the give-up): the same 504 wherever it lands after the first forward.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
 		const forwarded = "the role send's first forward, made into the frozen server"
@@ -1459,11 +1488,14 @@ func TestSenderLimitCost(t *testing.T) {
 	// lost and the holder gives the role up, so the next pass finds the role unclaimed and answers
 	// the earlier attempt's kept copy.
 	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
-		// The listener client's own timers, its bound on an acknowledgement and the routes are held
-		// to the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the
-		// machine's clock.
+		// The listener client's own timers, its bound on an acknowledgement, the routes and the
+		// delivery configuration are held to the give-up (heldToTheGiveUp), so no answer the row
+		// reads ends at a bound on the machine's clock: the earlier attempt's keep
+		// (roleKeepPublishWindow) among them. The configuration's clock is set before the row
+		// copies it.
 		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		released.deps.clock = heldToTheGiveUp(t)
+		released.deps.delivery.clock = heldToTheGiveUp(t)
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
 		idempotencyKey := uuid.NewString()
