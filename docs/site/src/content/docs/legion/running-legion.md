@@ -404,8 +404,10 @@ Dispatch read them, delete the files, then install every App from
 - **Agent Sandbox.** The daemon refuses to boot unless the CRD `sandboxes.agents.x-k8s.io` serves
   the version it speaks and the Deployment `agent-sandbox-system/agent-sandbox-controller` has an
   available replica. The refusal names every missing piece.
-- **gVisor.** Every pod runs with `runtimeClassName: gvisor`, except a microVM pod
-  (`runtime.kubernetes.sandbox.microvm`), which runs under the `microvm` RuntimeClass.
+- **gVisor or a microVM.** Every pod runs with `runtimeClassName: gvisor`, except an issue pod or
+  the controller's pod that `runtime.kubernetes.sandbox` puts in a microVM, which runs under the
+  RuntimeClass `runtime.kubernetes.sandbox.microvm.runtime_class` names, `microvm` by default
+  (`docs/kubernetes.md` in the repository, "Pods in microVMs").
 - **Placement on the cluster's nodes.** Legion's pods share the cluster's general nodes: a pod
   selects the node labels and tolerates the taints you set under `runtime.kubernetes.scheduling`,
   with its priority class, and a microVM pod also its ComputeClass's label and toleration. The
@@ -890,8 +892,14 @@ What each part is for:
   28 moves back a task's line can make, such as `testing-reviewing` on a task whose reviewer step
   comes before its tester step), or the word `any`, which is also what a hook that leaves the
   key out takes. A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move into `retro` or `merging`, which end every line, and a move from `implementing` to
-  `testing`, `reviewing` or `accepting`, whose steps come after the implementer's. A hook fires
+  fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
+  or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
+  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  `reviewing` or `accepting`, whose steps come after the implementer's.
+  So is a move into or out of `step`, the phase a role the deployment defines runs as
+  (`step-implementing`), which no task of this release makes:
+  `register_plan` and `default_steps` take Legion's roles alone.
+  A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
   ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the
@@ -1326,13 +1334,14 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 
 ## The model route
 
-Legion names no model and no provider: how an agent reaches a model is yours. The repository's
+Legion names no provider, and no model but the `model` a role of `roles` names: how an agent reaches a model is yours. The repository's
 `deploy/kubernetes/operator-route/` is a working example, rendered in the
 [configuration reference](/legion/legion/reference/config/):
 
 - `models.yml`, an Oh My Pi provider file whose API key is a command reading a mounted credential;
-- `overlay.yml`, an Oh My Pi settings overlay that sets each role's model (`modelRoles`), holds
-  every session to the route's models, and disables every provider the route does not use;
+- `overlay.yml`, an Oh My Pi settings overlay that sets the model of each of Oh My Pi's model roles
+  (`modelRoles`), holds every session to the route's models, and disables every provider the route
+  does not use;
 - `pod.yml`, the `runtime.kubernetes.pod` block that mounts both, and the credential, into every pod.
 
 To stand it up:
@@ -1366,9 +1375,12 @@ Nothing refuses a missing `default`. An Oh My Pi session whose role names no mod
 silently, on one of Oh My Pi's built-in models.
 Set every variable your route depends on in `pod.env`, which outranks a repository's own `.env`.
 
-To change a role's model later, edit its line under `modelRoles` in your `overlay.yml` and run the
-same `apply.sh` command. Pods started after that use it; a running pod keeps its files until it is
-relaunched.
+To change the model of one of Oh My Pi's model roles later, edit its line under `modelRoles` in your
+`overlay.yml` and run `apply.sh` again.
+Pods started after that use it; a running pod keeps its files until it is relaunched.
+A role whose settings name no model runs on the `default` line.
+A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
+`default` line.
 
 ## Check and start the daemon
 

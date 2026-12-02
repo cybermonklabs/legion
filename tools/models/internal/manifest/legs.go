@@ -1,0 +1,136 @@
+package manifest
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// QuintStages are a Quint model's stages, in the order a run reports them.
+var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
+
+// quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
+// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
+// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
+func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
+	stages := []string{"typecheck"}
+	inputs, _ := m.get("inputs").([]any)
+	if len(texts(facts.config, "tests")) != 0 || slices.ContainsFunc(inputs, func(in any) bool {
+		return in.(object).text("use") == "quint-test" && InputAt(in.(object).text("depth"), name)
+	}) {
+		stages = append(stages, "test")
+	}
+	for _, stage := range searchStages {
+		if d.has(stage) && slices.ContainsFunc(facts.props, func(p property) bool { return p.routing().ChecksAt(name) && p.routing().ChecksStage(stage) }) {
+			stages = append(stages, stage)
+		}
+	}
+	if slices.ContainsFunc(facts.props, func(p property) bool { return p.goTest && p.routing().ChecksAt(name) }) {
+		stages = append(stages, "go-tests")
+	}
+	return stages
+}
+
+// legs checks each depth's legs: CI runs each leg as a job of its own, side by side, so the legs
+// must split the depth's checks without dropping one or running one twice. Every stage the depth
+// runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
+// the depth runs; and of the stages the depth runs, those that decide one property
+// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
+// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
+// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
+// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
+// so neither ties two legs. A planted fault is checked against its property's results, so it goes
+// with them.
+func (v validator) legs(m object, facts modelFacts) error {
+	depths := m.obj("depths")
+	for _, name := range []string{"ci", "deep"} {
+		d := depths.obj(name)
+		if !d.has("legs") {
+			continue
+		}
+		field := "depths." + name + ".legs"
+		if facts.kind != "quint" {
+			return v.error(field, "only a Quint model's depth runs in legs; every Lean stage needs the model's one build")
+		}
+		items, err := v.array(d, "legs", field)
+		if err != nil {
+			return err
+		}
+		if len(items) < 2 {
+			return v.error(field, "expected two or more legs; a depth without legs runs in one")
+		}
+		runs := quintStagesAt(m, facts, name, d)
+		names := make(set)
+		in := map[string]int{} // The leg of each stage but typecheck.
+		typechecked := false
+		for i, item := range items {
+			legField := fmt.Sprintf("%s[%d]", field, i)
+			leg, err := v.fields(item, legField, "name stages", "")
+			if err != nil {
+				return err
+			}
+			if err := v.unique(leg.get("name"), names, legField+".name", modelIDPattern); err != nil {
+				return err
+			}
+			stages, err := v.array(leg, "stages", legField+".stages")
+			if err != nil {
+				return err
+			}
+			if len(stages) == 0 {
+				return v.error(legField+".stages", "expected a non-empty array")
+			}
+			seen := make(set)
+			for j, value := range stages {
+				stageField := fmt.Sprintf("%s.stages[%d]", legField, j)
+				stage, ok := value.(string)
+				if !ok || !slices.Contains(QuintStages, stage) {
+					return v.error(stageField, "expected a Quint stage: "+strings.Join(QuintStages, ", "))
+				}
+				if seen[stage] {
+					return v.error(stageField, "the leg names "+stage+" twice")
+				}
+				seen[stage] = true
+				if !slices.Contains(runs, stage) {
+					return v.error(stageField, "depths."+name+" runs no "+stage+" for this model")
+				}
+				if stage == "typecheck" {
+					typechecked = true
+					continue
+				}
+				if other, ok := in[stage]; ok {
+					return v.error(stageField, fmt.Sprintf("%s also runs in %s[%d]; each stage but typecheck runs in one leg", stage, field, other))
+				}
+				in[stage] = i
+			}
+		}
+		if !typechecked {
+			return v.error(field, "no leg runs typecheck, which checks the model")
+		}
+		for _, stage := range runs {
+			if _, ok := in[stage]; ok || stage == "typecheck" {
+				continue
+			}
+			decides := "the model's Quint tests"
+			for i, p := range facts.props {
+				if p.routing().ChecksAt(name) && slices.Contains(p.routing().DecidingStages(), stage) {
+					decides = fmt.Sprintf("properties[%d] (%s)", i, p.name)
+					break
+				}
+			}
+			return v.error(field, fmt.Sprintf("no leg runs %s, which depths.%s runs, so no leg decides %s", stage, name, decides))
+		}
+		for i, p := range facts.props {
+			if !p.routing().ChecksAt(name) {
+				continue
+			}
+			deciding := slices.DeleteFunc(slices.Clone(runs), func(stage string) bool { return !slices.Contains(p.routing().DecidingStages(), stage) })
+			for _, stage := range deciding[min(1, len(deciding)):] {
+				if in[stage] != in[deciding[0]] {
+					return v.error(field, fmt.Sprintf("%s[%d] runs %s and %s[%d] runs %s, which together decide properties[%d] (%s); put the stages that decide a property in one leg",
+						field, in[deciding[0]], deciding[0], field, in[stage], stage, i, p.name))
+				}
+			}
+		}
+	}
+	return nil
+}
