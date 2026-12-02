@@ -1048,12 +1048,7 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	if err != nil {
 		return nil, err
 	}
-	// An attempt to a session the reader does not see reads as one to a session id that does not
-	// exist (maskMessageDeliveryReads).
-	for index := range roots {
-		roots[index].Deliveries = deliveries[roots[index].ID]
-	}
-	if err := s.maskMessageDeliveryReads(ctx, s.deps.Store.Pool, messagePointers(roots)...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(roots)...); err != nil {
 		return nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
@@ -1373,14 +1368,9 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	replies := []*model.Message{}
 	for _, chain := range chains {
-		for index := range chain {
-			chain[index].Deliveries = deliveries[chain[index].ID]
-			replies = append(replies, &chain[index])
-		}
+		replies = append(replies, pointersOf(chain)...)
 	}
-	// An attempt to a session the reader does not see reads as one to a session id that does not
-	// exist (maskMessageDeliveryReads).
-	if err := s.maskMessageDeliveryReads(ctx, q, replies...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, q, deliveries, replies...); err != nil {
 		return nil, err
 	}
 	return chains, nil

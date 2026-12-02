@@ -860,11 +860,11 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 //
 // Each try, and the copy Dispatch queues, is made only to a session that sees the message's
 // project, its issue's (withheldFromDelivery, queueForUnknownSession): a session that does not is
-// sent nothing, and the attempt settles failed under projectWithheldPrefix, which no later try
-// outlasts. The role's holder a renewed resolution names is judged so too. A try or a queue whose
-// session's sight Dispatch could not judge - a read that failed (sightUnreadPrefix), or a list
-// the listener did not renew - sends nothing and is tried again: a try on the take-over pacing,
-// and a queue on a take-over window of its own once the tries have spent theirs.
+// sent nothing, and the attempt settles failed under deliverymask.ProjectWithheldPrefix, which no
+// later try outlasts. The role's holder a renewed resolution names is judged so too. A try or a
+// queue whose session's sight Dispatch could not judge - a read that failed (sightUnreadPrefix), or
+// a list the listener did not renew - sends nothing and is tried again: a try on the take-over
+// pacing, and a queue on a take-over window of its own once the tries have spent theirs.
 //
 // judged is a resolution of the message's target its caller made before the message was written
 // (judgeMessageTarget), which the first resolution here takes as its own while the route it would

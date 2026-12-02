@@ -1,11 +1,12 @@
 package outbox
 
-// rls_shared_subject_test.go holds the rows S1 to S6 of spec R7 of INFRA-6668 on the event bus:
-// a copy carries a delivery to a session its readers may not learn of as a delivery to a session
-// id that does not exist (delivery_subjects.go), on the issue's topic, which many sessions read,
-// and on a session's own subject, which carries what that session sees.
+// rls_shared_subject_test.go holds the rows S1 to S6 on the event bus: a copy carries a delivery to
+// a session its readers may not learn of as a delivery to a session id that does not exist
+// (delivery_subjects.go), on the issue's topic, which many sessions read, and on a session's own
+// subject, which carries what that session sees.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -134,24 +135,71 @@ func (w *subjectWorld) scan(t *testing.T) *recordingPublisher {
 	return publisher
 }
 
+// envelopesOf is the envelope of each copy publisher was given of event on a subject that keep
+// admits, as it was published.
+func envelopesOf(publisher *recordingPublisher, event model.Event, keep func(subject string) bool) []json.RawMessage {
+	envelopes := []json.RawMessage{}
+	for _, item := range publisher.all() {
+		if item.SourceEventID == fmt.Sprint(event.ID) && keep(item.Topic) {
+			envelopes = append(envelopes, json.RawMessage(item.Payload))
+		}
+	}
+	return envelopes
+}
+
 // carried is the payload of each copy publisher was given of event on a subject that keep admits.
 func carried(t *testing.T, publisher *recordingPublisher, event model.Event, keep func(subject string) bool) []json.RawMessage {
 	t.Helper()
 	payloads := []json.RawMessage{}
-	for _, item := range publisher.all() {
-		if item.SourceEventID != fmt.Sprint(event.ID) || !keep(item.Topic) {
-			continue
-		}
+	for _, envelope := range envelopesOf(publisher, event, keep) {
 		var copied struct {
-			ID      int64           `json:"id"`
 			Payload json.RawMessage `json:"payload"`
 		}
-		if err := json.Unmarshal([]byte(item.Payload), &copied); err != nil {
-			t.Fatalf("decode the copy of event %d on %s: %v", event.ID, item.Topic, err)
+		if err := json.Unmarshal(envelope, &copied); err != nil {
+			t.Fatalf("decode a copy of event %d: %v", event.ID, err)
 		}
 		payloads = append(payloads, copied.Payload)
 	}
 	return payloads
+}
+
+// keyOrder is every key of raw, one JSON value, in the order raw lists it, nested keys included:
+// each object as {key,key{...},...} and each array as [...], with no scalar, so two copies read
+// the same exactly where they list their keys alike at every depth.
+func keyOrder(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	raw = bytes.TrimSpace(raw)
+	switch {
+	case len(raw) > 0 && raw[0] == '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		orders := make([]string, len(items))
+		for index, item := range items {
+			orders[index] = keyOrder(t, item)
+		}
+		return "[" + strings.Join(orders, ",") + "]"
+	case len(raw) > 0 && raw[0] == '{':
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		if _, err := decoder.Token(); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		keys := []string{}
+		for decoder.More() {
+			key, err := decoder.Token()
+			var value json.RawMessage
+			if err == nil {
+				err = decoder.Decode(&value)
+			}
+			if err != nil {
+				t.Fatalf("decode %s: %v", raw, err)
+			}
+			keys = append(keys, fmt.Sprint(key)+keyOrder(t, value))
+		}
+		return "{" + strings.Join(keys, ",") + "}"
+	}
+	return ""
 }
 
 // onTheTopic admits the issue's topic family, which every session that follows T-1 reads.
@@ -187,7 +235,7 @@ func payloadShape(t *testing.T, payload json.RawMessage, session string) string 
 
 // requireCarriedAsMissing fails t unless every copy of hidden on a subject keep admits tells its
 // reader of subjectHidden what the copies of missing, the same event of subjectMissing's, tell of
-// it, as what names the event.
+// it, and lists the keys of its payload and of its envelope as they do, as what names the event.
 func requireCarriedAsMissing(t *testing.T, what string, publisher *recordingPublisher, hidden, missing model.Event, keep func(string) bool) {
 	t.Helper()
 	got, want := carried(t, publisher, hidden, keep), carried(t, publisher, missing, keep)
@@ -197,6 +245,16 @@ func requireCarriedAsMissing(t *testing.T, what string, publisher *recordingPubl
 	for index := range got {
 		if hiddenShape, missingShape := payloadShape(t, got[index], subjectHidden), payloadShape(t, want[index], subjectMissing); hiddenShape != missingShape {
 			t.Errorf("%s: the copy about %s reads\n  %s\nwhere the same about %s, which does not exist, reads\n  %s", what, subjectHidden, hiddenShape, subjectMissing, missingShape)
+		}
+		if hiddenOrder, missingOrder := keyOrder(t, got[index]), keyOrder(t, want[index]); hiddenOrder != missingOrder {
+			t.Errorf("%s: the payload of the copy about %s lists its keys\n  %s\nwhere the same about %s, which does not exist, lists them\n  %s", what, subjectHidden, hiddenOrder, subjectMissing, missingOrder)
+		}
+	}
+	// The envelope's own keys, its payload's among them, at every depth.
+	hiddenEnvelopes, missingEnvelopes := envelopesOf(publisher, hidden, keep), envelopesOf(publisher, missing, keep)
+	for index := range hiddenEnvelopes {
+		if hiddenOrder, missingOrder := keyOrder(t, hiddenEnvelopes[index]), keyOrder(t, missingEnvelopes[index]); hiddenOrder != missingOrder {
+			t.Errorf("%s: the envelope of the copy about %s lists its keys\n  %s\nwhere the same about %s, which does not exist, lists them\n  %s", what, subjectHidden, hiddenOrder, subjectMissing, missingOrder)
 		}
 	}
 }
@@ -267,10 +325,11 @@ func pinOf(pin *string) string {
 	return *pin
 }
 
-// TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne holds R7 on the event bus. The
+// TestASharedSubjectCarriesAHiddenSessionsDeliveryAsAMissingOne holds the event bus's copies. The
 // issue topic of a public issue carries a delivery to a session that acted in a private project as
-// it carries one to a session id that does not exist: the comment.created mention, the
-// comment.delivery and message.delivery receipts, no title and no message.accepted (S1). A
+// it carries one to a session id that does not exist, each key of a copy and of its envelope in the
+// same order: the comment.created mention, the comment.delivery and message.delivery receipts, no
+// title and no message.accepted (S1). A
 // session every reader of the topic sees keeps its true state there (S2), every copy is the stored
 // one with no private project, a limited member the project does not list beside it included (S3), and a limited member the project lists is one of the topic's
 // readers, whether or not a project is private (S4). A session's own copy carries what that session sees: the hidden session as a

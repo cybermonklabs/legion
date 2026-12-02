@@ -216,14 +216,15 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	// A session the writer does not see is no recipient, as a session id that does not exist is
-	// none: left out with a missing session's reason and no title, and sent nothing, so neither the
-	// answer, its refusal nor the broadcast's later reads show that it exists (treatHiddenAsMissing).
-	if err := treatHiddenAsMissing(r.Context(), s.deps.Store.Pool, targets); err != nil {
+	// none (resolveBroadcastTargets), so neither the answer, its refusal nor the broadcast's later
+	// reads show that it exists.
+	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, requested)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	targets := resolveBroadcastTargets(requested, delivery, sessions, hidden)
 	recipients := make([]broadcastTarget, 0, len(targets))
 	excluded := make([]broadcastExclusion, 0)
 	for _, target := range targets {
@@ -433,14 +434,19 @@ func (s *server) resolveBroadcastSessions(
 // record alone (advertisesDelivery judges its mode): the listener stores its copy for it and
 // hands it over when it runs again. Only a record the registry itself calls gone is no session
 // to send to, as a missing record is.
+//
+// A session of hidden, those the writer does not see (hiddenDeliverySessions), is left out as a
+// session id that does not exist is, with "no live session" and no title, and sent nothing: a
+// copy to it would be a direct message to a session its writer cannot see, which row security
+// refuses its writer, and BroadcastClause hides every broadcast with such a copy from her.
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session, hidden map[string]bool,
 ) []broadcastTarget {
 	targets := make([]broadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, session.State == dispatchenvoy.StateGone:
+		case !ok, hidden[sessionID], session.State == dispatchenvoy.StateGone:
 			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: "no live session"})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
@@ -832,12 +838,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	// An attempt to a session the reader does not see reads as one to a session id that does not
-	// exist (maskMessageDeliveryReads).
-	for index := range messages {
-		messages[index].Deliveries = deliveries[messages[index].ID]
-	}
-	if err := s.maskMessageDeliveryReads(ctx, s.deps.Store.Pool, messagePointers(messages)...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(messages)...); err != nil {
 		return nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)

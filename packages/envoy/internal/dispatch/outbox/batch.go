@@ -217,7 +217,9 @@ type chainSend struct {
 	// masked is the event's envelope as this send's reader reads it, where the event names a
 	// delivery to a session that reader may not learn of, and nil where the reader reads the
 	// event's own (maskChains); skip is a copy that is none at all, answered reached with nothing
-	// published (delivery_subjects.go).
+	// published: a message.accepted of a hidden session, which is a guard, since no route publishes
+	// such an event today: only a direct message is accepted, and its events have no owner
+	// (delivery_subjects.go).
 	masked *contracts.Envelope
 	skip   bool
 }
@@ -539,6 +541,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		}
 		switch forward := send.dest.forward; {
 		case send.skip:
+			// A send answered reached with nothing published.
 			send.answer = failedAnswer(nil)
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)

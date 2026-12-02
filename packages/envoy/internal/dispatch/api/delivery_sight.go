@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 
@@ -12,13 +13,14 @@ import (
 )
 
 // A reader reads about a session it does not see (access.SessionClause) what it would read about a
-// session id that does not exist (spec R7 of INFRA-6668), in the form package deliverymask writes:
-// a mention's or a message's delivery state and error, on the post (deliveries[], and a comment's
-// mentions[]) and in its receipt (comment.delivery, message.delivery), name no title, capability
-// or pin of that session, and its message.accepted is not read. The mask is applied to what a
-// reader is answered and to nothing else: the send, the stored attempt and every reader of it that
-// delivers keep the true state, and so does a reader who sees the session. With no private project
-// a viewer sees every session (model.Viewer.SeesEveryProject), and no read here costs a statement.
+// session id that does not exist, in the form package deliverymask writes: a mention's or a
+// message's delivery state and error, on the post (deliveries[], and a comment's mentions[]) and in
+// its receipt (comment.delivery, message.delivery), name no title, capability or pin of that
+// session, and its message.accepted is not read. The mask is applied to what a reader is answered
+// and to nothing else: the send, the stored attempt and every reader of it that delivers keep the
+// true state, and so does a reader who sees the session. With no private project and no limited
+// member a viewer sees every session (model.Viewer.SeesEveryProject), and no read here costs a
+// statement.
 
 // hiddenDeliverySessions is the set of sessionIDs the request's viewer does not see: those
 // sessionsSeenThrough does not answer, read through q, which sends the viewer. It is nil, and
@@ -127,22 +129,40 @@ func (s *server) maskMessageDeliveryAnswer(ctx context.Context, q queryer, messa
 	deliverymask.MaskMessages(hidden, facts, s.queuesForUnknownSessions(), messages)
 }
 
-// messagePointers is a pointer to each of messages, for a mask that rewrites them in place.
-func messagePointers(messages []model.Message) []*model.Message {
-	pointers := make([]*model.Message, len(messages))
-	for index := range messages {
-		pointers[index] = &messages[index]
+// attachMessageDeliveries sets on each of messages its attempts of deliveries, read by message id
+// (loadMessageDeliveries), and masks them as every message read a reader is answered is masked: an
+// attempt to a session the reader does not see reads as one to a session id that does not exist
+// (maskMessageDeliveryReads).
+func (s *server) attachMessageDeliveries(
+	ctx context.Context, q queryer, deliveries map[string][]model.MessageDelivery, messages ...*model.Message,
+) error {
+	for _, message := range messages {
+		message.Deliveries = deliveries[message.ID]
+	}
+	return s.maskMessageDeliveryReads(ctx, q, messages...)
+}
+
+// pointersOf is a pointer to each of items, for a mask that rewrites them in place.
+func pointersOf[T any](items []T) []*T {
+	pointers := make([]*T, len(items))
+	for index := range items {
+		pointers[index] = &items[index]
 	}
 	return pointers
 }
 
 // maskDeliveryEvents is events as the request's viewer reads them: each receipt of a session the
-// viewer does not see as the receipt of a session id that does not exist (deliverymask.MaskPayload), each mention row and attempt a comment or message event carries of one
-// masked as the post's own read masks it, and no message.accepted of one, in events' own order.
-// changed reports, for each event answered, whether its payload was rewritten, so a caller holding
-// an encoding of the event (the live events socket) encodes that one again. With no viewer, or one
-// that sees every project, it answers events as they are and reads nothing. A stored event is never
-// rewritten: the log is the record of what happened, and only what is read is masked.
+// viewer does not see as the receipt of a session id that does not exist
+// (deliverymask.MaskPayload), each mention row and attempt a comment or message event carries of
+// one masked as the post's own read masks it, and no message.accepted of one, in events' own order.
+// Every payload that names a delivery session is answered in jsonb's key order
+// (deliverymask.Canonical), rewritten or not: a relayed event's payload is a typed value in its
+// struct's order and a stored one is in jsonb's, so the order of its keys would otherwise tell a
+// hidden session's receipt from a missing id's. changed reports, for each event answered, whether
+// its payload was rewritten or put in that order, so a caller holding an encoding of the event (the
+// live events socket) encodes that one again. With no viewer, or one that sees every project, it
+// answers events as they are and reads nothing. A stored event is never rewritten: the log is the
+// record of what happened, and only what is read is masked.
 func (s *server) maskDeliveryEvents(ctx context.Context, q queryer, events []model.Event) ([]model.Event, []bool, error) {
 	viewer, ok := store.ViewerFrom(ctx)
 	if !ok || viewer.SeesEveryProject() {
@@ -150,14 +170,17 @@ func (s *server) maskDeliveryEvents(ctx context.Context, q queryer, events []mod
 	}
 	found := make([]deliverymask.Posted, len(events))
 	payloads := make([]json.RawMessage, len(events))
+	named := make([]bool, len(events))
 	ids := []string{}
 	for index, event := range events {
 		payloads[index] = eventPayloadJSON(event)
 		found[index] = deliverymask.ReadPosted(event.Type, payloads[index])
-		ids = append(ids, found[index].Sessions()...)
+		sessions := found[index].Sessions()
+		named[index] = len(sessions) > 0
+		ids = append(ids, sessions...)
 	}
 	hidden, err := hiddenDeliverySessions(ctx, q, ids)
-	if err != nil || hidden == nil {
+	if err != nil {
 		return events, nil, err
 	}
 	keys := []deliverymask.MessageAttempt{}
@@ -179,34 +202,18 @@ func (s *server) maskDeliveryEvents(ctx context.Context, q queryer, events []mod
 		if drop {
 			continue
 		}
-		if rewritten {
+		switch {
+		case rewritten:
 			event.Payload = payload
+		case named[index]:
+			ordered, err := deliverymask.Canonical(payloads[index])
+			if err != nil {
+				return nil, nil, fmt.Errorf("order the payload of %s %d: %w", event.Type, event.ID, err)
+			}
+			event.Payload, rewritten = ordered, true
 		}
 		masked = append(masked, event)
 		changed = append(changed, rewritten)
 	}
 	return masked, changed, nil
-}
-
-// treatHiddenAsMissing makes each of targets, a broadcast's selected sessions as
-// resolveBroadcastTargets judged them, whose session the request's viewer does not see the target
-// a session id that does not exist is: left out with "no live session" and no title. Such a
-// session is sent nothing: a copy to it would be a direct message to a session its writer cannot
-// see, which row security refuses its writer, and BroadcastClause hides every broadcast with such a
-// copy from her.
-func treatHiddenAsMissing(ctx context.Context, q queryer, targets []broadcastTarget) error {
-	ids := make([]string, len(targets))
-	for index, target := range targets {
-		ids[index] = target.sessionID
-	}
-	hidden, err := hiddenDeliverySessions(ctx, q, ids)
-	if err != nil || hidden == nil {
-		return err
-	}
-	for index, target := range targets {
-		if hidden[target.sessionID] {
-			targets[index].title, targets[index].reason = "", noLiveSessionPrefix
-		}
-	}
-	return nil
 }
