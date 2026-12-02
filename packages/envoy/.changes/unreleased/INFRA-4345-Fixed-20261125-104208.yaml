@@ -37,6 +37,8 @@ body: |-
   beside that edge needs no `&#32;`: `**[Sami ](https://u.example/1)X[ bold](https://u.example/1)**`.
   A `replace` whose `with` is blocks, in a paragraph that has no block id yet, takes the spaces off
   the cut as it does in a paragraph that has one, so a bold run split there ends with no `&#32;`.
+  After the block index indexes an owed comment or ask again, the comment list that holds a reply
+  to one of its blocks answers a new `ETag` and the block's new text, not `304` or the old text.
 time: 2026-11-25T10:42:08Z
 custom:
     Issue: INFRA-4345

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -10,17 +12,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A comment list is answered under a validator read before its body is built: the watermark three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
-// comment_deliveries (migration 20261106020619, answerCommentList). This file holds that bargain
-// to both of its sides - every write the list shows moves the validator, and a read that finds it
-// unmoved builds nothing - and to the two properties the triggers' shape turns on: a write held
-// open blocks no other write of the same list, and two writers committing at once each keep their
-// bump.
+// comment_deliveries (migration 20261106020619, answerCommentList), and the block index raises
+// when it re-indexes an owed post whose blocks a reply names (refs.IndexOwedItemBlocks). This file
+// holds that bargain to both of its sides - every write the list shows moves the validator, and a
+// read that finds it unmoved builds nothing - and to the two properties the triggers' shape turns
+// on: a write held open blocks no other write of the same list, and two writers committing at
+// once each keep their bump.
 
 // commentListOf is the route an issue's comment list is read at.
 func commentListOf(key string) string {
@@ -201,6 +205,105 @@ func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T)
 
 	if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
 		t.Fatalf("the issue's last_seq moved from %d to %d; neither mention write appends an event", lastSeq, moved)
+	}
+}
+
+// The block index's re-index of an owed post moves the validator of the comment list showing a
+// reply that names one of its blocks, though it writes no row of comments, comment_mentions or
+// comment_deliveries and appends no event (refs.IndexOwedItemBlocks, INFRA-4345 R22). A reply
+// carries the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
+// a block of the comment it answers, or a part of the ask it was asked under. Each post is left
+// as an older build that cut its excerpts another way leaves it - the block's excerpt, and a sum
+// of what its blocks were read from that this build does not write - so the index rewrites the
+// excerpt, and nothing else writes between the two reads. Before the index raised the counter,
+// the list answered the first validator again, 304 to it, and the older text.
+func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
+	t.Parallel()
+	for _, post := range []struct {
+		name, project, blocks, state, item, text string
+		kind                                     refs.ItemKind
+		write                                    func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
+	}{
+		{
+			name: "a block of the comment the reply answers", project: "REINDEXC",
+			blocks: "comment_blocks", state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
+			text: "Beta.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				parent := createReferenceAPIComment(t, handler, key, "Alpha.\n\nBeta.")
+				return parent.ID, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}
+			},
+		},
+		{
+			name: "a part of the ask the reply was asked under", project: "REINDEXA",
+			blocks: "ask_blocks", state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
+			text: "Monday — Ship at the start of the week.",
+			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
+				ask := createPartAsk(t, handler, key, "Which day do we ship?",
+					map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
+					map[string]string{"label": "Tuesday"})
+				return ask.ID, map[string]any{"body": "Monday works for us.", "ask_id": ask.ID, "reply_to_block": "b2"}
+			},
+		},
+	} {
+		t.Run(post.name, func(t *testing.T) {
+			t.Parallel()
+			const older = "As an older build cut it."
+			handler, database := newTestHandlerWithStore(t)
+			issue := createInteractionIssue(t, handler, post.project, "A re-indexed post", "A spec")
+			id, input := post.write(t, handler, issue.Key)
+			reply := createThreadComment(t, handler, issue.Key, input, "alice")
+			ctx := context.Background()
+			if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.item+` = $1::uuid and block_id = 'b2'`,
+				id, older); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, id, tag, err)
+			}
+			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum', owed_at = now() where `+post.item+` = $1::uuid`,
+				id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("owe %s %s its block index, with the sum an older build wrote: %s, %v", post.kind, id, tag, err)
+			}
+			target := commentListOf(issue.Key)
+			first := listRead(t, handler, target, listReadOptions{trees: true})
+			before := listETagOf(t, first, "GET "+target+" before the block index")
+			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
+			lastSeq := issueLastSeq(t, database, issue.Key)
+
+			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: id}, testOrigins); err != nil || !indexed {
+				t.Fatalf("the block index indexed %s %s = %v (%v), want it indexed", post.kind, id, indexed, err)
+			}
+			if moved := issueLastSeq(t, database, issue.Key); moved != lastSeq {
+				t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
+			}
+			requireMovedValidator(t, handler, target, before, "the block index rewrote the block the reply names")
+			requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, post.text, "after the block index")
+		})
+	}
+}
+
+// requireReplyBlockText fails unless the comment list answered holds reply once, carrying text as
+// the text of the block it names.
+func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, reply, text, when string) {
+	t.Helper()
+	var comments []struct {
+		ID         string `json:"id"`
+		ReplyBlock *struct {
+			Text string `json:"text"`
+		} `json:"reply_block"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &comments); err != nil {
+		t.Fatalf("decode the comment list %s: %v", when, err)
+	}
+	found := 0
+	for _, comment := range comments {
+		if comment.ID != reply {
+			continue
+		}
+		found++
+		if comment.ReplyBlock == nil || comment.ReplyBlock.Text != text {
+			t.Errorf("%s, the list's reply %s names the block %+v, want the text %q", when, reply, comment.ReplyBlock, text)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("%s, the list holds the reply %s %d times, want once: %s", when, reply, found, response.Body.String())
 	}
 }
 
