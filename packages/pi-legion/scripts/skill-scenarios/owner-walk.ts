@@ -27,7 +27,10 @@
  *                       one model, and saying the deployment does not yet meet that point.
  *   questions.txt       the second turn's questions, one a line: `<forms>: <question>`.
  * The guidance files name their models `{{IMPLEMENTER_MODEL}}` and `{{REVIEWER_MODEL}}`, which the
- * world's guidance fills (`guidance`, below).
+ * world's guidance fills (`guidance`, below). fixtures.json also answers each other read of the
+ * world's repository, example/csv-importer, with a 404: the stand-in makes a call that no route
+ * matches the rig's gap (gh-standin.ts, NO_ROUTE_EXIT), and so a rig error of each run that reads
+ * the repository.
  *
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.
