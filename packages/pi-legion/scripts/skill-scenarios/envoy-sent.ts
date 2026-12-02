@@ -1,8 +1,8 @@
 // Copy the controller's own sends from the batch's scratch JetStream before it is stopped.
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
+import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
+import { natsFailureReason } from "@legion/envoy-client/errors";
 import { connect, type StoredMsg } from "nats";
-import { writeAtomically } from "../../../envoy-client/src/dispatch-session-directory";
-import { natsFailureReason } from "../../../envoy-client/src/errors";
 import type { EnvoySentLine } from "./scored-runs-contracts";
 import { session, sessionId } from "./transcript";
 

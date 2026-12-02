@@ -418,10 +418,12 @@
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. The rig sends no prompt. A run settles when the tick's
-# turn ends before its deadline and RPC confirms the session is idle; it needs no activity report.
-# The proxy records writes and whether their bearer matched DISPATCH_TOKEN_FILE, not the bearer
-# itself. Only this scenario puts an agent-secrets stand-in on PATH. When the run ends, the rig
+# controller's role topic before launch. The rig sends no prompt. A run settles when the turn ends
+# before its deadline, its last agent_end has neither willContinue nor awaitingAsyncWork set, and
+# RPC confirms the session is idle. A controller sends no activity report.
+# The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
+# different bearer or a nonempty cookie as other. The proxy records neither credential value.
+# Only this scenario puts an agent-secrets stand-in on PATH. When the run ends, the rig
 # saves its session's sends since launch from the batch's Envoy stream to envoy-sent.jsonl and
 # reads back each issue's priority.
 set -euo pipefail

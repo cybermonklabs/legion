@@ -68,9 +68,8 @@ jobs:
     # row took 243 s to 328 s, and the file ended 306 s to 398 s into steps of 308 s to 398 s, in
     # the five runs of probe run 46049571159 (2026-11-27, jobs 140677236784, 140677236930,
     # 140677236584, 140677236787 and 140677236872); the 500 above is over the slowest of them.
-    # The Bun JUnit report measures 535.014 s for the test suite. In the separate
-    # controller-p0-run.test.ts worker, the kept-tick row took 216.949 s and the scratch
-    # Dispatch row took 12.296 s.
+    # In run 46871977679 (job 143429515410), the Test pi-legion step took 442 s of wall time.
+    # The 500 s allowance covers that measured step.
     # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
