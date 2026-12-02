@@ -33,7 +33,8 @@
 # nats-server from LEGION_E2E_NATS_BIN, or the pinned one this script installs with `go install`
 # into a GOBIN of its own, started with JetStream on a port of the run's own and stopped on any
 # exit. CONFLICT_NO_TAKEOVER_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is
-# unset, kept and printed) keeps the transcript, the nats-server's log and the daemon's own; the
+# unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's own and
+# trace.jsonl, the run's trace that tests/models/stall-notice/traces/ checks against the model; the
 # run's work directory, the driver binary among it, is under TMPDIR too, since a pod's own disk is
 # small and its TMPDIR names the issue's volume. It needs no kube context, no tmux and no agent, so
 # it runs in a Legion pod, in CI and on a devbox alike. The run around the driver is

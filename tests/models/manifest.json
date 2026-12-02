@@ -7,7 +7,7 @@
       "protocol": "This fixture models two clients acquiring and releasing a shared lock.",
       "owner": "INFRA-6551",
       "dir": "tests/models/fixture",
-      "code": ["packages/envoy/internal/modelreplay/fixturelock/lock.go"],
+      "code": ["packages/envoy/modelreplay/fixturelock/lock.go"],
       "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
       "properties": [
         { "name": "mutex", "kind": "hold" },
@@ -18,7 +18,7 @@
         {
           "name": "replay",
           "module": "packages/envoy",
-          "package": "./internal/modelreplay/fixturelock",
+          "package": "./modelreplay/fixturelock",
           "run": "^TestTheLockAgreesWithTheFixtureModel$"
         }
       ],
@@ -245,6 +245,644 @@
       "inputs": [
         {
           "path": "packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock",
+          "depth": "ci",
+          "use": "go-test-data"
+        }
+      ]
+    },
+    {
+      "id": "stall-notice",
+      "kind": "quint",
+      "protocol": "The stall-notice model covers when the Legion daemon tells the owner of a pull request that it conflicts: who is told, by which message, when and how many times.",
+      "owner": "INFRA-6565",
+      "dir": "tests/models/stall-notice",
+      "code": [
+        "packages/daemon/internal/classify/decisions.go",
+        "packages/daemon/internal/workflow/review.go",
+        "packages/daemon/internal/workflow/merge_forward.go",
+        "packages/daemon/internal/workflow/conflict_notice.go",
+        "packages/daemon/internal/workflow/base_push.go",
+        "packages/daemon/internal/daemon/merge_state_reads.go",
+        "packages/daemon/internal/daemon/pull_request_reads.go",
+        "packages/daemon/internal/daemon/issue_reads.go",
+        "packages/daemon/internal/daemon/conflict_notice.go",
+        "packages/daemon/internal/daemon/outbox.go",
+        "packages/daemon/internal/record/outbox.go"
+      ],
+      "quint": {
+        "main": "stall_notice_fast.qnt",
+        "module": "stall_notice_fast",
+        "test_backend": "typescript",
+        "tests": ["stall_notice_test.qnt", "cases_on_main.qnt", "cases_on_merge.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onceForEachHead",
+          "kind": "hold"
+        },
+        {
+          "name": "toldOnlyConfirmed",
+          "kind": "hold"
+        },
+        {
+          "name": "noOlderRead",
+          "kind": "hold"
+        },
+        {
+          "name": "markFollowsGitHub",
+          "kind": "hold"
+        },
+        {
+          "name": "noticeToOwner",
+          "kind": "hold"
+        },
+        {
+          "name": "roundGoesOn",
+          "kind": "hold"
+        },
+        {
+          "name": "noAskInRound",
+          "kind": "hold"
+        },
+        {
+          "name": "mergerAsked",
+          "kind": "hold"
+        },
+        {
+          "name": "mergedClean",
+          "kind": "hold"
+        },
+        {
+          "name": "toldInTime",
+          "kind": "hold"
+        },
+        {
+          "name": "noticeFollowsOwner",
+          "kind": "hold"
+        },
+        {
+          "name": "livenessHeadDomain",
+          "kind": "hold"
+        },
+        {
+          "name": "noticeEligible",
+          "kind": "hold"
+        },
+        {
+          "name": "noticeDeliveredOnRun",
+          "kind": "hold"
+        },
+        {
+          "name": "askDeliveredOnRun",
+          "kind": "hold"
+        },
+        {
+          "name": "pauseHoldsOutbox",
+          "kind": "hold"
+        },
+        {
+          "name": "told",
+          "kind": "hold",
+          "temporal": true,
+          "timeout": "94m"
+        },
+        {
+          "name": "toldCurrentHead",
+          "kind": "hold",
+          "temporal": true,
+          "depths": ["ci"],
+          "timeout": "1m15s"
+        },
+        {
+          "name": "toldDespiteALostEvent",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "1m30s"
+        },
+        {
+          "name": "toldWithoutEvents",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutGitHub",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutReads",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutTicks",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "toldWithoutOutbox",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutSessions",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutResume",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "2m55s"
+        },
+        {
+          "name": "toldWithoutHolds",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "5m5s"
+        },
+        {
+          "name": "toldWithoutConflictNotices",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "5m5s"
+        },
+        {
+          "name": "noReceiptInAdmitted",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInAwaitingChildren",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInPlanningFirst",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "1m"
+        },
+        {
+          "name": "noReceiptInPlanningLast",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInImplementing",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "1m5s"
+        },
+        {
+          "name": "noReceiptInTesting",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInReviewing",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInAccepting",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInAcceptingBeforePlanner",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInRetro",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "noReceiptInMerging",
+          "kind": "violate",
+          "temporal": true,
+          "timeout": "55s"
+        },
+        {
+          "name": "engineAgrees",
+          "kind": "hold",
+          "go_test": "engine"
+        },
+        {
+          "name": "modelControls",
+          "kind": "hold",
+          "go_test": "model-controls"
+        },
+        {
+          "name": "deliveryAgrees",
+          "kind": "hold",
+          "go_test": "delivery"
+        },
+        {
+          "name": "readsAgree",
+          "kind": "hold",
+          "go_test": "reads"
+        },
+        {
+          "name": "capturedTraceAgrees",
+          "kind": "hold",
+          "go_test": "captured-trace"
+        },
+        {
+          "name": "readmeNamesEveryClaim",
+          "kind": "hold",
+          "go_test": "readme"
+        },
+        {
+          "name": "toldInAdmitted",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInAwaitingChildren",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInPlanning",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInImplementing",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInTesting",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInReviewing",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInAccepting",
+          "kind": "witness"
+        },
+        {
+          "name": "toldInRetro",
+          "kind": "witness"
+        },
+        {
+          "name": "askedInImplementing",
+          "kind": "witness"
+        },
+        {
+          "name": "mergerAskedOnEntry",
+          "kind": "witness"
+        },
+        {
+          "name": "toldTwoHeads",
+          "kind": "witness"
+        },
+        {
+          "name": "oneNoticeAcrossBasePushes",
+          "kind": "witness"
+        },
+        {
+          "name": "confirmedAcrossRestart",
+          "kind": "witness"
+        },
+        {
+          "name": "clearedAndReturned",
+          "kind": "witness",
+          "timeout": "47m"
+        },
+        {
+          "name": "unknownThenConfirmed",
+          "kind": "witness"
+        },
+        {
+          "name": "lateReadDropped",
+          "kind": "witness"
+        },
+        {
+          "name": "noticeDropped",
+          "kind": "witness"
+        },
+        {
+          "name": "askWithdrawnOnEntry",
+          "kind": "witness"
+        },
+        {
+          "name": "askAfterReview",
+          "kind": "witness"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "engine",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^TestStallNoticeAgreesWithTheModel$",
+          "parallel": 16,
+          "postgres": true
+        },
+        {
+          "name": "model-controls",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^TestStallNoticeModelControls$"
+        },
+        {
+          "name": "delivery",
+          "module": "packages/daemon",
+          "package": "./internal/daemon",
+          "run": "^TestStallNoticeDeliveryAgreesWithTheModel$",
+          "postgres": true
+        },
+        {
+          "name": "reads",
+          "module": "packages/daemon",
+          "package": "./internal/daemon",
+          "run": "^TestStallNoticeReadsAgreeWithTheModel$",
+          "parallel": 16,
+          "postgres": true
+        },
+        {
+          "name": "captured-trace",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^TestStallNoticeCapturedTraceAgreesWithTheModel$"
+        },
+        {
+          "name": "readme",
+          "module": "packages/daemon",
+          "package": "./internal/workflow",
+          "run": "^TestStallNoticeReadmeNamesEveryClaim$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "notice-mark-removed",
+          "patch": "tests/models/stall-notice/faults/notice-mark-removed.patch",
+          "violates": "onceForEachHead",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-delivery-mark-removed",
+          "patch": "tests/models/stall-notice/faults/notice-delivery-mark-removed.patch",
+          "violates": "onceForEachHead",
+          "stage": "simulate"
+        },
+        {
+          "name": "ask-row-removed",
+          "patch": "tests/models/stall-notice/faults/ask-row-removed.patch",
+          "violates": "toldInTime",
+          "stage": "simulate"
+        },
+        {
+          "name": "ask-delivery-blocked",
+          "patch": "tests/models/stall-notice/faults/ask-delivery-blocked.patch",
+          "violates": "askDeliveredOnRun",
+          "stage": "simulate"
+        },
+        {
+          "name": "pause-delivery-bypassed",
+          "patch": "tests/models/stall-notice/faults/pause-delivery-bypassed.patch",
+          "violates": "pauseHoldsOutbox",
+          "stage": "simulate"
+        },
+        {
+          "name": "restart-forgets-first-read",
+          "patch": "tests/models/stall-notice/faults/restart-forgets-first-read.patch",
+          "violates": "confirmedAcrossRestart",
+          "stage": "exhaustive",
+          "timeout": "57m"
+        },
+        {
+          "name": "merger-entry-without-an-ask",
+          "patch": "tests/models/stall-notice/faults/merger-entry-without-an-ask.patch",
+          "violates": "mergerAskedOnEntry",
+          "stage": "exhaustive",
+          "timeout": "53m"
+        },
+        {
+          "name": "notice-with-owed-ask",
+          "patch": "tests/models/stall-notice/faults/notice-with-owed-ask.patch",
+          "violates": "noticeEligible",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-delivery-blocked",
+          "patch": "tests/models/stall-notice/faults/notice-delivery-blocked.patch",
+          "violates": "noticeDeliveredOnRun",
+          "stage": "simulate"
+        },
+        {
+          "name": "repeated-readiness-retold",
+          "patch": "tests/models/stall-notice/faults/repeated-readiness-retold.patch",
+          "violates": "onceForEachHead",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-retold-on-each-read",
+          "patch": "tests/models/stall-notice/faults/notice-retold-on-each-read.patch",
+          "violates": "onceForEachHead",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-on-first-read",
+          "patch": "tests/models/stall-notice/faults/notice-on-first-read.patch",
+          "violates": "toldOnlyConfirmed",
+          "stage": "simulate"
+        },
+        {
+          "name": "ask-in-testing",
+          "patch": "tests/models/stall-notice/faults/ask-in-testing.patch",
+          "violates": "roundGoesOn",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-to-the-implementer",
+          "patch": "tests/models/stall-notice/faults/notice-to-the-implementer.patch",
+          "violates": "noticeToOwner",
+          "stage": "simulate"
+        },
+        {
+          "name": "mergeable-keeps-the-mark",
+          "patch": "tests/models/stall-notice/faults/mergeable-keeps-the-mark.patch",
+          "violates": "markFollowsGitHub",
+          "timeout": "3m5s"
+        },
+        {
+          "name": "late-read-applied",
+          "patch": "tests/models/stall-notice/faults/late-read-applied.patch",
+          "violates": "noOlderRead",
+          "stage": "simulate"
+        },
+        {
+          "name": "no-conflict-notice",
+          "patch": "tests/models/stall-notice/faults/no-conflict-notice.patch",
+          "violates": "toldInTime",
+          "stage": "simulate"
+        },
+        {
+          "name": "no-merger-ask-on-entry",
+          "patch": "tests/models/stall-notice/faults/no-merger-ask-on-entry.patch",
+          "violates": "mergerAsked",
+          "stage": "simulate"
+        },
+        {
+          "name": "no-withdraw-on-testing",
+          "patch": "tests/models/stall-notice/faults/no-withdraw-on-testing.patch",
+          "violates": "noAskInRound",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-dropped-without-a-session",
+          "patch": "tests/models/stall-notice/faults/notice-dropped-without-a-session.patch",
+          "violates": "noticeFollowsOwner",
+          "stage": "simulate"
+        },
+        {
+          "name": "notice-not-carried",
+          "patch": "tests/models/stall-notice/faults/notice-not-carried.patch",
+          "violates": "noticeFollowsOwner",
+          "stage": "simulate"
+        },
+        {
+          "name": "no-delivery-fence",
+          "patch": "tests/models/stall-notice/faults/no-delivery-fence.patch",
+          "violates": "onceForEachHead",
+          "stage": "exhaustive",
+          "timeout": "5m5s"
+        },
+        {
+          "name": "base-push-read-past-implementing",
+          "patch": "tests/models/stall-notice/faults/base-push-read-past-implementing.patch",
+          "violates": "told",
+          "timeout": "3m"
+        },
+        {
+          "name": "notice-keyed-on-base-push",
+          "patch": "tests/models/stall-notice/faults/notice-keyed-on-base-push.patch",
+          "violates": "onceForEachHead",
+          "stage": "simulate"
+        },
+        {
+          "name": "weak-clock-starved-by-reads",
+          "patch": "tests/models/stall-notice/faults/weak-clock-starved-by-reads.patch",
+          "violates": "told",
+          "stage": "exhaustive",
+          "timeout": "1m20s"
+        },
+        {
+          "name": "first-head-only-delivery",
+          "patch": "tests/models/stall-notice/faults/first-head-only-delivery.patch",
+          "violates": "told",
+          "stage": "exhaustive",
+          "timeout": "2m55s"
+        },
+        {
+          "name": "current-head-first-head-only-delivery",
+          "patch": "tests/models/stall-notice/faults/first-head-only-delivery.patch",
+          "violates": "toldCurrentHead",
+          "stage": "exhaustive",
+          "timeout": "1m10s"
+        },
+        {
+          "name": "current-head-base-push-read-past-implementing",
+          "patch": "tests/models/stall-notice/faults/base-push-read-past-implementing.patch",
+          "violates": "toldCurrentHead",
+          "stage": "exhaustive",
+          "timeout": "1m10s"
+        },
+        {
+          "name": "current-head-weak-clock-starved-by-reads",
+          "patch": "tests/models/stall-notice/faults/weak-clock-starved-by-reads.patch",
+          "violates": "toldCurrentHead",
+          "stage": "exhaustive",
+          "timeout": "1m5s"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": ["typecheck", "simulate", "exhaustive"]
+            },
+            {
+              "name": "go",
+              "stages": ["test", "go-tests"]
+            }
+          ],
+          "simulate": {
+            "seed": "0x6565",
+            "samples": 5000,
+            "steps": 80,
+            "main": "stall_notice_fast.qnt",
+            "module": "stall_notice_fast",
+            "trace_module": "stall_notice_fast"
+          },
+          "exhaustive": {
+            "workers": 1,
+            "main": "stall_notice_fast.qnt",
+            "module": "stall_notice_fast",
+            "temporal_module": "stall_notice_fast_live",
+            "heap": "2G",
+            "timeout": "40m",
+            "timeouts": {
+              "transpile": "2m"
+            }
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 3000,
+            "steps": 400,
+            "main": "stall_notice_checks.qnt",
+            "module": "stall_notice_sim",
+            "trace_module": "stall_notice_deep"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "12G",
+            "main": "stall_notice_checks.qnt",
+            "module": "stall_notice_deep",
+            "temporal_module": "stall_notice_deep_live",
+            "timeout": "5m",
+            "timeouts": {
+              "hold": "57m",
+              "witness": "57m",
+              "transpile": "2m"
+            }
+          }
+        }
+      },
+      "inputs": [
+        {
+          "path": "tests/models/stall-notice/traces/conflict-no-takeover.jsonl",
+          "depth": "ci",
+          "use": "go-test-data"
+        },
+        {
+          "path": "tests/models/stall-notice/traces/conflict_no_takeover.qnt",
+          "depth": "ci",
+          "use": "go-test-data"
+        },
+        {
+          "path": "tests/models/stall-notice/traces/conflict-no-takeover.controls.json",
           "depth": "ci",
           "use": "go-test-data"
         }

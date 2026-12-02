@@ -90,6 +90,8 @@ type conflictNoTakeoverLive struct {
 	// sets the role topics' baseline (heard) too, so the steps after it read what the conflict's
 	// reads sent apart from anything before them.
 	suspends int
+	// trace is the run's trace for the stall-notice model (conflict_no_takeover_trace_test.go).
+	trace conflictTrace
 }
 
 // TestAConflictKeepsThePhaseAndTakesNoTurnOverLive drives the four steps of the proof against one
@@ -103,22 +105,27 @@ func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
 	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newConflictNoTakeoverLive(t)
-	r.step("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
-	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
-	r.step("step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge", r.secondReadTellsTheTesterOnce)
-	r.step("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
+	r.tracedStep("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
+	r.tracedStep("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
+	r.tracedStep("step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge", r.secondReadTellsTheTesterOnce)
+	r.tracedStep("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
 }
 
 // newConflictNoTakeoverLive boots the daemon over the script's broker with the issue already
 // recorded (seed), and its implementer's claim as a launch a previous daemon began and never
 // recorded, which this boot relaunches. That last one is how the proof reaches a live implementer
-// session, serving run 1, without an operator's spawn.
+// session, serving run 1, without an operator's spawn. The run's trace is written when the test
+// ends (writeTrace), with both stand-ins in front of it from before the boot.
 func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	t.Helper()
 	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-no-takeover.sh",
 		conflictBase, "the issue whose head starts conflicting with its base")}}
+	t.Cleanup(r.writeTrace)
 	r.serveGitHub(&liveGitHub{sha: conflictTestedHead, also: conflictRulesFor(conflictBase, true)})
+	r.traceGitHub()
 	r.seed()
+	r.traceSeed()
+	r.traceEnvoy()
 	r.bootLogged()
 	return r
 }
@@ -188,7 +195,9 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	}
 	r.published(r.key)
 	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
+	r.traceDrive("github-conflicts", map[string]any{"pullRequest": r.number, "conflicting": true})
 	r.github.conflicts(true)
+	r.traceDrive("base-push", map[string]any{"base": conflictBase})
 	r.publishBasePush()
 	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
 		conflictBase, conflictTestedHead, conflictBase)

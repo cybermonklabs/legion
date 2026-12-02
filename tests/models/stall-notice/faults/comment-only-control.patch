@@ -1,0 +1,7 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1,3 +1,4 @@
++// Deliberately inert mutation: the model behavior is unchanged.
+ // -*- mode: Bluespec; -*-
+ /// When the Legion daemon tells a role that its issue's pull request conflicts with its base.
+ ///

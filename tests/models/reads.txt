@@ -3,9 +3,5 @@ go.work
 go.work.sum
 packages/daemon/**
 packages/envoy
-packages/envoy/go.mod
-packages/envoy/internal/cipher/proxyrules/**
-packages/envoy/internal/fold/**
-packages/envoy/internal/modelreplay/fixturelock/**
-packages/envoy/scripts/airlock-lean-axioms.sh
+packages/envoy/**
 tools/go.mod

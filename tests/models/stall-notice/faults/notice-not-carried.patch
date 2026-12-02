@@ -1,0 +1,20 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -580,7 +580,7 @@
+   /// workflow's Engine.mergeForwardOnEntry, after the move into x.phase.
+   def mergeForwardOnEntry(i: str, x: Record): Step =
+     if (MAIN_RULES) mergeForwardOnEntryOnMain(i, x)
+-    else if (x.phase == IMPLEMENTING) tellConfirmedConflict(i, { ...x, ask: noAsk })
++    else if (x.phase == IMPLEMENTING) { r: { ...x, ask: noAsk }, rows: Set() }
+     else if (conflictDefersForRound(x.phase)) {
+       val w = withdrawUnowed(i, x)
+       if (conflictRound(w.r)) {
+@@ -600,7 +600,7 @@
+           if (why != "") mergeForward(i, x, why) else { r: x, rows: Set() }
+         } else { r: x, rows: Set() }
+       val w = withdrawUnowed(i, m.r)
+-      val c = tellConfirmedConflict(i, w.r)
++      val c = { r: w.r, rows: Set() }
+       { r: c.r, rows: m.rows.union(w.rows).union(c.rows) }
+     }
+ 

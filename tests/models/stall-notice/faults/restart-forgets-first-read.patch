@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1234,7 +1234,7 @@
+     // There are no outstanding timestamps after restart, so their relative origin is zero.
+     watch' = { ...ISSUES.fold(watch, (w, i) => canonicalWatch(w, i, rec.get(i).head, env.spent.restarts + 1, env.limits.restarts)),
+       lastApplied: ISSUES.mapBy(i => 0) },
+-    gh' = gh, net' = net, rec' = rec, outbox' = outbox, live' = live,
++    gh' = gh, net' = net, rec' = rec.keys().mapBy(i => { ...rec.get(i), first: noFirst }), outbox' = outbox, live' = live,
+   }
+ 
+   /// record.pauseHolds holds every modeled notice/merge-forward row, even a stale row.

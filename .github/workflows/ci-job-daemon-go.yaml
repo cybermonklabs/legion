@@ -238,10 +238,20 @@ jobs:
       # "Test the session client under left settings" below runs by name with -v: ci_job_reads.py's
       # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
       # this one -skip, sorted.
+      #
+      # And it skips the formal models' tests of internal/workflow, the stall-notice model's
+      # replay of its traces through the engine, its model controls, its captured-trace check and
+      # its README check: they need the pinned Quint, which this job does not install, and fail
+      # without it rather than skip, so the models command runs them, from
+      # tests/models/manifest.json.
+      # ci_job_reads.py reads their names off that manifest (FORMAL_MODELS_PLAIN_TESTS) and joins
+      # them into this -skip, sorted, so a model's daemon test added or renamed there changes the
+      # text this step is held to.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-legs-skip-the-formal-models-daemon-tests
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestStallNoticeAgreesWithTheModel|TestStallNoticeCapturedTraceAgreesWithTheModel|TestStallNoticeModelControls|TestStallNoticeReadmeNamesEveryClaim|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
@@ -586,10 +596,18 @@ jobs:
       # .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which builds this step's text and the
       # other job's from the one list and holds each step to it, so the skip and the run cannot
       # come to name different tests.
+      #
+      # It skips the formal models' tests of internal/daemon too, the stall-notice model's
+      # replay of its traces through the notice's delivery and through the daemon's reads: they
+      # need the pinned Quint, which this job does not install, and fail without it rather than
+      # skip, so the models command runs them, from tests/models/manifest.json. ci_job_reads.py
+      # reads their names off that manifest (FORMAL_MODELS_RACE_TESTS) and joins them and the three
+      # above into this one -skip, sorted.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-legs-skip-the-formal-models-daemon-tests
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestStallNoticeDeliveryAgreesWithTheModel|TestStallNoticeReadsAgreeWithTheModel|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections

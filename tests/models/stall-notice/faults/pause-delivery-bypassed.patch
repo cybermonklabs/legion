@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1261,7 +1261,7 @@
+   /// receives an eligible row; a stale row ends without a receipt.
+   action deliver(m: Row): bool = all {
+     outbox.contains(m),
+-    not(env.paused),
++    true,
+     val x = rec.get(m.issue)
+     val here = live.get(m.issue).contains(m.role)
+     // A checks-red notice reaches a live architect whatever the issue's state, and ends unread only

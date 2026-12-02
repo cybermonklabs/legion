@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -1044,7 +1044,7 @@
+     // Unlike synchronize's lifecycle clock fence, BaseMoved compares equality, not ordering.
+     val walked = ISSUES.filter(i => rec.get(i).head >= 0 and rec.get(i).prState == OPEN and rec.get(i).baseMoved != b)
+     all {
+-      rec' = rec.keys().mapBy(i => if (walked.contains(i)) { ...rec.get(i), baseMoved: b } else rec.get(i)),
++      rec' = rec.keys().mapBy(i => if (walked.contains(i)) { ...rec.get(i), baseMoved: b, notice: noNotice } else rec.get(i)),
+       mem' = mem.keys().mapBy(i =>
+         if (walked.contains(i) and basePushRead(rec.get(i).phase)) { ...mem.get(i), owed: mem.get(i).owed.union(Set(LADDER)) }
+         else mem.get(i)),

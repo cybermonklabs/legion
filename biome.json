@@ -60,7 +60,8 @@
       "!packages/envoy/going/testdata/filtered-answers.json",
       "!packages/envoy/internal/cipherclient/testdata/gcloud-credential-case-distinct-headers.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!tests/models/stall-notice/rates/*.json"
     ]
   },
   "linter": {

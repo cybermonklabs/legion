@@ -97,7 +97,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 // (intake.SerializeFacts): it deletes the row under the lease this attempt holds
 // (record.Store.FinishLeasedOutbox), reads the asked role's claim there, and hands the workflow
 // the row's payload, whether the row was delivered, told, the launch the delivery reached (0 for
-// a row that ends undelivered, and for a delivery the listener named no holder of), and the
+// a row that ends undelivered, or an answer naming no holder), and the
 // claim's launch as read under the lock, 0 where the claim has failed or retired or the daemon
 // supervises none (workflow.MergeForwardAskEnded). A ready applied before the lock was taken is
 // one the claim read shows the launch of, since a launch's ready comes after the decision that

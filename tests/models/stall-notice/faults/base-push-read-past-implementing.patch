@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -404,7 +404,7 @@
+   /// Whether a push to the base owes a read (workflow's basePush, mergeStateOwed): on `main`, only
+   /// past implementing on the task's line (phase.MovesBackOn).
+   def basePushRead(p: str): bool =
+-    if (MAIN_RULES) indexIn(env.line, IMPLEMENTING) >= 0 and indexIn(env.line, p) > indexIn(env.line, IMPLEMENTING) else inWorkflow(p)
++    indexIn(env.line, IMPLEMENTING) >= 0 and indexIn(env.line, p) > indexIn(env.line, IMPLEMENTING)
+ 
+   /// Whether a tester's round, or a reviewer's technical review of head h, is in progress.
+   pure def roundInProgress(x: Record, h: int): bool =

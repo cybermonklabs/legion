@@ -1,0 +1,11 @@
+--- a/tests/models/stall-notice/stall_notice.qnt
++++ b/tests/models/stall-notice/stall_notice.qnt
+@@ -448,7 +448,7 @@
+   /// workflow's conflictNoticeOwed: a confirmed conflict at the head of an open pull request of an
+   /// issue in the workflow, which no owed merge-forward ask covers.
+   pure def conflictNoticeOwed(x: Record): bool =
+-    x.prState == OPEN and inWorkflow(x.phase) and conflictRound(x) and not(owedAsk(x))
++    x.head == 0 and x.prState == OPEN and inWorkflow(x.phase) and conflictRound(x) and not(owedAsk(x))
+ 
+   /// workflow's conflictNoticeOf: the notice state of the record's head, if any.
+   pure def noticeOf(x: Record): Notice = if (x.notice.head == x.head and x.head >= 0) x.notice else noNotice
