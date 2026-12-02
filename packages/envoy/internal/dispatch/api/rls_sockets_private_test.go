@@ -40,6 +40,12 @@ import (
 // rlsNewProject is the public project a row makes while a limited member's socket is open.
 const rlsNewProject = "NEWP"
 
+// agentFrameQuietWhy is the why of the quiet span (testwait.Span) of a row whose relayed agent
+// frame must not reach the socket: a frame the view withholds leaves no state on the server to read,
+// and the socket's server does real network I/O, which synctest cannot wait on.
+const agentFrameQuietWhy = "a relayed frame the view withholds leaves no state on the server to read, " +
+	"and the socket's server does real network I/O, which synctest cannot wait on"
+
 // agentNotResponding is the responder verdict the agent view of a session nobody holds, or one
 // its viewer may not read, opens with.
 const agentNotResponding = `{"v":1,"responding":false}`
@@ -689,7 +695,7 @@ func socketRowA1(t *testing.T) {
 		t.Errorf("the relay told the hidden session %d times that a viewer is attached, want never", watches)
 	}
 	w.stream.Publish(hidden, agentstream.Frame(socketFrame))
-	client.quiet(t, socketQuiet, quietWhy, "bob's view of a session that acted in HUSH")
+	client.quiet(t, socketQuiet, agentFrameQuietWhy, "bob's view of a session that acted in HUSH")
 }
 
 // A2: bob watches a session that acted in rlsOpen alone; the session acts in rlsVeil, which he
@@ -724,7 +730,7 @@ func socketRowA4(t *testing.T) {
 		t.Fatalf("mo's view of a session of HUSH ended %q once he lost HUSH, want %q", reason, liveEndedBehind)
 	}
 	w.stream.Publish(session, agentstream.Frame(socketFrame))
-	client.quiet(t, socketQuiet, quietWhy, "mo's ended view of a session of HUSH")
+	client.quiet(t, socketQuiet, agentFrameQuietWhy, "mo's ended view of a session of HUSH")
 }
 
 // V1: bob subscribes the Legion board of rlsHush and the Legion state of its issue: each answers
