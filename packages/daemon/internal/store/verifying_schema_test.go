@@ -1,0 +1,123 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+)
+
+// migrateAllBut applies every embedded migration but versions, in version order: the database of
+// the release before the one that adds versions, with each migration that sorts above them and
+// landed beside it. A caller names each version it leaves out, and with each every version that
+// depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
+// leaving out 20261201223437 leaves out 20261201223438 too.
+func migrateAllBut(t *testing.T, store *Store, versions ...int) {
+	t.Helper()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if slices.Contains(versions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
+// verifyingOutboxKinds are the outbox kinds the done-by-checks migration (close_read and
+// close_wait_publish) and the merged-new-work migration (merge_read) add. They are on no lane of
+// record.OutboxLanes, so TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan, which
+// reads its kinds from the lanes, leaves them out.
+var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
+
+// At the merged-new-work release, the outbox check admits every lane kind except agent_message,
+// which a later migration adds. It also admits the three close-wait kinds and refuses
+// merge_holds_changed. Exercise the same migration orders as
+// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
+// with every migration of this release but done-by-checks and merged-new-work. The upgrade
+// applies their lists after the controller publication's, as it does on a fresh database.
+func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
+	t.Parallel()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	// Test the historical check, before the answer loop's migration rewrites it.
+	all = slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version > mergedNewWorkVersion })
+	var kinds []record.OutboxKind
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			if kind != record.OutboxKindAgentMessage {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	kinds = append(kinds, verifyingOutboxKinds...)
+	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
+	for _, tc := range []struct {
+		name  string
+		first func(migrations.Migration) bool
+	}{
+		{"a fresh database", func(migrations.Migration) bool { return false }},
+		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
+		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
+		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database at the idle release", func(m migrations.Migration) bool {
+			return !thisRelease[m.Version] && m.Version <= idleRelease
+		}},
+		{"a database with every migration but done_by_checks and merged_new_work", func(m migrations.Migration) bool {
+			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := emptyStore(t)
+			for _, migration := range all {
+				if !tc.first(migration) {
+					continue
+				}
+				if _, err := store.apply(ctx, migration); err != nil {
+					t.Fatalf("apply %s: %v", migration.Name, err)
+				}
+			}
+			version, err := store.SchemaVersion(ctx)
+			if err != nil {
+				t.Fatalf("read the schema version: %v", err)
+			}
+			// Every kind the schema admits where this database stands, seeded before the upgrade
+			// runs, so the upgrade validates each list it writes over a row of each.
+			seeded := 0
+			for _, kind := range append(kinds, retiredOutboxKinds...) {
+				if _, err := store.pool.Exec(ctx, insert, string(kind)); err == nil {
+					seeded++
+				}
+			}
+			if version > 0 && seeded == 0 {
+				t.Fatalf("the schema at %d admitted no kind at all, so this case seeds nothing", version)
+			}
+			if _, err := store.migrate(ctx, all); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			// gated_steps_publish is one row per project, so the seeded rows go before the final
+			// inserts, which would else be refused for that index rather than for the kind.
+			if _, err := store.pool.Exec(ctx, "delete from outbox"); err != nil {
+				t.Fatalf("clear the seeded rows: %v", err)
+			}
+			for _, kind := range kinds {
+				if _, err := store.pool.Exec(ctx, insert, string(kind)); err != nil {
+					t.Errorf("an outbox row of kind %s: %v", kind, err)
+				}
+			}
+			if _, err := store.pool.Exec(ctx, insert, "merge_holds_changed"); err == nil {
+				t.Errorf("an outbox row of kind merge_holds_changed was admitted, want it refused: 20261129041016 and the lists above it leave it out")
+			}
+		})
+	}
+}
