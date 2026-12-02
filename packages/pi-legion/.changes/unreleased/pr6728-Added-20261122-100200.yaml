@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    The packed plugin declares the daemon API contract that includes entry `20261125162112`
+    The packed plugin declares the daemon API contract that includes entry `20261202220541`
     (`slots-reading`). The `legion` tool's `read_state` summary prints the
     daemon's `slots:` line right after its admission cap line. The line gives the slots in use,
     which can stand above the cap, and after them how many of those holders are P0, as `(<n> P0)`.

@@ -1,6 +1,6 @@
 package api
 
-// 20261125162112 slots-reading: #6728 -- the slots reading. `GET /legion/v1/state` gains
+// 20261202220541 slots-reading: #6728 -- the slots reading. `GET /legion/v1/state` gains
 // `admission.slots`, what the slots in use are spent on (record.SlotsReading): `inUse` and `cap`;
 // `p0`, how many of the holders are P0, the number `admission.p0Holders` gives, counted by the one
 // rule that counts it (record.SlotHolders.Add), so the slots in use can be more than the cap;
@@ -38,7 +38,7 @@ package api
 // `state` is read as a plain string by every reader that types it, so no value strip is owed.
 // The band names the entry by this constant, and code that compares a contract with it reads
 // entryNumber(slotsReadingContract), the number this build gives the entry.
-const slotsReadingContract = 20261125162112
+const slotsReadingContract = 20261202220541
 
 func init() {
 	registerEntry(contractEntry{
