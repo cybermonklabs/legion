@@ -119,10 +119,10 @@ type listenerDeliveryHandlerConfig struct {
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
-	// of a post, each at the end of its hour or when the role's live holder does not take its
-	// delivery mode. It counts under the label result: stored for one the stream
-	// took, refused for one it refused for good, which is not sent again.
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, a copy of Dispatch's delivery
+	// of a post, or a copy kept for a keep_for time. A walk drops one at the end of its keep
+	// window, on a delivery-mode refusal or at a terminal key conflict. The result label is
+	// stored for a notice the stream took, or refused for one it refused for good and is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
@@ -135,8 +135,9 @@ type listenerDeliveryHandlerConfig struct {
 	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
 	// because a lane the sweep cannot say is finished holds it there
 	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;
-	// a pass sets it once it has completed. A copy waiting inside its hour holds it for up to that
-	// hour and one interval, so a reading past two hours is a lane no handover ends.
+	// a pass sets it once it has completed. A copy can hold the walk for its keep window plus
+	// one interval, so a reading past two hours can be normal for a copy kept up to three hours.
+	// Past its keep window plus an hour, it is a lane no handover ends.
 	roleKeptSweepHoldAge *metrics.Gauge
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
@@ -152,8 +153,8 @@ type listenerDeliveryHandlerConfig struct {
 	consumerGrant *consumerGrantAnswer
 	// keepPublish is the stored publish a keep (keepRoleMessage) and a takeover's copy
 	// (keepTakenRoleFrame) make onto a role's kept lane, and a handover makes onto the next
-	// session's subject: main.go and the test configurations use roleCopyPublisher, while a
-	// test that answers that publish itself replaces it on its copy.
+	// session's subject: main.go and the test configurations use bus.Client.PublishStoredAckKeptFor,
+	// while a test that answers that publish itself replaces it on its copy.
 	keepPublish keptRolePublish
 	// publishDeadLetter stores a dead letter, item, on subject - the agent subject of the session
 	// whose kept copy a walk dropped - under the Nats-Msg-Id msgID, and returns the stream's
@@ -210,8 +211,8 @@ type listenerDeliveryHandlerConfig struct {
 	// start (runKeptRoleDrain) and the sweep's (sweepKeptRoleLanes), and the sweep's repeated
 	// wake report, which it dates and names the interval of (raiseKeptRoleWake). It is required:
 	// main.go sets it to time.Now, and so does every test that builds a config, while a test that
-	// must cross a copy's hour moves this clock rather than waiting the hour out, since the store
-	// time is the stream's own and no caller chooses it.
+	// must cross a copy's keep window moves this clock rather than waiting out the window, since
+	// the store time is the stream's own and no caller chooses it.
 	now func() time.Time
 	// clock is what the delivery paths' own bounds and pauses are measured on: the role
 	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,

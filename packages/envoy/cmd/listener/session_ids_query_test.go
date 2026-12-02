@@ -114,8 +114,13 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 // TestTheSessionsQueryRefusesMoreIdsThanItsBound checks the wire bound on distinct nonempty ids.
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	t.Parallel()
-	rig := newListRig(t, listRigOptions{})
-	rig.awaitServed(t, "both copies to finish reading")
+	d, _ := stalledSessionsRig(t)
+	handler := sessionsHandler(d.registry, d.sessions, nil)
+	get := func(path string) *http.Response {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response.Result()
+	}
 
 	ids := make([]string, 201)
 	for i := range ids {
@@ -124,13 +129,13 @@ func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	const route = "/v1/sessions?ids="
 	atBound := route + strings.Join(ids[:200], ",")
 	for _, path := range []string{atBound, atBound + ",,unknown-0"} {
-		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, rig.get(path), path, http.StatusOK)
+		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, get(path), path, http.StatusOK)
 		if rows == nil || len(rows) != 0 {
 			t.Errorf("GET at the bound = %+v, want an empty array for unknown ids", rows)
 		}
 	}
 	pastBound := route + strings.Join(ids, ",")
-	answer := readFilteredQuery[listenerwire.APIError](t, rig.get(pastBound), pastBound, http.StatusBadRequest)
+	answer := readFilteredQuery[listenerwire.APIError](t, get(pastBound), pastBound, http.StatusBadRequest)
 	if !strings.Contains(answer.Error, "200") || !strings.Contains(answer.Error, "ids") || !slices.Equal(answer.Expected, []string{"ids"}) {
 		t.Errorf("GET past the bound = %+v, want an error naming 200 and expecting ids", answer)
 	}

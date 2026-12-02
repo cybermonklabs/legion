@@ -110,8 +110,8 @@ const roleKeepStaleAfter = time.Hour
 const (
 	keptByListener       = "listener"
 	keptByDispatchOutbox = "dispatch_outbox"
-	// keptByDispatchRequest labels a copy Dispatch asked the listener to keep for a chosen time.
-	keptByDispatchRequest = "dispatch_keep_for"
+	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time.
+	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
 // deadLetterReason identifies why the walk ended a copy. The cursor keeps it
@@ -524,25 +524,11 @@ type keptRoleCopy struct {
 	repeat bool
 }
 
-// keptRolePublish is the stored publish a keep makes (storeKeptRoleCopy): roleCopyPublisher
-// in the listener, and a function of the test's own where a test stands in for an answer of
-// the stream's. A zero keepFor stores no duration header, as a takeover or handover does.
+// keptRolePublish is the stored publish a keep makes (storeKeptRoleCopy):
+// bus.Client.PublishStoredAckKeptFor in the listener, and a function of the test's own where
+// a test stands in for an answer of the stream's. A zero keepFor stores no duration header,
+// as a takeover or handover does.
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (bus.StoredAck, error)
-
-// roleCopyPublisher writes a copy through the bus, using the duration header only for a keep
-// that asked for one. It leaves a takeover or handover's publish as it was.
-func roleCopyPublisher(client *bus.Client) keptRolePublish {
-	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (bus.StoredAck, error) {
-		if keepFor == 0 {
-			return client.PublishStoredAck(ctx, subject, item, msgID)
-		}
-		role, ok := strings.CutPrefix(subject, bus.KeptRoleSubjectPrefix)
-		if !ok || role == "" {
-			return bus.StoredAck{}, fmt.Errorf("cannot attach a keep time to %s: not a role's kept lane", subject)
-		}
-		return client.PublishStoredAckWithKeepFor(ctx, role, item, msgID, keepFor)
-	}
-}
 
 // keepRoleMessage stores item on role's kept lane, the copy the role's next live holder is handed
 // (drainKeptRole), within roleKeepPublishWindow, and returns what the lane holds for it, or the
@@ -1598,7 +1584,7 @@ func (c leaderRoleClaims) RoleClaim(ctx context.Context, role string) (store.Rol
 }
 
 // keptCopyKeptBy is who kept a copy of kind, as the kept_by label and attribute name it:
-// keptByDispatchOutbox for an outbox copy (bus.KeptCopyOutbox), keptByDispatchRequest for a
+// keptByDispatchOutbox for an outbox copy (bus.KeptCopyOutbox), keptByDispatchKeepFor for a
 // copy Dispatch asked the listener to keep for a chosen time, and keptByListener for every
 // other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) among them.
 func keptCopyKeptBy(kind bus.KeptCopyKind) string {
@@ -1606,7 +1592,7 @@ func keptCopyKeptBy(kind bus.KeptCopyKind) string {
 	case bus.KeptCopyOutbox:
 		return keptByDispatchOutbox
 	case bus.KeptCopyDispatchKept:
-		return keptByDispatchRequest
+		return keptByDispatchKeepFor
 	default:
 		return keptByListener
 	}
@@ -1829,7 +1815,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
-	kind := bus.ClassifyStoredKeptCopy(stored, item)
+	kind := bus.ClassifyKeptCopyFor(item, stored.KeepFor)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
 	endDrop := func(report func(), drop keptRoleDrop, stale bool) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
@@ -1879,7 +1865,7 @@ func keptDropStep(kind bus.KeptCopyKind, stale bool) keptCopyStep {
 }
 
 func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
-	kind := bus.ClassifyStoredKeptCopy(stored, item)
+	kind := bus.ClassifyKeptCopyFor(item, stored.KeepFor)
 	verdict := keptCopyVerdict{
 		step: keptDropStep(kind, false),
 		item: item, at: at,
@@ -2408,7 +2394,7 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 			attrs: []slog.Attr{
 				slog.String("role", notice.Role),
 				slog.String("event_id", notice.EventID),
-				slog.String("kept_by", keptCopyKeptBy(bus.ClassifyStoredKeptCopy(stored, judged.item))),
+				slog.String("kept_by", keptCopyKeptBy(bus.ClassifyKeptCopyFor(judged.item, stored.KeepFor))),
 				slog.Int("attempt", notice.Attempt),
 				slog.String("dedupe_key", notice.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence),

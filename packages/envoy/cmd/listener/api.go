@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1331,7 +1330,7 @@ const dispatchPostField = "dispatch_post"
 // dispatch, a source_session named, or a post that is no comment or message named by its UUID
 // (bus.ValidDispatchPost). A post the route takes is written into the envelope as its
 // source_event_id (bus.DispatchPostEventID), which is what keeps the copy though it names no
-// source session (roleSend.keepTellsNobody) and what tells Dispatch the end of its hour
+// source session (roleSend.keepTellsNobody) and what tells Dispatch the end of its keep window
 // (bus.KeptCopyDispatchDelivery).
 func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, request listenerwire.PublishRequest) bool {
 	post := request.DispatchPost
@@ -1810,8 +1809,8 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 // delivery asks for it and nothing else does, so an issue claim's holder, a role resolution and
 // the session list never see a stopped session; GET /v1/sessions ignores it, as it ignores every
 // value it does not know.
-func includes(r *http.Request, value string) bool {
-	return slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), value)
+func includes(selector, value string) bool {
+	return slices.Contains(strings.Split(selector, ","), value)
 }
 
 // sessionQueryIDs reads the ids selector of GET /v1/sessions: the distinct ids of the
@@ -1855,16 +1854,17 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		query := r.URL.Query()
 		var ids []string
-		if r.URL.Query().Has("ids") {
+		if query.Has("ids") {
 			var ok bool
-			if ids, ok = sessionQueryIDs(r.URL.Query().Get("ids")); !ok {
+			if ids, ok = sessionQueryIDs(query.Get("ids")); !ok {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
 				return
 			}
 		}
 		var include []session.ListOption
-		if includes(r, string(session.Unresponsive)) {
+		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(include, session.IncludeUnresponsive())
 		}
 		entries, err := listedSessions(registry, sessions, ids, include...)
@@ -1876,13 +1876,18 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
-		held, err := registry.RolesBySession()
+		var held map[string][]string
+		if ids == nil {
+			held, err = registry.RolesBySession()
+		} else {
+			held, err = registry.RolesOf(ids)
+		}
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return
 		}
-		dirFilter := r.URL.Query().Get("dir")
-		titleFilter := r.URL.Query().Get("title")
+		dirFilter := query.Get("dir")
+		titleFilter := query.Get("title")
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		// At the edge the list holds the sessions of the token's projects alone, each with the
 		// roles and the topics of those projects alone (edgeScope), each session shown confirmed by
@@ -2082,7 +2087,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		switch r.URL.Query().Get("view") {
+		query := r.URL.Query()
+		switch query.Get("view") {
 		case sessionRegistrationView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 			defer cancel()
@@ -2095,7 +2101,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			return
 		}
 		accept := sessionIsLive
-		if includes(r, string(session.Unresponsive)) {
+		if includes(query.Get("include"), string(session.Unresponsive)) {
 			accept = notGone
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
@@ -2114,7 +2120,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
 			// A stopped session's record names no project, so the edge answers none.
-			if scope == nil && includes(r, sessionStateStopped) {
+			if scope == nil && includes(query.Get("include"), sessionStateStopped) {
 				if known, recorded := d.known.Get(sessionID); recorded {
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
@@ -2181,27 +2187,17 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 
 // literalInterestSubject reports whether topic names one NATS subject, not a wildcard filter.
 func literalInterestSubject(topic string) bool {
-	if bus.CheckFilterSubject(topic) != nil {
-		return false
-	}
-	for token := range strings.SplitSeq(topic, ".") {
-		if token == "*" || token == ">" {
-			return false
-		}
-	}
-	return true
+	return bus.CheckFilterSubject(topic) == nil && !hasWildcardToken(topic)
 }
 
 // matchingInterestTopics keeps the stored spelling and order of the patterns that match subject
 // in any of their forms. It leaves the stored slice untouched and returns an empty slice on no match.
 func matchingInterestTopics(topics []string, subject string) []string {
+	tokens := strings.Split(subject, ".")
 	matched := []string{}
 	for _, topic := range topics {
-		for _, form := range contracts.TopicForms(topic) {
-			if routing.Match(form, subject) {
-				matched = append(matched, topic)
-				break
-			}
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.MatchTokens(form, tokens) }) {
+			matched = append(matched, topic)
 		}
 	}
 	return matched
@@ -2263,9 +2259,8 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 			var err error
 			if topic == "" {
 				items, err = registry.ListMatching(subject)
-			} else if err = registry.Servable(); err == nil {
-				items = registry.MatchAllMachines(topic)
-				slices.SortFunc(items, func(a, b store.Interest) int { return cmp.Compare(a.SessionID, b.SessionID) })
+			} else {
+				items, err = registry.ListFollowing(topic)
 			}
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)

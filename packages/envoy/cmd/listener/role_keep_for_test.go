@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keepForMux serves both message routes behind the listener's real API authentication.
-func keepForMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, tokens *brokerTokens) http.Handler {
+// messageRoutesMux serves both message routes behind the listener's real API authentication.
+func messageRoutesMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, tokens *brokerTokens) http.Handler {
 	t.Helper()
 	logger := listenerRigLogger(t, "role keep")
 	routes := http.NewServeMux()
@@ -33,8 +33,8 @@ func keepForMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, tokens *bro
 	}, routes)
 }
 
-// keepForRequest posts a message as the caller whose bearer it presents.
-func keepForRequest(handler http.Handler, path, token string, body []byte) *httptest.ResponseRecorder {
+// postMessage posts a message as the caller whose bearer it presents.
+func postMessage(handler http.Handler, path, token string, body []byte) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/"+path, bytes.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
@@ -44,18 +44,8 @@ func keepForRequest(handler http.Handler, path, token string, body []byte) *http
 	return answer
 }
 
-// keepForBody encodes a caller's JSON fields without relying on the listener's request types.
-func keepForBody(t *testing.T, fields map[string]any) []byte {
-	t.Helper()
-	body, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return body
-}
-
-// requireKeepForRefusal checks the status and named field of a refused message request.
-func requireKeepForRefusal(t *testing.T, answer *httptest.ResponseRecorder, status int, field string) listenerwire.APIError {
+// requireFieldRefusal checks the status and named field of a refused message request.
+func requireFieldRefusal(t *testing.T, answer *httptest.ResponseRecorder, status int, field string) listenerwire.APIError {
 	t.Helper()
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != status || !slices.Equal(refusal.Expected, []string{field}) {
@@ -72,7 +62,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	listener := rig.listeners[0]
 	useDispatchPrincipal(listener.route, rigDispatchPrincipal)
 	issuer := newClusterIssuer(t)
-	mux := keepForMux(t, listener.route, issuer, nil)
+	mux := messageRoutesMux(t, listener.route, issuer, nil)
 	token := issuer.token(t, rigDispatchPrincipal)
 	const target = "ses_keep_for_old_holder"
 
@@ -101,7 +91,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if tc.post {
 						fields["dispatch_post"] = deliveredPost
 					}
-					answer := keepForRequest(mux, tc.path, token, keepForBody(t, fields))
+					answer := postMessage(mux, tc.path, token, mustJSON(t, fields))
 					var kept hourAnswer
 					if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted || !kept.Kept || kept.DedupeKey != wantKey {
 						t.Fatalf("keep response = %d %s (%v), want 202 kept under %s", answer.Code, answer.Body.String(), err, wantKey)
@@ -147,7 +137,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					}
 					// A repeat's own duration cannot cut the first copy's keep short or extend it.
 					fields["keep_for"] = "30m"
-					repeated := keepForRequest(mux, tc.path, token, keepForBody(t, fields))
+					repeated := postMessage(mux, tc.path, token, mustJSON(t, fields))
 					var repeat hourAnswer
 					if err := json.Unmarshal(repeated.Body.Bytes(), &repeat); err != nil || repeated.Code != http.StatusAccepted || !repeat.Kept || repeat.KeptUntil != kept.KeptUntil || len(rig.stored(bus.KeptRoleSubject(role))) != 1 {
 						t.Fatalf("repeat = %d %s (%v), want the first copy's keep ending at %d", repeated.Code, repeated.Body.String(), err, kept.KeptUntil)
@@ -192,7 +182,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 			}
 			return publish(ctx, subject, item, msgID, keepFor)
 		}
-		answer := keepForRequest(mux, "publish", token, keepForBody(t, map[string]any{
+		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",
 		}))
 		if answer.Code != http.StatusAccepted {
@@ -233,11 +223,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	t.Run("omitted duration", func(t *testing.T) {
 		rig.moveClock(0)
 		const role = "keep-for-default"
-		body, err := json.Marshal(dispatchRolePublish(role))
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := keepForRequest(mux, "publish", token, body)
+		answer := postMessage(mux, "publish", token, mustJSON(t, dispatchRolePublish(role)))
 		var kept listenerwire.PublishResponse
 		if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted || !kept.Kept {
 			t.Fatalf("default keep response = %d %s (%v), want 202 kept", answer.Code, answer.Body.String(), err)
@@ -276,10 +262,10 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 	}
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says("session-broker-token", sessionAnswer("ses_keep_for_broker", "ada@example.com", caller.JKT()))
-	mux := keepForMux(t, d, issuer, tokens)
+	mux := messageRoutesMux(t, d, issuer, tokens)
 	unset := *d
 	useDispatchPrincipal(&unset, "")
-	unconfigured := keepForMux(t, &unset, issuer, nil)
+	unconfigured := messageRoutesMux(t, &unset, issuer, nil)
 
 	const role = "keep-for-refused"
 	const target = "ses_keep_for_refused"
@@ -294,10 +280,10 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 				}
 				return body
 			}
-			body := keepForBody(t, fields())
+			body := mustJSON(t, fields())
 			fromBroker := httptest.NewRecorder()
 			mux.ServeHTTP(fromBroker, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/"+path, "session-broker-token", string(body)))
-			requireKeepForRefusal(t, fromBroker, http.StatusForbidden, "keep_for")
+			requireFieldRefusal(t, fromBroker, http.StatusForbidden, "keep_for")
 			for _, tc := range []struct {
 				name, token string
 				mux         http.Handler
@@ -307,14 +293,14 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 				{name: "no configured Dispatch principal", token: dispatchToken, mux: unconfigured},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					requireKeepForRefusal(t, keepForRequest(tc.mux, path, tc.token, body), http.StatusForbidden, "keep_for")
+					requireFieldRefusal(t, postMessage(tc.mux, path, tc.token, body), http.StatusForbidden, "keep_for")
 				})
 			}
 			for _, value := range []string{"invalid", "0s", "-1s", "3h1m"} {
 				t.Run(value, func(t *testing.T) {
 					request := fields()
 					request["keep_for"] = value
-					refused := requireKeepForRefusal(t, keepForRequest(mux, path, dispatchToken, keepForBody(t, request)), http.StatusBadRequest, "keep_for")
+					refused := requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
 					if !strings.Contains(refused.Error, "3h") {
 						t.Fatalf("duration refusal %q does not name the 3-hour bound", refused.Error)
 					}
@@ -322,17 +308,17 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 			}
 			request := fields()
 			request["connected_only"] = true
-			requireKeepForRefusal(t, keepForRequest(mux, path, dispatchToken, keepForBody(t, request)), http.StatusBadRequest, "keep_for")
+			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
 			request = fields()
 			if path == "publish" {
 				request["keep"] = false
-				requireKeepForRefusal(t, keepForRequest(mux, path, dispatchToken, keepForBody(t, request)), http.StatusBadRequest, "keep_for")
+				requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
 				request = fields()
 				request["topic"] = "notifications.team.keep-for-refused"
 			} else {
 				delete(request, "role")
 			}
-			requireKeepForRefusal(t, keepForRequest(mux, path, dispatchToken, keepForBody(t, request)), http.StatusBadRequest, "keep_for")
+			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, mustJSON(t, request)), http.StatusBadRequest, "keep_for")
 		})
 	}
 	assertNothingKept(t, client, role)
@@ -345,7 +331,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	issuer := newClusterIssuer(t)
-	mux := keepForMux(t, d, issuer, nil)
+	mux := messageRoutesMux(t, d, issuer, nil)
 	dispatchToken := issuer.token(t, rigDispatchPrincipal)
 	const lapsedRole = "connected-only-lapsed"
 	const liveRole = "connected-only-live"
@@ -359,11 +345,11 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	withLegionAgent(t, d, entry)
 	wakes := reportWakes(t, d)
 	publish := func(topic string, connectedOnly bool) *httptest.ResponseRecorder {
-		return keepForRequest(mux, "publish", rigSharedToken, keepForBody(t, map[string]any{
+		return postMessage(mux, "publish", rigSharedToken, mustJSON(t, map[string]any{
 			"topic": topic, "source": "agent", "source_session": "ses_connected_only_sender", "message": "For the running holder", "connected_only": connectedOnly,
 		}))
 	}
-	marked := keepForRequest(mux, "send", dispatchToken, keepForBody(t, map[string]any{
+	marked := postMessage(mux, "send", dispatchToken, mustJSON(t, map[string]any{
 		"role": entry.RoleToken, "target_session": entry.SessionID, "source": "dispatch", "message": "For the running holder", "connected_only": true,
 	}))
 	if marked.Code != http.StatusConflict {
@@ -404,7 +390,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 		t.Fatalf("live holder received %q, want the connected_only publish", got.PayloadSummary)
 	}
 	assertNothingKept(t, client, liveRole)
-	requireKeepForRefusal(t, publish("notifications.team.connected-only", true), http.StatusBadRequest, "connected_only")
+	requireFieldRefusal(t, publish("notifications.team.connected-only", true), http.StatusBadRequest, "connected_only")
 	t.Run("holder disappears during the forward", func(t *testing.T) {
 		d.delivery.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 			if err := d.sessions.Delete(t.Context(), holder); err != nil {

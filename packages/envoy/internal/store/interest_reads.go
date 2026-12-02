@@ -310,6 +310,21 @@ func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 	return out, nil
 }
 
+// ListFollowing returns the cached interests following subject across all machines, with stopped
+// rows included, in SessionID order. Unlike ListMatching, it asks the subject index to match
+// only the given form of subject against every form of each stored topic. It refuses while the
+// copy cannot be served.
+func (r *Registry) ListFollowing(subject string) ([]Interest, error) {
+	if err := r.Servable(); err != nil {
+		return nil, err
+	}
+	out := r.MatchAllMachines(subject)
+	slices.SortFunc(out, func(a, b Interest) int {
+		return cmp.Compare(a.SessionID, b.SessionID)
+	})
+	return out, nil
+}
+
 // CountInterests counts the cached rows whose stopped mark matches stopped. It answers
 // kvwatch.ErrRefilling under the same conditions as List, without sorting or copying the rows.
 func (r *Registry) CountInterests(stopped bool) (int, error) {

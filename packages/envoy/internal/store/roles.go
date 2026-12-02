@@ -988,12 +988,33 @@ func (r *Registry) RolesHeldBy(sessionID string) ([]string, error) {
 // terms, and a session no claim names is simply absent from the map, which a caller reads as no
 // roles.
 func (r *Registry) RolesBySession() (map[string][]string, error) {
+	return r.rolesBySession(nil)
+}
+
+// RolesOf returns the same cached claims as RolesBySession, grouped and sorted for the named
+// holders alone. It refuses on the same terms and omits sessions with no claims.
+func (r *Registry) RolesOf(ids []string) (map[string][]string, error) {
+	only := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		only[id] = struct{}{}
+	}
+	return r.rolesBySession(only)
+}
+
+// rolesBySession reads the claim copy once, collecting roles only for holders in only, or all
+// holders when only is nil.
+func (r *Registry) rolesBySession(only map[string]struct{}) (map[string][]string, error) {
 	if err := r.RoleViewErr(); err != nil {
 		return nil, err
 	}
 	held := map[string][]string{}
 	r.holdersMu.RLock()
 	for role, holder := range r.roleHolders.All() {
+		if only != nil {
+			if _, named := only[holder]; !named {
+				continue
+			}
+		}
 		held[holder] = append(held[holder], role)
 	}
 	r.holdersMu.RUnlock()

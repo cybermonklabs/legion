@@ -367,7 +367,7 @@ const (
 // whose loss it is never told of. Dispatch's delivery of a post and a send that asks for a keep
 // time can be kept without a source session, since Dispatch hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
-	return s.keep && s.keepFor == 0 && bus.ClassifyKeptCopy(s.item) == bus.KeptCopyUnanswered
+	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.keepFor) == bus.KeptCopyUnanswered
 }
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
@@ -584,28 +584,27 @@ func (s *roleSend) missConfirmed() bool {
 
 // kept answers 202 with the envelope the role's kept lane holds for the message (kept.item): kept
 // is true, kept_reason names the state the resolution found - unclaimed, or holder_lapsed for a
-// claim whose holder is not live (roleKeepable) - and kept_until names the end of the copy's hour,
-// until which the walk forwards it to the next session that holds the role live. A lapsed
-// holder's answer names that holder, its state and when it last registered, as the 404
+// claim whose holder is not live (roleKeepable) - and kept_until names the end of the copy's
+// keep window, until which the walk forwards it to the next session that holds the role live.
+// A lapsed holder's answer names that holder, its state and when it last registered, as the 404
 // holder_lapsed names them, so its sender learns all the 404 told it and that the claim stands.
 // The message reaches the role's next live holder through a handover (drainKeptRole), so this is
 // an answer rather than a refusal, and it settles under its own outcome so the send still writes
 // exactly one delivery line.
 //
-// A repeat of a dedupe key whose copy is still on the lane inside its hour stored nothing new
-// (storeKeptRoleCopy), so the answer comes from that first copy, and the request's record line
-// and the send's delivery line name its event id: the copy whole for its own sender, and for
-// anyone else the key-taken answer or the envelope this send built (requestSender.answer). Such a
-// repeat is forgiven: it costs its sender nothing, though noHolder's wake report marked its
-// charge, unless an earlier forward of the same send failed with no refusal, which may have stored
+// A repeat of a dedupe key whose copy is still on the lane inside its keep window stored
+// nothing new (storeKeptRoleCopy), so the answer comes from that first copy, and the request's
+// record line and the send's delivery line name its event id: the copy whole for its own
+// sender, and for anyone else the key-taken answer or the envelope this send built
+// (requestSender.answer). Such a repeat costs its sender nothing, though noHolder's wake report
+// marked its charge, unless an earlier forward of the same send failed with no refusal, which may have stored
 // the message for the holder it went to and marked the charge so (sendToRole).
 //
-// 202 rather than 200, so a sender tells the three answers of a role send apart by status alone:
-// 200, the message is with a live holder; 202, no live session holds the role and the message
-// waits on the role's kept lane until kept_until; 404, nothing was kept and the sender's own
-// fallback must run, as decided on 2026-10-31. A send that names no source session is never
-// answered 202 (noHolder): no one would be told if its copy expired - but Dispatch's delivery of a
-// post, whose copy's end is told to Dispatch (bus.KeptCopyDispatchDelivery).
+// A role publish answers 200 when it delivers, or 202 when the message waits on the role's kept
+// lane until kept_until. It answers 404 when nothing was kept and the sender's own fallback must
+// run, as decided on 2026-10-31, or 409 when connected_only asked for a live holder and none took
+// the message. With no live holder, a send that names no source session is kept only if Dispatch
+// will hear that its keep window ended: a Dispatch post or an explicit keep_for can be kept.
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	if kept.repeat {
 		s.record.charge.forgive()

@@ -135,17 +135,17 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 		return 0, true
 	}
 	if !isRole {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "keep_for requires a role publish or a role-marked send", keepForField)
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" requires a role publish or a role-marked send", keepForField)
 		return 0, true
 	}
 	if !canKeep {
-		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "keep_for cannot be used with keep: false or connected_only: true", keepForField)
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, keepForField+" cannot be used with keep: false or connected_only: true", keepForField)
 		return 0, true
 	}
-	keepFor, err := time.ParseDuration(raw)
-	if err != nil || keepFor <= 0 || keepFor > maxRoleKeepWindow {
+	keepFor, ok := bus.ParseKeepFor(raw)
+	if !ok {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-			fmt.Sprintf("keep_for must be a positive Go duration no longer than %s", maxRoleKeepWindow), keepForField)
+			fmt.Sprintf("%s must be a positive Go duration no longer than %s", keepForField, maxRoleKeepWindow), keepForField)
 		return 0, true
 	}
 	return keepFor, false
@@ -224,7 +224,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
 			return
 		}
-		if keepFor == 0 && bus.ClassifyKeptCopy(*item) == bus.KeptCopyUnanswered {
+		if bus.ClassifyKeptCopyFor(*item, keepFor) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)

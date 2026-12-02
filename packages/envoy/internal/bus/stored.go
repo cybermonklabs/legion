@@ -240,11 +240,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	if len(response.Message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(response.Message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
-			if raw := header.Get(KeptKeepForHeader); raw != "" {
-				if d, err := time.ParseDuration(raw); err == nil && d > 0 && d <= KeptRoleWindowMax {
-					stored.KeepFor = d
-				}
-			}
+			stored.KeepFor, _ = ParseKeepFor(header.Get(KeptKeepForHeader))
 		}
 	}
 	return stored, nil

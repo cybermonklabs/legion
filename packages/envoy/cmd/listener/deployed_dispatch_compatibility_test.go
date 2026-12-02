@@ -126,15 +126,11 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 	listener := rig.listeners[0]
 	useDispatchPrincipal(listener.route, rigDispatchPrincipal)
 	issuer := newClusterIssuer(t)
-	mux := keepForMux(t, listener.route, issuer, nil)
+	mux := messageRoutesMux(t, listener.route, issuer, nil)
 	token := issuer.token(t, rigDispatchPrincipal)
 
 	request := dispatchRolePublish(postRole)
-	body, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := keepForRequest(mux, "publish", token, body)
+	answer := postMessage(mux, "publish", token, mustJSON(t, request))
 	var kept listenerwire.PublishResponse
 	if err := json.Unmarshal(answer.Body.Bytes(), &kept); err != nil || answer.Code != http.StatusAccepted ||
 		!kept.Kept || kept.KeptReason != "unclaimed" || kept.EventID == "" || kept.Topic != request.Topic ||
@@ -155,7 +151,7 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		{"send", "compat-send", listenerwire.CodeRoleNotKept, map[string]any{"role": "compat-send", "target_session": "ses_former_holder"}},
 	} {
 		tc.fields["source"], tc.fields["message"], tc.fields["idempotency_key"] = "dispatch", "For the role", tc.role
-		answer := keepForRequest(mux, tc.route, token, keepForBody(t, tc.fields))
+		answer := postMessage(mux, tc.route, token, mustJSON(t, tc.fields))
 		var refusal listenerwire.RoleRefusal
 		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusNotFound ||
 			refusal.Code != tc.code || refusal.Reason != "unclaimed" || refusal.Holder != "" ||

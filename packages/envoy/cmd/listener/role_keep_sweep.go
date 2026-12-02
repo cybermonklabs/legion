@@ -144,7 +144,7 @@ func newKeptRoleSweep() *keptRoleSweep {
 // stored-message read, and each loads the file-store block that holds the message it answers, so a
 // read of the newest copy and the cursor of every lane would load about every block of the stream
 // into the leader's memory each pass. A pass walks only from keptRoleSweep.from, which a copy
-// waiting inside its hour keeps about an hour and one interval behind the stream's end. A pass that
+// waiting inside its keep window can hold back by that window and one interval. A pass that
 // cannot settle its start reads nothing more, and the next pass reads again. A walk that fails is
 // reported at WARN and its copies are handed over all the same, and only a pass that completed
 // moves the start (keptRoleSweep.advance).
@@ -452,7 +452,7 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 		age = max(0, cfg.now().Sub(hold.kept.stored))
 	}
 	cfg.roleKeptSweepHoldAge.Set(int64(age / time.Second))
-	if hold.kept.seq != 0 && age >= keptCopySweepWarnAge(hold.kept.window) {
+	if age >= keptCopySweepWarnAge(hold.kept.window) {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep's walk is held back at a copy two hours old or older",
 			slog.String("role", hold.role),
 			slog.String("reason", hold.reason),
@@ -472,8 +472,8 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 // not finished as the sweep listed them (handOverTakenRole), logs it where every failed handover
 // is logged (reportKeptRoleDrain), and returns the sequence the role's wake read starts from
 // (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
-// That sequence is the copy inside its hour the handover's walk with no holder stopped at, when
-// the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
+// That sequence is the copy inside its keep window the handover's walk with no holder stopped
+// at, when the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
 // (roleKeepable). A resolution that did not answer raises none, since it says nothing about
 // whether the role has a live holder; the handovers the claim route, a keep and a registration
 // start raise none either, so the reports that follow the one a keep raises are the sweep's
@@ -514,8 +514,8 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 }
 
 // raiseKeptRoleWake raises role's wake report again when role's kept lane, read from the copy at
-// from - the first copy still inside its hour, where the handover's walk with no holder stopped -
-// holds a copy the listener kept with at least twenty minutes of its hour left
+// from - the first copy still inside its keep window, where the handover's walk with no holder
+// stopped - holds a copy the listener kept with at least twenty minutes of its keep window left
 // (keptLaneWakesItsRole). The report is published once, under the message id of the interval the
 // listener's clock falls in (publishSweptRoleWake), so every listener that sweeps the lane in that
 // interval names the same report and the stream stores one. A lane whose copies read nothing that
@@ -575,7 +575,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, role string, 
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyStoredKeptCopy(stored, item) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
+		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.KeepFor) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
 			return true, nil
 		}
 	}

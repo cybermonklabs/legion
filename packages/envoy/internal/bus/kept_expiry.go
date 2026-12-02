@@ -27,6 +27,19 @@ const KeptRoleWindowMax = 3 * time.Hour
 // for. It lives on the kept copy alone, so a forwarded envelope needs no new field.
 const KeptKeepForHeader = "Envoy-Keep-For"
 
+// ParseKeepFor reads the same positive, bounded duration from a request or a kept copy's
+// header. It returns zero and false when the duration cannot be used.
+func ParseKeepFor(raw string) (time.Duration, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	duration, err := time.ParseDuration(raw)
+	if err != nil || duration <= 0 || duration > KeptRoleWindowMax {
+		return 0, false
+	}
+	return duration, true
+}
+
 // KeptExpiredSubjectPrefix begins the expiry notice of every role (KeptExpiredSubject): what
 // Dispatch's outbox reads all of them by, from the stream sequence it last read
 // (internal/dispatch/outbox, readKeptExpiries). It lies under KeptTopicPrefix, so the stream
@@ -92,8 +105,8 @@ func (k KeptCopyKind) IsDispatch() bool {
 }
 
 // ClassifyKeptCopy is the kind of item, a copy on a role's kept lane, by its envelope alone.
-// It is the one rule ClassifyStoredKeptCopy uses unless a duration header makes the copy
-// Dispatch's. A copy whose source is dispatch and that carries no role mark
+// It is the one rule ClassifyKeptCopyFor uses unless a keep duration makes the copy Dispatch's.
+// A copy whose source is dispatch and that carries no role mark
 // (contracts.Envelope.Role) is Dispatch's when its dedupe key and source event id agree on
 // which of Dispatch's copies it is (dispatchCopyKind). Every other copy is the listener's:
 // a send Dispatch's API marked with its role (the send route kept it, or a takeover copied it
@@ -112,13 +125,14 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 	return KeptCopyUnanswered
 }
 
-// ClassifyStoredKeptCopy is the one rule every listener reader of a stored kept copy decides
-// its kind by: the walk, the keep's expiry reports and the wake scan. A keep duration only
-// changes the kind when ClassifyKeptCopy did not already identify a copy Dispatch answers
-// for. A reader of the expiry notice makes the corresponding decision (KeptCopyExpiry.CopyKind).
-func ClassifyStoredKeptCopy(stored StoredMessage, item contracts.Envelope) KeptCopyKind {
+// ClassifyKeptCopyFor is the one rule every listener reader of a kept copy decides its kind
+// by: the walk, the keep's expiry reports and the wake scan. The send routes use it before a
+// copy is stored. A positive keep duration only changes the kind when ClassifyKeptCopy did not
+// already identify a copy Dispatch answers for. A reader of the expiry notice makes the
+// corresponding decision (KeptCopyExpiry.CopyKind).
+func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
 	kind := ClassifyKeptCopy(item)
-	if !kind.IsDispatch() && stored.KeepFor > 0 {
+	if !kind.IsDispatch() && keepFor > 0 {
 		return KeptCopyDispatchKept
 	}
 	return kind

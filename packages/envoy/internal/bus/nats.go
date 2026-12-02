@@ -3018,11 +3018,13 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredAck(ctx, subject, item, msgID, nil)
 }
 
-// PublishStoredAckWithKeepFor is PublishStoredAck for a role's kept copy whose keep time
-// Dispatch chose. It stores the duration on the role's kept subject (KeptKeepForHeader)
-// without changing the envelope that the next live holder sees.
-func (c *Client) PublishStoredAckWithKeepFor(ctx context.Context, role string, item contracts.Envelope, msgID string, keepFor time.Duration) (StoredAck, error) {
-	return c.publishStoredAck(ctx, KeptRoleSubject(role), item, msgID, nats.Header{KeptKeepForHeader: {keepFor.String()}})
+// PublishStoredAckKeptFor publishes like PublishStoredAck and stores a positive keep time
+// on the kept copy (KeptKeepForHeader) without changing the envelope the next live holder sees.
+func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration) (StoredAck, error) {
+	if keepFor <= 0 {
+		return c.PublishStoredAck(ctx, subject, item, msgID)
+	}
+	return c.publishStoredAck(ctx, subject, item, msgID, nats.Header{KeptKeepForHeader: {keepFor.String()}})
 }
 
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,

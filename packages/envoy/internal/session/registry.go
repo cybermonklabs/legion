@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -1526,12 +1526,7 @@ func (opts listOpts) includes(state State) bool {
 
 // sortListEntries orders both listings by the session ids they answer.
 func sortListEntries(entries []ListEntry) {
-	if len(entries) < 2 {
-		return
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].SessionID < entries[j].SessionID
-	})
+	slices.SortFunc(entries, func(a, b ListEntry) int { return cmp.Compare(a.SessionID, b.SessionID) })
 }
 
 // storedLocked and removedLocked are what the cache records beside its copy when the copy stores
