@@ -5174,6 +5174,11 @@ The phase-entry rollback leaves both migrations in place.
 For their own steps, see **Rolling back or recovering controller publication** below.
 20261201070351_design_news_agents adds `design_news_told.agent`, `session` and `opening_mark`, keys the table by `(issue, audience, agent)`, adds `pending_task_deliveries.news_mark` and `carried_mark` and the sequence `design_news_opening_marks`, gives each holder row to the agent that holds its issue's phase, names the agent of each pending delivery's items and openings, adds the table `design_news_inherited` and the functions `design_news_recipient` and `design_news_standing`, and replaces six functions of 20261119203047_design_news, and touches none of the six columns, so the block holds over it; a rollback past it runs the way back its header gives first, with every daemon sharing the database stopped ("Rolling back the release that tells a holder of an approved new version" above).
 
+20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
+The block therefore holds over this migration and leaves the table standing.
+The earlier release names the table in no statement.
+This migration carries no way back.
+
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

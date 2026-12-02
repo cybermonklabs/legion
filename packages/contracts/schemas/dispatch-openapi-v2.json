@@ -21370,6 +21370,340 @@
         }
       }
     },
+    "/api/v2/search-records": {
+      "get": {
+        "description": "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET /api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, or answerer); a record is kept 90 days after its search. from and to are required and at most 24 hours apart: a request without both, or with a wider window, is 400 SEARCH_RECORDS_WINDOW_OVER_24_HOURS. Each item names the search's id (the search_id its answer carried), searched_at, source, the caller as the request's access-log line names it (caller_kind and caller_id), its client (the User-Agent, and for an answerer search the asking request's), the words (their first 1000 UTF-16 units) and words_cut (true where the search's words were longer), the filters it narrowed by, keywords_only, page_limit and page_offset, total (null where it failed), broadened, the shape of its statement, fallback_reason (no_embedder, embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, whether that read found hits or none; null where its meaning half did not fall back), the vector set its meaning statement read (embedder and text_version, both null where it read none or fell back), each step that ran in order {name, us, outcome}, total_us, embed_us (its query embedding's step, null where none ran), less_embed_us (total_us less embed_us), status (ok, failed, timed_out or canceled), http_status (the status the route answered, 499 where the request's access-log line names 499, a failure that was its client's own close, null for an answerer search), pipeline_version, real_caller, its results by rank (each result's 1-based place in the answer's results plus its offset), and the hits a person opened from it, oldest first, each with its rank and opened_at. A result or an opened hit the caller may see - its node resolves for the caller and the caller sees its project - names its kind, id, ref (its dispatch:// address), owner {project, issue_key} and title; any other, and one gone since the search, a post its author deleted among them, names its rank alone. A record is listed, and counted in total, only where the caller may see it as it may see every other record: a record whose filters name projects only to a caller who sees each of them, and one whose search named more projects than the record keeps only to a caller who sees every project; a record that names none only to a caller that is not a restricted member; and a record of a person (a browser, a personal token, or a broker token acting for a person) or of a session only to a caller who may see that person or session; a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person (caller_kind user) or of a client that starts with dispatch/, pi-envoy/, claude-envoy/, codex-envoy/, Bun/, and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, compared as written), source, keywords_only, fallback_reason (none keeps the searches that did not fall back) and status each keep the records they name. Position: searched_at,id, each bound \u003cRFC3339 time\u003e,\u003cid\u003e, the searched_at and id of an item a page answered: after keeps the records searched after that item, oldest first, and before those searched before it, newest first where no after is given; with neither, the records come oldest first. An after or a before that is no time and id, and an after above the newest record the caller may see, are 400 POSITION_INVALID naming the parameter and searched_at,id (400 INVALID_QUERY at /api/v1). limit 1 to 500 (default 100) and offset; total the exact count of the records the window and the filters keep, whatever the position. searched_at is when the search began, and its record is stored once it has answered, up to 30s after that answer, so a read that pages to the end of a window should end that window at least the search's own time plus that long before now.",
+        "operationId": "getApiV2SearchRecords",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "caller_kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "user",
+                "session",
+                "token",
+                "service",
+                "broker-token",
+                "shared-token",
+                "anonymous"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "/api/v1/search",
+                "/api/v1/search/results",
+                "/api/v2/search-results",
+                "answerer"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "keywords_only",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "fallback_reason",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "no_embedder",
+                "embed_timeout",
+                "embed_cancelled",
+                "embed_failed",
+                "meaning_timeout",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "ok",
+                "failed",
+                "timed_out",
+                "canceled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "real_callers",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageOfSearchRecordRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-list": {
+          "default_limit": 100,
+          "max_limit": 500,
+          "min_limit": 1
+        },
+        "x-position": {
+          "field": "searched_at,id",
+          "type": "time,id"
+        },
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_LIMIT": 400,
+          "INVALID_OFFSET": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "POSITION_INVALID": 400,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-time-fields": [
+          "searched_at"
+        ]
+      }
+    },
+    "/api/v2/search-records/{id}/opened-hits": {
+      "post": {
+        "description": "Record a hit the caller opened from one of its own searches, the search whose answer carried search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row for each request it takes; the command bar sends one for each result a person opens. 404 SEARCH_RECORD_NOT_FOUND for an id no search record has, which the id of a search whose record is not stored yet gets too: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later, under a new Idempotency-Key. 403 SEARCH_RECORD_NOT_YOURS for a search another caller made, and 409 OPENED_HIT_NOT_AT_RANK for a hit the search's record does not hold at that rank; each refusal stores nothing.",
+        "operationId": "postApiV2SearchRecordsByIdOpenedHits",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchOpenedHitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOpenedHit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "OPENED_HIT_NOT_AT_RANK": 409,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SEARCH_RECORD_NOT_FOUND": 404,
+          "SEARCH_RECORD_NOT_YOURS": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "session"
+      }
+    },
     "/api/v2/search-results": {
       "get": {
         "description": "Full-text search q= across issues, documents, asks, comments and messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, how many the pages can reach (each leg's best 100). A comment's, a message's and an ask's hit carries author, the actor that wrote it. A q that is one issue key - INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in the project the search is narrowed to where it names one; where it names several, it names that number's issue of each of them; and otherwise it is read in number_project, the project of the page the search was made from, which narrows nothing. A q is searched as typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time for its 5 rarest words ORed, and the answer's query names the forms it read and whether that second search answered. project=\u003ckey\u003e, repeatable, narrows every leg to those projects, with no default project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that item was last written. filters echoes project, [] for none. kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then recency, then id. limit 1 to 50 (default 20) and offset. A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over 1000 characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each keyword and meaning statement has a 15s time limit. A second search for the rarest words has its own limit. After a meaning statement times out, a single bounded keyword read can return hits with degraded=meaning_timeout. Otherwise a statement timeout returns 503 SEARCH_TIMEOUT. Try later or narrow the query. A meaning search refused before it takes a slot returns 503 SEARCH_BUSY with Retry-After: 1.",
@@ -38017,6 +38351,36 @@
         ],
         "type": "object"
       },
+      "PageOfSearchRecordRead": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordRead"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "PageOfShapedComment": {
         "additionalProperties": false,
         "properties": {
@@ -40898,6 +41262,54 @@
         ],
         "type": "object"
       },
+      "SearchOpenedHit": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "search_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "search_id",
+          "rank",
+          "kind",
+          "id",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchOpenedHitInput": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "rank"
+        ],
+        "type": "object"
+      },
       "SearchOwner": {
         "additionalProperties": false,
         "properties": {
@@ -40954,6 +41366,282 @@
         "required": [
           "operators",
           "broadened"
+        ],
+        "type": "object"
+      },
+      "SearchRecordFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "type": "string"
+          },
+          "author": {
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "number_project": {
+            "type": "string"
+          },
+          "project_count": {
+            "type": "integer"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SearchRecordOpening": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "opened_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank",
+          "opened_at"
+        ],
+        "type": "object"
+      },
+      "SearchRecordOwner": {
+        "additionalProperties": false,
+        "properties": {
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "issue_key"
+        ],
+        "type": "object"
+      },
+      "SearchRecordRead": {
+        "additionalProperties": false,
+        "properties": {
+          "broadened": {
+            "type": "boolean"
+          },
+          "caller_id": {
+            "type": "string"
+          },
+          "caller_kind": {
+            "type": "string"
+          },
+          "client": {
+            "type": "string"
+          },
+          "embed_us": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "embedder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fallback_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "filters": {
+            "$ref": "#/components/schemas/SearchRecordFilters"
+          },
+          "http_status": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "keywords_only": {
+            "type": "boolean"
+          },
+          "less_embed_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "opened_hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordOpening"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "page_limit": {
+            "type": "integer"
+          },
+          "page_offset": {
+            "type": "integer"
+          },
+          "pipeline_version": {
+            "type": "string"
+          },
+          "real_caller": {
+            "type": "boolean"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchRecordResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "searched_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "shape": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/SearchStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "text_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total_us": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "words": {
+            "type": "string"
+          },
+          "words_cut": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "searched_at",
+          "source",
+          "caller_kind",
+          "caller_id",
+          "client",
+          "words",
+          "words_cut",
+          "filters",
+          "keywords_only",
+          "page_limit",
+          "page_offset",
+          "total",
+          "broadened",
+          "shape",
+          "fallback_reason",
+          "embedder",
+          "text_version",
+          "steps",
+          "total_us",
+          "embed_us",
+          "less_embed_us",
+          "status",
+          "http_status",
+          "pipeline_version",
+          "real_caller",
+          "results",
+          "opened_hits"
+        ],
+        "type": "object"
+      },
+      "SearchRecordResult": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/SearchRecordOwner"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rank"
         ],
         "type": "object"
       },
@@ -41059,6 +41747,9 @@
           "reachable": {
             "type": "integer"
           },
+          "search_id": {
+            "type": "string"
+          },
           "took_ms": {
             "format": "int64",
             "type": "integer"
@@ -41076,6 +41767,27 @@
           "took_ms",
           "query",
           "filters"
+        ],
+        "type": "object"
+      },
+      "SearchStep": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "us": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "us",
+          "outcome"
         ],
         "type": "object"
       },
@@ -43061,6 +43773,7 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "OPENED_HIT_NOT_AT_RANK": 409,
       "ORIGIN_REFUSED": 403,
       "OWNER_INVALID": 400,
       "PARENT_CONTENDED": 409,
@@ -43125,6 +43838,9 @@
       "SEARCH_COVERAGE_FOLD_BEHIND": 503,
       "SEARCH_COVERAGE_NOT_FILLED": 503,
       "SEARCH_COVERAGE_TIMEOUT": 503,
+      "SEARCH_RECORDS_WINDOW_OVER_24_HOURS": 400,
+      "SEARCH_RECORD_NOT_FOUND": 404,
+      "SEARCH_RECORD_NOT_YOURS": 403,
       "SEARCH_TIMEOUT": 503,
       "SERVICE_LOGS_IN_WITH_TOKEN": 400,
       "SESSION_GROUP_ID_INPUT": 400,
