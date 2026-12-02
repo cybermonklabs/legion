@@ -53,10 +53,14 @@ var ErrNestedAcquire = errors.New(
 // transaction, or one it acquired directly. One writer sets it and one reader tests it, so a
 // flag is the whole state - a transaction never opens a second transaction of its own. wrote
 // records that a test's statement tracer saw the transaction write (OpenXidWindow), which is what
-// gives it its transaction id; the release that clears connection clears it too.
+// gives it its transaction id; the release that clears connection clears it too. slot records that
+// the caller's request holds a slot of its write limiter (WithWriteLimiter), from the begin or the
+// acquire that took it until the transaction ends or the connection is released, so a begin or an
+// acquire under the mark meanwhile takes no second one.
 type holding struct {
 	connection atomic.Bool
 	wrote      atomic.Bool
+	slot       atomic.Bool
 }
 
 type holdingKey struct{}
@@ -209,7 +213,9 @@ func logRefusal() {
 
 // Pool is the shared Dispatch connection pool. Every way it hands out a connection refuses one
 // asked for while the caller already holds one; see ErrNestedAcquire. The pgx pool is private
-// so no caller can reach past the refusal.
+// so no caller can reach past the refusal. It is also the one door of a caller's write limit:
+// under a context that carries one (WithWriteLimiter), each transaction it opens that may write
+// and each connection it hands out with Acquire or AcquireFunc holds a slot of that limit.
 //
 // Under a context that carries a cut (asof.WithCut), the pool binds each statement that it
 // sends to the cut (asof.Bind) before it sends it: a statement of Query, QueryRow, Exec or
@@ -246,11 +252,14 @@ type Pool struct {
 	// (healthPool).
 	closed       bool
 	healthClosed bool
+	// releasesWriteSlots is whether the pgx pool's tracer gives a connection's write slot back at
+	// its release (writeSlotReleaser), which Acquire needs to hand one out holding a slot.
+	releasesWriteSlots bool
 }
 
 // NewPool wraps an open pgx pool.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool}
+	return &Pool{pool: pool, releasesWriteSlots: releasesWriteSlots(pool.Config().ConnConfig.Tracer)}
 }
 
 // sharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,
@@ -1028,7 +1037,14 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	return p.pool.Exec(ctx, sql, args...)
 }
 
-// Acquire takes a pooled connection the caller holds until it releases it.
+// Acquire takes a pooled connection the caller holds until it releases it. Under a caller's write
+// limiter it holds a slot of that limit from before it takes the connection until the connection
+// is released (WithWriteLimiter), which writeSlotReleaser gives back; a pool whose tracer holds no
+// writeSlotReleaser refuses such a connection rather than hand it out with a slot nothing gives
+// back (errNoWriteSlotRelease). A connection hijacked from the pool (pgxpool.Conn.Hijack, as
+// duty.FreeSessionLock takes one whose session lock it could not free) is never released, so it
+// keeps its slot: no code acquires one on a caller's context today, since nothing in production
+// reaches docs' withRoomLock writers.
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -1036,16 +1052,42 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := refuseAtCut(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
-	return p.pool.Acquire(ctx)
+	limiter := owedWriteSlot(ctx)
+	if limiter == nil {
+		return p.pool.Acquire(ctx)
+	}
+	if !p.releasesWriteSlots {
+		return nil, errNoWriteSlotRelease
+	}
+	slot, err := takeWriteSlot(ctx, limiter)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		slot()
+		return nil, err
+	}
+	conn.Conn().PgConn().CustomData()[writeSlotKey] = slot
+	return conn, nil
 }
 
-// AcquireFunc runs fn with a pooled connection.
+// AcquireFunc runs fn with a pooled connection. Under a caller's write limiter it holds a slot of
+// that limit from before it takes the connection until fn has returned and the connection is back
+// (WithWriteLimiter).
 func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error {
 	if err := p.guard(ctx); err != nil {
 		return err
 	}
 	if err := refuseAtCut(ctx, "AcquireFunc"); err != nil {
 		return err
+	}
+	if limiter := owedWriteSlot(ctx); limiter != nil {
+		slot, err := takeWriteSlot(ctx, limiter)
+		if err != nil {
+			return err
+		}
+		defer slot()
 	}
 	return p.pool.AcquireFunc(ctx, fn)
 }
@@ -1121,12 +1163,18 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it.
+// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear, no
+// write slot to give back and no BeforeCommit step to take - is handed on as pgx opened it: a
+// trackedTx around it would only forward its Commit and Rollback. A transaction opened under a cut
+// is read-only, whatever access mode options name, and binds its statements to that cut (cutTx),
+// around whatever begin would hand on without one. A begin query that options name
+// (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the pool refuses it.
+//
+// begin is the write limit's door (WithWriteLimiter): under a caller's write limiter a
+// transaction that may write takes a slot before it takes a connection, and gives it back when it
+// ends; the limiter's refusal is begin's error, as the limiter answered it. A read-only
+// transaction, which every one under a cut is, takes none: the limit keeps the pool's other
+// connections for the readers, and it is one of them.
 func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {
@@ -1135,14 +1183,24 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 		}
 		options.AccessMode = pgx.ReadOnly
 	}
+	var slot func()
+	if limiter := owedWriteSlot(ctx); limiter != nil && options.AccessMode != pgx.ReadOnly {
+		var err error
+		if slot, err = takeWriteSlot(ctx, limiter); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := p.pool.BeginTx(ctx, options)
 	if err != nil {
+		if slot != nil {
+			slot()
+		}
 		return nil, err
 	}
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
+	if release != nil || slot != nil || beforeCommit != nil {
+		tx = &trackedTx{Tx: tx, release: release, slot: slot, beforeCommit: beforeCommit}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1175,13 +1233,15 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// trackedTx clears the caller's mark and gives its write slot back however the transaction ends,
+// and takes the caller's BeforeCommit step before it commits. Callers commit and then run a
+// deferred rollback; the release and the slot's give-back absorb that second call. Any part may be
+// absent: a context the pool does not track has no mark, one with no write limiter takes no slot,
+// and one with no step commits as it is.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
+	slot         func()
 	beforeCommit BeforeCommit
 }
 
@@ -1201,10 +1261,14 @@ func (t *trackedTx) Rollback(ctx context.Context) error {
 	return t.Tx.Rollback(ctx)
 }
 
-// end clears the caller's mark, when the pool tracks one.
+// end clears the caller's mark, when the pool tracks one, and then gives its write slot back,
+// when it took one: the connection is back in the pool by then.
 func (t *trackedTx) end() {
 	if t.release != nil {
 		t.release()
+	}
+	if t.slot != nil {
+		t.slot()
 	}
 }
 

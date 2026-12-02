@@ -489,17 +489,19 @@ func WithCallerWriteDeadline(ctx context.Context, deadline time.Time) context.Co
 	return context.WithValue(ctx, callerWriteDeadlineKey{}, deadline)
 }
 
-// WithoutCallerWriteDeadline is ctx with the caller's mark taken off (WithCallerWriteDeadline).
-// The server's own work calls it where it starts - work a request hands on to run after its
-// answer, or that it shares with other callers - so its waits are on its own context alone, also
-// once it takes a deadline of its own, and no caller's bound ends them. A context value cannot be
-// deleted, so the mark is set to the zero time, which CallerWriteDeadline reads as no mark; a ctx
-// that carries no mark is answered as it is.
+// WithoutCallerWriteDeadline is ctx with the caller's mark taken off (WithCallerWriteDeadline),
+// and with it the caller's write limiter (WithWriteLimiter), so a transaction of the pool on it
+// takes no slot of that limit. The server's own work calls it where it starts - work a request
+// hands on to run after its answer, or that it shares with other callers - so its waits are on its
+// own context alone, also once it takes a deadline of its own, no caller's bound ends them, and its
+// transactions are not counted against the caller's writes. A context value cannot be deleted, so
+// the mark is set to the zero time, which CallerWriteDeadline reads as no mark, and the limiter to
+// nil; a ctx that carries neither is answered as it is.
 func WithoutCallerWriteDeadline(ctx context.Context) context.Context {
-	if _, marked := CallerWriteDeadline(ctx); !marked {
-		return ctx
+	if _, marked := CallerWriteDeadline(ctx); marked {
+		ctx = context.WithValue(ctx, callerWriteDeadlineKey{}, time.Time{})
 	}
-	return context.WithValue(ctx, callerWriteDeadlineKey{}, time.Time{})
+	return withoutWriteLimiter(ctx)
 }
 
 // CallerWriteDeadline is the deadline ctx's mark carries (WithCallerWriteDeadline), and false for

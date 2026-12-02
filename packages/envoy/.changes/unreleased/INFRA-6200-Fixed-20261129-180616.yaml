@@ -8,8 +8,8 @@ body: |-
   and no longer follows the Go memory limit.
 
   What a caller's request may spend is now bounded: a transaction taken under the API's write
-  limit - a write's, or a read's whose handler opens one there - waits at most 15 seconds from
-  its request's arrival for one of the serving server's 48 write slots, and a caller's write
+  limit - a write's, or a read's whose handler opens one that may write - waits at most 15 seconds
+  from its request's arrival for one of the serving server's 48 write slots, and a caller's write
   still waiting for an owner's lock or its project's document lock before its document work, or
   still doing that work, 45 seconds after its request arrived is ended then and answered `503`,
   and the transaction it waited or worked in commits nothing; either refusal is a `503`, so a
@@ -21,11 +21,17 @@ body: |-
   request is: a broadcast's delivery, a question's answering run, the store of display trees, the
   finish of a delivery settle that a bound of the server's cut, an architecture sync, and a
   close's ask sweep, whose transaction ends 45 seconds after it begins.
-  At most 48 of the shared pool's 64 connections carry those transactions at once, and only
-  those hold one of the 48: a transaction opened on the pool directly holds none, and neither
-  does one of a pass that runs on a server with a limit of its own, such as the ask repair or
-  the boot's parent-status fix. A write is shed `503 SERVICE_BUSY` at its entry when
-  no slot is free, and a read that opens a transaction under the limit can be refused it at that
+  At most 48 of the shared pool's 64 connections carry a caller's write transactions at once. The
+  connection pool itself takes the slot, so every transaction that may write which a write (a
+  request on any route but a `GET`) or a websocket opens holds one, whatever code opens it, a close's settlement of its issue's documents among
+  them, and so does a connection a request takes from the pool, until its release; a request
+  holds one slot at a time. A read-only transaction holds none, and the server's own work holds
+  one only for a transaction it opens through the API's `server.begin`, as every transaction
+  `server.begin` opens does; nor does a pass that runs on a server with a limit of its own, such
+  as the ask repair or the boot's parent-status fix, hold one of the serving server's. So unkeyed
+  closes whose settlements wait on one issue's owner lock hold at most 48 connections, and a read
+  is answered while they wait. A write is shed `503 SERVICE_BUSY` at its entry when
+  no slot is free, and a read that opens a transaction that may write can be refused it at that
   transaction; a request whose caller does not resolve takes nothing and is resolved once, and a
   caller that closes its request while it waits for a slot is logged `499`, not `503`. A body that
   stops arriving for 20 seconds is answered `503 BODY_STALLED`, and one still arriving 45 seconds

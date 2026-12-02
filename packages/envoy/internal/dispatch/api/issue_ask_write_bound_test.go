@@ -71,7 +71,7 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 	// (outlivingTheClient), whose client has then gone away. The sweep takes that mark off.
 	client, leave := context.WithCancel(context.Background())
 	var outliving context.Context
-	routeContext(func(_ http.ResponseWriter, r *http.Request) { outliving = outlivingTheClient(r) })(
+	bounded.routeContext(true, func(_ http.ResponseWriter, r *http.Request) { outliving = outlivingTheClient(r) })(
 		httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/api/v1/issues/"+issue.Key, nil).WithContext(client))
 	leave()
 	sweepStarted := time.Now()
