@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -18,6 +20,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -646,4 +651,307 @@ func boardRankRaceStateOf(t *testing.T, database *store.Store, after int64) boar
 		t.Fatal(err)
 	}
 	return state
+}
+
+// rankCyclePause also accepts a lock at the head of a LockOwnersAndRead batch.
+// Pause at batch end: the read immediately after the lock was already sent to Postgres.
+type rankCyclePause struct{ *storetest.StatementPause }
+
+func (p rankCyclePause) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if len(data.Batch.QueuedQueries) == 0 {
+		return ctx
+	}
+	first := data.Batch.QueuedQueries[0]
+	return p.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: first.SQL, Args: first.Arguments})
+}
+
+func (rankCyclePause) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (p rankCyclePause) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	p.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{Err: data.Err})
+}
+
+func pauseRankCycle(call string, classes ...storetest.StatementClass) rankCyclePause {
+	return rankCyclePause{storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
+		return s.Request == call && slices.Contains(classes, storetest.ClassifyStatement(s).Class)
+	})}
+}
+
+const (
+	rankCycleProject = "CORE"
+	rankCycleIssue   = "CORE-2"
+	rankCycleNewKey  = "CORE-5"
+)
+
+type rankCycleFixture struct {
+	create, mark rankRaceCall
+	thread       string
+	cutoff       time.Time
+}
+
+func seedRankCycle(t *testing.T, h http.Handler, database *store.Store) rankCycleFixture {
+	t.Helper()
+	createTestProject(t, h, rankCycleProject)
+	for n := 1; n <= 4; n++ {
+		key := seedPriorityIssue(t, h, rankCycleProject, fmt.Sprintf("Board card %d", n), "", "", nil)
+		if want := fmt.Sprintf("CORE-%d", n); key != want {
+			t.Fatalf("seeded issue %s, want %s", key, want)
+		}
+	}
+	root := createThreadComment(t, h, rankCycleIssue, map[string]any{"body": "Ready?"}, "alice")
+	sessionComment(t, h, "/api/v1/issues/"+rankCycleIssue+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+	cutoff := databaseNow(t, database.Pool)
+	if before, _ := readThrough(t, database, root.ID); !before.Before(cutoff) {
+		t.Fatalf("seed thread read through %s, want before the mark %s", before, cutoff)
+	}
+	return rankCycleFixture{
+		create: rankRaceCall{"create", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": rankCycleProject, "title": "New board card", "force": true,
+		}, http.StatusCreated},
+		mark: rankRaceCall{"read mark", http.MethodPut, "/api/v1/me/threads/" + root.ID + "/read", map[string]any{
+			"read_through": cutoff.UTC().Format(time.RFC3339Nano),
+		}, http.StatusNoContent},
+		thread: root.ID,
+		cutoff: cutoff,
+	}
+}
+
+func (f rankCycleFixture) requireReadMark(t *testing.T, database *store.Store) {
+	t.Helper()
+	if through, _ := readThrough(t, database, f.thread); !through.Equal(f.cutoff) {
+		t.Errorf("read through %s, want %s", through, f.cutoff)
+	}
+	if got := countEvents(t, database, "user_thread_state.updated"); got != 1 {
+		t.Errorf("read mark events = %d, want 1", got)
+	}
+}
+
+type rankCycleBoard struct {
+	issues     []boardRankRaceEntry
+	nextNumber int
+}
+
+func readRankCycleBoard(t *testing.T, database *store.Store) rankCycleBoard {
+	t.Helper()
+	ctx := testwait.Context(t)
+	rows, err := database.Pool.Query(ctx, `
+		select key, rank, status, coalesce(parent_key, '') from issues
+		where project_key = $1 order by rank, key
+	`, rankCycleProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowToStructByPos[boardRankRaceEntry])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(issues); i++ {
+		if issues[i-1].Rank >= issues[i].Rank {
+			t.Errorf("board ranks are not strictly increasing: %+v then %+v", issues[i-1], issues[i])
+		}
+	}
+	state := rankCycleBoard{issues: issues}
+	if err := database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, rankCycleProject).Scan(&state.nextNumber); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func awaitRankCyclePause(t *testing.T, ctx context.Context, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, pause rankCyclePause) storetest.TracedStatement {
+	t.Helper()
+	select {
+	case held := <-pause.Arrived():
+		return held
+	case early := <-answer:
+		t.Fatalf("%s answered before its lock pause: %d %s", call.name, early.Code, early.Body)
+	case <-ctx.Done():
+		t.Fatalf("%s did not reach its lock pause: %v", call.name, ctx.Err())
+	}
+	return storetest.TracedStatement{}
+}
+
+func awaitRankCycleWait(t *testing.T, ctx context.Context, database *store.Store, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder, holders ...uint32) uint32 {
+	t.Helper()
+	var pid uint32
+	testwait.Eventually(t, call.name+" to wait behind its scheduled lock holder", func() bool {
+		select {
+		case early := <-answer:
+			t.Fatalf("%s answered before waiting: %d %s", call.name, early.Code, early.Body)
+		case <-ctx.Done():
+			t.Fatalf("%s did not wait behind backends %v: %v", call.name, holders, ctx.Err())
+		default:
+		}
+		for _, tx := range trace.Transactions(call.name) {
+			for _, holder := range holders {
+				waiting, err := storetest.BackendWaitsFor(ctx, database.Pool, tx[0].PID, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					pid = tx[0].PID
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return pid
+}
+
+func holdsRankCycleIssue(t *testing.T, ctx context.Context, database *store.Store, pid uint32, issue string) bool {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists(select 1 from pg_locks l where `+issueOwnerLockKey+
+		` and l.pid = $3 and l.granted and l.mode = 'ExclusiveLock')`,
+		store.IssueOwner(issue).LockKey(), store.OwnerLockNamespace, pid).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func rankCycleAnswer(t *testing.T, trace *storetest.StatementTrace, call rankRaceCall, answer <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	response := testwait.Receive(t, call.name+" to answer", answer)
+	if response.Code != call.status {
+		t.Errorf("%s: status=%d want %d: %s", call.name, response.Code, call.status, response.Body)
+	}
+	for _, statement := range trace.Statements(call.name) {
+		var pgErr *pgconn.PgError
+		if errors.As(statement.Err, &pgErr) && pgErr.Code == "40P01" {
+			t.Errorf("%s: %v at %s", call.name, pgErr, statement)
+		}
+	}
+	return response
+}
+
+func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
+	trace := &storetest.StatementTrace{}
+	createPause := pauseRankCycle("create", storetest.ProjectLock)
+	movePause := pauseRankCycle("rank move", storetest.IssueLock, storetest.RankLock)
+	h, database, _ := newTestServer(t, testServerOptions{
+		settle: time.Hour, tracer: storetest.CombineTracers(trace, createPause, movePause),
+	})
+	fixture := seedRankCycle(t, h, database)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), testwait.Bounded(t, 30*time.Second, time.Second))
+	defer cancel()
+	defer createPause.Release()
+	defer movePause.Release()
+	move := rankRaceCall{"rank move", http.MethodPatch, "/api/v1/issues/" + rankCycleIssue,
+		map[string]any{"rank": map[string]string{"after": "CORE-4"}}, http.StatusOK}
+	logged := captureLog(t)
+	created := fixture.create.start(t, ctx, h)
+	project := awaitRankCyclePause(t, ctx, fixture.create, created, createPause)
+	moved := move.start(t, ctx, h)
+	patch := awaitRankCyclePause(t, ctx, move, moved, movePause)
+	marked := fixture.mark.start(t, ctx, h)
+	// With the old order the PATCH holds the rank lock, so the mark gets the
+	// issue lock and waits on the create instead. Let both schedules finish.
+	holder, issueOwner := patch.PID, patch.PID
+	if storetest.ClassifyStatement(patch).Class == storetest.RankLock {
+		holder, issueOwner = project.PID, 0
+	}
+	markPID := awaitRankCycleWait(t, ctx, database, trace, fixture.mark, marked, holder)
+	if issueOwner == 0 {
+		issueOwner = markPID
+	}
+	if !holdsRankCycleIssue(t, ctx, database, issueOwner, rankCycleIssue) {
+		t.Fatalf("backend %d does not hold %s's owner lock", issueOwner, rankCycleIssue)
+	}
+	createPause.Release()
+	movePause.Release()
+	rankCycleAnswer(t, trace, fixture.create, created)
+	rankCycleAnswer(t, trace, move, moved)
+	rankCycleAnswer(t, trace, fixture.mark, marked)
+	if lines := logged.Lines("40P01"); lines != "" {
+		t.Errorf("handler logged a deadlock: %s", lines)
+	}
+	if t.Failed() {
+		return
+	}
+	fixture.requireReadMark(t, database)
+	got := readRankCycleBoard(t, database)
+	if got.nextNumber != 6 {
+		t.Errorf("next issue number = %d, want 6", got.nextNumber)
+	}
+	var serial []rankCycleBoard
+	for _, createFirst := range []bool{true, false} {
+		h, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+		fixture := seedRankCycle(t, h, database)
+		first, second := fixture.create, move
+		if !createFirst {
+			first, second = second, first
+		}
+		commitSerialRankCalls(t, h, first, second, fixture.mark)
+		fixture.requireReadMark(t, database)
+		serial = append(serial, readRankCycleBoard(t, database))
+	}
+	if !slices.ContainsFunc(serial, func(want rankCycleBoard) bool {
+		return got.nextNumber == want.nextNumber && slices.Equal(got.issues, want.issues)
+	}) {
+		t.Errorf("board and issue number = %+v, want one of the serial states %+v", got, serial)
+	}
+}
+
+func TestACreateARankMoveNamingItsKeyAndAReadMarkAllFinish(t *testing.T) {
+	for _, row := range []struct {
+		name, code, message string
+		body                map[string]any
+	}{
+		{"neighbour", "RANK_INPUT", "rank neighbor does not exist", map[string]any{
+			"rank": map[string]string{"after": rankCycleNewKey},
+		}},
+		{"parent", "PARENT_INPUT", "parent issue CORE-5 not found", map[string]any{
+			"parent": rankCycleNewKey, "rank": map[string]string{"after": "CORE-4"},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			trace := &storetest.StatementTrace{}
+			pause := pauseRankCycle("create", storetest.ProjectLock)
+			h, database, _ := newTestServer(t, testServerOptions{
+				settle: time.Hour, tracer: storetest.CombineTracers(trace, pause),
+			})
+			fixture := seedRankCycle(t, h, database)
+			before := readRankCycleBoard(t, database)
+			move := rankRaceCall{"rank move naming the next issue", http.MethodPatch, "/api/v1/issues/" + rankCycleIssue, row.body, http.StatusBadRequest}
+			ctx, cancel := context.WithTimeout(testwait.Context(t), testwait.Bounded(t, 30*time.Second, time.Second))
+			defer cancel()
+			defer pause.Release()
+			logged := captureLog(t)
+			created := fixture.create.start(t, ctx, h)
+			project := awaitRankCyclePause(t, ctx, fixture.create, created, pause)
+			marked := fixture.mark.start(t, ctx, h)
+			markPID := awaitRankCycleWait(t, ctx, database, trace, fixture.mark, marked, project.PID)
+			if !holdsRankCycleIssue(t, ctx, database, markPID, rankCycleIssue) {
+				t.Fatalf("read mark waiting on the project does not hold %s", rankCycleIssue)
+			}
+			moved := move.start(t, ctx, h)
+			patchPID := awaitRankCycleWait(t, ctx, database, trace, move, moved, markPID)
+			if holdsRankCycleIssue(t, ctx, database, patchPID, rankCycleNewKey) {
+				// Still release the create so a regression can show the resulting deadlock.
+				t.Errorf("PATCH holds %s before its row exists", rankCycleNewKey)
+			}
+			pause.Release()
+			create := rankCycleAnswer(t, trace, fixture.create, created)
+			patch := rankCycleAnswer(t, trace, move, moved)
+			rankCycleAnswer(t, trace, fixture.mark, marked)
+			if lines := logged.Lines("40P01"); lines != "" {
+				t.Errorf("handler logged a deadlock: %s", lines)
+			}
+			if t.Failed() {
+				return
+			}
+			if key := decodeBody[struct{ Key string }](t, create).Key; key != rankCycleNewKey {
+				t.Errorf("create answered %s, want %s", key, rankCycleNewKey)
+			}
+			refusal := decodeBody[errorBody](t, patch)
+			if refusal.Code != row.code || refusal.Error != row.message {
+				t.Errorf("PATCH refusal = %+v, want %s: %s", refusal, row.code, row.message)
+			}
+			fixture.requireReadMark(t, database)
+			after := readRankCycleBoard(t, database)
+			if after.nextNumber != 6 || len(after.issues) != 5 || after.issues[4].Key != rankCycleNewKey || !slices.Equal(after.issues[:4], before.issues) {
+				t.Errorf("board before = %+v; after = %+v, want only %s appended", before, after, rankCycleNewKey)
+			}
+		})
+	}
 }
