@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,133 +27,88 @@ func (f fakeCopyProbe) currentDatabase(context.Context) (string, error) { return
 func (f fakeCopyProbe) listDatabases(context.Context) ([]string, error) { return f.dbs, nil }
 func (f fakeCopyProbe) serverVersion(context.Context) (string, error)   { return f.version, nil }
 
-// TestCopyRefusesProductionAndAForeignDatabase exercises the Cloud SQL guard against both real
-// Postgres (inet_server_addr() and pg_database on storetest.Open) and an httptest Cloud SQL
-// Admin API, proving that production's address, a mismatched instances.get address, an instance
-// outside the required prefix, and any disallowed database (broker, legion_*, legion_test) are
-// refused before any write, while a clean clone passes -check-target.
+// TestCopyRefusesProductionAndAForeignDatabase exercises the Cloud SQL guard, which makes no
+// Google read: the instance name is -instance and the instance's private address is the DSN's
+// host. The fakes prove that production's address as the DSN host, an instance outside the
+// required prefix, an inet_server_addr() unlike the DSN host, and a DSN host that is not an IP are
+// refused. On storetest.Open, the real pgCopyProbe reads the test server's own address over TCP
+// (inet_server_addr()) and proves that a server holding a database outside the allowed set is
+// refused, while a clean clone whose probe sees only the allowed set passes -check-target, all
+// before any write.
 func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	// Real Postgres server address on storetest.Open (e.g. 127.0.0.1).
+	// The test server's own address, as inet_server_addr() gives it over the TCP connection.
 	realProbe := pgCopyProbe{pool: database.Pool}
 	realAddr, err := realProbe.serverAddr(ctx)
 	if err != nil || realAddr == "" {
 		t.Fatalf("read real inet_server_addr(): addr=%q err=%v", realAddr, err)
 	}
 
-	var apiResp cloudSQLInstanceResponse
-	adminSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer "+cloudsqlTestToken {
-			http.Error(w, "missing bearer", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(apiResp)
-	}))
-	defer adminSrv.Close()
-
+	dsnForHost := func(host string) string {
+		return "postgres://dispatch:secret@" + net.JoinHostPort(host, "5432") + "/dispatch?sslmode=disable"
+	}
 	baseTarget := func() cloudSQLCopyTarget {
 		return cloudSQLCopyTarget{
-			Project:        "example-project",
+			DSN:            dsnForHost("198.51.100.20"),
 			Instance:       "loadtest-clone-001",
 			ProdAddress:    "192.0.2.10",
 			InstancePrefix: "loadtest-clone-",
-			AdminBaseURL:   adminSrv.URL,
-			HTTPClient:     adminSrv.Client(),
-			TokenSource:    cloudsqlTestTokens,
+		}
+	}
+	allowedProbe := func(addr string) fakeCopyProbe {
+		return fakeCopyProbe{
+			addr:    addr,
+			curDB:   "dispatch",
+			dbs:     []string{"cloudsqladmin", "dispatch", "postgres", "template0", "template1"},
+			version: "18.7",
 		}
 	}
 
-	t.Run("refuses when real inet_server_addr matches prod-address", func(t *testing.T) {
+	t.Run("refuses when the DSN host is production's address", func(t *testing.T) {
 		tgt := baseTarget()
-		tgt.ProdAddress = realAddr
-		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: realProbe}); err == nil || !strings.Contains(err.Error(), "production address") {
+		tgt.DSN = dsnForHost("192.0.2.10")
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe("192.0.2.10")}); err == nil || !strings.Contains(err.Error(), "matches production address") {
 			t.Fatalf("expected production address refusal, got: %v", err)
+		}
+	})
+
+	t.Run("refuses when the DSN host is not an IP address", func(t *testing.T) {
+		tgt := baseTarget()
+		tgt.DSN = "postgres://dispatch:secret@dispatch.example.internal:5432/dispatch?sslmode=disable"
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe("198.51.100.20")}); err == nil || !strings.Contains(err.Error(), "is not an IP address") {
+			t.Fatalf("expected non-IP DSN host refusal, got: %v", err)
 		}
 	})
 
 	t.Run("refuses when instance name lacks required prefix", func(t *testing.T) {
 		tgt := baseTarget()
 		tgt.Instance = "example-prod-instance"
-		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: realProbe}); err == nil || !strings.Contains(err.Error(), "prefix") {
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe("198.51.100.20")}); err == nil || !strings.Contains(err.Error(), "prefix") {
 			t.Fatalf("expected instance prefix refusal, got: %v", err)
 		}
 	})
 
-	t.Run("refuses when instances.get names a different IP than real inet_server_addr", func(t *testing.T) {
-		apiResp = cloudSQLInstanceResponse{
-			Name:            "loadtest-clone-001",
-			DatabaseVersion: "POSTGRES_18",
-		}
-		apiResp.IPAddresses = []struct {
-			IPAddress string `json:"ipAddress"`
-			Type      string `json:"type"`
-		}{{IPAddress: "198.51.100.77", Type: "PRIVATE"}}
+	t.Run("refuses when inet_server_addr is not the DSN host", func(t *testing.T) {
 		tgt := baseTarget()
-		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: realProbe}); err == nil || !strings.Contains(err.Error(), "not among instance") {
-			t.Fatalf("expected address mismatch refusal, got: %v", err)
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe("198.51.100.77")}); err == nil || !strings.Contains(err.Error(), "is not the DSN host") {
+			t.Fatalf("expected inet_server_addr mismatch refusal, got: %v", err)
 		}
 	})
 
-	t.Run("refuses when real server holds foreign databases", func(t *testing.T) {
-		apiResp = cloudSQLInstanceResponse{
-			Name:            "loadtest-clone-001",
-			DatabaseVersion: "POSTGRES_18",
-		}
-		apiResp.IPAddresses = []struct {
-			IPAddress string `json:"ipAddress"`
-			Type      string `json:"type"`
-		}{{IPAddress: realAddr, Type: "PRIVATE"}}
+	t.Run("refuses when the real server holds a database outside the allowed set", func(t *testing.T) {
 		tgt := baseTarget()
+		tgt.DSN = dsnForHost(realAddr)
 		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: realProbe}); err == nil || !strings.Contains(err.Error(), "disallowed database") {
-			t.Fatalf("expected foreign database refusal on test server holding legion_test/dispatch_test_*, got: %v", err)
-		}
-	})
-
-	t.Run("refuses clone that still holds broker or legion database", func(t *testing.T) {
-		apiResp = cloudSQLInstanceResponse{
-			Name:            "loadtest-clone-001",
-			DatabaseVersion: "POSTGRES_18",
-		}
-		apiResp.IPAddresses = []struct {
-			IPAddress string `json:"ipAddress"`
-			Type      string `json:"type"`
-		}{{IPAddress: "198.51.100.20", Type: "PRIVATE"}}
-		tgt := baseTarget()
-		for _, foreign := range []string{"broker", "legion_prod"} {
-			probe := fakeCopyProbe{
-				addr:    "198.51.100.20",
-				curDB:   "dispatch",
-				dbs:     []string{"cloudsqladmin", "dispatch", foreign, "postgres", "template0", "template1"},
-				version: "18.7",
-			}
-			if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: probe}); err == nil || !strings.Contains(err.Error(), foreign) {
-				t.Fatalf("expected refusal naming %q, got: %v", foreign, err)
-			}
+			t.Fatalf("expected disallowed database refusal on the test server holding legion_test/dispatch_test_*, got: %v", err)
 		}
 	})
 
 	t.Run("passes clean Cloud SQL clone under -check-target", func(t *testing.T) {
-		apiResp = cloudSQLInstanceResponse{
-			Name:            "loadtest-clone-001",
-			DatabaseVersion: "POSTGRES_18",
-		}
-		apiResp.Settings.Tier = "db-custom-16-53248"
-		apiResp.Settings.DataDiskSizeGb = "500"
-		apiResp.IPAddresses = []struct {
-			IPAddress string `json:"ipAddress"`
-			Type      string `json:"type"`
-		}{{IPAddress: "198.51.100.20", Type: "PRIVATE"}}
 		tgt := baseTarget()
-		probe := fakeCopyProbe{
-			addr:    "198.51.100.20",
-			curDB:   "dispatch",
-			dbs:     []string{"cloudsqladmin", "dispatch", "postgres", "template0", "template1"},
-			version: "18.7",
-		}
-		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: probe}); err != nil {
+		tgt.DSN = dsnForHost(realAddr)
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe(realAddr)}); err != nil {
 			t.Fatalf("expected clean Cloud SQL clone to pass guard, got: %v", err)
 		}
 	})
@@ -291,16 +247,17 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		}
 	}
 
-	// Verify cloudsql refuses missing required guard inputs (-prod-address, -instance-prefix, -project, -instance).
+	// Verify cloudsql refuses missing required guard inputs (-instance, -prod-address,
+	// -instance-prefix) and that -project is now an unknown flag.
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"missing -project", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-", "-check-target"}, "-project"},
-		{"missing -instance", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-project", "example-project", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-", "-check-target"}, "-instance"},
-		{"missing -prod-address", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-project", "example-project", "-instance", "loadtest-clone-1", "-instance-prefix", "loadtest-clone-", "-check-target"}, "-prod-address"},
-		{"missing -instance-prefix", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-project", "example-project", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-check-target"}, "-instance-prefix"},
+		{"missing -instance", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-", "-check-target"}, "-instance"},
+		{"missing -prod-address", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-instance-prefix", "loadtest-clone-", "-check-target"}, "-prod-address"},
+		{"missing -instance-prefix", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-check-target"}, "-instance-prefix"},
+		{"passing -project is an unknown flag", []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-project", "example-project", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-", "-check-target"}, "flag provided but not defined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
