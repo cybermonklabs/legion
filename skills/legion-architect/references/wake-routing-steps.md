@@ -17,22 +17,13 @@ On `volume-near-full`, sort the bytes by where they are:
 
 - Carry a trimmer that switched itself off as `skill://legion-worker/references/findings.md` says.
 
-## A capped pull request
+## An owner-step
 
-A `pr-blocked` reason reads `<n> rounds counted, <m> conflict rounds not counted`: judge the cap by `<n>`.
-Only requests for changes count: no tester's fail, no move back.
-Read what every counted round found, choose one, act on it, and post the rounds you read and the choice as a `dispatch comment`:
+An `owner-step` goes to the issue's own architect alone.
+It comes again while that architect is silent past the bound, at its pod's backstop, and when its claim runs in a session that did not have it.
 
-- **Narrow**: the change is sound but each round finds more around it.
-  Tell the implementer, and a reviewer step where there is one, which checks the next round answers, dropping no requirement.
-  A correctness finding or a clear fix in a touched file stays in this pull request.
+## A failing owner
 
-- **Split**: part of the work cannot settle here.
-  On a child, it becomes a child of this issue's parent (a child's own architect sends it up with `envoy_publish`);
-  that parent's architect files it with `--blocked-by <this issue>` and releases it at once.
-  On the root, open a `dispatch ask`; the part stays a requirement until the person says otherwise.
-
-- **Accept the rounds**: each round found less than the one before, and the last found no defect in the change itself.
-  A later notice accepts again only when its round found less.
-
-A finding that changes what the spec requires or a check proves is also a spec change, never instead of the choice.
+On a `worker-died` whose `reason` says a child's own architect failed at its acceptance, which only it is told, the daemon starts it again at each failure, or a start of it is queued.
+Stop nothing at that failure.
+Stop it only when it fails at each start for a cause that stays: `stop_task` its task, or, where that answers `PLAN_NOT_TAKEN`, ask a person whether to park the child, as `reason` says.
