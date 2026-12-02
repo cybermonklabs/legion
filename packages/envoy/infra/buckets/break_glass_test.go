@@ -107,8 +107,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 // with a missing bucket named beside it, is refused naming the copies and creates neither. Each
 // sends the buckets' streams one read each and nothing else, and leaves the stream as it was: the
 // same stream, configuration, messages and key. recreate, --break-glass or not, refuses before it
-// connects (recreateRefusal), and sends the stream nothing. At b20f45e30a (#4296's head) the present
-// bucket refused the run, exit 1 ("refused: KV_envoy_sessions exists").
+// connects (recreateRefusal), and sends the stream nothing.
 func TestBreakGlassLeavesABucketThatIsThereAsItIs(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, seed := listenerUserServer(t)
@@ -479,13 +478,11 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 //     again and is refused naming both.
 //   - At the run's read of the known-session bucket, the racer makes it at the three copies the run
 //     asks for, with its own configuration. The create's own lookup finds it, the run reads it again
-//     and says it is present, exit 0. At b20f45e30a (#4296's head) that run was refused, exit 1.
+//     and says it is present, exit 0.
 //
 // Each case runs on both paths: --break-glass, as the gke listener's user on the default _INBOX.
 // prefix, and the normal create, its replies under InboxPrefix, as the hub's unrestricted watcher
-// user. Neither sends a STREAM.UPDATE or anything else but reads and the one create: at b20f45e30a
-// (#4296's head) the normal create, with the inventory it then required, created through
-// bus.CreateCopiedBucket, which raises a bucket its own lookup finds with a stream update.
+// user. Neither sends a STREAM.UPDATE or anything else but reads and the one create.
 //
 // Each request is counted once however often the bus sent it (distinctSends): the hold keeps the
 // run's next request from the hub for as long as the racer takes, and a lookup held past its read

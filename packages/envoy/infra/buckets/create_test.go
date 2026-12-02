@@ -79,9 +79,7 @@ func assertUnchanged(t *testing.T, js natsgo.JetStreamContext, bucket string, be
 // proof fails the test if any part of it runs), it prints no best-effort warning, and it makes the
 // bucket with its own configuration, bus.CopiedBucketConfig: the known-session bucket's 30 days, on
 // file storage, at one copy, the stream nats.go makes of that configuration. A proof flag beside it
-// is a usage error, since the run would check nothing with it. At b20f45e30a (#4296's head) the
-// create with no proof flag was a usage error, exit 2 ("name every place a writer of the deployment
-// runs"), and one with an inventory took the proof.
+// is a usage error, since the run would check nothing with it.
 func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
@@ -173,8 +171,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 // bucket is there, and this run's own first create, sent and never answered (bus.ErrStreamCreateSent),
 // may be the one that made it. A holdingRelay holds every request after the account info for 12 s,
 // past the create's 10 s wait (bus.RequestTimeout), so the first create goes unanswered and the
-// second reaches the cluster after it. At e10580ca16 the run printed "envoy_known_sessions present
-// at 3 copies with its own configuration, made by another client after the read: left as it is".
+// second reaches the cluster after it.
 func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	fixtureenv.Unset(t, "NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE")
@@ -203,9 +200,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 // create can run again. A bucket there at the copies asked for with its own configuration is
 // present: the run says so on a line naming it, exits 0, takes no proof, and sends the bucket's
 // stream one read and nothing else, so the stream is the one it was, keys and all. The second run
-// of the same create, after the first made the bucket, is that run. At b20f45e30a create with no
-// proof flag was a usage error, exit 2, and one with an inventory printed "every bucket named
-// exists" with no line saying any bucket is present.
+// of the same create, after the first made the bucket, is that run.
 func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	_, uri := testnats.Start(t)
@@ -250,8 +245,7 @@ func TestACreateOfABucketThereWithItsOwnConfigurationIsPresent(t *testing.T) {
 // A bucket there at other copies than the run asks for refuses the run, exit 1, naming the copies
 // it has and the copies asked for, and nothing is created: not the absent bucket named beside it,
 // which the run would otherwise make at the copies asked for, and no change to the bucket that is
-// there. No proof runs. At b20f45e30a create with no proof flag was a usage error, exit 2, naming
-// no copies; with an inventory and every bucket there it exited 0.
+// there. No proof runs.
 func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
@@ -273,10 +267,7 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 // and 2.9; a subject beside the bucket's own; a stream it sources; a republish of its subjects;
 // and a mirror of another stream in place of its subjects. The bucket is left as it is. The session
 // bucket's maximum age is the one exception: the listeners set it from ENVOY_SESSION_MAX_AGE on the
-// running bucket, so another age there is its own and the bucket is present. No proof runs. At
-// b20f45e30a create with no proof flag was a usage error, exit 2, naming no field; at 6e52228ad6
-// the subjects, source, republish and mirror rows were present, exit 0, since the comparison left
-// those four out.
+// running bucket, so another age there is its own and the bucket is present. No proof runs.
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	for _, c := range []struct {
@@ -404,8 +395,7 @@ func shortenRefusalWait(t *testing.T, wait, retry time.Duration) {
 // with the read granted and the create not, so its create is refused; once the run says that, the
 // hub reloads with the whole grant, and the run creates the bucket and exits 0. The run is the
 // Job's command, create --inbox-prefix _INBOX., so its replies come on the prefix the gke user
-// receives. At b20f45e30a (#4296's head) the command had no --inbox-prefix, a usage error, and its
-// first refused read ended a break-glass run, exit 1.
+// receives.
 func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, time.Minute, 200*time.Millisecond)
@@ -485,7 +475,7 @@ func TestARefusedRequestIsSentAgainForUpTo180Seconds(t *testing.T) {
 // widened. The control is the same user with the default prefix, _INBOX_envoy_buckets, whose
 // subscription that grant refuses, so its read draws no answer and the run fails with nothing
 // made. --inbox-prefix beside --break-glass, which takes _INBOX. already, and a prefix that is no
-// subject's are usage errors. At b20f45e30a the command took no --inbox-prefix, a usage error.
+// subject's are usage errors.
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, seed := listenerUserServer(t)
@@ -609,9 +599,7 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 // the create right after the interrupt, before the wait would send it again. The gke user's grant
 // holds every subject of the known-session bucket but its create, so the run's read finds the
 // bucket absent and its create is refused; once the run says so, the run's context is cancelled
-// and the hub reloads with the whole grant. The wait is the release's, every 5 s within 180 s. At
-// 6e52228ad6 the run took no context: it slept the wait out, sent the create again, which the hub
-// then granted, and exited 0 having made the bucket.
+// and the hub reloads with the whole grant. The wait is the release's, every 5 s within 180 s.
 func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	seed, public := testnats.User(t)
@@ -768,10 +756,9 @@ func awaitCreatesEnded(t *testing.T, ids []uint64) {
 //   - held at the account's JetStream info, the create's first request, no STREAM.CREATE follows:
 //     the create reads its context before it (bus's addBucketStream), so the bucket stays absent
 //     and create run again makes it. With that read replaced by a 3 s sleep, the STREAM.CREATE goes
-//     out once the sleep ends and makes the bucket, after the run stopped; at 69cde74210 this row
-//     waited a fixed 2 s for it instead, and passed that change. With the run's context not passed
-//     to the create (bus.CreateMissingCopiedBucket(context.Background(), ...)), the run waits the
-//     held request out and has not ended 5 s after the interrupt.
+//     out once the sleep ends and makes the bucket, after the run stopped. With the run's context
+//     not passed to the create (bus.CreateMissingCopiedBucket(context.Background(), ...)), the run
+//     waits the held request out and has not ended 5 s after the interrupt.
 //   - held at the STREAM.CREATE, the create already sent lands after the run has stopped, as the
 //     line says ("one it had sent may still land"), and create run again finds the bucket present.
 //
@@ -856,11 +843,7 @@ func wantNoServerVersionRefusal(undone string) string {
 // connected, and the run reads it once, before its reads. Here the version is read off a
 // connection that has been closed and the reads go through one to the same server that is
 // connected: the state of a run whose connection came back between the version's read and the
-// first stream read. At 65a488fe53 the present bucket was judged against a stream made for a
-// server too old for a bucket, and refused naming its discard policy as a difference
-// ("differs: KV_envoy_known_sessions: discard policy DiscardNew, want DiscardOld"), and
-// the absent bucket's create failed as a server's before 2.6.2 ("key-value requires at least server
-// version 2.6.2"). The control reads the version off the connected connection: the present bucket
+// first stream read. The control reads the version off the connected connection: the present bucket
 // is left as it is, exit 0.
 func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
@@ -1025,11 +1008,8 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 // for the stream's discard policy; a connection that is reconnecting reports none, which nats.go
 // reads as a server too old for a discard policy of new. The run's own read, before its first read
 // of a stream, found the version; the connection is dropped once the account info is answered and
-// its reconnect held until a STREAM.CREATE (reconnectingJetStream). At 69cde74210 that create sent a
-// STREAM.CREATE of discard old once the connection was back, the run exited 0 ("created
-// envoy_known_sessions (1 copies)"), and the server held a bucket every present-bucket check of
-// create then refuses for its discard policy. The control is the same run with no drop, which
-// makes the bucket with a discard policy of new.
+// its reconnect held until a STREAM.CREATE (reconnectingJetStream). The control is the same run
+// with no drop, which makes the bucket with a discard policy of new.
 func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " is not created")
@@ -1064,12 +1044,8 @@ func TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate(t *tes
 
 // A create whose connection drops after its lookup of the bucket, before the create's first read
 // of the server version, is refused for that version with create's own line, as one that drops
-// after the account info is. That first read (bus's addBucketStream) now returns
-// bus.ErrNoServerVersion when the connection reports no version. At 6928405d47 it returned
-// nats.go's error, "key-value requires at least server version 2.6.2". The bus named the copies
-// asked for, so the run printed "create envoy_known_sessions: ...: ENVOY_NATS_REPLICAS=3: nats:
-// key-value requires at least server version 2.6.2". That line did not tell the operator what
-// happened or to run create again. The run asks for 3 copies, as that report did.
+// after the account info is. That first read (bus's addBucketStream) returns bus.ErrNoServerVersion
+// when the connection reports no version. The run asks for 3 copies.
 // TestACreateWhoseConnectionReconnectsAfterItsAccountInfoSendsNoCreate has the harness control.
 func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersion(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
@@ -1092,8 +1068,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 // connection is reconnecting: the first send still made the stream. The bus marks the failure of
 // a create that sent a STREAM.CREATE (bus.ErrStreamCreateSent), and the run's line says so. Here
 // the fake answers the first STREAM.CREATE as unanswered after it has made the stream, and drops
-// the connection with it. At 570d918b3b the run printed "KV_envoy_known_sessions is not created"
-// while the hub held the bucket.
+// the connection with it.
 func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read")
@@ -1113,9 +1088,7 @@ func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *te
 // and not that the bucket may have been created: an answered refusal made no stream. The hub's
 // account here holds at most one stream (an account limit), and holds one already, so the server
 // answers the bucket's create that the account has reached its maximum number of streams. The run
-// fails naming that answer, and the hub holds no bucket. At 19efccd870 the bus marked every failed
-// create that had sent a STREAM.CREATE with bus.ErrStreamCreateSent, a refused one included, so
-// the run's line said the create "may have landed" of a bucket the hub does not hold.
+// fails naming that answer, and the hub holds no bucket.
 func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	const config = "accounts {\n  LIMITED {\n    jetstream { max_streams: 1 }\n    users = [ { user: limited, password: limited } ]\n  }\n}\nno_auth_user: limited\n"
@@ -1144,8 +1117,7 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 // known-session bucket is refused for the whole of a 2 s wait, sent again every 100 ms, so about 20
 // times, and the run fails naming the refusal. The control is a client of the same user without
 // bus.WithPublishRefusalsUnlogged, whose one refused read the recorder holds at ERROR, so the count
-// below sees such a line where one is written. At 6e52228ad6 the run left one such line for each
-// refused send; at the release's 180 s wait, every 5 s, that is a line for each of 36 sends.
+// below sees such a line where one is written.
 func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	shortenRefusalWait(t, 2*time.Second, 100*time.Millisecond)

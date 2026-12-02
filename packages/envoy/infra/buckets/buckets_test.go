@@ -307,7 +307,6 @@ func bucketFlags(buckets ...string) []string {
 // no proof (noProof fails the test if any part of one runs), says that each bucket is present, and
 // leaves each as it was. That holds for the four buckets a listener with no GitHub route copies,
 // the single-node compose file's, named with --bucket, and for every copied bucket, named by none.
-// At 036c9e7a60 the create took the proof and refused, exit 1.
 func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
@@ -345,9 +344,8 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 
 // No inventory is a usage error for check, with --first-deployment as without it: an empty server
 // is no proof that no writer runs (a hub on a new disk is empty while its old clients still run),
-// so nothing would be proven. At 7b262c2e0a --first-deployment alone was accepted and created the
-// buckets with no writer proof. --this-machine alone is an inventory, of the machine the command
-// runs on; at 1160350af8 it was no flag at all.
+// so nothing would be proven. --this-machine alone is an inventory, of the machine the command
+// runs on.
 func TestTheCommandNeedsAnInventory(t *testing.T) {
 	for _, args := range [][]string{
 		{"check", "--nats", "nats://127.0.0.1:1"},
@@ -584,10 +582,7 @@ func grantConfig(t *testing.T, public string, publish, subscribe []string, unres
 // step that needs it, which the server refuses, exit 1. And every subject Grant() holds is one the
 // steps send: an operator's connection with no echo watches every $JS.API and $JS.SNAPSHOT subject
 // a client publishes to, so it sees the granted user's requests alone, and a granted subject no
-// request matches fails the row naming it. At 053e9a2e79 Grant() still held each copied bucket's
-// STREAM.UPDATE and STREAM.DELETE, which no step sends, and that row named all ten. At 7b262c2e0a
-// no such grant existed, and the command's default _INBOX prefix was refused by any user granted
-// its own inbox alone.
+// request matches fails the row naming it.
 func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	// A control's refused create or read is sent again until refusalWait (untilGranted): a second
@@ -821,8 +816,7 @@ func ownProcesses(own func() []*exec.Cmd) Runner {
 
 // Every check prints the best-effort warning first, on standard error, whatever it then does: a
 // run whose proof holds, a refused one, a usage error. create takes no proof and prints none, its
-// own usage errors included, and recreate prints its refusal alone. At 7b262c2e0a no run printed
-// it.
+// own usage errors included, and recreate prints its refusal alone.
 func TestEveryCheckPrintsTheBestEffortWarning(t *testing.T) {
 	uri, _ := server(t)
 	for _, c := range []struct {

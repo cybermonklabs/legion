@@ -25,10 +25,6 @@ import (
 // connection the run opened and closed again still moves it; a count of the clients open once the
 // run has ended would not. The control opens and closes one connection and sees the count move by
 // one.
-//
-// At #5201's head (73024df44b, the observation proof) the shape with --kube-context prod exits 0,
-// deletes envoy_sessions and creates it again, its stream's creation time changing; the runner
-// records its kubectl calls and the server counts its connection.
 func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	server, uri := testnats.Start(t)

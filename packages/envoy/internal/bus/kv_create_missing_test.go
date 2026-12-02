@@ -178,9 +178,7 @@ func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 // the create, sends the stream its create alone and leaves the bucket as the other client made it.
 // The control is the normal path's step on the same answers (createBucketStream), which reads the
 // stream, finds it equal to its own but for those two settings, and updates it. On nats-server
-// 2.15.1's own answers, which carry that metadata, the normal path sends no update either, so that
-// alone kept a create-only open from updating the bucket at 6e52228ad6, whose create was the normal
-// path's: the open there answered no error, having updated the bucket and opened it.
+// 2.15.1's own answers, which carry that metadata, the normal path sends no update either.
 func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -273,11 +271,11 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // it, and that create reads its context before the STREAM.CREATE (addBucketStream) and sends none,
 // so the server sees no create and holds no bucket. The test waits for that goroutine to end
 // (createGoroutines), not a fixed time, before it reads what the create sent: with the read
-// replaced by a 3 s sleep, the STREAM.CREATE goes out once the sleep ends and the test sees it,
-// where at 69cde74210 it waited 2 s and passed that change. Before the release it checks that a
-// goroutine of the open runs addBucketStream, so the wait is not a wait for nothing. The test is
-// not parallel: while it runs, every test that calls t.Parallel is paused. The control is the same
-// hold released with the context live: the create goes on and makes the bucket.
+// replaced by a 3 s sleep, the STREAM.CREATE goes out once the sleep ends and the test sees it.
+// Before the release it checks that a goroutine of the open runs addBucketStream, so the wait is
+// not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
+// is paused. The control is the same hold released with the context live: the create goes on and
+// makes the bucket.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
 	// Not parallel: it reads every goroutine of the process (goroutinetest.Running), and every other
 	// create of a bucket runs addBucketStream too.
