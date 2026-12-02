@@ -193,6 +193,62 @@ func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySett
 		RunsWithJobs{Runs: listed.started, Jobs: namedAndFailedJobs(listed.started, named, nil)}, nil
 }
 
+// RereadJobs is what ReadRunJobs reads of some runs of one source repository: each run's jobs as
+// ReadWindowRuns holds them of its apply runs (Apply: the production jobs and the failed jobs
+// beside them) and of the runs started in its window (Production: the production jobs alone), and
+// the runs it was asked for that delivery_runs holds no row of.
+type RereadJobs struct {
+	Apply, Production map[int64][]DeliveryRunJob
+	Missing           []int64
+}
+
+// ReadRunJobs reads again the jobs of runs, runs of settings' deploy repository that a
+// ReadWindowRuns of the timeline's kind (with its failed jobs) listed as apply runs: the two
+// statements readWindowRuns reads the jobs of a window's runs by, here for these runs alone
+// (ListRunJobsForRuns by the production job names, listRunJobsFailedForRuns for the failed jobs
+// beside them), and a third that lists which of the runs delivery_runs still holds, all three side
+// by side. A caller that holds the window's other runs and their jobs puts these over them, and so
+// holds what a read of the window would read, as far as these runs' jobs are concerned.
+func ReadRunJobs(ctx context.Context, pool *store.Pool, settings DeliverySettings, runs []DeliveryRun) (RereadJobs, error) {
+	names := settings.Production().JudgedJobNames()
+	ids := runIDsOf(runs)
+	var named, failed map[int64][]DeliveryRunJob
+	held := make(map[int64]bool, len(ids))
+	if err := store.ReadSideBySide(ctx,
+		func(ctx context.Context) (err error) {
+			named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, ids, names)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, ids, names)
+			return err
+		},
+		func(ctx context.Context) error {
+			rows, err := pool.Query(ctx, `select run_id from delivery_runs where repo = $1 and run_id = any($2)`, settings.DeployRepo, ids)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				held[id] = true
+			}
+			return rows.Err()
+		}); err != nil {
+		return RereadJobs{}, err
+	}
+	read := RereadJobs{Apply: namedAndFailedJobs(runs, named, failed), Production: namedAndFailedJobs(runs, named, nil)}
+	for _, id := range ids {
+		if !held[id] {
+			read.Missing = append(read.Missing, id)
+		}
+	}
+	return read, nil
+}
+
 // Since is the apply rows of a window from from, taken from a, read from from or earlier: the runs
 // GitHub created at or after from, oldest creation first, and their jobs, the rows ReadApplyRows
 // reads itself from from. Rows a read of several days holds (DaysDeploys.Applies) answer only a
@@ -450,6 +506,10 @@ type Deploys struct {
 	Started RunsWithJobs
 	Applies []Apply
 	Earlier MergedRows
+	// since is the moment Earlier was read from (earlierSince), where Applies is not empty and a
+	// read of the deploys' window made it (deploysOf): what Rejudged compares a later judgement
+	// of the same runs by.
+	since time.Time
 }
 
 // ReadDeploys reads Deploys for [from, to) in q. The earlier rows start at since: the latest
@@ -469,27 +529,67 @@ func ReadDeploys(ctx context.Context, q Querier, settings DeliverySettings, from
 // deploysOf is the Deploys of a window from from whose deploy runs, with the jobs each is judged by,
 // are started: the deploys among them, and the earlier rows ReadDeploys reads, in q.
 func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, started RunsWithJobs) (Deploys, error) {
-	production := settings.Production()
-	deploys := Deploys{Started: started, Applies: ProductionApplies(started.Runs, started.Jobs, production).Applies}
+	deploys := Deploys{Started: started, Applies: ProductionApplies(started.Runs, started.Jobs, settings.Production()).Applies}
 	if len(deploys.Applies) == 0 {
 		return deploys, nil
 	}
-	since, err := ReadLatestShipBefore(ctx, q, settings.DeployRepo, production, deploys.Applies[0].CompletedAt)
-	if err != nil {
+	var err error
+	if deploys.since, err = earlierSince(ctx, q, settings, deploys.Applies); err != nil {
 		return Deploys{}, err
 	}
-	for _, apply := range deploys.Applies {
+	if !deploys.since.Before(from) {
+		return deploys, nil
+	}
+	if deploys.Earlier, err = readMergedRows(ctx, q, settings, deploys.since, from, settings.DeployRepo, &from); err != nil {
+		return Deploys{}, err
+	}
+	return deploys, nil
+}
+
+// earlierSince is the moment the earlier rows of deploys whose first apply completed first
+// (applies, in compareApplies' order, not empty) are read from: the latest creation among the
+// deploys that succeeded before the first of them completed (ReadLatestShipBefore), or the
+// creation of one of applies, where one was created earlier still.
+func earlierSince(ctx context.Context, q Querier, settings DeliverySettings, applies []Apply) (time.Time, error) {
+	since, err := ReadLatestShipBefore(ctx, q, settings.DeployRepo, settings.Production(), applies[0].CompletedAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, apply := range applies {
 		if apply.CreatedAt.Before(since) {
 			since = apply.CreatedAt
 		}
 	}
-	if !since.Before(from) {
-		return deploys, nil
+	return since, nil
+}
+
+// Rejudged is the Deploys a read of the window from from would answer once started, the window's
+// deploy runs with the jobs each is judged by, holds jobs read again (d's own started runs, with
+// some of their jobs replaced), without reading the earlier rows again: d's own stand where the
+// moment they are read from (earlierSince) is the one d's were read from. It reads that moment
+// alone (ReadLatestShipBefore), and only where the new judgement holds a deploy. It answers false
+// where the earlier rows would be read from another moment, so that d's do not answer (d held no
+// deploy, the first deploy to complete moved, or the creation of one of them is earlier than d's
+// moment); the result then holds no earlier rows. Where the new judgement holds no deploy, or its
+// moment is not before from, no earlier row is read and none is held, as deploysOf leaves it. The
+// pull requests and runs of the earlier rows are d's and are shared with it, never changed.
+func (d Deploys) Rejudged(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, started RunsWithJobs) (Deploys, bool, error) {
+	next := Deploys{Started: started, Applies: ProductionApplies(started.Runs, started.Jobs, settings.Production()).Applies}
+	if len(next.Applies) == 0 {
+		return next, true, nil
 	}
-	if deploys.Earlier, err = readMergedRows(ctx, q, settings, since, from, settings.DeployRepo, &from); err != nil {
-		return Deploys{}, err
+	var err error
+	if next.since, err = earlierSince(ctx, q, settings, next.Applies); err != nil {
+		return Deploys{}, false, err
 	}
-	return deploys, nil
+	if !next.since.Before(from) {
+		return next, true, nil
+	}
+	if len(d.Applies) == 0 || !d.since.Equal(next.since) {
+		return next, false, nil
+	}
+	next.Earlier = d.Earlier
+	return next, true, nil
 }
 
 // ShippedBy is, for each of d.Applies that ships a pull request, the pull requests it ships first
@@ -1107,6 +1207,7 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 				since = apply.CreatedAt
 			}
 		}
+		read.Deploys[i].since = since
 		if since.Before(from[i]) {
 			earlier, earlierFrom, earlierTo = append(earlier, i), append(earlierFrom, since), append(earlierTo, from[i])
 		}

@@ -596,6 +596,17 @@ type deliveryRowReads struct {
 	waiting, deploys, measures bool
 }
 
+// deliverySourceRows is one source repository's reads of readDeliveryRows: its apply runs with
+// their jobs, its window's deploys, and its pull requests waiting at the window's start. The live
+// hub's project-timeline view holds them (projectTimelineHold), so a burst of job changes puts the
+// jobs of the runs it names over them and folds them into a population again
+// (foldSourceRows) instead of reading the window.
+type deliverySourceRows struct {
+	applies delivery.RunsWithJobs
+	deploys delivery.Deploys
+	waiting []delivery.WaitingPullRequest
+}
+
 // readDeliveryRows is readDeliveryPopulation; with reads.deploys false it leaves out the measures'
 // runs, the window's deploys with the pull requests each ships first, which the Pipeline page's
 // lead times do not read, and with reads.measures false the unowned P0 list, the target evals and
@@ -605,8 +616,15 @@ type deliveryRowReads struct {
 // window's in start order and the waiting pull requests in merge order, each list as one
 // repository's is ordered.
 func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, reads deliveryRowReads) (deliveryPopulation, error) {
+	pop, _, err := s.readDeliveryRowsOf(ctx, rules, from, to, query, reads)
+	return pop, err
+}
+
+// readDeliveryRowsOf is readDeliveryRows with the rows each source repository's reads answered,
+// one for each of rules.All(), which foldSourceRows folded into the population.
+func (s *server) readDeliveryRowsOf(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, reads deliveryRowReads) (deliveryPopulation, []deliverySourceRows, error) {
 	pool := s.deps.Store.Pool
-	pop := deliveryPopulation{query: query, withWaiting: reads.waiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
+	pop := deliveryPopulation{query: query, withWaiting: reads.waiting}
 	sources := rules.All()
 
 	// Independent reads, side by side. They never shared a transaction (each is its own
@@ -625,9 +643,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 	// another caller wait on it: the deadlock the pool's guard exists to prevent needs a caller
 	// already holding a connection, which ForConcurrentRead refuses. A read past the pool's free
 	// connections waits for one, as any request does.
-	applies := make([]delivery.RunsWithJobs, len(sources))
-	deploys := make([]delivery.Deploys, len(sources))
-	waiting := make([][]delivery.WaitingPullRequest, len(sources))
+	rows := make([]deliverySourceRows, len(sources))
 	independent := []func(ctx context.Context) error{
 		func(ctx context.Context) (err error) {
 			pop.prs, err = delivery.ListPullRequestsInWindow(ctx, pool, from, to)
@@ -655,14 +671,14 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 		// RootFailingJob keep the failed jobs alone, so they answer from these what they answer
 		// from every job). The timeline's runs[] list is filtered to [from, to) separately.
 		independent = append(independent, func(ctx context.Context) (err error) {
-			applies[i], deploys[i], err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, reads.waiting, reads.deploys)
+			rows[i].applies, rows[i].deploys, err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, reads.waiting, reads.deploys)
 			return err
 		})
 		if reads.waiting {
 			// The repository's pull requests still waiting at `from`, so the waiting line starts
 			// the window at their count rather than at zero.
 			independent = append(independent, func(ctx context.Context) (err error) {
-				waiting[i], err = delivery.ListPullRequestsWaitingAt(ctx, pool, rule.DeployRepo, rule.Production(), from)
+				rows[i].waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, rule.DeployRepo, rule.Production(), from)
 				return err
 			})
 		}
@@ -683,42 +699,57 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 				return err
 			})
 	}
-	if reads.deploys {
-		pop.windowShipped = map[int64][]*delivery.DeliveryPullRequest{}
-	}
 	if err := store.ReadSideBySide(ctx, independent...); err != nil {
-		return deliveryPopulation{}, err
+		return deliveryPopulation{}, nil, err
 	}
-	for i, rule := range sources {
-		pop.applyRuns = append(pop.applyRuns, applies[i].Runs...)
-		maps.Copy(pop.jobsByRun, applies[i].Jobs)
-		pop.waiting = append(pop.waiting, waiting[i]...)
-		if reads.deploys {
-			pop.windowRuns = append(pop.windowRuns, deploys[i].Started.Runs...)
-			maps.Copy(pop.windowJobs, deploys[i].Started.Jobs)
-			maps.Copy(pop.windowShipped, deploys[i].ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: applies[i].Runs, ApplyJobs: applies[i].Jobs}, rule))
-		}
-		// Warned here, once per run, rather than in the compute, which runs again on every expiry.
-		s.productionApplies(ctx, applies[i].Runs, applies[i].Jobs, rule.Production())
-		s.productionApplies(ctx, deploys[i].Started.Runs, deploys[i].Started.Jobs, rule.Production())
-	}
-	if len(sources) > 1 {
-		slices.SortStableFunc(pop.applyRuns, func(a, b delivery.DeliveryRun) int { return a.Created().Compare(b.Created()) })
-		slices.SortStableFunc(pop.windowRuns, func(a, b delivery.DeliveryRun) int { return a.StartedAt.Compare(b.StartedAt) })
-		slices.SortStableFunc(pop.waiting, func(a, b delivery.WaitingPullRequest) int { return a.MergedAt.Compare(*b.MergedAt) })
-	}
+	s.foldSourceRows(ctx, rules, &pop, rows, reads)
 
 	// The labels are the timeline's, and a selection's: the measures and the lead times answer
 	// the same without them where nothing is selected, so those reads leave them out. They cost
 	// the 84-day compare range's measures 6 to 17 ms of their 69 to 88 ms of database time at
 	// INFRA's size (dispatch://INFRA-2916, R8).
 	if !pop.labeled() {
-		return pop, nil
+		return pop, rows, nil
 	}
 	if err := readDeliveryLabels(ctx, pool, &pop, true); err != nil {
-		return deliveryPopulation{}, err
+		return deliveryPopulation{}, nil, err
 	}
-	return pop, nil
+	return pop, rows, nil
+}
+
+// foldSourceRows puts the rows of each source repository of rules (rows, one for each of
+// rules.All()) into pop's run lists, which it starts afresh: the apply runs with their jobs and the
+// waiting pull requests of every repository, with reads.deploys the window's deploys and the pull
+// requests each ships first (delivery.Deploys.ShippedBy, over pop.prs), each list in the order
+// readDeliveryRows says. It is what readDeliveryRows does with its reads once they are in, and
+// what the project-timeline view's patched read does with the rows it holds once it has put the
+// jobs it read again over them, so a population is built by this one function either way. It warns
+// of the runs that match no production job (productionApplies), once per run.
+func (s *server) foldSourceRows(ctx context.Context, rules *delivery.SourceRules, pop *deliveryPopulation, rows []deliverySourceRows, reads deliveryRowReads) {
+	pop.applyRuns, pop.windowRuns, pop.waiting, pop.windowShipped = nil, nil, nil, nil
+	pop.jobsByRun, pop.windowJobs = map[int64][]delivery.DeliveryRunJob{}, map[int64][]delivery.DeliveryRunJob{}
+	if reads.deploys {
+		pop.windowShipped = map[int64][]*delivery.DeliveryPullRequest{}
+	}
+	sources := rules.All()
+	for i, rule := range sources {
+		pop.applyRuns = append(pop.applyRuns, rows[i].applies.Runs...)
+		maps.Copy(pop.jobsByRun, rows[i].applies.Jobs)
+		pop.waiting = append(pop.waiting, rows[i].waiting...)
+		if reads.deploys {
+			pop.windowRuns = append(pop.windowRuns, rows[i].deploys.Started.Runs...)
+			maps.Copy(pop.windowJobs, rows[i].deploys.Started.Jobs)
+			maps.Copy(pop.windowShipped, rows[i].deploys.ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: rows[i].applies.Runs, ApplyJobs: rows[i].applies.Jobs}, rule))
+		}
+		// Warned here, once per run, rather than in the compute, which runs again on every expiry.
+		s.productionApplies(ctx, rows[i].applies.Runs, rows[i].applies.Jobs, rule.Production())
+		s.productionApplies(ctx, rows[i].deploys.Started.Runs, rows[i].deploys.Started.Jobs, rule.Production())
+	}
+	if len(sources) > 1 {
+		slices.SortStableFunc(pop.applyRuns, func(a, b delivery.DeliveryRun) int { return a.Created().Compare(b.Created()) })
+		slices.SortStableFunc(pop.windowRuns, func(a, b delivery.DeliveryRun) int { return a.StartedAt.Compare(b.StartedAt) })
+		slices.SortStableFunc(pop.waiting, func(a, b delivery.WaitingPullRequest) int { return a.MergedAt.Compare(*b.MergedAt) })
+	}
 }
 
 // readDeliveryLabels reads into pop, in q, what labels its pull requests and waiting entries and

@@ -137,11 +137,14 @@ func compareProjectTimelineEntries(a, b projectTimelineEntry) int {
 }
 
 // projectTimelineRead is what one read of the project timeline holds: the delivery rules, the
-// project's population (projectTimelinePopulation), and the page computed from them.
+// project's population (projectTimelinePopulation), the page computed from them, and held, what a
+// live view of a preset window keeps of the read to answer a burst of job changes without reading
+// the window again (projectTimelineHold), which the route does not read.
 type projectTimelineRead struct {
 	rules *delivery.SourceRules
 	pop   deliveryPopulation
 	body  projectTimelineResponse
+	held  *projectTimelineHold
 }
 
 // parseProjectTimelinePage reads the page of a project timeline query: limit, 1 to maxLimit
@@ -197,8 +200,8 @@ func (s *server) getProjectTimeline(w http.ResponseWriter, r *http.Request) {
 // source repository (readDeliveryRules, delivery.ErrNoSettings where no project has delivery on),
 // the project's population of the window (projectTimelinePopulation), and the page computed from
 // it (projectTimelineCompute). The live hub's project-timeline view reads its body through this
-// too (readProjectTimelineView), so the two answer one query alike, and keeps the rules and the
-// population it answers with.
+// too (readProjectTimelineView), so the two answer one query alike, and keeps the rules, the
+// population it answers with and the state the read was made from (held).
 func (s *server) readProjectTimeline(ctx context.Context, project string, from, to time.Time, query url.Values, limit, offset int) (projectTimelineRead, error) {
 	pool := s.deps.Store.Pool
 	if _, err := s.loadProject(ctx, pool, project); err != nil {
@@ -208,11 +211,11 @@ func (s *server) readProjectTimeline(ctx context.Context, project string, from, 
 	if err != nil {
 		return projectTimelineRead{}, err
 	}
-	pop, err := s.projectTimelinePopulation(ctx, rules, project, from, to, query)
+	pop, held, err := s.projectTimelinePopulation(ctx, rules, project, from, to, query)
 	if err != nil {
 		return projectTimelineRead{}, err
 	}
-	return projectTimelineRead{rules: rules, pop: pop, body: projectTimelineCompute(rules, pop, from, to, limit, offset)}, nil
+	return projectTimelineRead{rules: rules, pop: pop, body: projectTimelineCompute(rules, pop, from, to, limit, offset), held: held}, nil
 }
 
 // projectTimelinePopulation is the project's population of [from, to): the delivery timeline's read
@@ -226,27 +229,43 @@ func (s *server) readProjectTimeline(ctx context.Context, project string, from, 
 // ships first, or, shipping none (a failed run among them), as the project whose deploy source
 // reads its repository. The runs started outside the window stay, since a pull request of the
 // window can ship with one; a run of the window that counts for other projects alone ships none of
-// project's first.
-func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.SourceRules, project string, from, to time.Time, query url.Values) (deliveryPopulation, error) {
-	pop, err := s.readDeliveryRows(ctx, rules, from, to, query, deliveryRowReads{waiting: true, deploys: true})
+// project's first. Beside it, the state the read was made from (projectTimelineHold), for a view
+// of a preset window to keep.
+func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.SourceRules, project string, from, to time.Time, query url.Values) (deliveryPopulation, *projectTimelineHold, error) {
+	pop, sources, err := s.readDeliveryRowsOf(ctx, rules, from, to, query, deliveryRowReads{waiting: true, deploys: true})
 	if err != nil {
-		return deliveryPopulation{}, err
+		return deliveryPopulation{}, nil, err
 	}
 	prs := slices.Clone(pop.prs)
 	for _, pr := range pop.waiting {
 		prs = append(prs, pr.DeliveryPullRequest)
 	}
+	attribution, err := s.registry().ReadAttribution(ctx, prs, projectTimelineDeploys(pop, from, to), rules.All())
+	if err != nil {
+		return deliveryPopulation{}, nil, fmt.Errorf("read the projects the timeline's rows count for: %w", err)
+	}
+	held := &projectTimelineHold{rules: rules, from: from, to: to, pop: pop.withoutRuns(), sources: sources, attribution: attribution}
+	return projectTimelineKept(pop, attribution, project, from, to), held, nil
+}
+
+// projectTimelineDeploys is the deploy runs started in [from, to) that a project timeline's
+// attribution is read for, each with the pull requests it ships first: the runs of the population
+// it counts for projects by.
+func projectTimelineDeploys(pop deliveryPopulation, from, to time.Time) []evals.AttributedDeploy {
 	var deploys []evals.AttributedDeploy
 	for _, run := range pop.applyRuns {
 		if !run.StartedAt.Before(from) && run.StartedAt.Before(to) {
 			deploys = append(deploys, evals.AttributedDeploy{Repo: run.Repo, Shipped: pop.windowShipped[run.RunID]})
 		}
 	}
-	attribution, err := s.registry().ReadAttribution(ctx, prs, deploys, rules.All())
-	if err != nil {
-		return deliveryPopulation{}, fmt.Errorf("read the projects the timeline's rows count for: %w", err)
-	}
+	return deploys
+}
 
+// projectTimelineKept is pop, the delivery timeline's population of [from, to), kept to the rows
+// project counts by attribution (projectTimelinePopulation): the project filter, which a patched
+// read of the project-timeline view runs again, over the population it folded and the attribution
+// it holds.
+func projectTimelineKept(pop deliveryPopulation, attribution evals.Attribution, project string, from, to time.Time) deliveryPopulation {
 	kept := pop
 	kept.prs = slices.DeleteFunc(slices.Clone(pop.prs), func(pr delivery.DeliveryPullRequest) bool {
 		return !attribution.CountsPullRequest(pr, project)
@@ -259,7 +278,7 @@ func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.
 	})
 	// The measures' runs are no row of the timeline, and would move its expiry (nextExpiry).
 	kept.windowRuns, kept.windowJobs, kept.windowShipped = nil, nil, nil
-	return kept, nil
+	return kept
 }
 
 // projectTimelineCompute is GET /api/v1/projects/{key}/timeline's body for [from, to) from the
@@ -366,17 +385,36 @@ func (spec deliveryLiveSpec) projectTimelineLimit() int {
 }
 
 // readProjectTimelineView is a project-timeline view's read: the route's body for the view's
-// project, window, facets and search, its limit of rows from the newest, through the function the
-// route answers with (readProjectTimeline), so the body is the route's for the same query, byte for
-// byte. A project no row holds is refused as the route refuses it (viewReads.refusal), and so is a
-// deployment with no project with delivery on. It holds the rules and the population the body was
-// computed from, as a timeline view does: they judge the freshness, the issues and sessions its
+// project, window, facets and search, its limit of rows from the newest, so the body is the route's
+// for the same query, byte for byte. A view of a preset window takes the patched read
+// (patchProjectTimeline) where none of the fallback cases holds, which computes the route's body
+// (projectTimelineCompute) from the state the view's last read holds with the jobs of the runs
+// that changed read again; every other read, a custom window's among them, is the route's own
+// function (readProjectTimeline), whose answer a view of a preset window keeps the state it was
+// made from of (projectTimelineHold). Once it has answered, read says which read ran and, for a
+// full read of a view that held one, the case that sent it there (deliveryViewRead.readKind and
+// fallback). A project no row holds is refused as the route refuses it (viewReads.refusal), and so
+// is a deployment with no project with delivery on. It holds the rules and the population the body
+// was computed from, as a timeline view does: they judge the freshness, the issues and sessions its
 // rows name mark it (deliveryHub.nameShown), and an expiry narrows the population (expire). A
-// preset's read also finds when the earliest row it left out past its window's end, the present,
-// joins the window (readPresetEntry), which its expiry reads it again at (nextExpiry), as a timeline
-// view's does.
+// preset's full read also finds when the earliest row it left out past its window's end, the
+// present, joins the window (readPresetEntry), which its expiry reads it again at (nextExpiry), as
+// a timeline view's does; the patched read keeps that moment, and takes the full read once it has
+// passed.
 func (h *deliveryHub) readProjectTimelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	from, to := spec.window(now)
+	fallback := ""
+	if spec.preset > 0 {
+		body, why, patched, err := h.patchProjectTimeline(ctx, spec, now, from, to, read)
+		if err != nil {
+			return nil, err
+		}
+		if patched {
+			read.readKind = readKindPatched
+			return body, nil
+		}
+		fallback = why
+	}
 	answer, err := h.server.readProjectTimeline(ctx, spec.project, from, to, spec.query, spec.projectTimelineLimit(), 0)
 	if err != nil {
 		return nil, err
@@ -385,5 +423,13 @@ func (h *deliveryHub) readProjectTimelineView(ctx context.Context, spec delivery
 	if err := h.finishPopulationRead(ctx, spec, now, from, to, read); err != nil {
 		return nil, err
 	}
+	if spec.preset > 0 {
+		hold := answer.held
+		hold.epoch, hold.seq, hold.enters = read.epoch, read.seq, read.pop.enters
+		hold.issues, hold.ancestors, hold.sessions, hold.components = read.issues, read.ancestors, read.sessions, read.components
+		hold.bytes = hold.heldBytes()
+		read.hold = hold
+	}
+	read.readKind, read.fallback = readKindFull, fallback
 	return answer.body, nil
 }

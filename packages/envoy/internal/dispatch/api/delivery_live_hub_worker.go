@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"log/slog"
 	"maps"
@@ -239,9 +240,10 @@ func (view *deliveryView) dirtyDue() time.Time {
 
 // takeMarksLocked clears every mark of view at now, the moment a recompute's read holds a change
 // position that answers them (deliveryHub.read), from which a page write's next mark is paced
-// (dirtyDue). mu is held.
+// (dirtyDue); with them it clears whether one came from outside the change log
+// (deliveryView.outsideMark), which the read has taken as it took them. mu is held.
 func (view *deliveryView) takeMarksLocked(now time.Time) {
-	view.dirty, view.immediate, view.paced, view.lastRead = false, false, false, now
+	view.dirty, view.immediate, view.paced, view.lastRead, view.outsideMark = false, false, false, now, false
 }
 
 // nextWakeLocked is the earliest moment after now a view whose lane has room is due or g's
@@ -302,6 +304,29 @@ type deliveryViewRead struct {
 	// the view and its followers, by what made them (deliveryView.marks).
 	times deliveryRecomputeTimes
 	marks map[string]int
+	// held, outsideMarked, epoch and dropped are what a project-timeline view of a preset window
+	// held when the read took its marks over, under the lock (read): its hold (deliveryView.hold),
+	// whether a mark since the last read came from outside the change log (deliveryView.outsideMark),
+	// the generation's epoch, and fallbackCap where the cap dropped the hold. touchedBy is the
+	// view's own deliveryView.touchedBy, the function the hub marks views with, bound to the view,
+	// which the patched read asks of each change after the hold's position (F3,
+	// projectTimelineChangedRuns). It is a value read sets, not a call the kind's read makes,
+	// since that call would close an initialization cycle (deliveryLiveKinds names the kind's read,
+	// and touchedBy reads deliveryLiveKinds through deliveryLiveSpec.classes). The patched read
+	// calls it off the lock: what touchedBy reads of a project-timeline view is its spec and its
+	// window (deliveryView.window, its from), which only the view's own recompute or expiry writes,
+	// and one of those runs at a time (computing). readKind, fallback and hold are what the kind's
+	// read answers: which read ran (readKindPatched, readKindFull), for a full read of a view that
+	// held a read the case that sent it there, and the hold the read leaves, which recompute
+	// installs (installHoldLocked).
+	held          *projectTimelineHold
+	outsideMarked bool
+	epoch         int64
+	dropped       string
+	touchedBy     func(change delivery.Change, now time.Time) bool
+	readKind      string
+	fallback      string
+	hold          *projectTimelineHold
 }
 
 // slowRecompute is the shortest time from a recompute's due moment to its end that the hub logs
@@ -362,12 +387,15 @@ func (trace *recomputeTrace) end(now time.Time) {
 // view (its kind, an evals view's kind of eval, page offset and whether a facet narrows it, an
 // items view's eval and order, and its preset's days) and the lane it ran on (runDue: evals,
 // beside the serial lane, for an evals or items view, or serial for every other view), the cause,
-// the change position it read, how many frames it sent and whether its read failed; how the view
-// stood marked; and when it was due, picked, began and ended, each moment in Unix microseconds, 0
-// for none, and each step's time in milliseconds. So the lines of a stretch at info name each
-// recompute that ran slow, and at debug every recompute each lane ran in it, with what ran
-// between a view's due moment and its beginning.
-func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64, sent int, failed bool, began time.Time) {
+// the change position it read, how many frames it sent and whether its read failed; which read a
+// project-timeline view's recompute ran (read: patched or full, "" for every other view and for an
+// expiry's narrowing) and, for a full read of a view that held a read, the case that sent it there
+// (fallback, fallbackEpoch to fallbackEarlier and fallbackCap); how the view stood marked; and
+// when it was due, picked, began and ended, each moment in Unix microseconds, 0 for none, and each
+// step's time in milliseconds. So the lines of a stretch at info name each recompute that ran
+// slow, and at debug every recompute each lane ran in it, with what ran between a view's due
+// moment and its beginning.
+func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64, sent int, failed bool, began time.Time, read, fallback string) {
 	level := slog.LevelDebug
 	if trace.slow {
 		level = slog.LevelInfo
@@ -383,7 +411,7 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 	slog.Log(ctx, level, "dispatch: delivery live hub timed a recompute",
 		"view", spec.kind, "evals_kind", spec.query.Get("kind"), "offset", spec.query.Get("offset"), "narrowed", spec.narrowed,
 		"slug", spec.slug, "sort", spec.query.Get("sort"),
-		"preset", spec.preset, "lane", lane, "cause", cause, "seq", seq, "sent", sent, "failed", failed,
+		"preset", spec.preset, "lane", lane, "cause", cause, "seq", seq, "sent", sent, "failed", failed, "read", read, "fallback", fallback,
 		"marked", trace.marked, "immediate", trace.immediate, "paced", trace.paced, "first_marked_unix_us", evals.UnixMicros(trace.firstMarked),
 		"last_marked_unix_us", evals.UnixMicros(trace.lastMarked), "due_unix_us", evals.UnixMicros(trace.due),
 		"picked_unix_us", evals.UnixMicros(trace.picked),
@@ -399,8 +427,12 @@ func (trace *recomputeTrace) log(spec deliveryLiveSpec, cause string, seq int64,
 // position decided applied over them (installP0Locked); then the GET route's population read, the
 // ancestors of the issues it names, and the pure compute. It sends each sub the delta against
 // what it holds (a snapshot to a sub with none), or the refusal its read answered
-// (viewReads.refusal) to a sub not yet told. Where the server logs at slog's info level or below,
-// it times how long each step took, and when the worker picked it (picked, runDue; recomputeTrace).
+// (viewReads.refusal) to a sub not yet told. A project-timeline view of a preset window also
+// installs the read it left for its next patched read (installHoldLocked), and drops it on a
+// refusal. Its note and its log line name the read that ran (deliveryViewRead.readKind) and the
+// fallback case of a full read of a view that held one. Where the server logs at slog's info
+// level or below, it times how long each step took, and when the worker picked it (picked, runDue;
+// recomputeTrace).
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string, picked time.Time) {
 	started := time.Now()
 	h.mu.Lock()
@@ -410,7 +442,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch, trace)
-	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
+	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq, read: read.readKind, fallback: read.fallback})
 
 	now := h.clock.Now()
 	classes := spec.classes()
@@ -452,6 +484,8 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			}
 		}
 		sent += view.refuseLocked(read.seq, code, message)
+		g.dropHoldLocked(view)
+		view.capped = false
 	case err != nil:
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
@@ -476,6 +510,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
 		view.from, view.at, view.expiry, view.through = read.from, read.at, read.expiry, read.through
 		view.issues, view.ancestors, view.sessions, view.components = read.issues, read.ancestors, read.sessions, read.components
+		h.installHoldLocked(g, view, &read, epoch)
 		sending := time.Now()
 		sent += h.sendLocked(g, view)
 		read.times.diff = time.Since(sending)
@@ -511,9 +546,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	if trace != nil {
 		trace.end(h.clock.Now())
 	}
-	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent, read.times, read.marks)
+	h.finishRecompute(spec, cause, started, read.prs, read.runs, subscribers, sent, read.times, read.marks, read.readKind, read.fallback)
 	if trace != nil {
-		trace.log(spec, cause, read.seq, sent, err != nil, started)
+		trace.log(spec, cause, read.seq, sent, err != nil, started, read.readKind, read.fallback)
 	}
 }
 
@@ -533,12 +568,13 @@ func (view *deliveryView) refuseLocked(seq int64, code, message string) int {
 }
 
 // retryLocked marks view again after a read of it failed past its change position, which took its
-// marks over, and holds its next read back deliveryLiveRetry.
+// marks over, and holds its next read back deliveryLiveRetry. The mark is no change log's: it is
+// recorded as an outside mark (deliveryView.outsideMark), so the retry is a full read.
 func (view *deliveryView) retryLocked(now time.Time, cause string) {
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
 	}
-	view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
+	view.lastDirty, view.notBefore, view.outsideMark = now, now.Add(deliveryLiveRetry), true
 	view.countMark(deliveryMarkRetry)
 }
 
@@ -571,8 +607,11 @@ func (h *deliveryHub) installFollowedLocked(g *hubGeneration, read *deliveryView
 // (readingSeq) while what the intake hears about the view is kept for recompute to judge the
 // read's answer by (reading, recheckHeardLocked). A reset of the change log since the recompute
 // began leaves dirty set: the position may name the old log, so the marks are taken over only
-// while the generation stands at the epoch the recompute read. Where trace is not nil, it records
-// there how long each step took.
+// while the generation stands at the epoch the recompute read. With the marks it takes the hold
+// of a project-timeline view and whether a mark of the view came from outside the change log
+// (deliveryViewRead.held, outsideMarked), which its patched read judges, and the view's own
+// touchedBy (deliveryViewRead.touchedBy), by which the patched read judges each change (F3).
+// Where trace is not nil, it records there how long each step took.
 //
 // The views that follow this one (deliveryLiveSpec.leader) are answered by this read: the
 // ones no recompute of their own is under way for are taken as the position is, in the hold of the
@@ -613,6 +652,13 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	taken := h.clock.Now()
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
+	// What a patched read of a project-timeline view needs of the view is taken with its marks,
+	// before they are cleared: its hold, whether a mark came from outside the change log, the
+	// epoch it is read at, and the view's touchedBy, which F3 asks whether each change marks it.
+	read.held, read.outsideMarked, read.epoch, read.touchedBy = view.hold, view.outsideMark, g.epoch, view.touchedBy
+	if view.hold == nil && view.capped {
+		read.dropped = fallbackCap
+	}
 	if g.epoch == epoch {
 		// The log has not been reset since the recompute began, so the position names the log the
 		// marks were made against and the reads that follow answer them. A reset leaves them:
@@ -1046,9 +1092,9 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView, picked time.T
 	if trace != nil {
 		trace.end(h.clock.Now())
 	}
-	h.finishRecompute(spec, deliveryCauseExpiry, started, prs, runs, subscribers, sent, times, map[string]int{deliveryCauseExpiry: 1})
+	h.finishRecompute(spec, deliveryCauseExpiry, started, prs, runs, subscribers, sent, times, map[string]int{deliveryCauseExpiry: 1}, "", "")
 	if trace != nil {
-		trace.log(spec, deliveryCauseExpiry, seq, sent, err != nil, started)
+		trace.log(spec, deliveryCauseExpiry, seq, sent, err != nil, started, "", "")
 	}
 }
 
@@ -1097,18 +1143,58 @@ type deliveryRecomputeTimes struct {
 // (loadProject), the read of the open rows or of the cursor where either outlasts the two card
 // reads beside it (readRecorded and readIssues, of which cards counts the longer), and the whole
 // of any other kind's reads. read_open_ms, read_open_grow_ms, read_cursor_ms and read_wait_ms lie
-// inside the other parts rather than beside them. Last comes marks, every mark of the view the
-// recompute took over (recomputeMarks), and expiry:1 for an expiry's, which answers no mark.
-func (h *deliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, prs, runs, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int) {
+// inside the other parts rather than beside them. Then comes marks, every mark of the view the
+// recompute took over (recomputeMarks), and expiry:1 for an expiry's, which answers no mark. Last,
+// where a project-timeline view's recompute ran a read, comes read, which read ran
+// (readKindPatched or readKindFull), and, for a full read of a view that held a read, fallback, the
+// case that sent it there; the note names both too.
+func (h *deliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, prs, runs, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int, read, fallback string) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 	board := times.board
 	other := times.read - board.cards - board.priority - board.facts - board.grow
-	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d prs=%d runs=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_facts_ms=%.1f read_grow_ms=%.1f read_open_ms=%.1f read_open_grow_ms=%.1f read_cursor_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
+	line := fmt.Sprintf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d prs=%d runs=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_facts_ms=%.1f read_grow_ms=%.1f read_open_ms=%.1f read_open_grow_ms=%.1f read_cursor_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
 		spec.kind, cause, time.Since(started).Milliseconds(), prs, runs, subscribers, sent,
 		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
 		ms(board.cards), ms(board.priority), ms(board.facts), ms(board.grow), ms(board.open), ms(board.openGrow), ms(board.cursor), ms(board.wait), ms(other),
 		recomputeMarks(marks))
-	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
+	if read != "" {
+		line += " read=" + read
+		if fallback != "" {
+			line += " fallback=" + fallback
+		}
+	}
+	log.Print(line)
+	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent, read: read, fallback: fallback})
+}
+
+// installHoldLocked makes the hold a project-timeline view's read leaves (read.hold) the view's,
+// in place of the one it held, which the read answered from or replaced; a read that leaves none, a
+// view of a custom window's, leaves it holding none. The hold is dropped, and the view's next read
+// is the full read (fallbackCap), where the generation's holds together with it would pass the
+// hub's cap (heldCap, projectTimelineHeldCap), and where the log was reset while it read (the
+// epoch the recompute began at is not the generation's), since its position names nothing in the
+// new log. mu is held.
+func (h *deliveryHub) installHoldLocked(g *hubGeneration, view *deliveryView, read *deliveryViewRead, epoch int64) {
+	g.dropHoldLocked(view)
+	view.capped = false
+	hold := read.hold
+	if hold == nil || g.epoch != epoch || read.epoch != epoch {
+		return
+	}
+	if g.heldBytes+hold.bytes > h.heldCap {
+		view.capped = true
+		slog.Warn("dispatch: delivery live hub dropped a project-timeline view's held read, which would pass the cap on what the views hold",
+			"view", view.spec.key, "view_bytes", hold.bytes, "held_bytes", g.heldBytes, "cap_bytes", h.heldCap)
+		return
+	}
+	view.hold, view.holdBytes = hold, hold.bytes
+	g.heldBytes += hold.bytes
+}
+
+// dropHoldLocked takes the hold off view and its bytes off the generation's count. mu is held.
+func (g *hubGeneration) dropHoldLocked(view *deliveryView) {
+	g.heldBytes -= view.holdBytes
+	view.hold, view.holdBytes = nil, 0
 }
 
 // recomputeMarks is the marks field of a recompute's line: each kind of mark it took over, by

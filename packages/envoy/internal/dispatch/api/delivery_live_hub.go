@@ -168,11 +168,13 @@ func (h *deliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	}
 }
 
-// leaveLocked takes sub out of its view, and drops the view it leaves without a sub.
+// leaveLocked takes sub out of its view, and drops the view it leaves without a sub, with the
+// project-timeline read the view held (dropHoldLocked), whose bytes the generation counts.
 func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 	delete(sub.view.subs, sub)
 	if len(sub.view.subs) == 0 && g.views[sub.view.spec.key] == sub.view {
 		delete(g.views, sub.view.spec.key)
+		g.dropHoldLocked(sub.view)
 	}
 }
 
@@ -231,6 +233,9 @@ type deliveryHub struct {
 	backoff                 func(attempt int) time.Duration
 	// observe, when set, is told of each recompute, connection and event; tests set it.
 	observe func(deliveryHubNote)
+	// heldCap is the most bytes the project-timeline views of one generation hold between them
+	// (installHoldLocked), projectTimelineHeldCap; a test sets it before the first Subscribe.
+	heldCap int64
 
 	// running counts every generation's goroutines. A generation's own are added under mu and only
 	// while closed is false, so no such Add can follow the Wait in wait; a recompute's is added by
@@ -314,6 +319,9 @@ type hubGeneration struct {
 	fresh deliveryFreshnessHeard
 	sent  deliveryFreshnessVerdict
 	known bool
+	// heldBytes is how many bytes the generation's views hold in their project-timeline holds
+	// (deliveryView.holdBytes), which projectTimelineHeldCap bounds.
+	heldBytes int64
 }
 
 // hubClock is the hub's clock: what time it is, and a timer At arms, which waits from the clock's
@@ -409,6 +417,18 @@ type deliveryView struct {
 	// pull-request checks run can move (itemsRunScopeAt): every change of a page of the change
 	// log is judged at one moment (markChangesLocked), so the query is read once a page.
 	itemsRuns *itemsRunScope
+	// hold is what a project-timeline view of a preset window keeps of its last read to answer a
+	// burst of job changes without reading the window again (projectTimelineHold); nil for every
+	// other view, before its first read, after a refusal, and where the cap dropped it (capped,
+	// whose next read is the full read). holdBytes is what the generation counts it at
+	// (hubGeneration.heldBytes). outsideMark is whether a mark since the view's last read took
+	// its marks over came from anywhere but the change log (deliveryHub.markDirtyLocked: an event,
+	// the hub's own rules, a retry after a failed read), which no patched read may answer
+	// (fallbackOutside); takeMarksLocked clears it with the marks.
+	hold        *projectTimelineHold
+	holdBytes   int64
+	capped      bool
+	outsideMark bool
 }
 
 // deliverySub is one page's subscription to a view.
@@ -530,6 +550,11 @@ type deliveryHubNote struct {
 	// eventID is the event an "event" note applied, or the head a "feed ready" or "events seeded"
 	// note's feed began at.
 	eventID int64
+	// read is which read a project-timeline view's recompute ran, readKindPatched or readKindFull,
+	// and fallback, for a full read of a view that held a read, the case that sent it there
+	// (fallbackEpoch to fallbackEarlier, fallbackCap): a "recompute read" note and a "recompute
+	// end" note carry them, and name neither for a view of another kind or an expiry's narrowing.
+	read, fallback string
 }
 
 const (
@@ -611,7 +636,7 @@ var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 // first Subscribe, which starts a generation on lifetime.
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
 	return &deliveryHub{
-		server: s, clock: clock, lifetime: lifetime,
+		server: s, clock: clock, lifetime: lifetime, heldCap: projectTimelineHeldCap,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
 			return s.deps.Store.Pool.Listener(ctx)
 		},

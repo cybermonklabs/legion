@@ -929,6 +929,10 @@ func attributionListOf(candidates []delivery.ResolvedCandidate) attributionList 
 // ranges (ComputeAtRead), and the project timeline the rows of its window (Attribution).
 type attribution struct {
 	lists map[string]attributionList
+	// named is the row key of every pull request lists was read for (readAttributionIn), which
+	// holds no list for one that no issue attributes; nil where the rules were read for none, as
+	// the settings rewrite's are.
+	named map[string]bool
 }
 
 // counts is what a row of repo that list decides counts for: its terminal's project, where list
@@ -1043,6 +1047,9 @@ func (a attribution) deployProjects(repo string, shipped []*delivery.DeliveryPul
 type Attribution struct {
 	rule    attribution
 	readers map[string][]counted
+	// owners is every owner key whose readers were read: what Covers asks, since an owner key no
+	// project reads holds no readers in readers.
+	owners map[string]bool
 }
 
 // AttributedDeploy is one deploy run on main an Attribution is read for: its repository and the
@@ -1109,7 +1116,58 @@ func (s *Store) ReadAttribution(ctx context.Context, prs []delivery.DeliveryPull
 			readers[sourceKey(deploy.Repo)] = live
 		}
 	}
-	return Attribution{rule: rule, readers: readers}, nil
+	return Attribution{rule: rule, readers: readers, owners: owners}, nil
+}
+
+// Covers is whether the Attribution answers CountsDeploy for deploys as an Attribution read for
+// them (ReadAttribution) would, with the published state unchanged: it was read for every pull
+// request they ship (rule.named), and for the readers of every owner key they count under
+// (owners), the source key of a repository among them. A deploy that ships a pull request it was
+// not read for, or counts under an owner key it did not read the readers of (the source key of a
+// repository, where no deploy it was read for shipped nothing; the key of other sharers or lists,
+// where its shipped set changed), is not covered.
+func (a Attribution) Covers(deploys []AttributedDeploy) bool {
+	for _, deploy := range deploys {
+		for _, pr := range deploy.Shipped {
+			if !a.rule.named[PullRequestMember(pr.Repo, pr.Number)] {
+				return false
+			}
+		}
+		for _, c := range a.rule.deployProjects(deploy.Repo, deploy.Shipped) {
+			if isOwner(c.project) && !a.owners[c.project] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// HeldBytes is about how many bytes the Attribution holds in memory: its lists, the pull requests
+// and owner keys it was read for, and the readers of each owner key. Each map entry is counted at
+// its key, its value and mapEntryBytes of overhead.
+func (a Attribution) HeldBytes() int64 {
+	const mapEntryBytes = 48
+	const stringHeader = 16
+	var held int64
+	for key, list := range a.rule.lists {
+		held += mapEntryBytes + stringHeader + int64(len(key)) + stringHeader + stringHeader + 24 + int64(len(list.terminal))
+		for _, condition := range list.conditions {
+			held += stringHeader + int64(len(condition))
+		}
+	}
+	for key, readers := range a.readers {
+		held += mapEntryBytes + stringHeader + int64(len(key)) + 24 + int64(len(readers))*(stringHeader+8)
+		for _, reader := range readers {
+			held += int64(len(reader.project))
+		}
+	}
+	for key := range a.rule.named {
+		held += mapEntryBytes + stringHeader + int64(len(key)) + 1
+	}
+	for key := range a.owners {
+		held += mapEntryBytes + stringHeader + int64(len(key)) + 1
+	}
+	return held
 }
 
 // CountsPullRequest is whether pr, one of the pull requests the Attribution was read for, counts
@@ -1298,7 +1356,7 @@ func readAttributionIn(ctx context.Context, q delivery.Querier, attributor *deli
 	if times := dayReadTimesIn(ctx); times != nil {
 		times.pullRequests += len(named)
 	}
-	attribute := attribution{lists: make(map[string]attributionList, len(named))}
+	attribute := attribution{lists: make(map[string]attributionList, len(named)), named: named}
 	for key, project := range issueProjects {
 		for _, member := range keyed[key] {
 			attribute.lists[member] = attributionList{terminal: project}

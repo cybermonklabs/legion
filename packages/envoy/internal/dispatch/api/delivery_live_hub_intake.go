@@ -523,15 +523,16 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 // (delivery.EvalDaysWrittenByRebuild, evals.MarkRebuild), and marks with cause rebuild; and one its
 // page logs in the commit that publishes the projects' default repositories carries the
 // publishing's (delivery.EvalDaysWrittenByDefaults), and marks with cause defaults. None of them
-// waits for a quiet (delivery.EvalDaysImmediate, markDirtyAsLocked). One the refresher's page wrote
+// waits for a quiet (delivery.EvalDaysImmediate, markLocked). One the refresher's page wrote
 // of the days its changes name (delivery.EvalDaysWrittenByPage, evals' writePageDays) marks with
 // cause change and paces the view: it waits for no quiet either, but for viewPace after the
 // view's last recompute's read took its marks over (dirtyDue), since a burst of writes reaches
 // the refresher's pages and the pages commit one after another. Every other change waits the
 // quiet. The mark is the change's own. The rewrite, the rebuild, the publishing and the page's
 // write each write what they move in one transaction, so their changes reach the log together,
-// and the one recompute they make due answers them all. It answers how many marks it made, one
-// for each change and view.
+// and the one recompute they make due answers them all. Each mark is one the change log made
+// (markLocked with outside false), so a view the changes alone marked can take the patched read
+// (fallbackOutside). It answers how many marks it made, one for each change and view.
 func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) int {
 	marks := 0
 	for _, change := range changes {
@@ -549,7 +550,7 @@ func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 		paced := delivery.EvalDaysPaced(change)
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
-				h.markDirtyAsLocked(g, view, now, cause, change.Kind)
+				h.markLocked(g, view, now, cause, change.Kind, false)
 				view.paced = view.paced || paced
 				marks++
 			}
@@ -570,9 +571,17 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 	h.markDirtyAsLocked(g, view, now, cause, mark)
 }
 
-// markDirtyAsLocked marks view for a recompute, for cause, and wakes g's worker. Marks coalesce on
-// the view whatever their cause, so one recompute answers every mark made before its read takes
-// them over (deliveryHub.read). Four marks wait for no quiet (immediate): a subscribe's, whose sub
+// markDirtyAsLocked marks view for a recompute, for cause, and wakes g's worker, a mark that did
+// not come from the change log (markLocked with outside true): an event's, a subscribe's, a Legion
+// notification's, the hub's own rules', a failed read's retry's, and a follower's mark of its
+// leader (markLeaderLocked). mark is what the mark is counted by (countMark).
+func (h *deliveryHub) markDirtyAsLocked(g *hubGeneration, view *deliveryView, now time.Time, cause, mark string) {
+	h.markLocked(g, view, now, cause, mark, true)
+}
+
+// markLocked marks view for a recompute, for cause, and wakes g's worker. Marks coalesce on the
+// view whatever their cause, so one recompute answers every mark made before its read takes them
+// over (deliveryHub.read). Four marks wait for no quiet (immediate): a subscribe's, whose sub
 // waits for its first answer, a settings rewrite's, a rebuild's and a publishing of the defaults'
 // (markChangesLocked), and a page's write of its days waits for its pace alone (paced, set by
 // markChangesLocked). The quiet gathers a burst of changes into one recompute, and a rewrite, a
@@ -581,12 +590,16 @@ func (h *deliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now 
 // refresher's pass, which shares with the recompute the 2 s R14 gives the change. A view that
 // follows a leader g holds (deliveryLiveSpec.leader) is answered by that leader's read alone, so
 // its mark marks the leader too (markLeaderLocked): the one read the mark asks for. mark is what
-// the mark is counted by (countMark).
-func (h *deliveryHub) markDirtyAsLocked(g *hubGeneration, view *deliveryView, now time.Time, cause, mark string) {
+// the mark is counted by (countMark). A mark that came from anywhere but the change log (outside)
+// is recorded on the view (deliveryView.outsideMark) until a read takes its marks over, since a
+// patched read of a project-timeline view reads the change log's changes alone and answers no
+// such mark (fallbackOutside).
+func (h *deliveryHub) markLocked(g *hubGeneration, view *deliveryView, now time.Time, cause, mark string, outside bool) {
 	if !view.dirty {
 		view.dirty, view.firstDirty, view.cause = true, now, cause
 	}
 	view.lastDirty = now
+	view.outsideMark = view.outsideMark || outside
 	if cause == deliveryCauseSubscribe || cause == deliveryCauseSettingsRewrite || cause == deliveryCauseRebuild || cause == deliveryCauseDefaults {
 		view.immediate, view.cause = true, cause
 	}

@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The live hub's project-timeline view of a preset window answers a burst of changes to deploy
+  runs' jobs by reading the jobs of the runs the changes name again over what its last read holds
+  (the population before the project filter, each source repository's runs with their jobs, deploys
+  and waiting line, the attribution, the change position and the hub's epoch), where it read the
+  window's every run and job, and computes the body by the route's own function. A change beside
+  them that marks no project-timeline view, by the rule the hub marks its views with (an eval's
+  readings, versions or a page's or a rebuild's day rows, issue facts, a filing, a production
+  event, a pull-request checks run or its job), is passed over, so the refresher's eval_days
+  changes beside a burst of job flips leave the read patched. It takes the full read in every
+  other case: a view of a named window, the change log reset, a change that marks the view and is
+  of another kind than a deploy run's job, a run the held read does not list, more than 64 runs or
+  1,000 changes, a deploy's new shipped set needing an attribution the held one has not read, a
+  row left out of the window having joined it, a run with no row any more, a mark that did not
+  come from the change log (an event, the hub's own rules, a failed read's retry), and a move of
+  where the first deploy's earlier rows start or of a repository's waiting line. The hub's note
+  and the recompute's log line name the read that ran (`read=patched` or `read=full`) and, for a
+  full read of a view that held a read, the case that sent it there (`fallback=F2` to `F10`, or
+  `cap`). The views hold at most 192 MiB of such reads between them; a view past that holds
+  nothing and takes the full read.
+time: 2026-12-02T07:00:00.000000000Z
+custom:
+    Issue: INFRA-2918
