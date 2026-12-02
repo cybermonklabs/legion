@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -44,16 +45,18 @@ func countedStatementDifferences(name string, size int, none *countedStatementRu
 	return whole.statements - prepared.statements, withPreparation, nil
 }
 
-// countedReading sets a leaf's floor from the statements per added builder unit (past).
-// Ceilings normally use the larger count per unit of the two sizes. For nested directive
-// statements the ceiling uses the full body's count per character. A zero stage reading
-// records no work in that stage.
+// countedReading records a floor from past and ceilings on statements and bytes per
+// added builder unit. The other ceilings use the larger count per unit across the
+// two sizes, except that nested directives use the full body's count per character
+// for statements. A zero stage reading records no work in that stage.
 type countedReading struct {
-	past, most             float64
-	searchedMost, scanMost float64
+	past, most              float64
+	searchedMost, scanMost  float64
+	pastMost, bytesPastMost float64
 }
 
 // recordLine formats a reading so a run can supply the exact values to record for its leaf.
+// The ceilings per added unit are not measured readings, so it leaves them out.
 func (r countedReading) recordLine() string {
 	return fmt.Sprintf("reading to record: {past: %g, most: %g, searchedMost: %g, scanMost: %g}",
 		r.past, r.most, r.searchedMost, r.scanMost)
@@ -154,14 +157,15 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkGrowth("invoking build bytes allocated", small.invokingBytes, large.invokingBytes, false)
 	}
 
-	// The floor measures added builder units even when growth and ceilings use body characters.
-	var added float64
-	if large.operation >= small.operation {
-		added = float64(large.operation - small.operation)
-	} else {
-		added = -float64(small.operation - large.operation)
+	// The floor and added-unit ceilings use builder units even when the other bounds use body characters.
+	addedUnits := float64(large.units - small.units)
+	costPerAddedUnit := func(before, after uint64) float64 {
+		if after < before {
+			return -float64(before-after) / addedUnits
+		}
+		return float64(after-before) / addedUnits
 	}
-	past := added / float64(large.units-small.units)
+	past := costPerAddedUnit(small.operation, large.operation)
 	ceilingUnits, ceilingUnit := units, unit
 	if leaf.ceilingAtFullBody {
 		ceilingUnits, ceilingUnit = [2]int{small.characters, large.characters}, "body character"
@@ -176,14 +180,33 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	if leaf.ceilingAtFullBody {
 		reading.most = perUnit(large.operation, 1)
 	}
+	bytesPast := costPerAddedUnit(small.countedBytes, large.countedBytes)
 	record := reading.recordLine()
-	readings += fmt.Sprintf("%.2f times the %ss (growth at most %.2f); %s", growth, unit, limit, record)
+	readings += fmt.Sprintf("%.2f times the %ss (growth at most %.2f); each added %s costs %g counted build bytes allocated; %s",
+		growth, unit, limit, leaf.unit, bytesPast, record)
 	if leaf.reading.past <= 0 || leaf.reading.most <= 0 {
 		failures = append(failures, fmt.Sprintf("%s: no reading is recorded; %s", leaf.name, record))
 	}
 	if floor := leaf.reading.past / countedMargin; !alternating && past < floor {
 		failures = append(failures, fmt.Sprintf("%s: each %s past %d costs %.2f operation-only statements, fewer than %.2f: the counters did not see the operation read every %s",
 			leaf.name, leaf.unit, small.units, past, floor, leaf.unit))
+	}
+	if !alternating {
+		if leaf.reading.pastMost <= 0 || leaf.reading.bytesPastMost <= 0 {
+			failures = append(failures, fmt.Sprintf("%s: no ceiling is recorded; measured past: %g operation-only statements and bytesPast: %g counted build bytes allocated per added %s",
+				leaf.name, past, bytesPast, leaf.unit))
+		}
+		checkAddedCeiling := func(what string, measured, ceiling float64) {
+			if ceiling > 0 && measured > ceiling {
+				failures = append(failures, fmt.Sprintf("%s: each %s past %d costs %.2f %s, more than the ceiling of %.2f: the work of each added %s grew, as work that grows faster than its input does",
+					leaf.name, leaf.unit, small.units, measured, what, ceiling, leaf.unit))
+			}
+		}
+		checkAddedCeiling("operation-only statements", past, leaf.reading.pastMost)
+		checkAddedCeiling("counted build bytes allocated", bytesPast, leaf.reading.bytesPastMost)
+		statements, bytes := countedQuadraticSensitivity(leaf, samples, limit, ceilingUnits)
+		readings += fmt.Sprintf("; an added c·%s² operation-only statements fails it from c = %s; an added c·%s² counted build bytes allocated fails it from c = %s",
+			leaf.unit, statements, leaf.unit, bytes)
 	}
 	checkCeiling := func(what string, count uint64, i int, recorded float64) {
 		if ceiling := countedMargin * recorded; recorded > 0 && perUnit(count, i) > ceiling {
@@ -234,6 +257,60 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		}
 	}
 	return failures, readings
+}
+
+// countedQuadraticSensitivity gives the coefficients above which added work c·n² breaks
+// a bound on statements or bytes, with n in builder units.
+func countedQuadraticSensitivity(leaf countedLeaf, samples [2]countedSample, growthLimit float64, ceilingUnits [2]int) (statements, bytes string) {
+	small, large := samples[0], samples[1]
+	n1, n2 := float64(small.units), float64(large.units)
+	squares := [2]float64{n1 * n1, n2 * n2}
+	cutoff := func(room, slope float64) float64 {
+		if slope <= 0 {
+			return math.Inf(1)
+		}
+		return max(0, room/slope)
+	}
+	growthCutoff := func(before, after uint64) float64 {
+		return cutoff(growthLimit*float64(before)-float64(after), squares[1]-growthLimit*squares[0])
+	}
+	addedUnitCutoff := func(before, after uint64, ceiling float64) float64 {
+		if ceiling <= 0 {
+			return math.Inf(1)
+		}
+		return cutoff(ceiling*(n2-n1)+float64(before)-float64(after), squares[1]-squares[0])
+	}
+	statementC := min(growthCutoff(small.operation, large.operation),
+		addedUnitCutoff(small.operation, large.operation, leaf.reading.pastMost))
+	byteC := min(growthCutoff(small.countedBytes, large.countedBytes),
+		addedUnitCutoff(small.countedBytes, large.countedBytes, leaf.reading.bytesPastMost))
+	if leaf.heavyBody {
+		statementC = min(statementC, growthCutoff(small.withPreparation, large.withPreparation))
+		byteC = min(byteC, growthCutoff(small.invokingBytes, large.invokingBytes))
+	}
+	for i, sample := range samples {
+		if leaf.reading.most > 0 {
+			room := countedMargin*leaf.reading.most*float64(ceilingUnits[i]) - float64(sample.operation)
+			statementC = min(statementC, cutoff(room, squares[i]))
+		}
+		if leaf.heavyBody {
+			for _, budget := range countedHeavyBodyBudgets(leaf, sample) {
+				c := cutoff(float64(budget.perUnit)*float64(budget.units)-float64(budget.count), squares[i])
+				if budget.bytes {
+					byteC = min(byteC, c)
+				} else {
+					statementC = min(statementC, c)
+				}
+			}
+		}
+	}
+	format := func(c float64) string {
+		if math.IsInf(c, 1) {
+			return "none"
+		}
+		return fmt.Sprintf("%.4g", c)
+	}
+	return format(statementC), format(byteC)
 }
 
 // countedFixedBudget applies the shared heavy-body limits once, at the cap rather than at
@@ -296,21 +373,27 @@ func countedAlternatingBounds(name string, sample countedSample) (failures []str
 	return failures, reading
 }
 
-// countedHeavyBodyFailures applies the same fixed limits to each build, in that build's units.
-// The counted build uses builder units. The invoking build and the count with preparation use
-// body characters, which include a fixed prefix and may be fewer or more than the builder units.
+type countedHeavyBodyBudget struct {
+	name, unit string
+	count      uint64
+	units      int
+	perUnit    uint64
+	bytes      bool
+}
+
+// countedHeavyBodyBudgets uses builder units for the counted operation and body characters
+// for the counts that include preparation.
+func countedHeavyBodyBudgets(leaf countedLeaf, sample countedSample) [4]countedHeavyBodyBudget {
+	return [4]countedHeavyBodyBudget{
+		{"operation-only statements", leaf.unit, sample.operation, sample.units, statementsPerCharacter, false},
+		{"counted build bytes allocated", leaf.unit, sample.countedBytes, sample.units, bytesPerCharacter, true},
+		{"statements with preparation", "body character", sample.withPreparation, sample.characters, statementsPerCharacter, false},
+		{"invoking build bytes allocated", "body character", sample.invokingBytes, sample.characters, bytesPerCharacter, true},
+	}
+}
+
 func countedHeavyBodyFailures(leaf countedLeaf, sample countedSample) (failures []string) {
-	for _, budget := range []struct {
-		name, unit string
-		count      uint64
-		units      int
-		perUnit    uint64
-	}{
-		{"operation-only statements", leaf.unit, sample.operation, sample.units, statementsPerCharacter},
-		{"counted build bytes allocated", leaf.unit, sample.countedBytes, sample.units, bytesPerCharacter},
-		{"statements with preparation", "body character", sample.withPreparation, sample.characters, statementsPerCharacter},
-		{"invoking build bytes allocated", "body character", sample.invokingBytes, sample.characters, bytesPerCharacter},
-	} {
+	for _, budget := range countedHeavyBodyBudgets(leaf, sample) {
 		// Divide the count rather than multiplying the limit, which could overflow.
 		if budget.count > 0 && (budget.count-1)/uint64(budget.units) >= budget.perUnit {
 			failures = append(failures, fmt.Sprintf("%s: %d %s at %d %ss exceed the fixed limit of %d a %s",
@@ -325,7 +408,7 @@ func countedHeavyBodyFailures(leaf countedLeaf, sample countedSample) (failures 
 // quadratic count, unlike at the step the growth leaves use.
 func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing.T) {
 	t.Parallel()
-	leaf := countedLeaf{name: "synthetic input", unit: "character", reading: countedReading{past: 1000, most: 1000}}
+	leaf := countedLeaf{name: "synthetic input", unit: "character", reading: countedReading{past: 1000, most: 1000, pastMost: 1e9, bytesPastMost: 1e9}}
 	linear := func(small, large int) [2]countedSample {
 		return [2]countedSample{
 			{units: small, characters: small, operation: uint64(small) * 1000, countedBytes: uint64(small) * 1000},
@@ -389,8 +472,24 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			samples[0].countedBytes, samples[1].countedBytes = 0, 0
 		}, []string{"counted no counted build bytes allocated"}},
 		{"no recorded reading", func(leaf *countedLeaf, _ *[2]countedSample) {
-			leaf.reading = countedReading{}
+			leaf.reading.past, leaf.reading.most = 0, 0
 		}, []string{"synthetic input: no reading is recorded; reading to record: {past: 1000, most: 1000"}},
+		{"statements exceed the added-unit ceiling", func(leaf *countedLeaf, _ *[2]countedSample) {
+			leaf.reading.pastMost = 950
+		}, []string{"each character past 1000 costs 1000.00 operation-only statements, more than the ceiling of 950.00"}},
+		{"bytes exceed the added-unit ceiling", func(leaf *countedLeaf, _ *[2]countedSample) {
+			leaf.reading.bytesPastMost = 950
+		}, []string{"each character past 1000 costs 1000.00 counted build bytes allocated, more than the ceiling of 950.00"}},
+		{"no recorded statements ceiling", func(leaf *countedLeaf, _ *[2]countedSample) {
+			leaf.reading.pastMost = 0
+		}, []string{"no ceiling is recorded; measured past: 1000 operation-only statements and bytesPast: 1000"}},
+		{"no recorded bytes ceiling", func(leaf *countedLeaf, _ *[2]countedSample) {
+			leaf.reading.bytesPastMost = 0
+		}, []string{"no ceiling is recorded; measured past: 1000 operation-only statements and bytesPast: 1000"}},
+		{"no recorded ceilings with falling bytes", func(leaf *countedLeaf, samples *[2]countedSample) {
+			leaf.reading.pastMost, leaf.reading.bytesPastMost = 0, -1
+			samples[1].countedBytes = 300_000
+		}, []string{"no ceiling is recorded; measured past: 1000 operation-only statements and bytesPast: -100"}},
 		{"block limit at the smaller size", func(_ *countedLeaf, samples *[2]countedSample) {
 			samples[0].busiest, samples[0].busiestBlock = 1<<31, "scan.go:10.2,12.3"
 		}, []string{"the block scan.go:10.2,12.3 ran 2147483648 times at 1000 characters"}},
@@ -418,6 +517,34 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			check(t, leaf, samples, tc.want...)
 		})
 	}
+
+	t.Run("quadratic sensitivity at the added-unit ceilings", func(t *testing.T) {
+		leaf := leaf
+		// Adding c·n² raises the cost per added unit by c·(small+large).
+		leaf.reading.pastMost = 1000 + 0.1234*(small+large)
+		leaf.reading.bytesPastMost = 1000 + 0.2345*(small+large)
+		check(t, leaf, base)
+		_, readings := countedVerdict(leaf, base)
+		want := "an added c·character² operation-only statements fails it from c = 0.1234; " +
+			"an added c·character² counted build bytes allocated fails it from c = 0.2345"
+		if !strings.Contains(readings, want) {
+			t.Errorf("readings = %q, want it to contain %q", readings, want)
+		}
+
+		checkQuadratic := func(t *testing.T, statements, bytes uint64, want ...string) {
+			t.Helper()
+			samples := base
+			for i := range samples {
+				n := uint64(samples[i].units)
+				samples[i].operation += statements * n * n / 10_000
+				samples[i].countedBytes += bytes * n * n / 10_000
+			}
+			check(t, leaf, samples, want...)
+		}
+		checkQuadratic(t, 1233, 2344)
+		checkQuadratic(t, 1235, 2344, "operation-only statements, more than the ceiling")
+		checkQuadratic(t, 1233, 2346, "counted build bytes allocated, more than the ceiling")
+	})
 
 	for _, stage := range []struct {
 		name    string
