@@ -56,8 +56,10 @@ bun_test(
     bun_args = ["web/src"],
     data = _LANE_DATA + [
         # surface-lists.test.ts also reads the dispatch_references filter's hand-kept patterns out
-        # of its gate file, until the filters' deletion rewrites it.
+        # of its gate file, until the filters' deletion rewrites it, and the references lane's
+        # files out of the shard suite's arm (e2e/reference-lane.ts).
         "//:reads_dispatch_web",
+        "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_web",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",

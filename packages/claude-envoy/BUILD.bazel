@@ -90,7 +90,11 @@ bun_script_test(
 # (_BUILT), with LEGION_E2E on, which runs tests/agent-stream-reply-grant.test.ts's NATS image
 # under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
 # (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it.
+# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
+# tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
+# root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
+# links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
+# outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -98,7 +102,11 @@ bun_test(
     before = _BUILT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
-    tags = ["requires-network"],
+    store_in_copy = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job tooling-checks: "Check the Claude Code plugin's build input list covers what the build

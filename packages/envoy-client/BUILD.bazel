@@ -29,7 +29,10 @@ _TEST_DATA = _PACKAGE + [
     "//packages/contracts:reads_envoy_client",
     "//packages/contracts:srcs",
     "//packages/envoy/internal/bus:reads_envoy_client",
+    "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+    "//packages/envoy/internal/ciphertoken:introspect.go",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
+    "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -44,9 +47,10 @@ _LONG = [
 
 # Job envoy-client: "Test Envoy client", its first run (`bun run test:main`), with LEGION_E2E on,
 # which turns on the suites that run the NATS image under the runner's Docker
-# (test/nats-server.ts). Its TMPDIR must be empty when it ends ("Check the Envoy client suite
-# left no temporary directory behind"). The session-stall job's suites skip here: the two stack
-# variables are unset.
+# (test/nats-server.ts): they talk to the runner's Docker daemon, so the target runs outside the
+# sandbox, as every target that uses Docker does. Its TMPDIR must be empty when it ends ("Check
+# the Envoy client suite left no temporary directory behind"). The session-stall job's suites
+# skip here: the two stack variables are unset.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -58,7 +62,10 @@ bun_test(
     data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
-    tags = ["requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tmpdir_left_empty = True,
 )
 

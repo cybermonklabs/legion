@@ -882,6 +882,9 @@ harness_test(
 )
 
 # Job test: "Test the legion release path check and the legion build it asks", its second harness.
+# Its build cases run the host go's go build for linux/amd64 and darwin/arm64 over a scratch module
+# of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that read-only, so
+# no-sandbox, as check_legion_release_paths_test above.
 harness_test(
     name = "release_build_legion_test",
     src = "release-build-legion.test.sh",
@@ -890,6 +893,7 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
+    tags = ["no-sandbox"],
 )
 
 # Job test: "Test the router outputs' label terms". With no CI_FILTERS_FILE (the changes job's
@@ -989,6 +993,20 @@ harness_test(
     ],
 )
 
+# Job ci-filters: "Check no job a pull request can change names a stored secret"
+# (`.github/scripts/check-workflow-secrets.py`), the job's fourth check, a target as every step
+# that does work is. It finds the repository from its own path, reads every workflow file and
+# imports the module beside it, each declared, so its copy of the runfiles holds every file it
+# reads; a workflow added later is in //:github_workflows' glob.
+harness_test(
+    name = "check_workflow_secrets",
+    src = "check-workflow-secrets.py",
+    data = [
+        "workflow_paths.py",
+        "//:github_workflows",
+    ],
+)
+
 # Job ci-filters: "Check every workflow file with actionlint", the second check: today's docker run
 # of the actionlint copy .github/ci-images.yaml's actionlint row names, with .github/actionlint.yaml,
 # over the checkout. The unit passes that copy's reference with
@@ -1059,8 +1077,8 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm, e2e/__tests__/shard-split.test.ts
-    # holds it.
+    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
+    # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )

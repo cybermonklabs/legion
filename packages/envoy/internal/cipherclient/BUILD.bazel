@@ -115,5 +115,6 @@ exports_files(
     ],
     visibility = [
         "//packages/cipher-client:__pkg__",
+        "//packages/envoy-client:__pkg__",
     ],
 )

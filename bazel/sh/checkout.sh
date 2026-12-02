@@ -35,6 +35,10 @@ else
 fi
 shift
 cd "$root/$directory"
+# Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, and the
+# steps Bazel runs at once from the checkout would share it (bazel/bun/runner.sh says why that
+# fails), so each run keeps its own.
+export PWTEST_CACHE_DIR="$TEST_TMPDIR/playwright-transform-cache"
 
 arguments=()
 for argument in "$@"; do

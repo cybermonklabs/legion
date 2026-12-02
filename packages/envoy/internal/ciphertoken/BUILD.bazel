@@ -79,3 +79,11 @@ exports_files(
         "//packages/cipher-client:__pkg__",
     ],
 )
+
+# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's token-check wait to
+# introspectTimeout in this source.
+# keep
+exports_files(
+    ["introspect.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

@@ -112,6 +112,11 @@ mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
 trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
+# Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, whatever
+# TMPDIR says, and each write there first deletes its path's entries; the targets Bazel runs at
+# once outside the sandbox read each other's half-written entries (ENOENT in a listing), so each
+# run keeps its own.
+export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
 export DO_NOT_TRACK=1
 export NO_COLOR=1

@@ -63,11 +63,15 @@ _SUITE_GO = [
 # the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS service (LEGION_TEST_NATS_URL), the
 # runner's Docker (rig.sh judge-omp's container) and the host go on the daemon's and Envoy's
 # sources (_SUITE_GO), reading the job's Go caches and fetching what they lack (--config=ci passes
-# GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox.
+# GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh judge-omp records the
+# commit of the checkout it runs from (checkout_commit: jj's, else git's HEAD) before it asks
+# Docker anything, and CI's checkout is a git repository: the copy is one too, whose index holds
+# what the checkout's does (git_index), committed once before the tests.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
     data = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + [
         "//:go_work",
         "//:reads_pi_legion",
@@ -76,6 +80,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
         "//packages/envoy/scripts:reads_pi_legion",
     ],
+    git_index = True,
     tags = [
         "cpu:4",
         "no-sandbox",

@@ -34,14 +34,18 @@ _TEST_DATA = _PACK_DATA + [
 # *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci passes), one in a
 # tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # extensions/card-delivery-omp.test.ts delivers through the job's NATS service
-# (LEGION_TEST_NATS_URL, which --config=ci passes).
+# (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the runner's Docker
+# daemon, so the target runs outside the sandbox, as every target that uses Docker does.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
-    tags = ["requires-network"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Job pi-envoy: "Typecheck pi-envoy" (`bun run typecheck`: contracts' gen-api.ts, then tsc).

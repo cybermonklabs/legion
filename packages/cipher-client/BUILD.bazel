@@ -36,8 +36,9 @@ bun_script_test(
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers
-# its manifest's exports map names, the manifest and tsconfig.json, and @legion/contracts, which
-# they import.
+# its manifest's exports map names, the manifest and tsconfig.json, @legion/contracts, which
+# they import, and the broker's refusal corpus, which the helper test/refusal-corpus.ts reads by
+# relative path.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -50,6 +51,7 @@ filegroup(
         "package.json",
         "tsconfig.json",
         "//packages/contracts:srcs",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
     ],
     visibility = ["//visibility:public"],
 )

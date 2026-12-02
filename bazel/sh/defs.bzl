@@ -27,6 +27,7 @@ job-steps.sh checks each of them: an action parses and names files that exist, a
 passes bash -n, a Python script compiles.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
@@ -89,7 +90,10 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
       name: what the step runs, in snake_case.
       command: the step's command and its arguments, run with directory as its working
         directory; checkout.sh's ${NAME} and @<path> arguments stand for a variable the unit passes
-        and for the words of a file.
+        and for the words of a file. Each word reaches checkout.sh as written: Bazel splits a
+        test's args at their spaces as a Bourne shell does, so the macro quotes each word (a
+        `bash -c` script is one word with spaces, which unquoted ran its first word alone, the
+        next as its $0).
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
@@ -101,7 +105,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
-        args = ["--in", directory, "--"] + command,
+        args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = tags,
         **kwargs
     )
