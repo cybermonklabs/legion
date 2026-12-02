@@ -145,12 +145,12 @@ names holds, in a block between a `# BEGIN listed` and a `# END listed` line, th
 tree that its sources' tsc programs compile or bundles load, which the changes job lists with Bun
 (.github/scripts/ci_ts_listing.py).
 
-worker_image and browser_image are the two filters kept by hand, each in its own file of
-`.github/ci-gates` (`EXCLUDED = excluded(...)`): their judge is the image check,
-.github/scripts/check-image-trigger-paths.sh, which proves each covers every file its image build
-reads, and the worker image's context holds packages/daemon's test files while the .dockerignore
-drops packages/envoy's. Their `!` patterns drop what the .dockerignore keeps out of the build
-context.
+`worker_image`, `browser_image`, `pgvector_textsearch_image` and `merge_window_image` are the
+image filters kept by hand. Each has its own file in `.github/ci-gates` (`EXCLUDED = excluded(...)`).
+The image check, .github/scripts/check-image-trigger-paths.sh, proves each filter covers every file
+its image build reads. The worker image's context holds packages/daemon's test files, while the
+.dockerignore drops packages/envoy's. The filters' `!` patterns drop what the .dockerignore
+keeps out of the build context.
 
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
 file this computation replaced; what a job reads is its gate's, and the filter follows from it.

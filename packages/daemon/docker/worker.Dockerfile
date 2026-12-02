@@ -922,7 +922,7 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS textsearch-build
 ARG PGDG_KEY_SHA256
-# timescale/pg_textsearch tag v1.3.1, the version Cloud SQL offered on 2026-11-28.
+# timescale/pg_textsearch tag v1.3.1, the version Cloud SQL offers.
 # .github/docker/browser.Dockerfile and .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # hold this commit as a literal. Update all three together when the version changes.
 ARG PG_TEXTSEARCH_COMMIT=578ff529894992fb9e67cae4c69424e65c84868e
@@ -1938,6 +1938,10 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # text `config set` was given and `config get-value` prints that text back, so the step compares
 # the `true` the toolchain stage set (measured with SDK 594.0.0: `true` prints `true`, `True`
 # prints `True`).
+# The PostgreSQL sample config must preload pg_textsearch: initdb copies it into every cluster that
+# names no preload of its own, the browser harness's own included (DISPATCH_E2E_PG_BIN in an issue
+# pod), and legion-testpg below passes the preload on its command line, so its run would pass
+# without the sample's line.
 # legion-testpg runs here for real, not as a version print: it initdbs a cluster in the scratch
 # directory as the runtime user and starts it. As the DSN's non-superuser, it makes a database
 # from template1, checks both extensions and the preload setting, and repeats pg_textsearch's
@@ -1981,6 +1985,7 @@ RUN set -eu; \
     flock --version; \
     psql --version; redis-cli --version; sqlite3 --version; nc -h; dig -v; unzip -v; \
     xz --version; pigz --version; zstd --version; bzip2 --version 2> "$scratch/bzip2-version" || { cat "$scratch/bzip2-version" >&2; exit 1; }; sed -n 1p "$scratch/bzip2-version"; \
+    grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$(/usr/lib/postgresql/18/bin/pg_config --sharedir)/postgresql.conf.sample"; \
     legion-testpg check; \
     probe_dsn='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'; \
     LEGION_TESTPG_DIR="$scratch/testpg" LEGION_TEST_PG_DSN="$probe_dsn" legion-testpg ensure; \
