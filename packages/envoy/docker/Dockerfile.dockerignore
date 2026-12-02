@@ -50,6 +50,10 @@ packages/envoy/infra/scripts/
 packages/envoy/infra/**/testdata/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
 packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
+# The NATS chart the Pulumi plugin's gcp package embeds, with its licence: envoy-infra does not
+# import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
+packages/envoy/infra/internal/natschart/LICENSE
+packages/envoy/infra/internal/natschart/nats-2.15.1.tgz
 
 # Every package's changelog fragments, which no build reads.
 packages/*/.changes/
