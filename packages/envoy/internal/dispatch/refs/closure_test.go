@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -14,8 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -297,8 +296,7 @@ const untimedAnalyze = "analyze, timing off, format json"
 // queryCanceled is whether err is a statement Postgres cancelled, as statement_timeout does
 // (SQLSTATE 57014).
 func queryCanceled(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014"
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // lineDiff says, of two sorted lists, how many lines each holds that the other does not, and the
@@ -565,7 +563,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	_ = control.Rollback(ctx)
 	switch {
 	case queryCanceled(mainErr):
-		t.Logf("control: main's statement ran past the %s bound after %s (SQLSTATE 57014)", oneHopBound, mainTook)
+		t.Logf("control: main's statement ran past the %s bound after %s (SQLSTATE %s)", oneHopBound, mainTook, pgerrcode.QueryCanceled)
 	case mainErr != nil:
 		t.Fatalf("control: run main's statement: %v", mainErr)
 	default:

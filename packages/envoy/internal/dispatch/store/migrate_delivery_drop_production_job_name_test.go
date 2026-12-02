@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -79,9 +78,8 @@ func TestMigrationDropsTheProductionJobName(t *testing.T) {
 		t.Fatal("an empty production_job_names was stored, want the check to refuse it")
 	}
 	_, err := store.Pool.Exec(ctx, `update delivery_settings set production_job_name = 'release / release' where singleton`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
-		t.Fatalf("a write naming production_job_name = %v, want undefined_column (42703)", err)
+	if !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("a write naming production_job_name = %v, want undefined_column (%s)", err, pgerrcode.UndefinedColumn)
 	}
 }
 

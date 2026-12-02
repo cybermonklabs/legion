@@ -11,11 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const duplicateHeadlineOptions = "StartSel=" + markStart + ", StopSel=" + markEnd + ", HighlightAll=true"
@@ -391,19 +392,18 @@ func (s *server) duplicateGate(
 	defer cancel()
 	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
-	switch {
-	case err == nil:
+	reason := nearCopyNotMadeReason(err)
+	switch reason {
+	case "":
 		return duplicateGateResult{Candidates: candidates, ReadMS: readMS, ReadStage: stage}
-	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
-		// The read ran out of its bound, or the create's own request went away under it, which
-		// answers nobody anything.
+	case nearCopyNotMadeBound:
 		slog.Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
-		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
+	default:
+		slog.Error("dispatch: the near-copy check failed",
+			"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	}
-	slog.Error("dispatch: the near-copy check failed",
-		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
-	return duplicateGateResult{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
+	return duplicateGateResult{NotMade: reason, ReadMS: readMS, ReadStage: stage}
 }
 
 // nearCopyReadError is an error of the gate's read with the step the read was in when it ended,
@@ -556,8 +556,20 @@ func nearCopyBoundHit(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "57014" // query_canceled
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+}
+
+// nearCopyNotMadeReason reports why the check did not answer, or returns empty if it answered.
+// A read cut short by its bound or by a caller that left is not a failure of the read itself.
+func nearCopyNotMadeReason(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
+		return nearCopyNotMadeBound
+	default:
+		return nearCopyNotMadeFailed
+	}
 }
 
 // nearCopyNotMadeNote is model.Suggestions.NearCopyCheck for a gate read that did not answer, from

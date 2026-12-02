@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
 // issueRepoNeedsNoMappingVersion drops the foreign key 0113 put on issues.repo and the unique
@@ -39,7 +41,7 @@ func TestMigrationLetsAnIssueNameAnyRepository(t *testing.T) {
 		"moving the mapping CORE-1 names":   `update repo_projects set project = 'OTHER' where repo = 'acme/widgets'`,
 		"deleting the mapping CORE-1 names": `delete from repo_projects where repo = 'acme/widgets'`,
 	} {
-		if _, err := store.Pool.Exec(ctx, statement); !isSQLState(err, "23503") {
+		if _, err := store.Pool.Exec(ctx, statement); !isSQLState(err, pgerrcode.ForeignKeyViolation) {
 			t.Fatalf("%s at %d: %v, want foreign_key_violation", name, issueRepoNeedsNoMappingVersion-1, err)
 		}
 	}
@@ -85,7 +87,7 @@ func TestMigrationLetsAnIssueNameAnyRepository(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `
 		insert into repo_projects (repo, project, created_by)
 			values ('other/tools', 'CORE', '{"kind":"user","id":"alice"}')
-	`); !isSQLState(err, "23505") {
+	`); !isSQLState(err, pgerrcode.UniqueViolation) {
 		t.Errorf("mapping other/tools to a second project: %v, want unique_violation from the primary key", err)
 	}
 }

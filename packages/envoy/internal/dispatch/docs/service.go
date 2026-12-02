@@ -19,8 +19,8 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -2579,7 +2579,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		undo := &pgx.Batch{}
 		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
 		undo.Queue(`release savepoint shutdown_settlement_lock`)

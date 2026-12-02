@@ -8,10 +8,12 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -156,15 +158,14 @@ func refusingServer(t *testing.T, code string) string {
 func TestARefusedConnectionOrAFailingServerIsNoRefusedStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	host, port, err := net.SplitHostPort(refusingServer(t, "53300"))
+	host, port, err := net.SplitHostPort(refusingServer(t, pgerrcode.TooManyConnections))
 	if err != nil {
 		t.Fatalf("split the server's address: %v", err)
 	}
 	_, refusedConnection := pgconn.Connect(testwait.Context(t), fmt.Sprintf("host=%s port=%s user=outbox database=dispatch sslmode=disable", host, port))
 	var connect *pgconn.ConnectError
-	var carried *pgconn.PgError
-	if !errors.As(refusedConnection, &connect) || !errors.As(refusedConnection, &carried) || carried.Code != "53300" {
-		t.Fatalf("connecting to the refusing server answered %v, want a *pgconn.ConnectError carrying a *pgconn.PgError of code 53300", refusedConnection)
+	if !errors.As(refusedConnection, &connect) || !store.ReadSQLState(refusedConnection).Is(pgerrcode.TooManyConnections) {
+		t.Fatalf("connecting to the refusing server answered %v, want a *pgconn.ConnectError carrying a *pgconn.PgError of code %s", refusedConnection, pgerrcode.TooManyConnections)
 	}
 	ended, end := context.WithCancel(ctx)
 	end()
@@ -177,14 +178,65 @@ func TestARefusedConnectionOrAFailingServerIsNoRefusedStatement(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{name: "a connection refused for too_many_connections (53300)", ctx: ctx, err: fmt.Errorf("load document session authors: %w", refusedConnection), want: false},
-		{name: "admin_shutdown (57P01) on a live connection", ctx: ctx, err: statement("57P01"), want: false},
-		{name: "connection_failure (08006)", ctx: ctx, err: statement("08006"), want: false},
-		{name: "invalid_parameter_value (22023)", ctx: ctx, err: statement("22023"), want: true},
-		{name: "invalid_parameter_value (22023) once ctx ended", ctx: ended, err: statement("22023"), want: false},
+		{name: "a connection refused for too_many_connections (" + pgerrcode.TooManyConnections + ")", ctx: ctx, err: fmt.Errorf("load document session authors: %w", refusedConnection), want: false},
+		{name: "admin_shutdown (" + pgerrcode.AdminShutdown + ") on a live connection", ctx: ctx, err: statement(pgerrcode.AdminShutdown), want: false},
+		{name: "connection_failure (" + pgerrcode.ConnectionFailure + ")", ctx: ctx, err: statement(pgerrcode.ConnectionFailure), want: false},
+		{name: "invalid_parameter_value (" + pgerrcode.InvalidParameterValue + ")", ctx: ctx, err: statement(pgerrcode.InvalidParameterValue), want: true},
+		{name: "invalid_parameter_value (" + pgerrcode.InvalidParameterValue + ") once ctx ended", ctx: ended, err: statement(pgerrcode.InvalidParameterValue), want: false},
 	} {
 		if got := refusedStatement(tc.ctx, tc.err); got != tc.want {
 			t.Errorf("refusedStatement(%s) = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestRefusedStatementKeepsTheServerClasses(t *testing.T) {
+	t.Parallel()
+	address := refusingServer(t, pgerrcode.TooManyConnections)
+	conn, refusedConnection := pgconn.Connect(testwait.Context(t), "postgres://outbox@"+address+"/dispatch?sslmode=disable")
+	if refusedConnection == nil {
+		_ = conn.Close(context.Background())
+		t.Fatal("connecting to the refusing server unexpectedly succeeded")
+	}
+	var connectErr *pgconn.ConnectError
+	var pgErr *pgconn.PgError
+	if !errors.As(refusedConnection, &connectErr) || !errors.As(refusedConnection, &pgErr) {
+		t.Fatalf("the refusing server answered %v, want a ConnectError carrying a PgError", refusedConnection)
+	}
+	live := context.Background()
+	ended, cancel := context.WithCancel(live)
+	cancel()
+	statement := func(code string) error {
+		return fmt.Errorf("load document session authors: %w", &pgconn.PgError{Code: code})
+	}
+	canceled := statement(pgerrcode.QueryCanceled)
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"connection failure", live, statement(pgerrcode.ConnectionFailure), false},
+		{"serialization failure", live, statement(pgerrcode.SerializationFailure), false},
+		{"unlisted transaction rollback", live, statement(pgerrcode.TransactionRollback[:2] + "ZZZ"), false},
+		{"too many connections", live, statement(pgerrcode.TooManyConnections), false},
+		{"statement timeout", live, canceled, false},
+		{"query canceled after caller left", ended, canceled, false},
+		{"admin shutdown", live, statement(pgerrcode.AdminShutdown), false},
+		{"I/O error", live, statement(pgerrcode.IOError), false},
+		{"file name too long", live, statement(pgerrcode.SystemError[:2] + "P03"), false},
+		{"unique violation", live, statement(pgerrcode.UniqueViolation), true},
+		{"invalid text representation", live, statement(pgerrcode.InvalidTextRepresentation), true},
+		{"undefined table", live, statement(pgerrcode.UndefinedTable), true},
+		{"unique violation after caller left", ended, statement(pgerrcode.UniqueViolation), false},
+		{"connection refused for too many connections", live, fmt.Errorf("load document session authors: %w", refusedConnection), false},
+		{"context error", ended, context.Canceled, false},
+		{"no Postgres error", live, errors.New("not a Postgres error"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := refusedStatement(tt.ctx, tt.err); got != tt.want {
+				t.Errorf("refusedStatement(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1209,8 +1208,8 @@ func relatedRecordRetryable(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return true
 	}
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "40") || strings.HasPrefix(pgError.Code, "55"))
+	s := store.ReadSQLState(err)
+	return s.TransactionRollback() || s.ObjectNotInPrerequisiteState()
 }
 
 // persistSuggestions records every item a check offered, so the outcome sweep has something to

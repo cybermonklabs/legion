@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrEmbeddingProjectKeyProgressGone is the row 20261109120100 creates for the fill to record
@@ -30,8 +30,7 @@ var ErrEmbeddingProjectKeyProgressGone = errors.New("the embeddings project_key 
 // what Postgres answers for the whole statement when the table is not there; pgx.ErrNoRows is
 // what a `select` of the one row answers when the table is there and the row is not.
 func embeddingProjectKeyProgressGone(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &pgErr) && pgErr.Code == "42P01") {
+	if errors.Is(err, pgx.ErrNoRows) || ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		return fmt.Errorf("%w: %w", ErrEmbeddingProjectKeyProgressGone, err)
 	}
 	return err

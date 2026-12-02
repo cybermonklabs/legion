@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -42,7 +41,7 @@ func TestMigrationAddsADefaultMappingAndTheIssueRepository(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from repo_projects where is_default`).Scan(&defaults); err != nil || defaults != 0 {
 		t.Fatalf("defaults after the migration = %d (%v), want none: no mapping is the default until a person sets one", defaults, err)
 	}
-	if _, err := store.Pool.Exec(ctx, `update repo_projects set is_default = true`); !isSQLState(err, "23505") {
+	if _, err := store.Pool.Exec(ctx, `update repo_projects set is_default = true`); !isSQLState(err, pgerrcode.UniqueViolation) {
 		t.Fatalf("two defaults in CORE: %v, want unique_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = 'CORE-1'`); err != nil {
@@ -137,8 +136,7 @@ func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
 }
 
 func isSQLState(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
+	return ReadSQLState(err).Is(code)
 }
 
 // awaitMigrationLockWait waits until a backend of store's database other than the pool's own
@@ -194,9 +192,8 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	}
 	select {
 	case err := <-applied:
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || !strings.Contains(err.Error(), "EDGE-34") {
-			t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (23514)", err)
+		if !ReadSQLState(err).Is(pgerrcode.CheckViolation) || !strings.Contains(err.Error(), "EDGE-34") {
+			t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (%s)", err, pgerrcode.CheckViolation)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the migration never finished after the writer committed")

@@ -21,6 +21,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -113,7 +115,7 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 			// The store answers as Postgres refuses a key that is not UTF-8: asking it would be a
 			// 502 and an ERROR for a name no build can hold.
 			name: "invalid UTF-8 in an asset name", path: "/assets/%ff.js",
-			store:  &fakeAssetStore{err: errors.New(`read dashboard asset "assets/\xff.js": ERROR: invalid byte sequence for encoding "UTF8": 0xff (SQLSTATE 22021)`)},
+			store:  &fakeAssetStore{err: errors.New(`read dashboard asset "assets/\xff.js": ERROR: invalid byte sequence for encoding "UTF8": 0xff (SQLSTATE ` + pgerrcode.CharacterNotInRepertoire + `)`)},
 			status: http.StatusNotFound,
 		},
 		{

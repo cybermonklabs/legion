@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -970,8 +970,7 @@ const searchClientConnectionCheck = `set local client_connection_check_interval 
 // error - pgx answers that with the context's error - so a caller that tells a timeout from a
 // failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "57014"
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
@@ -989,13 +988,14 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 // handler answers it as it answers every request whose client closed it. Any other error is
 // answered as it came.
 func searchFailed(ctx context.Context, err error) error {
-	if !searchStatementEnded(err) {
+	switch store.ReadCancellation(ctx, err) {
+	case store.TimedOut:
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	case store.CallerLeft:
+		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
+	default:
 		return err
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
-	}
-	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
 // beginMeaningScan opens the read transaction a meaning query runs in, searchMeaningScan's

@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // waitForQueuedLock waits until some session is queued, not yet granted, for mode on relation: a
@@ -87,7 +86,6 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	if requestedVersion == nil || *requestedVersion != 8 {
 		t.Fatalf("older requested_version = %v, want 8", requestedVersion)
 	}
-	var refusal *pgconn.PgError
 	for _, requested := range []string{"0", "8.5", `"8"`, "9", "10000000000"} {
 		_, err := store.Pool.Exec(ctx, `
 			insert into asks (issue_key, author, question, options, kind, approval)
@@ -101,7 +99,8 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 				)
 			)
 		`, requested)
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
 			t.Fatalf("requested_version %s error = %v, want asks_approval_kind_check", requested, err)
 		}
 	}
@@ -136,13 +135,14 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 	}{
 		{"a question ask", `insert into asks (issue_key, author, question, handed_back_reply_id)
 			values ('CORE-1', '{"kind":"session","id":"s"}', 'Which?', '` + replyID + `')`,
-			"23514", "asks_handed_back_reply_approval"},
+			pgerrcode.CheckViolation, "asks_handed_back_reply_approval"},
 		{"a reply that does not exist", `update asks set handed_back_reply_id = gen_random_uuid()
 			where question = 'Approve spec.md (version 7)?'`,
-			"23503", "asks_handed_back_reply_id_fkey"},
+			pgerrcode.ForeignKeyViolation, "asks_handed_back_reply_id_fkey"},
 	} {
 		_, err := store.Pool.Exec(ctx, refused.sql)
-		if !errors.As(err, &refusal) || refusal.Code != refused.code || refusal.ConstraintName != refused.constraint {
+		state := ReadSQLState(err)
+		if !state.Is(refused.code) || state.PgError().ConstraintName != refused.constraint {
 			t.Fatalf("handed_back_reply_id on %s: error = %v, want %s", refused.name, err, refused.constraint)
 		}
 	}

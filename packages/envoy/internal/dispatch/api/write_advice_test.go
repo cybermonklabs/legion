@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1090,8 +1090,8 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 		}
 		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
 		reached.Store(true)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		state := store.ReadSQLState(err)
+		if !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
 		}
 		return err

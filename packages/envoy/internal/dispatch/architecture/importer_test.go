@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -1911,8 +1912,9 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 		winner, loser = 1, 0
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
-	if !strings.Contains(failures[loser].Error(), want) || strings.Contains(failures[loser].Error(), "23505") {
-		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], failures[loser], want)
+	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
 	if err := database.Pool.QueryRow(ctx, `select last_error from architecture_sources where repo = $1`, repos[loser]).Scan(&lastError); err != nil ||

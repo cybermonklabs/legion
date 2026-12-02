@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // checkResultsNoRoleVersion is the migration that lets check_results.role hold the empty string,
@@ -44,8 +43,8 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	if err := insertCheckResultRole(ctx, store, "tester"); err != nil {
 		t.Fatalf("a tester's result before the migration: %v", err)
 	}
-	if err := insertCheckResultRole(ctx, store, ""); !isSQLState(err, "23514") {
-		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE 23514 from the role check", err)
+	if err := insertCheckResultRole(ctx, store, ""); !isSQLState(err, pgerrcode.CheckViolation) {
+		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE %s from the role check", err, pgerrcode.CheckViolation)
 	}
 
 	if got := censusCount(t, store, checkResultsNoRoleVersion); got != 0 {
@@ -62,10 +61,10 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 		t.Fatalf("an implementer's result after the migration: %v", err)
 	}
 	for _, role := range []string{"Tester", "tester!", "a-very-long-role-name-of-thirty-three"} {
-		var refusal *pgconn.PgError
 		err := insertCheckResultRole(ctx, store, role)
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "check_results_role_check" {
-			t.Errorf("a result with role %q after the migration: %v, want SQLSTATE 23514 from check_results_role_check", role, err)
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "check_results_role_check" {
+			t.Errorf("a result with role %q after the migration: %v, want SQLSTATE %s from check_results_role_check", role, err, pgerrcode.CheckViolation)
 		}
 	}
 	var roles []string

@@ -3,7 +3,6 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -11,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -24,7 +23,7 @@ import (
 
 // deadlockDetected is the SQLSTATE Postgres answers the transaction it killed to break a lock
 // cycle. Nothing this store does may ever produce one.
-const deadlockDetected = "40P01"
+const deadlockDetected = pgerrcode.DeadlockDetected
 
 // racingRounds is how many times requireNoDeadlockBetweenOppositeOrders races two writes over one
 // pair, and lockOrderIssue and lockOrderProj are the issue and the project every write of this
@@ -818,8 +817,7 @@ func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid 
 // deadlockNote names a deadlock in a failure, since that is the one failure this whole test is
 // about and its SQLSTATE says nothing to a reader on its own.
 func deadlockNote(err error) string {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == deadlockDetected {
+	if store.ReadSQLState(err).Is(deadlockDetected) {
 		return " (SQLSTATE " + deadlockDetected + ": Postgres broke a lock cycle, which is the lock order being wrong)"
 	}
 	return ""

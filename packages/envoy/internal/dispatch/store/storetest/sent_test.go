@@ -3,16 +3,16 @@ package storetest
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -107,9 +107,9 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		&pgproto3.Parse{Query: query}, &pgproto3.Bind{}, &pgproto3.Execute{}, &pgproto3.Sync{})...),
 		append(greeted, encoded[pgproto3.BackendMessage](t,
 			&pgproto3.ParseComplete{}, &pgproto3.BindComplete{},
-			&pgproto3.ErrorResponse{Severity: "ERROR", Code: "25P02", Message: "current transaction is aborted"},
+			&pgproto3.ErrorResponse{Severity: "ERROR", Code: pgerrcode.InFailedSQLTransaction, Message: "current transaction is aborted"},
 			&pgproto3.ReadyForQuery{TxStatus: 'E'})...), 1)
-	if got := sent.Statements(); len(got) != 1 || !got[0].Failed || got[0].Code != "25P02" || got[0].SQL != query || len(sent.Blind()) != 0 {
+	if got := sent.Statements(); len(got) != 1 || !got[0].Failed || !store.SQLStateOf(got[0].Code).Is(pgerrcode.InFailedSQLTransaction) || got[0].SQL != query || len(sent.Blind()) != 0 {
 		t.Fatalf("an Execute the server refused: recorded %+v, blind %v; want it recorded as failed, with its code", got, sent.Blind())
 	}
 }
@@ -369,8 +369,8 @@ func TestSentStatementsKeepThePortalARefusedBindNames(t *testing.T) {
 		values [][]byte
 		code   string
 	}{
-		{name: "refused as a portal that exists", values: [][]byte{[]byte("second")}, code: "42P03"},
-		{name: "refused for a value it lacks", code: "08P01"},
+		{name: "refused as a portal that exists", values: [][]byte{[]byte("second")}, code: pgerrcode.DuplicateCursor},
+		{name: "refused for a value it lacks", code: pgerrcode.ProtocolViolation},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			sent := &SentStatements{}
@@ -404,7 +404,11 @@ func TestSentStatementsKeepThePortalARefusedBindNames(t *testing.T) {
 					case *pgproto3.ErrorResponse:
 						code = message.Code
 					case *pgproto3.ReadyForQuery:
-						if code != refusal {
+						matches := code == ""
+						if refusal != "" {
+							matches = store.SQLStateOf(code).Is(refusal)
+						}
+						if !matches {
 							t.Fatalf("control: the server refused with the code %q, want %q", code, refusal)
 						}
 						return rows
@@ -686,8 +690,8 @@ func TestSentStatementsLeaveNoCopyEndAfterTheRefusal(t *testing.T) {
 	}
 	write := func(messages ...pgproto3.FrontendMessage) step { return step{front: messages} }
 	read := func(messages ...pgproto3.BackendMessage) step { return step{back: messages} }
-	missing := &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "42P01", Message: `relation "no_such_table" does not exist`}
-	syntax := &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "42601", Message: `syntax error at or near "copy"`}
+	missing := &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.UndefinedTable, Message: `relation "no_such_table" does not exist`}
+	syntax := &pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.SyntaxError, Message: `syntax error at or near "copy"`}
 	ready := &pgproto3.ReadyForQuery{TxStatus: 'I'}
 	simple := &pgproto3.Query{String: copying}
 	extended := []pgproto3.FrontendMessage{&pgproto3.Parse{Query: copying}, &pgproto3.Bind{}, &pgproto3.Execute{}, &pgproto3.Sync{}}
@@ -722,10 +726,10 @@ func TestSentStatementsLeaveNoCopyEndAfterTheRefusal(t *testing.T) {
 		{name: "an insert whose Sync the server refuses, then in the same write a one-write COPY the server runs",
 			steps: []step{write(append([]pgproto3.FrontendMessage{&pgproto3.Parse{Query: "insert into deferred_unique values (1), (1)"}, &pgproto3.Bind{}, &pgproto3.Execute{}, &pgproto3.Sync{}}, oneWrite(running)...)...),
 				read(append([]pgproto3.BackendMessage{&pgproto3.ParseComplete{}, &pgproto3.BindComplete{}, &pgproto3.CommandComplete{CommandTag: []byte("INSERT 0 2")},
-					&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505", Message: `duplicate key value violates unique constraint "deferred_unique_n_key"`}, ready}, runs...)...)}, ran: 1},
+					&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.UniqueViolation, Message: `duplicate key value violates unique constraint "deferred_unique_n_key"`}, ready}, runs...)...)}, ran: 1},
 		{name: "a function call the server refuses, then in the same write a one-write COPY the server runs",
 			steps: []step{write(append([]pgproto3.FrontendMessage{&pgproto3.FunctionCall{Function: 1, ArgFormatCodes: []uint16{}, Arguments: [][]byte{}}}, oneWrite(running)...)...),
-				read(append([]pgproto3.BackendMessage{&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "42883", Message: `function with OID 1 does not exist`}, ready}, runs...)...)}, ran: 1, refused: 1},
+				read(append([]pgproto3.BackendMessage{&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: pgerrcode.UndefinedFunction, Message: `function with OID 1 does not exist`}, ready}, runs...)...)}, ran: 1, refused: 1},
 		{name: "a simple COPY the server runs, its CopyDone sent before the CopyInResponse",
 			steps: []step{write(simple, data, done), read(&pgproto3.CopyInResponse{ColumnFormatCodes: []uint16{0}}, &pgproto3.CommandComplete{CommandTag: []byte("COPY 1")}, ready)}, ran: 1},
 	} {
@@ -812,18 +816,24 @@ func TestSentStatementsCountOnceACopyAnotherMessageEnds(t *testing.T) {
 			}
 			send(&pgproto3.CopyData{Data: []byte("1\n")}, scenario.end)
 			var answers []string
+			wantSeverities := [...]string{"ERROR", "FATAL"}
+			matched := 0
 			for {
 				message, err := frontend.Receive()
 				if err != nil {
 					break
 				}
 				if refusal, refused := message.(*pgproto3.ErrorResponse); refused {
+					index := len(answers)
+					if index < len(wantSeverities) && refusal.Severity == wantSeverities[index] && store.SQLStateOf(refusal.Code).Is(pgerrcode.ProtocolViolation) {
+						matched++
+					}
 					answers = append(answers, refusal.Severity+" "+refusal.Code)
 				} else {
 					answers = append(answers, fmt.Sprintf("%T", message))
 				}
 			}
-			if !slices.Equal(answers, []string{"ERROR 08P01", "FATAL 08P01"}) {
+			if matched != len(wantSeverities) || len(answers) != len(wantSeverities) {
 				t.Fatalf("control: the server answered the message that ended the copy with %q, then closed the connection; want its refusal of the copy and the end of the connection", answers)
 			}
 			ranCopy, refused := counted(sent, before, copying)
@@ -887,17 +897,18 @@ func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, "select pg_terminate_backend($1)", pid).Scan(&terminated); err != nil || !terminated {
 				t.Fatalf("terminate the query's backend: %v, terminated %v", err, terminated)
 			}
-			var fatal *pgconn.PgError
-			if err := testwait.Receive(t, "the query's end once its backend was terminated", ended); !errors.As(err, &fatal) || fatal.Severity != "FATAL" || fatal.Code != "57P01" {
-				t.Fatalf("control: the query ended with %v, want the server's FATAL 57P01", err)
+			err = testwait.Receive(t, "the query's end once its backend was terminated", ended)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.AdminShutdown) || state.PgError().Severity != "FATAL" {
+				t.Fatalf("control: the query ended with %v, want the server's FATAL %s", err, pgerrcode.AdminShutdown)
 			}
 			ran, refused := counted(sent, before, scenario.query)
 			if ran != 0 || refused != 1 || len(sent.Blind()) != 0 {
 				t.Fatalf("recorded the query %d run and %d statements refused, blind %v; want 0, 1 and nothing it could not read", ran, refused, sent.Blind())
 			}
 			for _, statement := range sent.Statements()[before:] {
-				if statement.Failed && (statement.SQL != scenario.query || statement.Code != "57P01") {
-					t.Errorf("recorded the refusal of %q with the code %s, want the query's, with 57P01", statement.SQL, statement.Code)
+				if statement.Failed && (statement.SQL != scenario.query || !store.SQLStateOf(statement.Code).Is(pgerrcode.AdminShutdown)) {
+					t.Errorf("recorded the refusal of %q with the code %s, want the query's, with %s", statement.SQL, statement.Code, pgerrcode.AdminShutdown)
 				}
 			}
 		})

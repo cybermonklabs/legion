@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgerrcode"
 )
 
 // architectureSourcesPerRepoVersion is the migration that lets a project hold one architecture
@@ -100,17 +102,17 @@ func TestMigrationKeepsAProjectsOneSourceAndItsComponents(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CORE', 'acme/infra', 'release', 7, '{"kind":"user","id":"alice"}')
-	`); !isSQLState(err, "23505") {
+	`); !isSQLState(err, pgerrcode.UniqueViolation) {
 		t.Fatalf("acme/infra a second time in CORE: %v, want unique_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id, source_id) values ('CORE', 'ghost', 'Ghost', '', 500, 99)
-	`); !isSQLState(err, "23503") {
+	`); !isSQLState(err, pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("a component naming no source of CORE: %v, want foreign_key_violation", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `
 		insert into components (project_key, id, title, prose, snapshot_id) values ('CORE', 'unnamed', 'Unnamed', '', 500)
-	`); !isSQLState(err, "23502") {
+	`); !isSQLState(err, pgerrcode.NotNullViolation) {
 		t.Fatalf("a component naming no source_id: %v, want not_null_violation (no default stands in for it)", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `

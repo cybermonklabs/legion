@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -584,9 +585,9 @@ func requireReadEndedAtItsBudget(t *testing.T, span *requestSpan, what string) {
 			t.Errorf("%s gave its last budget statement %q after its read had run at least %s, more than the %s left of its %s bound: its statements do not share the one bound", what, read.last.gave, spent, left, referencesClosureBound)
 		}
 	}
-	var timeout *pgconn.PgError
-	if !errors.As(read.err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
-		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (57014) that its budget sets, not its context", what, read.err)
+	state := store.ReadSQLState(read.err)
+	if !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		t.Errorf("%s ended its read with %v, want Postgres's statement timeout (%s) that its budget sets, not its context", what, read.err, pgerrcode.QueryCanceled)
 	}
 }
 

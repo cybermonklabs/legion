@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -114,11 +114,10 @@ func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	table, column := ownerRowTable(owner)
 	_, err := s.Pool.Exec(context.Background(),
 		`select 1 from `+table+` where `+column+`::text = $1 for no key update nowait`, owner.Key)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	}
 	t.Fatalf("probe the row of %s: %v", owner.LockKey(), err)
@@ -519,16 +518,16 @@ func (l *raceLedger) record(t *testing.T, role string, err error, touched []Owne
 		tally = &gateRaceTally{}
 		l.tallies[role] = tally
 	}
-	var pgErr *pgconn.PgError
+	state := ReadSQLState(err)
 	switch {
 	case err == nil:
 		tally.commits++
 		for _, owner := range touched {
 			l.committed[owner]++
 		}
-	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
+	case state.Is(pgerrcode.DeadlockDetected):
 		tally.deadlocks++
-		t.Logf("%s: deadlock: %s", role, pgErr.Detail)
+		t.Logf("%s: deadlock: %s", role, state.PgError().Detail)
 	default:
 		tally.failures++
 		t.Logf("%s: %v", role, err)
@@ -554,8 +553,8 @@ func (l *raceLedger) settle(t *testing.T, s *Store, all []Owner, start map[Owner
 	t.Helper()
 	lost = lostIncrements(t, s, all, start, l.committed)
 	for role, tally := range l.tallies {
-		t.Logf("%s: %d committed, %d deadlocks (40P01), %d other failures",
-			role, tally.commits, tally.deadlocks, tally.failures)
+		t.Logf("%s: %d committed, %d deadlocks (%s), %d other failures",
+			role, tally.commits, tally.deadlocks, pgerrcode.DeadlockDetected, tally.failures)
 		deadlocks += tally.deadlocks
 		failures += tally.failures
 	}
