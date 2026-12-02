@@ -85,7 +85,7 @@ Each item below names a variable, then its purpose.
   A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.
   A search whose meaning statement answers before the hedge runs no second statement, and a search at a past time keeps its own split of the bound, 9 s and then 6 s, whatever the setting (Reads at a past time, below).
   What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the shared pool's connections (`store.sharedPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
-  Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
+  Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer (`keyword-several`, `keyword-until` or `keyword-several-until` for a `GET /api/v2/search-results` search of two or more projects or with a `to`) and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
 - `DISPATCH_TEST_HOOKS`
@@ -5593,8 +5593,8 @@ Each item below names a field of the line, then what it holds.
 
   `keyword` when a canceled meaning statement caused a bounded keyword read, whose answer the search then gave: its hits, marked `degraded: "meaning_timeout"`, on a `200`, or `503 SEARCH_TIMEOUT` where it failed or found nothing.
   With `DISPATCH_SEARCH_HEDGE_AFTER` set, a search whose meaning statement runs past the hedge names `keyword` the same way once its meaning statement has run out, and `keyword-cancelled` where, after the hedge started the keyword read, the meaning statement answered or failed otherwise than at its bound, and the search discarded the read, cancelling it if it still ran: on a `200` that is a full answer.
-  So a `200` naming `keyword` is a marked answer, whichever way the keyword read was started, and a line naming neither ran no keyword read beside or after its meaning statement.
-  A `GET /api/v2/search-results` search of two or more projects, or with a `to`, names the keyword statement it fell back to as `search_shape` names it, with the same suffix: `keyword-several`, `keyword-until` or `keyword-several-until`.
+  A `GET /api/v2/search-results` search of two or more projects, or with a `to`, names the keyword statement it fell back to as `search_shape` names it, with the same suffix, whichever way the keyword read was started: `keyword-several`, `keyword-until` or `keyword-several-until`; `keyword-cancelled` takes no suffix.
+  So a `200` naming `keyword`, or one of its suffixed forms, is a marked answer, whichever way the keyword read was started, and a line that names no `search_fallback` ran no keyword read beside or after its meaning statement.
   `search_shape` keeps the original meaning statement's shape, even when the fallback returns hits.
 
 - `web_build`
@@ -7127,7 +7127,7 @@ Each item below names a path with its method and identity, then its purpose.
   `include=` still adds the members it names, each read as on the default read.
   The Legion daemon reads one issue this way (`IssueRow`, `packages/daemon/internal/dispatch/client.go`).
   `404 ISSUE_NOT_FOUND` for no such issue.
-  It serves no read at a cut, as no `/api/v2` read does: a read-only token that carries a cut is `403 AS_OF_TOKEN_NOT_SERVED`.
+  At a cut, by `as_of` or by a read-only token that carries one, it reads the issue's row as it stood at the cut, as `GET /api/v2/issues/{key}` does (Reads at a past time, above): an issue made after the cut is `404 ISSUE_NOT_FOUND`, and `include=legion` is `400 AS_OF_NOT_SERVED`.
   A Dispatch from before the `exclude` key answers `400 QUERY_KEY_UNKNOWN` naming `exclude`, before any lookup, as every `/api/v2` route answers a query key it does not declare.
 
 - `/api/v1/issues/{key}/summary` (GET; cookie, trusted header, or bearer)

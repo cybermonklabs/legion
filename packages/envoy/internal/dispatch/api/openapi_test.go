@@ -1113,8 +1113,8 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 
 // TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
-// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
-// required.
+// fragment beside null (never {}), and on Issue and on the issue summary (IssueSummary on /api/v1,
+// IssueSummaryV2 on /api/v2) as a nullable string listed in required.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
 	const dayPattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"

@@ -1649,9 +1649,10 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // (meaningStatementForSeveral), and meaning-joined-until for meaningJoinedUntil and
 // meaning-joined-several-until for meaningSeveralJoinedUntil, the end being a filter
 // (statementShape); the keyword read a meaning timeout falls back to is named on search_fallback
-// the same way (runMeaningSearchWithFallback). A broadened second run names its shape followed by
-// searchShapeBroadened, which a search at a cut never runs, and a query of stop words alone,
-// which runs no statement, names searchShapeNone, whatever projects and window it names.
+// the same way, whether it ran after the meaning statement or beside it
+// (runMeaningSearchWithFallback, runHedgedMeaningSearch). A broadened second run names its shape
+// followed by searchShapeBroadened, which a search at a cut never runs, and a query of stop words
+// alone, which runs no statement, names searchShapeNone, whatever projects and window it names.
 // A request refused before taking a meaning slot names searchShapeBusy.
 const (
 	searchShapeKeyword         = "keyword"
@@ -1670,11 +1671,14 @@ const (
 // The values a search's request line names as search_fallback (accesslog.NoteSearchFallback),
 // beside the meaning statement's own search_shape. keyword is a keyword read whose answer decided
 // a search whose meaning statement ran out: marked hits on a 200, or a 503 SEARCH_TIMEOUT where the
-// read failed or found nothing (runMeaningSearchWithFallback, runHedgedMeaningSearch).
-// keyword-cancelled is written where, after the hedge started the keyword read, the meaning
-// statement answered or failed otherwise than at its bound, and the search discarded the read,
-// cancelling it if it still ran; on a 200 that is a full answer (runHedgedMeaningSearch). A line
-// naming neither ran no keyword read beside or after its meaning statement.
+// read failed or found nothing (runMeaningSearchWithFallback, runHedgedMeaningSearch). A search of
+// GET /api/v2/search-results that names several projects or the end of its window writes it as
+// statementShape spells it, keyword-several, keyword-until or keyword-several-until, on both
+// paths. keyword-cancelled, which takes no suffix, is written where, after the hedge started the
+// keyword read, the meaning statement answered or failed otherwise than at its bound, and the
+// search discarded the read, cancelling it if it still ran; on a 200 that is a full answer
+// (runHedgedMeaningSearch). A line that names no search_fallback ran no keyword read beside or
+// after its meaning statement.
 const (
 	searchFallbackKeyword          = searchShapeKeyword
 	searchFallbackKeywordCancelled = "keyword-cancelled"
@@ -2230,9 +2234,9 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 // (store.ErrNestedAcquire). A search whose meaning statement runs past Deps.SearchHedgeAfter
 // therefore holds two of the pool's connections until it answers.
 //
-// The request line names searchFallbackKeyword where the keyword read's answer decided the search,
-// and searchFallbackKeywordCancelled where the hedge started the read and the meaning statement
-// then decided the search.
+// The request line names searchFallbackKeyword, as statementShape spells it for the search, where
+// the keyword read's answer decided the search, and searchFallbackKeywordCancelled, which takes no
+// suffix, where the hedge started the read and the meaning statement then decided the search.
 //
 // The search's record says what runMeaningSearchWithFallback's says. A meaning statement its bound
 // ended, with a keyword read run, ends the statement's step there, timed out, and the step

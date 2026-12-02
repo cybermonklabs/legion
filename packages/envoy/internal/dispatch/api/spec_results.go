@@ -380,8 +380,10 @@ func jobRefusal(err error, unreadable apicode.Code) error {
 }
 
 // storedSpecCheckResult is one stored result as both versions read it: the row /api/v1 answers
-// (model.SpecCheckResult), and the commit and the check it is of, read from the stored commit_sha
-// and check_id columns, which /api/v2 carries beside it (specCheckResultV2).
+// (model.SpecCheckResult), and the commit and the check it is of, which /api/v2 carries beside it
+// (specCheckResultV2). A read takes both from the stored commit_sha and check_id columns
+// (readSpecCheckResults); the row a write just stored takes them from the values specresults.Insert
+// wrote to those columns, the run's commit and the check the body names (writeSpecCheckResult).
 type storedSpecCheckResult struct {
 	model.SpecCheckResult
 	Commit string
