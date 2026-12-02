@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/dispatch/specreport/testdata/cached.jsonl TestEachTestThatRanWritesOneResult joins it onto probeData and gives it to the reporter as its report
+
 import (
 	"errors"
 	"fmt"
@@ -20,7 +22,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // quickReadCheck is a spec file's one check of the job go-checks whose test ran and passed in
-// testdata/report.jsonl: a file of it that the reporter reads gives one more line and one more
+// the probe's report.jsonl: a file of it that the reporter reads gives one more line and one more
 // call than probe.stored holds.
 const quickReadCheck = `---
 type: check
@@ -40,8 +42,9 @@ failing_example:
   - A read that waits for a lock that nobody holds.
 `
 
-// TestEachTestThatRanWritesOneResult runs ci-report as a process over a checkout of testdata/spec
-// and the report testdata/report.jsonl, with the stub as its dispatch command, storing each result.
+// TestEachTestThatRanWritesOneResult runs ci-report as a process over a checkout of the probe's
+// spec files (probeSpec) and its report.jsonl, with the stub as its dispatch command, storing each
+// result.
 func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
@@ -49,7 +52,7 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 
 	t.Run("each test that ran writes one result, at the commit git names, and no other check is called", func(t *testing.T) {
 		t.Parallel()
-		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+		dir, commit := checkout(t, probeSpec)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), p.args(stub.path)...)
 		if got.code != 0 {
@@ -95,7 +98,7 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+			dir, commit := checkout(t, probeSpec)
 			row.change(t, filepath.Join(dir, ".dispatch", "spec"))
 			stub := newStub(t)
 			got := runReporter(t, binary, dir, stub.env("store"), p.args(stub.path)...)
@@ -114,7 +117,7 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 	// a line and a call.
 	t.Run("each entry of the directory at the commit that is not a spec file is a warning, a submodule included", func(t *testing.T) {
 		t.Parallel()
-		spec := copyOf(t, filepath.Join("testdata", "spec"))
+		spec := copyOf(t, probeSpec)
 		writeFile(t, filepath.Join(spec, "notes.txt"), "Not a spec file.\n")
 		writeFile(t, filepath.Join(spec, "added.md"), `:::check{#a-read-of-one-claim-ends-in-time-here serves="a-read-of-the-claims-ends-in-time" subject="code" procedure="program" runner="go" selector="example.com/acme/probe/slow TestTheQuickReadEnds" job="go-checks"}
 Claim: A read of one claim ends in 1 second or less.
@@ -162,7 +165,7 @@ Failing example: A read that waits for a lock that nobody holds.
 
 	t.Run("the spec directory is read from the working directory, a directory of the checkout below its root", func(t *testing.T) {
 		t.Parallel()
-		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+		dir, commit := checkout(t, probeSpec)
 		stub := newStub(t)
 		args := p.args(stub.path)
 		args[slices.Index(args, ".dispatch/spec")] = "spec"
@@ -176,7 +179,7 @@ Failing example: A read that waits for a lock that nobody holds.
 
 	t.Run("a line holds the id of the stored row and no other part of it", func(t *testing.T) {
 		t.Parallel()
-		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+		dir, commit := checkout(t, probeSpec)
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"), p.args(stub.path)...)
 		expectCalls(t, stub, p.wantCalls(t, commit))
@@ -190,20 +193,20 @@ Failing example: A read that waits for a lock that nobody holds.
 		expectLines(t, got.stdout, p.stored())
 	})
 
-	// testdata/cached.jsonl is the second of two runs of ./slow/'s TestTheQuickReadEnds, which go
+	// The probe's cached.jsonl is the second of two runs of ./slow/'s TestTheQuickReadEnds, which go
 	// test replayed from its test cache. A build tool's reuse of an unchanged run of the test counts
 	// as a run at the commit (The Spec R48), so its check, the one of web-checks, gets the one call
 	// of the pass that go test replayed, and its line is a stored pass.
 	t.Run("a test of a package that go test replayed from its cache gets the one call of the outcome go test replayed", func(t *testing.T) {
 		t.Parallel()
-		dir, commit := checkout(t, filepath.Join("testdata", "spec"))
-		cached, err := filepath.Abs(filepath.Join("testdata", "cached.jsonl"))
+		dir, commit := checkout(t, probeSpec)
+		cached, err := filepath.Abs(filepath.Join(probeData, "cached.jsonl"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		ran := readReport(t, "cached.jsonl")
 		if len(ran) != 1 {
-			t.Fatalf("testdata/cached.jsonl holds %d runs, want the one run of TestTheQuickReadEnds", len(ran))
+			t.Fatalf("the probe's cached.jsonl holds %d runs, want the one run of TestTheQuickReadEnds", len(ran))
 		}
 		stub := newStub(t)
 		got := runReporter(t, binary, dir, stub.env("store"),
@@ -292,7 +295,7 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+			dir, commit := checkout(t, probeSpec)
 			stub := newStub(t)
 			got := runReporter(t, binary, dir, stub.env(row.mode), p.args(stub.path)...)
 			if got.code != row.code {
@@ -317,7 +320,7 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 
 	t.Run("a dispatch command that cannot start fails each recorded check and exits 1", func(t *testing.T) {
 		t.Parallel()
-		dir, _ := checkout(t, filepath.Join("testdata", "spec"))
+		dir, _ := checkout(t, probeSpec)
 		missing := filepath.Join(t.TempDir(), "no-dispatch")
 		got := runReporter(t, binary, dir, nil, p.args(missing)...)
 		if got.code != 1 {
@@ -357,7 +360,7 @@ func TestAWhyHoldsNoResultsToken(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+			dir, commit := checkout(t, probeSpec)
 			stub := newStub(t)
 			got := runReporter(t, binary, dir, append(stub.env("quote-token"), envVar(resultsToken, row.token)), p.args(stub.path)...)
 			if got.code != 1 {
@@ -388,7 +391,7 @@ func TestALineItCannotWriteExits1(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
-	dir, commit := checkout(t, filepath.Join("testdata", "spec"))
+	dir, commit := checkout(t, probeSpec)
 	stub := newStub(t)
 	readOnly, err := os.Open(p.report)
 	if err != nil {
@@ -432,7 +435,7 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	t.Run("outside a git checkout the step refuses with one line and makes no call", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		if err := os.CopyFS(filepath.Join(dir, ".dispatch", "spec"), os.DirFS(filepath.Join("testdata", "spec"))); err != nil {
+		if err := os.CopyFS(filepath.Join(dir, ".dispatch", "spec"), os.DirFS(probeSpec)); err != nil {
 			t.Fatal(err)
 		}
 		stub := newStub(t)
@@ -446,8 +449,8 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 
 	t.Run("a spec directory outside the checkout is refused, and no result is written", func(t *testing.T) {
 		t.Parallel()
-		dir, _ := checkout(t, filepath.Join("testdata", "spec"))
-		outside := copyOf(t, filepath.Join("testdata", "spec"))
+		dir, _ := checkout(t, probeSpec)
+		outside := copyOf(t, probeSpec)
 		stub := newStub(t)
 		args := p.args(stub.path)
 		args[slices.Index(args, ".dispatch/spec")] = outside
@@ -484,7 +487,7 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 
 	t.Run("a refused tree writes no result, names each problem of Parse and of Validate in specgraph.Judge's order, and exits 2", func(t *testing.T) {
 		t.Parallel()
-		spec := copyOf(t, filepath.Join("testdata", "spec"))
+		spec := copyOf(t, probeSpec)
 		writeFile(t, filepath.Join(spec, "lonely.yaml"), "---\ntype: requirement\nid: a-lonely-statement\nkind: behavior\ntext:\n  - The daemon keeps one claim.\n")
 		writeFile(t, filepath.Join(spec, "loose.yaml"), "A line outside any document.\n")
 		dir, _ := checkout(t, spec)
@@ -574,7 +577,7 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 
 	t.Run("a spec file over the size bound refuses the tree before specgraph.Judge reads it, and no result is written", func(t *testing.T) {
 		t.Parallel()
-		spec := copyOf(t, filepath.Join("testdata", "spec"))
+		spec := copyOf(t, probeSpec)
 		writeFile(t, filepath.Join(spec, "big.yaml"), strings.Repeat("\n", notes.MaxFileSize+1))
 		dir, _ := checkout(t, spec)
 		stub := newStub(t)
@@ -586,7 +589,7 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 
 	t.Run("a report that holds no event writes no result and exits 2", func(t *testing.T) {
 		t.Parallel()
-		dir, _ := checkout(t, filepath.Join("testdata", "spec"))
+		dir, _ := checkout(t, probeSpec)
 		broken := filepath.Join(t.TempDir(), "report.jsonl")
 		writeFile(t, broken, "ok  \texample.com/acme/probe/claims\t0.01s\n")
 		stub := newStub(t)

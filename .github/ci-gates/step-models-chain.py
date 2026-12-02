@@ -1,11 +1,11 @@
 # The step-models-chain job runs the two e2e-tagged tests of internal/daemon that
 # STEP_MODELS_CHAIN_TESTS names. Its steps share .github/workflows/ci-job-plugin-pack.yaml with
-# plugin-pack (ci_job_reads.py's SHARED_FILE). TestStepModelsLive runs the pinned Oh My Pi and the
+# plugin-pack (the `.github/workflows/ci.yaml#uses:` of the job). TestStepModelsLive runs the pinned Oh My Pi and the
 # pinned Claude Code behind the real shim and the real daemon, over two issues. It judges each
 # step record's set model and counts against the agents' own transcripts.
 # TestTheStandInGivesEachResponseItsOwnID holds the stand-ins those counts rest on to one id per
 # response. The step joins -tags e2e with -run, so it runs those two tests alone. The package's
-# untagged tests stay the daemon-go race step's, as TAG_RUNS in ci_job_reads.py declares and
+# untagged tests stay the daemon-go race step's, as this file's TAG_RUNS declares and
 # check-ci-filters.sh's rule 15 holds.
 #
 # The reads the two tests make are declared where the tests are, in the //ci: lines of
@@ -39,3 +39,13 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
   + install_omp(STEP_MODELS_CHAIN_JOB)
   + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
   + go_test_runner(STEP_MODELS_CHAIN_JOB))
+# The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
+# alone. That package's untagged tests are the race step's. The step is in daemon-go-race-legs, and
+# daemon-go-race passes only when every leg passed. It is the one run of them (docs/testing.md),
+# and daemon_go_tests is its filter (ci_job_reads.py's docstring says what TAG_RUNS holds).
+TAG_RUNS = [
+    TagRun("step_models_chain", STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP, "daemon_go_tests", DAEMON_RACE_JOB,
+           f"the \"{DAEMON_RACE_STEP}\" step of {DAEMON_RACE_LEGS_JOB}, the legs {DAEMON_RACE_JOB} passes only "
+           f"when each passed, runs ./{STEP_MODELS_CHAIN_PACKAGE}'s untagged tests",
+           job_file(STEP_MODELS_CHAIN_JOB)),
+]
