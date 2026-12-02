@@ -10,7 +10,13 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { expectIssueReference } from "./reference-surfaces";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchPath,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -674,20 +680,17 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
   let holdingRetry = false;
   const retryHeld = Promise.withResolvers<void>();
   try {
-    await page.route(
-      ({ pathname }) => pathname === "/api/v1/search/results" || pathname === "/api/v1/search",
-      async (route) => {
-        const asked = new URL(route.request().url()).searchParams;
-        if (asked.get("q") !== searchTerm) return route.fallback();
-        if (asked.get("keywords_only") === "true") {
-          keystrokeSearches += 1;
-          if (holdingRetry) await retryHeld.promise;
-        } else {
-          pauseSearches += 1;
-        }
-        await route.fulfill(timedOut);
+    await page.route(searchPath, async (route) => {
+      const asked = new URL(route.request().url()).searchParams;
+      if (asked.get("q") !== searchTerm) return route.fallback();
+      if (asked.get("keywords_only") === "true") {
+        keystrokeSearches += 1;
+        if (holdingRetry) await retryHeld.promise;
+      } else {
+        pauseSearches += 1;
       }
-    );
+      await route.fulfill(timedOut);
+    });
     await openSearchFromRail(page, false);
     await page.getByRole("combobox", { name: "Search" }).fill(searchTerm);
 
