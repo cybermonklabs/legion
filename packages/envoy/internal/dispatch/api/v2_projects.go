@@ -564,7 +564,8 @@ select count(*)
 // place of /api/v1's after and next_after, since this read is none of the logs of
 // dispatch://INFRA-4071/spec R5.
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	actor, ok := s.authenticatedActor(w, r)
+	if !ok {
 		return
 	}
 	// Ahead of the project check, which reads the pool too: a server with no store is answered
@@ -593,11 +594,16 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	checks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
+	scanned, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (scannedNearCopyCheck, error) {
 		var check model.NearCopyCheck
-		err := scanNearCopyCheck(row, &check)
-		return check, err
+		restricted, err := scanNearCopyCheck(row, &check)
+		return scannedNearCopyCheck{check: check, restricted: restricted}, err
 	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	checks, err := filterScannedNearCopyChecks(r.Context(), pool, actor, scanned)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -606,10 +612,11 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getNearCopyCheckV2 answers GET /api/v2/near-copy-checks/{id}: the row GET
-// /api/v1/near-copy-checks/{id} reads (readNearCopyCheck), an id that is no uuid naming no row
+// /api/v1/near-copy-checks/{id} reads (readNearCopyCheckFor), an id that is no uuid naming no row
 // either (dispatch://INFRA-4071/spec R7).
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	actor, ok := s.authenticatedActor(w, r)
+	if !ok {
 		return
 	}
 	pool, err := s.readyPool()
@@ -621,7 +628,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	err = pgx.ErrNoRows
 	var check model.NearCopyCheck
 	if _, parsed := uuid.Parse(id); parsed == nil {
-		check, err = readNearCopyCheck(r.Context(), pool, id)
+		check, err = readNearCopyCheckFor(r.Context(), pool, actor, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)

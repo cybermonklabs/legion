@@ -17515,7 +17515,7 @@
     },
     "/api/v2/near-copy-checks/{id}": {
       "get": {
-        "description": "One near-copy gate answer by id: the row GET /api/v2/projects/{key}/near-copy-checks lists, with spec, the spec as sent, on a refused row alone (absent on every other, whose issue holds it; empty for a refused create that sent none). 404 NEAR_COPY_CHECK_NOT_FOUND for an id no answer has, a value that is no uuid among them.",
+        "description": "One near-copy gate answer by id (an issue create's or an agent session's ask create's): the row GET /api/v2/projects/{key}/near-copy-checks lists (restricted_candidates filtered to what the reader may read by project and by the item rule), with spec, the spec as sent, on a refused issue row alone (absent on every other row, every ask row included; empty for a refused issue create that sent none). 404 NEAR_COPY_CHECK_NOT_FOUND for an id no answer has, a value that is no uuid among them.",
         "operationId": "getApiV2NearCopyChecksById",
         "parameters": [
           {
@@ -20026,7 +20026,7 @@
     },
     "/api/v2/projects/{key}/near-copy-checks": {
       "get": {
-        "description": "List a project's near-copy gate answers, one row for a create the gate answered (an external create runs no gate and has none, and a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue create the gate refused has this row, written before the answer), forced, nudged, passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the issues the gate read at or above nudge_score, at most 5, best first; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List a project's near-copy gate answers, one row for an issue create (kind issue; an external create runs no gate and has none) or an agent session's ask create (kind ask; a person's ask runs no gate and has none) the gate answered (a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, kind, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, ask, artifact, candidates, restricted_candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue or ask create the gate refused has this row, written before the answer), forced, nudged (issue creates only), passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the unrestricted matches the gate read at or above nudge_score (or refuse_score for asks), at most 5, best first; restricted_candidates are matches of another project or reserved to some readers within the project, filtered to what the reader may read by project and by the item rule; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys, score or decisions), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "getApiV2ProjectsByKeyNearCopyChecks",
         "parameters": [
           {
@@ -36739,6 +36739,18 @@
           "actor_kind": {
             "type": "string"
           },
+          "artifact": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ask": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "build_commit": {
             "type": [
               "null",
@@ -36769,6 +36781,13 @@
               "null",
               "string"
             ]
+          },
+          "kind": {
+            "enum": [
+              "issue",
+              "ask"
+            ],
+            "type": "string"
           },
           "nudge_score": {
             "format": "double",
@@ -36805,6 +36824,7 @@
               "terms",
               "keys",
               "score",
+              "decisions",
               null
             ],
             "type": [
@@ -36828,6 +36848,15 @@
             "format": "double",
             "type": "number"
           },
+          "restricted_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/NearCopyCheckCandidate"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "spec": {
             "type": "string"
           },
@@ -36842,6 +36871,7 @@
           "id",
           "created_at",
           "project",
+          "kind",
           "actor_kind",
           "actor_id",
           "outcome",
@@ -36851,7 +36881,10 @@
           "spec_sha256",
           "parent",
           "issue",
+          "ask",
+          "artifact",
           "candidates",
+          "restricted_candidates",
           "refuse_score",
           "nudge_score",
           "build_commit",
@@ -36864,6 +36897,20 @@
         "additionalProperties": false,
         "properties": {
           "key": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "issue",
+              "ask",
+              "decision"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "type": "integer"
+          },
+          "project": {
             "type": "string"
           },
           "score": {
