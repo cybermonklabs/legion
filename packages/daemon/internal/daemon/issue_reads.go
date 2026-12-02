@@ -182,12 +182,9 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, issue record.Issue, p
 		}
 		return
 	}
-	commit := ""
-	for _, row := range rows {
-		if row.Role == claim.RoleImplementer {
-			commit = row.HandoffCommit
-		}
-	}
+	// Store.HandedOffWithoutOpenOrMergedPullRequest lists an issue only where the implementer's row
+	// now (phaseRowNowOrder) holds a commit, and this read tells that same row's commit.
+	commit := record.PhaseRowOf(rows, claim.RoleImplementer).HandoffCommit
 	if commit == "" {
 		return
 	}

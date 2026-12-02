@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -1014,6 +1015,137 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		server.asOK(t, rlsOwner, http.MethodPut, specSourcePath(rlsHush, hushRepo), map[string]any{"branch": "release"}, http.StatusOK)
 		server.asOK(t, rlsOwner, http.MethodDelete, specSourcePath(rlsHush, hushRepo), nil, http.StatusNoContent)
 		server.asOK(t, rlsMember, http.MethodPut, specSourcePath(rlsOpen, openRepo), map[string]any{"branch": "release"}, http.StatusOK)
+	})
+	t.Run("a_hidden_projects_controller_reads_as_missing_and_its_row_is_hidden", func(t *testing.T) {
+		// HUSH and OPEN each hold a controller, written straight to the table as their daemons'
+		// PUTs leave it. Bob, who does not see HUSH, reads OPEN's controller and reads HUSH's as
+		// the 404 a project nobody holds answers; alice, who sees HUSH, reads it. Under dispatch_app,
+		// project_controllers' own policy hides HUSH's row from bob even without the handler's
+		// check of the viewer, and refuses his insert of one for VEIL.
+		ctx := context.Background()
+		if _, err := w.database.Pool.Exec(ctx, `
+			insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+			select key, $3 || key, now(), 1, $3 || key from projects where key in ($1, $2)`,
+			rlsHush, rlsOpen, legionDaemonSessionPrefix); err != nil {
+			t.Fatalf("write the controllers of HUSH and OPEN: %v", err)
+		}
+		read := func(login, project string) projectControllerRecord {
+			t.Helper()
+			return decodeBody[projectControllerRecord](t, w.asOK(t, login, http.MethodGet, "/api/v2/projects/"+project+"/controller", nil, http.StatusOK))
+		}
+		if got := read(rlsMember, rlsOpen); got.Session == nil || *got.Session != legionDaemonSessionPrefix+rlsOpen {
+			t.Errorf("bob's read of OPEN's controller answered session %v, want %s", got.Session, legionDaemonSessionPrefix+rlsOpen)
+		}
+		if got := read(rlsOwner, rlsHush); got.Session == nil || *got.Session != legionDaemonSessionPrefix+rlsHush {
+			t.Errorf("alice's read of HUSH's controller answered session %v, want %s", got.Session, legionDaemonSessionPrefix+rlsHush)
+		}
+		answeredAsMissing(t, "bob's read of a hidden project's controller",
+			w.as(t, rlsMember, http.MethodGet, "/api/v2/projects/"+rlsHush+"/controller", nil),
+			w.as(t, rlsMember, http.MethodGet, "/api/v2/projects/"+rlsMissingProject+"/controller", nil), rlsHush, rlsMissingProject)
+		for _, row := range []struct {
+			login string
+			want  int
+		}{{rlsMember, 0}, {rlsOwner, 1}} {
+			var count int
+			if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, personViewer(t, w.database, row.login)),
+				`select count(*) from project_controllers where project_key = $1`, rlsHush).Scan(&count); err != nil {
+				t.Fatalf("%s's direct count of HUSH's project_controllers: %v", row.login, err)
+			}
+			if count != row.want {
+				t.Errorf("%s reads %d rows of HUSH in project_controllers under dispatch_app, want %d", row.login, count, row.want)
+			}
+		}
+		_, err := w.deps.Store.Pool.Exec(store.WithViewer(ctx, personViewer(t, w.database, rlsMember)),
+			`insert into project_controllers (project_key, session) values ($1, 'ses_intruder')`, rlsVeil)
+		const controllersRefusal = `new row violates row-level security policy for table "project_controllers"`
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != controllersRefusal {
+			t.Errorf("bob's direct insert of VEIL's controller under dispatch_app answered %v, want 42501 %q", err, controllersRefusal)
+		}
+	})
+	t.Run("a_search_record_and_its_opened_hits_pass_only_their_maker_within_the_projects_it_sees", func(t *testing.T) {
+		// Alice searches HUSH and OPEN and opens the first hit of each; bob searches OPEN. Bob's own
+		// record of a search over HUSH, written as dispatch_app under his viewer, is stored, since a
+		// record's check is its maker alone, and bob cannot write one in alice's name. Under
+		// dispatch_app each viewer reads only the records it made over projects it sees, and their
+		// opened hits: bob reads his record over OPEN and nothing of alice's, nor his own over
+		// HUSH, and alice reads her two and nothing of bob's. Bob's opened hit on alice's search
+		// over OPEN, a project he sees, answers as one on a record no search has.
+		ctx := context.Background()
+		aliceHush, hushHits := searchPage(t, w.handler, "/api/v1/search?q="+hush.word+"&project="+rlsHush, 1)
+		aliceOpen, openHits := searchPage(t, w.handler, "/api/v1/search?q="+open.word+"&project="+rlsOpen, 1)
+		bobTarget := "/api/v1/search?q=" + open.word + "&project=" + rlsOpen
+		bobOpen := searchIDOf(t, "bob's search of OPEN", serveSearch(w.handler, searchAs(bobTarget, rlsMember, "")))
+		w.served.detached.wait()
+		for search, hit := range map[string]model.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
+			if opened := openHit(t, w.handler, "/api/v1", search, rlsOwner, uuid.NewString(), openedHitOf(hit, 1)); opened.Code != http.StatusCreated {
+				t.Fatalf("alice's own first hit of search %s answered %d %s, want 201", search, opened.Code, opened.Body.String())
+			}
+		}
+		asBob := store.WithViewer(ctx, personViewer(t, w.database, rlsMember))
+		asAlice := store.WithViewer(ctx, personViewer(t, w.database, rlsOwner))
+		const insertRecord = `
+			insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters,
+				keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+			values ($1::uuid, now(), '/api/v1/search', 'user', $2, '', $3, false, $4::jsonb,
+				false, 20, 0, false, '', '{}', '{}', '[]', 0, 'ok', 'rls')`
+		bobHush := uuid.NewString()
+		if _, err := w.deps.Store.Pool.Exec(asBob, insertRecord, bobHush, rlsMember, hush.word, `{"projects":["`+rlsHush+`"],"project_count":1}`); err != nil {
+			t.Fatalf("bob's record of his own search over HUSH under dispatch_app: %v", err)
+		}
+		_, err := w.deps.Store.Pool.Exec(asBob, insertRecord, uuid.NewString(), rlsOwner, open.word, `{"projects":["`+rlsOpen+`"],"project_count":1}`)
+		const recordsRefusal = `new row violates row-level security policy for table "search_records"`
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != recordsRefusal {
+			t.Errorf("bob's record in alice's name under dispatch_app answered %v, want 42501 %q", err, recordsRefusal)
+		}
+		every := []string{aliceHush, aliceOpen, bobOpen, bobHush}
+		readIDs := func(viewer context.Context, statement string) []string {
+			t.Helper()
+			rows, err := w.deps.Store.Pool.Query(viewer, statement, every)
+			if err != nil {
+				t.Fatalf("read %q under dispatch_app: %v", statement, err)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("collect %q under dispatch_app: %v", statement, err)
+			}
+			slices.Sort(ids)
+			return ids
+		}
+		sorted := func(ids ...string) []string {
+			ids = slices.Clone(ids)
+			slices.Sort(ids)
+			return ids
+		}
+		const records = `select id::text from search_records where id = any($1::uuid[])`
+		const openedHits = `select search_id::text from search_opened_hits where search_id = any($1::uuid[])`
+		for _, row := range []struct {
+			who             string
+			viewer          context.Context
+			records, opened []string
+		}{
+			{"bob", asBob, sorted(bobOpen), nil},
+			{"alice", asAlice, sorted(aliceHush, aliceOpen), sorted(aliceHush, aliceOpen)},
+		} {
+			if got := readIDs(row.viewer, records); !slices.Equal(got, row.records) {
+				t.Errorf("%s reads the search records %v under dispatch_app, want %v (alice's over HUSH %s and OPEN %s, bob's over OPEN %s and HUSH %s)",
+					row.who, got, row.records, aliceHush, aliceOpen, bobOpen, bobHush)
+			}
+			if got := readIDs(row.viewer, openedHits); !slices.Equal(got, row.opened) {
+				t.Errorf("%s reads opened hits of the search records %v under dispatch_app, want %v", row.who, got, row.opened)
+			}
+		}
+		_, err = w.deps.Store.Pool.Exec(asBob, `insert into search_opened_hits (search_id, rank, kind, item_id) values ($1::uuid, 1, $2, $3)`,
+			aliceOpen, openHits[0].Kind, openHits[0].ID)
+		const hitsRefusal = `new row violates row-level security policy for table "search_opened_hits"`
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != hitsRefusal {
+			t.Errorf("bob's direct opened hit on alice's search under dispatch_app answered %v, want 42501 %q", err, hitsRefusal)
+		}
+		missing := uuid.NewString()
+		answeredAsMissing(t, "bob's opened hit on alice's search over OPEN",
+			openHit(t, w.handler, "/api/v1", aliceOpen, rlsMember, uuid.NewString(), openedHitOf(openHits[0], 1)),
+			openHit(t, w.handler, "/api/v1", missing, rlsMember, uuid.NewString(), openedHitOf(openHits[0], 1)), aliceOpen, missing)
 	})
 	t.Run("a_document_cited_only_from_a_hidden_project_is_still_refused_removal", func(t *testing.T) {
 		cited := emptyDocument(t, w.handler, open.issue, "Cited from a hidden project")

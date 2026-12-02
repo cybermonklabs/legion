@@ -75,6 +75,11 @@ const (
 	// by project_key, or project_key '' (an item of no project) to an open viewer alone, since
 	// dispatch_sees_project('') is false.
 	RowSecurityProjectCounters RowSecurityClass = "PC"
+	// RowSecuritySearchRecords (SR): a search's record, to the viewer who made it (its caller, by
+	// the viewer's session or person where it names one) within the projects its filters name.
+	RowSecuritySearchRecords RowSecurityClass = "SR"
+	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
+	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
 	// which the role migration revokes: the old build's deployment-wide coverage counters.
 	RowSecurityNoPrivilege RowSecurityClass = "X"
@@ -132,6 +137,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
 	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
+	"project_controllers":            {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},
 	"component_depends":              {RowSecurityProject, reasonOwnProject},
@@ -307,6 +313,15 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_reads_owed": {RowSecurityRepositories, reasonPullRequest},
 	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
 		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)"},
+
+	// SR: search records.
+	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
+		"(dispatch_search_record_made_by_viewer, its caller by the viewer's session or person; a caller that names neither names no viewer), " +
+		"within the projects that viewer still sees, as the read route's rule (api's searchRecordSeenSQL) holds a reader to them (dispatch_search_record_visible); " +
+		"the read route reads it as the owner under that rule (dispatch://INFRA-6168/comment/cdd00284-1d7b-4f99-8905-be441e049976)"},
+
+	// SH: through a search record.
+	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

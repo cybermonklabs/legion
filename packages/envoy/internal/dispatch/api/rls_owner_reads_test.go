@@ -69,6 +69,9 @@ var ownerReadRules = []ownerReadRule{
 	{"the read of that one membership where a group write decides on it (delivery's holdsActor and refuseHeldSessions): whether the group the write edits holds the session the route's actor check accepted, which says what a removal takes out, whether the edit leaves the group empty and what an add changes, and whether another group holds that session, which refuses its add 409 SESSION_IN_GROUP before the members' primary key would; the policy hides that membership from its own request while a project is private, so without the read a session could not take itself out of a group or rename a group that holds only itself, and its add to a second group answered 500; it reads rows of the actor's own session alone, every other member is read under the request role, and the group the write answers is read under the request role", []string{
 		"internal/dispatch/delivery holdsActor", "internal/dispatch/delivery refuseHeldSessions",
 	}},
+	{"the search records route's reader rule (searchRecordSeenSQL, main's #6508): the page of search_records, the check of its after and the opened hits of the page's records, whose rule reads the projects the reader does not see - a private project a record's filters name, and every project of the deployment for a record whose search named more projects than it keeps - which the policy of projects hides from the request role, while the policy of search_records passes a record to the request role only for the viewer who made it; each statement binds the request's viewer and returns only the records that rule passes for it, and the opened hits only of those records", []string{
+		"internal/dispatch/api server.searchRecordsReach", "internal/dispatch/api server.pageOfSearchRecords", "internal/dispatch/api server.readSearchRecordItems",
+	}},
 }
 
 // TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or

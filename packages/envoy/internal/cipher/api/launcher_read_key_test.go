@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -88,7 +89,10 @@ func (ts *testServer) launcherState(t *testing.T) string {
 func TestALaunchersProofSignedWithAReadTokensKeyIsRefused(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Enroll.VMServicesByAccount = map[string]string{readKeyMachine: signInCredentialFleet}
+		// readKeyMachine's fleet, as BROKER_VM_SERVICES lists it: the google provider's listing,
+		// which the enrollment reads through the registry.
+		registry := identities(t, google.GoogleEntry{Account: readKeyMachine, Service: signInCredentialFleet})
+		d.Enroll.Subjects, d.Enroll.Policy = registry, registry.Policy()
 	})
 	ctx := context.Background()
 	tokenURL := ts.URL + "/v1/oauth/token"

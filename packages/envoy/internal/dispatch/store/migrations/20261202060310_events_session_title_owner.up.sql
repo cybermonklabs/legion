@@ -35,7 +35,7 @@
 -- owner, for whom the function writes the row it wrote before, so rollback is an image rollback
 -- alone.
 --
--- It names no role, so it comes before 20261202060312_dispatch_app_role, which stays the last
+-- It names no role, so it comes before 20261202081315_dispatch_app_role, which stays the last
 -- migration of this release.
 
 create or replace function public.events_session_title() returns trigger

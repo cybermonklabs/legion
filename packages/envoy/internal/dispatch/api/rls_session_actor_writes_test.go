@@ -1110,7 +1110,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	}))
 
 	// The records the issue's Legion daemon writes: its role holders, a run's plan, and a run's
-	// end, rating and experiment once its start is written.
+	// end, rating, experiment and commits once its start is written.
 	holders := daemon(func(*testing.T, *actorSweep, tourIssue, string) (string, map[string]any) {
 		return "", map[string]any{"holders": tourHolders}
 	})
@@ -1122,9 +1122,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	both(http.MethodPut, "/issues/{key}/steps/{id}", run(tourStepStart, tourStepEnd))
 	both(http.MethodPut, "/issues/{key}/steps/{id}/rating", run(tourRetroStart, tourRating))
 	both(http.MethodPut, "/issues/{key}/steps/{id}/experiment", run(tourStepStart, tourExperiment))
+	both(http.MethodPut, "/issues/{key}/steps/{id}/commit-set", run(tourStepStart, tourCommits))
 
 	// The projects: a new project, its settings on a project of its own, its spec and
-	// architecture sources, and its Legion daemon.
+	// architecture sources, its Legion daemon, and the clear of its Legion controller, which any
+	// writer may make (publishing one is its daemon's broker credential's alone).
 	// A credential that acts for no person names the person a project's unowned work lands on.
 	both(http.MethodPost, "/projects", sessionActorWrite{setup: func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{body: map[string]any{
@@ -1143,6 +1145,9 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v1(http.MethodPut, "/projects/{key}/proven-sessions", onProject(func(*testing.T, *actorSweep) map[string]any { return map[string]any{} }))
 	both(http.MethodPut, "/projects/{key}/legion/daemon", onProject(func(*testing.T, *actorSweep) map[string]any {
 		return map[string]any{"state_url": "http://legion-sweep.example:13370"}
+	}))
+	both(http.MethodPut, "/projects/{key}/controller", onProject(func(*testing.T, *actorSweep) map[string]any {
+		return map[string]any{"session": nil}
 	}))
 	v1(http.MethodPut, "/projects/{key}/spec-sources/{owner}/{repo}", onSource(false))
 	both(http.MethodPut, "/projects/{key}/architecture-sources/{owner}/{repo}", onSource(false))
