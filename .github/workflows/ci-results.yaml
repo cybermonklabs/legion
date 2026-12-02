@@ -1,10 +1,11 @@
 name: CI results
 
 # Runs the program checks of .dispatch/spec whose test part names a job of this file, and each job
-# uploads its report as one run artifact, named spec-report--<job id>. Dispatch reads the run and
-# the artifact with its own GitHub App and writes each result itself. A check names its job in its
-# test part, and Dispatch takes a result of a check only from the report of that job, so each job
-# here reports the checks that name it. go-checks runs the Go tests those checks name.
+# uploads its report as one run artifact, named spec-report--<job id>--${{ github.run_attempt }}.
+# Dispatch reads the run and the attempt's artifact with its own GitHub App and writes each result
+# itself. A check names its job in its test part, and Dispatch takes a result of a check only from
+# the report of that job, so each job here reports the checks that name it. go-checks runs the Go
+# tests those checks name.
 #
 # This file is a reusable workflow, and main's copy of it is the one Dispatch takes a run of: it
 # records a push run only where the run's referenced workflows name this file at refs/heads/main,
@@ -45,8 +46,8 @@ jobs:
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
   # run, and Dispatch reads that name as the job of each result it writes, from the report of
-  # artifact spec-report--go-checks. It holds the Postgres of envoy-go's legs, which the envoy
-  # module's database tests read.
+  # artifact spec-report--go-checks--${{ github.run_attempt }}. It holds the Postgres of envoy-go's
+  # legs, which the envoy module's database tests read.
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
     runs-on: ubuntu-24.04
@@ -134,14 +135,17 @@ jobs:
             go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
           done
           exit "$status"
-      # The report, the one file report.jsonl of artifact spec-report--go-checks. Dispatch reads it
-      # by that name, as an artifact of this run, when the run completes, and its reconcile pass
-      # reads a run the event missed within the 7 days the artifact is kept. It also runs after a
-      # failed test step: a failed test is a result to give.
+      # The report, the one file report.jsonl of artifact
+      # spec-report--go-checks--${{ github.run_attempt }}. GitHub lists a run's artifacts for the
+      # run, not for an attempt, so the attempt number keeps a rerun that uploads nothing from
+      # leaving an earlier attempt's report to be read for it. Dispatch reads the attempt's
+      # artifact by that name when the run completes, and its reconcile pass reads a run the event
+      # missed within the 7 days the artifact is kept. It also runs after a failed test step: a
+      # failed test is a result to give.
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: spec-report--go-checks
+          name: spec-report--go-checks--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7

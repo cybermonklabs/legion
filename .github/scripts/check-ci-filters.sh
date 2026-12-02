@@ -539,9 +539,12 @@
 #      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
 #      upload in that order and with no other step between them, tests and upload each with its
 #      one `if:`, so a push no check names runs no test and uploads nothing; step upload an
-#      actions/upload-artifact pinned by SHA whose with: is exactly `name: spec-report--<job id>`,
+#      actions/upload-artifact pinned by SHA whose with: is exactly
+#      `name: spec-report--<job id>--${{ github.run_attempt }}`,
 #      `path: ${{ runner.temp }}/spec-report/report.jsonl` and `retention-days: 7`, each compared
-#      with its types, since Dispatch reads the job's report from the run's artifact of that name,
+#      with its types, since GitHub lists a run's artifacts for the run, not for an attempt, so
+#      naming the artifact for the attempt keeps a rerun that uploads nothing from leaving an
+#      earlier attempt's report to be read for it; Dispatch reads the attempt's report by that name,
 #      within those 7 days; and each line of its run: steps that holds the word go and after it
 #      the word test, but a comment, a line of ci_report_rule.py's REPORT_FORMS, and one of them
 #      such a line, naming the step, the line and the list, as rule 26 reads a job

@@ -4531,10 +4531,13 @@ built on its own entry, and the chmod step is gone. A run-time check would pass 
 ## Why the CI results workflows are a pair, and why their jobs hold no private input
 
 .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
-jobs, and each job uploads its report as one artifact of the run, named spec-report--<job id> and
-kept 7 days. Dispatch reads the run and the artifact with its own GitHub App and writes each
-result itself: when the run completes, and, for a run the event missed, in its reconcile pass
-within those 7 days. It takes a run only of main's copy of the workflow: a push run of
+jobs, and each job uploads its report as one artifact of the run, named
+spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
+for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
+nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
+attempt's artifact by that name with its own GitHub App and writes each result itself: when the
+run completes, and, for a run the event missed, in its reconcile pass within those 7 days. It
+takes a run only of main's copy of the workflow: a push run of
 .github/workflows/ci-results-push.yaml whose referenced workflows name ci-results.yaml at
 refs/heads/main, or a scheduled run of ci-results.yaml on refs/heads/main. A branch's own copy is
 a file anyone who can push the branch can edit, so a run of it gives no result. That is why a push

@@ -1052,6 +1052,7 @@ CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
 # each step from tests on.
 UPLOAD_ACTION = "actions/upload-artifact"
 UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
+REPORT_ATTEMPT = "${{ github.run_attempt }}"
 REPORT_PATH = "${{ runner.temp }}/spec-report/report.jsonl"
 REPORT_RETENTION = 7
 RESULTS_ORDER = ("checks", "tests", "upload")
@@ -1062,9 +1063,13 @@ RESULTS_IFS = {
 
 
 def upload_inputs(job_id: str) -> dict:
-    """The one `with:` of step upload of job job_id, rule (j)'s: the artifact named for the job,
-    which is the name Dispatch reads the job's report by."""
-    return {"name": f"spec-report--{job_id}", "path": REPORT_PATH, "retention-days": REPORT_RETENTION}
+    """The one `with:` of step upload of job job_id, rule (j)'s: the artifact named for the job
+    and its run attempt, which is the name Dispatch reads the attempt's report by."""
+    return {
+        "name": f"spec-report--{job_id}--{REPORT_ATTEMPT}",
+        "path": REPORT_PATH,
+        "retention-days": REPORT_RETENTION,
+    }
 
 
 # Rule (p): the keys of the caller's one job, each with the one value it holds, and a job's uses:
@@ -1098,15 +1103,16 @@ RESULTS_WHY = {
     "i": ("a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
           "code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
           "image, ubuntu-latest among them, can move to one the jobs' steps were never run on"),
-    "j": (f"Dispatch reads each job's report from the run's artifact spec-report--<job id> and takes a check's result "
-          f"only from the report of the job the check names, so step upload is {UPLOAD_ACTION} pinned by a full "
-          f"commit SHA and uploads the one report, {REPORT_PATH}, under that name, with "
-          f"`retention-days: {REPORT_RETENTION}`, the days Dispatch has to read it; steps tests and upload follow "
-          f"step checks with no step between them that could change the report, and with no check to run each is "
-          f"skipped, so a push no check names uploads nothing; and each go test of the job is a line of "
-          f"ci_report_rule.py's REPORT_FORMS, and one is, since go test -json runs the test binary with "
-          f"-test.v=test2json, whose frame lines carry a mark, and a -v replaces it, so a test could print a line "
-          f"that reads as its own pass"),
+    "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
+          f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
+          f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
+          f"report of the job the check names, so step upload is {UPLOAD_ACTION} pinned by a full commit SHA and "
+          f"uploads the one report, {REPORT_PATH}, under that exact name, with `retention-days: {REPORT_RETENTION}`, "
+          f"the days Dispatch has to read it; steps tests and upload follow step checks with no step between them "
+          f"that could change the report, and with no check to run each is skipped, so a push no check names uploads "
+          f"nothing; and each go test of the job is a line of ci_report_rule.py's REPORT_FORMS, and one is, since "
+          f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
+          f"replaces it, so a test could print a line that reads as its own pass"),
     "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
           f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
           f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "
@@ -1116,9 +1122,9 @@ RESULTS_WHY = {
     "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
           "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
           "the file"),
-    "m": (f"Dispatch takes a check's result only from the report of the job the check names, the run's artifact "
-          f"spec-report--<job id>, so a check whose job is no job of {CI_RESULTS} that uploads its report never gets "
-          f"a result"),
+    "m": (f"Dispatch takes a check's result only from the report of the job the check names, the artifact "
+          f"spec-report--<job id>--{REPORT_ATTEMPT}, so a check whose job is no job of {CI_RESULTS} that uploads "
+          f"its report never gets a result"),
     "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
           f"deep, starts no run of it"),
     "p": (f"Dispatch takes a result only from a run of main's copy of the workflow, one whose referenced workflows "

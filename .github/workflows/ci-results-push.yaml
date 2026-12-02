@@ -3,12 +3,12 @@ name: CI results push
 # The push's caller of .github/workflows/ci-results.yaml: on a push of a branch, its one job calls
 # main's copy of that reusable workflow, which runs the program checks of .dispatch/spec that name
 # one of its jobs on the pushed commit, and each job uploads its report as an artifact named
-# spec-report--<job id>. Dispatch reads the run and the artifact with its own GitHub App and writes
-# each result. It takes only a run of main's copy, one whose referenced workflows name
-# ci-results.yaml at refs/heads/main, so this job calls main's copy and not the branch's own: a
-# local path, or a call pinned to a commit SHA or at the branch, runs a copy that gives no result.
-# A pusher can edit this file on the branch, so Dispatch reads it at the run's commit and takes the
-# run only where its one job has exactly the shape below.
+# spec-report--<job id>--${{ github.run_attempt }}. Dispatch reads the run and the attempt's
+# artifact with its own GitHub App and writes each result. It takes only a run of main's copy, one
+# whose referenced workflows name ci-results.yaml at refs/heads/main, so this job calls main's copy
+# and not the branch's own: a local path, or a call pinned to a commit SHA or at the branch, runs a
+# copy that gives no result. A pusher can edit this file on the branch, so Dispatch reads it at the
+# run's commit and takes the run only where its one job has exactly the shape below.
 #
 # A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
 # this file of any branch, and main's results are those of ci-results.yaml's schedule, so

@@ -6275,7 +6275,7 @@ jobs:
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: spec-report--go-checks
+          name: spec-report--go-checks--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
   formal-models:
@@ -6292,7 +6292,7 @@ jobs:
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: spec-report--formal-models
+          name: spec-report--formal-models--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
       - id: corpus-save
@@ -6466,15 +6466,22 @@ results_refused "a reporting job without step checks" \
 results_refused "step tests with no if:" \
   "$refused_at job go-checks step tests has no if:, where it has \`if: [$]{{ steps.checks.outputs.count != '0' }}\`: rule 27 (j)" \
   $'\n        if: ${{ steps.checks.outputs.count != \'0\' }}' ""
-upload_with="{\"name\": \"spec-report--go-checks\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}"
+upload_name="spec-report--go-checks--[$]{{ github.run_attempt }}"
+upload_with="{\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}"
 results_refused "an upload with another name" \
   "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
-  "name: spec-report--go-checks" "name: spec-report"
+  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report"
+results_refused "an upload under the old name, with no attempt" \
+  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
+  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report--go-checks"
+results_refused "an upload named with another expression in place of the attempt" \
+  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks--[$]{{ github.run_id }}\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
+  "name: spec-report--go-checks--\${{ github.run_attempt }}" "name: spec-report--go-checks--\${{ github.run_id }}"
 results_refused "an upload with another path" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks\", \"path\": \"[$]{{ runner.temp }}/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
+  "$refused_at job go-checks step upload has \`with: {\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/report.jsonl\", \"retention-days\": 7}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
   "path: \${{ runner.temp }}/spec-report/report.jsonl" "path: \${{ runner.temp }}/report.jsonl"
 results_refused "an upload with another retention" \
-  "$refused_at job go-checks step upload has \`with: {\"name\": \"spec-report--go-checks\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 1}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
+  "$refused_at job go-checks step upload has \`with: {\"name\": \"$upload_name\", \"path\": \"[$]{{ runner.temp }}/spec-report/report.jsonl\", \"retention-days\": 1}\`, where it has exactly \`with: $upload_with\`: rule 27 (j)" \
   "retention-days: 7" "retention-days: 1"
 results_refused "an upload not pinned by a commit SHA" \
   "$refused_at job go-checks step upload has \`uses: actions/upload-artifact@v7\`, where it uses actions/upload-artifact pinned by a full commit SHA: rule 27 (j)" \
