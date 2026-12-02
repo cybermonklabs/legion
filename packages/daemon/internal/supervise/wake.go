@@ -19,6 +19,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -194,6 +195,10 @@ type wake struct {
 	// nothing of the relaunch it held is written, which is right — that relaunch never replaced
 	// anything.
 	pluginMark *pluginIntent
+	// A parked replacement keeps its own take-back and can wait again if the
+	// take's turn ends while it is parked.
+	takeBack     func(context.Context) error
+	replaceAgain func(context.Context) (ProcessEnd, error)
 	// pause is the project pause whose gate holds this launch (pauseGate), 0 for a wake the
 	// pacing holds. A held launch has no moment to run: it waits on the machine with no timer, is
 	// published as no waiting wake (publish), and leaves only by the claim's stop for the pause
@@ -454,6 +459,11 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 			// decision (endRefreshLane).
 			return nil
 		}
+		if m.reportHolds() {
+			m.log.Info(m.takePhase().waitsLine(), "task", pendingNumber(m.claim.Pending), "held", "wake", "kind", waiting.kind, "by", m.held.By)
+			m.heldLaunch = true
+			return nil
+		}
 		return m.endHeld(ctx, true, stopOwed)
 	}
 	if pause, holds := m.pauseHolds(); holds {
@@ -541,6 +551,16 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		m.watchAgain()
 		return nil
 	}
+	if waiting.kind == WakePluginRefresh && m.reportHolds() {
+		m.watchAgain()
+		m.relaunchWaitsForReport("wake")
+		return nil
+	}
+	if waiting.replaceAgain != nil && m.boundedReportHolds() {
+		m.watchAgain()
+		m.holdReplacement("wake", waiting.replaceAgain, "kind", waiting.kind)
+		return nil
+	}
 	// Every kind a machine parks today starts a process (StartsProcess), so both steps are taken
 	// for every wake that reaches here. The branch is what keeps a kind added later that starts
 	// no process out of a launch's own steps: it replaces nothing, so it has no tree to recheck
@@ -550,10 +570,19 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			m.watchAgain()
 			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
 		}
-		if m.claim.Locator != nil {
-			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
+	}
+	return m.launchWake(ctx, waiting, paced)
+}
+
+// launchWake runs the take-back and the launch after the lifecycle recheck.
+func (m *Machine) launchWake(ctx context.Context, waiting *wake, paced bool) error {
+	if StartsProcess(waiting.kind) && m.claim.Locator != nil {
+		if waiting.takeBack != nil {
+			if err := waiting.takeBack(ctx); err != nil {
 				return err
 			}
+		} else if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
+			return err
 		}
 	}
 	// The park held a launch written launching with no process for as long as its wait, which
@@ -805,6 +834,9 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
 		return nil
 	}
+	if p := m.claim.Pending; p != nil && p.Number != 0 {
+		return m.runParkedTakeLaunch(ctx, p)
+	}
 	if pending := m.claim.Pending; pending != nil {
 		owed, attempt := pending.ID, pending.ProviderErrorRetries
 		replaced, err := m.replaceOwedTask(ctx)
@@ -829,6 +861,59 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
 	m.wakeLetOut(m.deps.Clock.Now())
 	return m.runWake(ctx, waiting, false)
+}
+
+// runParkedTakeLaunch checks the lifecycle before changing the pending task.
+// A refusal leaves both the task and the parked launch where they were.
+func (m *Machine) runParkedTakeLaunch(ctx context.Context, pending *Delivery) error {
+	if m.takeAwaitsTurn() || pending.taken() && m.busy() {
+		return nil
+	}
+	waiting := m.wake
+	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
+		m.wake = nil
+		m.disarm(TimerWake)
+		return m.runWake(ctx, waiting, false)
+	}
+	if err := m.checkLaunch(ctx); err != nil {
+		m.log.Warn("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces, and that launch's lifecycle recheck refused it; the task is refused, and the pending task and the launch are left as they were",
+			"kind", waiting.kind, "due", waiting.due(), "state", m.claim.State, "error", err)
+		return &RefusedError{State: m.claim.State, Request: "deliver", Err: fmt.Errorf(
+			"the launch parked over %s's process runs before this task is queued, and its tree's lifecycle check refused that launch, so nothing of the claim changed; ask again once the check passes: %w",
+			m.claim.Token, err)}
+	}
+	if pending.taken() {
+		m.log.Info("supervise: the pending task's turn has run, so the operator's task takes its place, and the launch parked over the claim's process runs for it",
+			"taken", pending.Number, "delivery", pending.ID)
+		if err := m.retirePending(ctx); err != nil {
+			return err
+		}
+	} else {
+		dropped, err := m.dropUnowed(ctx)
+		if err != nil {
+			return err
+		}
+		if !dropped {
+			replaced, err := m.replaceOwedTask(ctx)
+			if err != nil || !replaced {
+				return err
+			}
+			if pending.Relaunch() {
+				m.log.Info("supervise: the operator's task replaces the daemon's delivery of the relaunch's record, and the launch parked over the claim's process runs for it",
+					"task", pending.Number, "delivery", pending.ID)
+			} else {
+				m.log.Info("supervise: the operator's task replaces the one a provider error took back, and the launch parked over the claim's process runs for it",
+					"owed", pending.ID, "attempt", pending.ProviderErrorRetries)
+			}
+		}
+	}
+	due := waiting.due()
+	m.wake = nil
+	m.disarm(TimerWake)
+	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
+		"kind", waiting.kind, "due", due, "state", m.claim.State)
+	m.wakeLetOut(m.deps.Clock.Now())
+	return m.launchWake(ctx, waiting, false)
 }
 
 // runDroppedLaunchForRetry is the operator's retry (RequestAskedRetry naming the operator, the line

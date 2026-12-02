@@ -181,7 +181,7 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 	// replacement took out of it (StallBackstopStop.LaunchFailures).
 	charged := m.claim.Budgets.LaunchFailures
 	end, err := m.replaceProcess(ctx, "the daemon's stall backstop ended a turn whose agent stopped stepping", ordinaryEnd,
-		endStalled(ev.Bound, m.endState() == StateWorking))
+		endStalled(ev.Bound, m.endState() == StateWorking), true)
 	charged = m.claim.Budgets.LaunchFailures - charged
 	// A refused write ends the decision with the claim built again over its row, so the end this
 	// replacement reached is no end the store records, and the owner is told nothing of it: the

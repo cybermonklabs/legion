@@ -244,8 +244,8 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
+		m.staleForEnd = pendingNumber(m.claim.Pending) != 0
 	}
-	m.staleForEnd = m.takesTurnRan()
 	m.staleRelaunch = &trigger
 }
 
@@ -335,7 +335,7 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 // go (launchNow, runWake, letGo).
 func (m *Machine) relaunchMarked(ctx context.Context, kind WakeKind, interruption string) error {
 	m.markPluginRelaunch(kind)
-	_, err := m.replaceProcess(ctx, interruption, ordinaryEnd, endStalePlugin)
+	_, err := m.replaceProcess(ctx, interruption, ordinaryEnd, endStalePlugin, false)
 	return err
 }
 

@@ -734,6 +734,8 @@ type MessageMarked struct {
 type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
+	// WaitForReport holds a one-agent stop when a numbered task still owes its report.
+	WaitForReport bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
@@ -995,6 +997,8 @@ type CompactEnded struct {
 	Claim      claim.Token
 	Generation uint64
 	Compacted  bool
+	// Answered distinguishes a refusal from a handoff that may still be running.
+	Answered bool
 }
 
 func (RuntimeObservation) isEvent()   {}
@@ -1480,15 +1484,15 @@ func fillTable(t *builder) {
 	t.ignore(onTakeTimer, "no ready process waits on a value", slices.Concat(unready, gone)...)
 
 	t.row(onTurnStartTimer, "charge a take whose turn did not start and take it back", turnStartBoundOver,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, prompted...)
 	t.ignore(onTurnStartTimer, "a turn is running or no ready process awaits a turn", slices.Concat(unready, gone, []ClaimState{StateWorking})...)
 
 	t.row(onFinishTimer, "retry the owed finish of a task", finishAtTurnsEnd,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateReady, StateIdle, StateWorking)
 	t.ignore(onFinishTimer, "no ready process owes a task's finish", slices.Concat(unready, gone)...)
 
 	t.row(onReportTimer, "take back the task whose report did not arrive and run what waited for it", reportBoundOver,
-		[]ClaimState{StateLaunching, StateSuspended, StateFailed}, StateReady, StateIdle, StateWorking)
+		[]ClaimState{StateLaunching, StateSuspended, StateFailed, StateRetired}, StateReady, StateIdle, StateWorking)
 	t.ignore(onReportTimer, "no ready process owes a take's turn report", slices.Concat(unready, gone)...)
 
 	// The ladder's wait after a turn that ended in a provider error. It is armed only where such
@@ -2885,29 +2889,29 @@ func (m *Machine) turnEndedTake(ctx context.Context) error {
 		return nil
 	}
 	m.askFirst = false
-	m.claim.State = StateIdle
-	if m.held != nil && !m.reportHolds() {
-		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
-			if m.held == nil {
-				return err
-			}
-			return errors.Join(err, m.persist(ctx))
-		}
-		return nil
+	if m.held != nil {
+		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
 	}
+	return m.endNothingHeld(ctx, StateIdle, m.armEndFrameBound)
+}
+
+// endNothingHeld gives a numbered task's claim back without replacing the
+// process while the take awaits its turn, its report, or an owed finish.
+func (m *Machine) endNothingHeld(ctx context.Context, back ClaimState, armFinish func(string)) error {
+	m.claim.State = back
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	p := m.claim.Pending
-	if p != nil && p.Number != 0 {
-		if _, finishes := m.overTurnFinish(); finishes {
-			m.armEndFrameBound(p.ID)
+	if p := m.claim.Pending; p != nil && p.Number != 0 {
+		phase := m.takePhase()
+		if phase == waitFinish {
+			armFinish(p.ID)
 			return nil
 		}
-		if w := m.takePhase(); w.reportToCome() {
+		if phase.reportToCome() {
 			if held := m.staleRelaunch; held != nil && m.staleForEnd {
 				m.staleForEnd = false
-				m.log.Info(w.waitsLine(), "task", p.Number, "held", "relaunch", "trigger", *held)
+				m.log.Info(phase.waitsLine(), "task", p.Number, "held", "relaunch", "trigger", *held)
 			}
 			return nil
 		}
@@ -3592,6 +3596,9 @@ func finishReady(m *Machine, ctx context.Context) error {
 // suspension still wins: the retry completes that suspension instead of publishing ready and
 // releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
+	if pendingNumber(m.claim.Pending) != 0 && m.held != nil && !m.heldRunsNow() {
+		return nil
+	}
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
@@ -3818,6 +3825,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
+		if ev.(RequestStop).WaitForReport && m.boundedReportHolds() {
+			return m.holdStop(by)
+		}
 		return m.end(ctx, endStopped)
 	}
 	closable, err := m.treeClosable(ctx)

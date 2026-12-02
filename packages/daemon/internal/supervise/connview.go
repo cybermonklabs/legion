@@ -582,7 +582,7 @@ func reconnectDeadline(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.connSeen == viewAsked {
 		m.log.Warn(viewUnansweredRelaunchLine, "task", pendingNumber(m.claim.Pending))
-		end, err := m.replaceProcess(ctx, "the agent did not say whether it is in a turn by the reconnect deadline of its shim's hello", ordinaryEnd, endUnanswered)
+		end, err := m.replaceProcess(ctx, "the agent did not say whether it is in a turn by the reconnect deadline of its shim's hello", ordinaryEnd, endUnanswered, true)
 		if end == EndNotMade {
 			m.retryReconnect()
 		}

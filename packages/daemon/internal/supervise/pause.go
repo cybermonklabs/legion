@@ -214,7 +214,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.letOutHeldLaunch(ctx)
 	}
 	waiting.pause = pause
-	request := RequestSuspend{Claim: m.claim.Token, By: SuspendedByReleased, Pause: pause, Deadline: m.deps.Clock.Now(),
+	request := RequestSuspend{Claim: m.claim.Token, By: SuspendedByReleased, Pause: pause, Deadline: m.pauseStopDeadline(),
 		Reason: fmt.Sprintf("the project is paused (pause %d) and its gate held this claim's launch", pause)}
 	var err error
 	switch {
@@ -236,6 +236,19 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 	}
 	return err
+}
+
+// pauseStopDeadline gives a completed take time to report before the pause
+// stops its worker. Every other pause stop keeps its immediate deadline.
+func (m *Machine) pauseStopDeadline() time.Time {
+	now := m.deps.Clock.Now()
+	if m.reportWaitNow() != waitReport {
+		return now
+	}
+	if m.deps.Timeouts.TurnStart <= 0 {
+		return time.Time{}
+	}
+	return now.Add(m.deps.Timeouts.TurnStart)
 }
 
 // letOutHeldLaunch takes the launch the pause's gate holds into the wake pacing once the pause it
@@ -309,7 +322,9 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 // stop transaction writes the claim through the plain write. It is the record of the pause's stop,
 // so what the suspension does outside the machine once its record is written follows its answer
 // (recorded).
-func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
+func (m *Machine) persistStop(ctx context.Context, stop PauseStop, withPending bool) error {
+	// A take given back by the stop travels in the same write as the claim.
+	m.carryTakeBack(withPending)
 	if m.deps.PauseStopped == nil {
 		return m.persist(ctx)
 	}

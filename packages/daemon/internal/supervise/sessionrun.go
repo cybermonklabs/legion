@@ -52,6 +52,9 @@ const (
 // own launch (launchTries) and says nothing of the session — a pod the cluster cannot place is
 // not the session's fault.
 //
+// A numbered task's turn counts as finished when its report finishes the task,
+// not when the end frame arrives. A provider error does not finish that turn.
+//
 // A finished turn starts the run again (turnEnded), and ready alone does not: a session killed
 // seconds after its agent came up would never reach two ends if its ready reset them. A forgotten
 // session takes its run with it (forgetSession), so the session after it starts with no end and no
@@ -277,7 +280,7 @@ func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error 
 	// relaunched agent is then judged on the turn it finds rather than charged against this one
 	// (turnOpen).
 	m.claim.LastTurnEnd = now
-	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
+	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound), true)
 	switch {
 	case end == EndNotMade:
 		// The take-back can have written the claim with the end counted and the turn closed before

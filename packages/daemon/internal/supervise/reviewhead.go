@@ -118,7 +118,7 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 		m.launchedAt(moved.Head) {
 		return nil
 	}
-	_, err := m.replaceProcess(ctx, "the reviewer's process is started again at the head under review", ordinaryEnd, endReviewHead)
+	_, err := m.replaceProcess(ctx, "the reviewer's process is started again at the head under review", ordinaryEnd, endReviewHead, false)
 	return err
 }
 

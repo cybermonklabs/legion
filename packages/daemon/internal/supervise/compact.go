@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -168,9 +169,15 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 		return fmt.Errorf("%w: %s lost its process before its session could be compacted", ErrCompactNotTaken, token)
 	}
 	err := run.conn.Compact(ctx, customInstructions, runtime.CompactTimeout)
+	answered := handoffAnswered(err)
+	if !answered && m.ctx.Err() != nil && pendingNumber(m.Published().Pending) != 0 {
+		m.log.Warn("supervise: the daemon stopped while Oh My Pi ran the handoff; the claim stays stored working for the next start",
+			"generation", run.generation, "error", err)
+		return fmt.Errorf("%w: the daemon stopped while Oh My Pi ran the handoff, so the claim is left working for the next start: %w", ErrCompactNotEnded, err)
+	}
 	// The end runs whatever the compaction did and whatever became of ctx — a caller that hung up
 	// still leaves a claim to give back — so it is posted on a context the caller cannot cancel.
-	ended := CompactEnded{Claim: token, Generation: run.generation, Compacted: err == nil}
+	ended := CompactEnded{Claim: token, Generation: run.generation, Compacted: err == nil, Answered: answered}
 	endErr := m.Handle(context.WithoutCancel(ctx), ended)
 	if endErr == nil {
 		// compactEnded ran: the claim is back and the task it owes has gone again, so what this
@@ -348,6 +355,14 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 		}
 		return fmt.Errorf("the claim's session is not held to it, so nothing is asked of that session: %w", err)
 	}
+	if m.protectedRecovery() {
+		return errors.New("a handoff asked for earlier may still run in the claim's session, since no answer of it came, so no second one is asked before its bound passes")
+	}
+	if p := m.claim.Pending; p != nil && p.awaitsStart() {
+		if _, err := m.makeOwedFinish(ctx); err != nil {
+			return err
+		}
+	}
 	if m.claim.Pending != nil && (m.send != nil || m.resultPending()) {
 		m.log.Info("supervise: the compaction leaves the task's prompt to its turn; a handoff aborts no turn",
 			"delivery", m.claim.Pending.ID)
@@ -378,6 +393,12 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 		m.compacting, m.heldSend = nil, held
 		m.claim.State, m.claim.LastTurnEnd = was, ended
 		return err
+	}
+	// A numbered take that already awaits its turn keeps it across the handoff.
+	if m.takeAwaitsTurn() {
+		m.log.Info("supervise: the compaction keeps the accepted take; a handoff aborts no turn, and the take's turn starts once the handoff is over",
+			"task", m.claim.Pending.Number)
+		m.protectTake(m.deps.Clock.Now().Add(runtime.CompactTimeout))
 	}
 	return nil
 }
@@ -437,6 +458,10 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	run := *m.compacting
 	m.compacting = nil
 	m.disarm(TimerPromptRetry)
+	if ended.Answered && m.handoff != nil {
+		m.cancelProtectedAsk()
+		m.handoff = nil
+	}
 	if ended.Compacted {
 		m.claim.ProviderErrorRun = 0
 	}
@@ -452,6 +477,15 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 			return ErrCompactSuspended
 		}
 		return nil
+	}
+	if pendingNumber(m.claim.Pending) != 0 {
+		if m.held != nil {
+			if err := m.runHeldAtEnd(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
+				return err
+			}
+			return ErrCompactSuspended
+		}
+		return m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed)
 	}
 	if m.held != nil {
 		// A suspension that arrived while the compaction ran was held for it, as one that
@@ -474,4 +508,27 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.afterTurn(ctx)
+}
+
+func handoffAnswered(err error) bool {
+	var refusal interface{ RefusalReason() string }
+	return err == nil || errors.As(err, &refusal)
+}
+
+const handoffProtectsLine = "supervise: a handoff may run over the accepted take, so its bounds wait for the handoff's deadline"
+
+// protectTake keeps an accepted take out of the recovery bounds while a
+// handoff may still be running. A new decision cannot move that deadline.
+func (m *Machine) protectTake(until time.Time) {
+	p := m.claim.Pending
+	if g := m.handoff; g != nil && g.generation == m.claim.Generation && g.number == p.Number {
+		return
+	}
+	m.handoff = &handoffGuard{generation: m.claim.Generation, number: p.Number, until: until}
+	m.log.Info(handoffProtectsLine, "task", p.Number, "until", until)
+}
+
+func (m *Machine) protectedRecovery() bool {
+	until, protected := m.handoffUntil()
+	return protected && m.deps.Clock.Now().Before(until)
 }

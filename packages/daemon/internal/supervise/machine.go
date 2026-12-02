@@ -2620,6 +2620,10 @@ func (m *Machine) restoreTake() {
 		m.askTurn, m.askTrigger = true, "boot"
 	}
 	m.restoredTake = p.taken()
+	if c.State == StateWorking && m.takeAwaitsTurn() {
+		m.restoredHandoff = true
+		m.protectTake(m.deps.Clock.Now().Add(runtime.CompactTimeout))
+	}
 	m.anchorRestored()
 }
 
@@ -2862,6 +2866,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// A row ends only in a state it names, except that a held suspension may end in suspended from
 	// whichever row the end comes through (holdSuspension); a claim that holds none may not.
 	from, held := m.claim.State, m.held != nil
+	// A numbered report can also end the process it held for that report.
+	heldTakeReport := k.kind == onTurnOutcome && pendingNumber(m.claim.Pending) != 0 && m.workHeld()
 	err = r.act(m, ctx, ev)
 	if m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
@@ -2875,7 +2881,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
-	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
+	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) &&
+		(!heldTakeReport || to != StateLaunching && to != StateRetired) {
 		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
 			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
 	}
@@ -3594,6 +3601,7 @@ func (m *Machine) current() Claim {
 	c.ProcessGone = m.processGone
 	c.AwaitsPod = cloneLocator(m.awaitsPod)
 	c.RegisteredPods = m.registeredPods.clone()
+	c.ReportOwed = m.reportWaitNow() == waitReport
 	return c
 }
 
@@ -3614,6 +3622,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.Compacting, c.ProcessGone, c.AwaitsPod, c.RegisteredPods =
 		nil, false, "", false, false, nil, RegisteredPods{}
+	c.ReportOwed = false
 	return c
 }
 

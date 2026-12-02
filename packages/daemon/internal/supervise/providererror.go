@@ -545,6 +545,9 @@ func (m *Machine) waitsForProviderError(delivery string) bool {
 // stands until Oh My Pi answers that prompt or the turn it ran is over for the machine
 // (Machine.outstanding).
 func (m *Machine) replaceable(p *Delivery) bool {
+	if p.Number != 0 {
+		return m.replaceableTake(p)
+	}
 	if !p.ConfirmedAt.IsZero() || m.send != nil {
 		return false
 	}
@@ -570,6 +573,10 @@ func (m *Machine) replaceOwedTask(ctx context.Context) (bool, error) {
 	pending := m.claim.Pending
 	if pending == nil || !m.replaceable(pending) {
 		return false, nil
+	}
+	if pending.Number != 0 {
+		err := m.retirePending(ctx)
+		return err == nil, err
 	}
 	if err := m.dropPending(ctx); err != nil {
 		return false, err
