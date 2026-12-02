@@ -37,7 +37,7 @@ applies_when:
 
 ## Context
 
-LEGION-107's acceptance line 6 originally named a smoke-rig run. Sami had the smoke rig shut down
+LEGION-107's acceptance line 6 originally named a smoke-rig run. Sami asked for the smoke rig to be shut down
 ("Please shutdown the goddamn legion smoke. It's pointless and it has led to destructive actions
 twice now", 2026-09-13, relayed verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554), and the spec
 was rewritten so line 6 is an integration test:
@@ -169,8 +169,8 @@ A `publishRole` fake shows what the daemon sends and what a correct receiver doe
 cannot show that the real listener stamps the body's `dedupe_key` onto the envelope, or that the
 installed plugin's dedupe actually drops the copy — those are LEGION-108's Go tests and
 LEGION-109's plugin tests, and, end to end, LEGION-101's production hour (`envoy_inbox` on three
-busy architects, no payload twice). Say so in the PR's E2E line, cite Sami's 2026-09-13 shutdown
-of the smoke rig (https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554), and name where the remaining
+busy architects, no payload twice). Say so in the PR's E2E line, cite Sami's 2026-09-13 request to shut
+down the smoke rig (https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554), and name where the remaining
 proof lives; do not describe the unit suite as production-like.
 
 ## Related
