@@ -39,7 +39,7 @@ go_test(
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy:scripts/fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":webhook"],
     deps = [

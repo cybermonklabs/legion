@@ -31,52 +31,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "scripts/fixtures/github/push.json",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/architecture:__pkg__",
-        "//packages/envoy/internal/dispatch/delivery:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "deploy/scripts/autodeploy.sh",
-        "deploy/scripts/autodeploy_test.sh",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "scripts/fixtures/github/workflow-run-default-branch-schedule.json",
-    ],
-    visibility = [
-        "//packages/envoy/internal/ghrename:__pkg__",
-        "//packages/envoy/internal/webhook:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_scripts_fixtures_github_any",
-    srcs = glob(["scripts/fixtures/github/*"]),
-    visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
-    ],
-)
-
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
@@ -109,6 +63,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
         "//packages/envoy/fileerr:all_files",
@@ -133,6 +88,7 @@ filegroup(
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
         "//packages/envoy/infra/routes:all_files",
+        "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
@@ -397,6 +353,7 @@ filegroup(
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
+        "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
@@ -412,15 +369,13 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work too.
+# for //:go_work and the harnesses of .github/scripts that read it or run its Go too.
 # keep
 exports_files(
-    [
-        "go.mod",
-        "scripts/airlock-lean-axioms.sh",
-    ],
+    ["go.mod"],
     visibility = [
         "//:__pkg__",
+        "//.github/scripts:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -433,28 +388,8 @@ exports_files(
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data.
-# keep
-filegroup(
-    name = "reads_dispatch",
-    srcs = [
-        # e2e/__tests__/psql-password.test.ts reads its corpus.
-        "scripts/fixtures/pg-url.json",
-        # e2e/__tests__/local-instance-support.test.ts reads its cases.
-        "scripts/fixtures/shell-quote.json",
-        # e2e/__tests__/psql-password.test.ts and e2e/acceptance/replace-blocks.sh source it.
-        "scripts/lib/pg-url.sh",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "reads_pi_legion",
-    srcs = ["scripts/lib/pg-url.sh"],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
+# package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
+# are in that package's own filegroups.
 # keep
 filegroup(
     name = "reads_scripts_guides",
@@ -462,11 +397,25 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The module's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
 # keep
 filegroup(
-    name = "reads_scripts_search_measure",
-    srcs = ["scripts/fixtures/pg-url.json"],
-    visibility = ["//scripts/search-measure:__pkg__"],
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve
+# (//packages/envoy/deploy/scripts:autodeploy_test, :up_dispatch_test).
+# keep
+filegroup(
+    name = "deploy_compose",
+    srcs = glob(["deploy/compose/**"]),
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
 # The Go sources a Bun or shell target of another package builds with the host go in this

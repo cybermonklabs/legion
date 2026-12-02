@@ -152,6 +152,17 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

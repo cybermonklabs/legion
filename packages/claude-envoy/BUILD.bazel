@@ -14,6 +14,7 @@ _PACKAGE = glob(
 # .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
     "//:reads_claude_envoy_build",
+    "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -30,6 +31,8 @@ _BUILD_DATA = _PACKAGE + [
 # fixtures.
 _TEST_DATA = _BUILD_DATA + [
     "//:reads_claude_envoy",
+    "//.github/actions/private-names-packed-plugin:all_files",
+    "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -125,6 +128,8 @@ bun_script_test(
         "tests/pack-check.sh",
     ],
     data = _BUILD_DATA + [
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
@@ -189,6 +194,17 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
+)
+
+# The package's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

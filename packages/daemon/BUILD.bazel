@@ -167,14 +167,45 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the
+# harnesses that run the Go the test job installs from it (.github/scripts, scripts).
 # keep
 exports_files(
-    [
-        "go.mod",
-        "go.sum",
+    ["go.mod"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
+)
+
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# keep
+exports_files(
+    ["go.sum"],
     visibility = ["//:__pkg__"],
+)
+
+# The daemon's legion, which .github/scripts/check-private-names-port.test.sh builds with the
+# host go (bazel/go:srcs.bzl): its target is visible inside this module alone, so the go_srcs
+# lives here.
+# keep
+go_srcs(
+    name = "legion_go_srcs",
+    visibility = ["//.github/scripts:__pkg__"],
+    deps = ["//packages/daemon/cmd/legion"],
+)
+
+# The module's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+# keep
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which

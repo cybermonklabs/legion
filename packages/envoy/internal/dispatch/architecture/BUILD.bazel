@@ -40,7 +40,7 @@ go_test(
         "ticker_test.go",
     ],
     data = [
-        "//packages/envoy:scripts/fixtures/github/push.json",  # keep
+        "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
     deps = [

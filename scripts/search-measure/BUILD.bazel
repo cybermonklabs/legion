@@ -18,7 +18,7 @@ harness_test(
         "quality_outcome_test",
         "quality_gate_test",
     ],
-    data = glob(["**"]) + ["//packages/envoy:reads_scripts_search_measure"],
+    data = glob(["**"]) + ["//packages/envoy/scripts:reads_scripts_search_measure"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

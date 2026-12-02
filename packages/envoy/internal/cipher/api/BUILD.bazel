@@ -158,6 +158,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":api"],
+    # The database skip counter's harness compiles this package's tests (go_srcs of
+    # //packages/envoy/scripts:database_skips_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",

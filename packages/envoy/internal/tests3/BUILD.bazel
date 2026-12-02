@@ -23,8 +23,8 @@ go_test(
         "storesteps_test.go",
     ],
     data = [
-        "//:.github/scripts/dispatch-browser-wait-for-store.sh",  # keep
         "//:.github/workflows/dispatch-browser.yaml",  # keep
+        "//.github/scripts:dispatch-browser-wait-for-store.sh",  # keep
     ],
     embed = [":tests3"],
     deps = [

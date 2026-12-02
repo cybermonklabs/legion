@@ -87,13 +87,14 @@ bun_test(
     ]) + [
         # Workflow files and scripts the lane's tests read as text (.github/ci-gates/dispatch-ui.py).
         "//:reads_dispatch_harness",
+        "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
-        "//packages/envoy:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
         "//packages/envoy/internal/dispatch/specgraph:reads_dispatch",
         "//packages/envoy/internal/pgmigrate:reads_dispatch",
+        "//packages/envoy/scripts:reads_dispatch",
         "//scripts/e2e/lib:reads_dispatch",
     ],
     script = "test:harness",
@@ -165,4 +166,15 @@ filegroup(
     name = "reads_scripts",
     srcs = glob(["web/src/fonts/inter/**"]),
     visibility = ["//scripts:__pkg__"],
+)
+
+# The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
+# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test).
+filegroup(
+    name = "reads_github_scripts",
+    srcs = glob([
+        "web/src/**/*.ts",
+        "web/src/**/*.tsx",
+    ]),
+    visibility = ["//.github/scripts:__pkg__"],
 )

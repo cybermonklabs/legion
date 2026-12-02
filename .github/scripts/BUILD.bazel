@@ -1,0 +1,1001 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The shell harnesses of .github/scripts (dispatch://INFRA-6699's plan, D8): one harness_test per
+# *.test.sh that a job runs today, each named after its file, its data what the harness's own lines
+# source, run, copy or read (the scripts beside it and the repository files it names). Each
+# target's comment names the job and the step that run it today. The harness takes its root from
+# its own path (BASH_SOURCE[0]), so in its runfiles tree it reads the files declared here and no
+# other. Gazelle leaves this directory alone (//:BUILD.bazel excludes it), since its Go file is a
+# scanner that ci_citations.py runs, not a package of a module.
+#
+# Not targets, each named in bazel/test-inventory.sh's EXCLUDED with the reason:
+# check-ci-filters.test.sh and check-ts-filters.test.sh, whose subjects the plan deletes with the
+# path filters (D16); go-legs.test.sh, whose .github/go-legs.yaml goes with them (D16);
+# check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs
+# today; ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
+
+# Job test: "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)". Under
+# GITHUB_ACTIONS the harness reads its real parent Runner.Worker process, which no sandbox's PID
+# namespace shows, and it judges real-clock waits against 5 to 10 s windows, which a busy machine
+# breaks: no-sandbox, and exclusive, as the job runs it alone before the pool starts.
+harness_test(
+    name = "gh_read_test",
+    src = "gh-read.test.sh",
+    data = [
+        "gh-read.sh",
+        "gh-read-stand-in.py",
+        "test-lib.sh",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+    ],
+)
+
+# Job test: "Test the browser lane's run reads". Its negative control traces the read with strace
+# (ptrace) and kills its wrapper's grandparent through /proc/$PPID/stat, and it judges real-clock
+# waits: no-sandbox, and exclusive, as the job runs it alone before the pool starts.
+harness_test(
+    name = "dispatch_browser_run_reads_test",
+    src = "dispatch-browser-run-reads.test.sh",
+    data = [
+        "dispatch-browser-run-reads.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+    tags = [
+        "exclusive",
+        "no-sandbox",
+    ],
+)
+
+# Job test: "Test the harness pool".
+harness_test(
+    name = "harness_pool_test",
+    src = "harness-pool.test.sh",
+    data = [
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test release scripts". The fold-notes cases run the changie that the job's
+# install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
+# installs from are inputs too.
+harness_test(
+    name = "release_push_test",
+    timeout = "long",
+    src = "release-push.test.sh",
+    data = [
+        "ci-tools.sh",
+        "gh-read.sh",
+        "go-release-notices.sh",
+        "release-build-legion.sh",
+        "release-bump.sh",
+        "release-push.sh",
+        "test-lib.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/private-names.toml",
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/release-envoy-listener.yaml",
+        "//.github/actions/install-changie:all_files",
+        "//packages/pi-legion:.changie.yaml",
+    ],
+)
+
+# Job test: "Test the release version bump".
+harness_test(
+    name = "release_bump_test",
+    src = "release-bump.test.sh",
+    data = [
+        "release-bump.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the harness case time reader".
+harness_test(
+    name = "harness_case_times_test",
+    src = "harness_case_times.test.sh",
+    data = [
+        "harness_case_times.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the Bun pin check".
+harness_test(
+    name = "check_bun_version_test",
+    src = "check-bun-version.test.sh",
+    data = [
+        "check-bun-version.sh",
+        "ci_images.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the Playwright version check". A case runs the check over this repository's own
+# lock, browser image and image list.
+harness_test(
+    name = "check_playwright_version_test",
+    src = "check-playwright-version.test.sh",
+    data = [
+        "check-playwright-version.sh",
+        "ci_images.py",
+        "test-lib.sh",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:bun.lock",
+    ],
+)
+
+# Job test: "Test the frozen Bun workspace manifest check".
+harness_test(
+    name = "check_bun_workspace_manifests_test",
+    src = "check-bun-workspace-manifests.test.sh",
+    data = [
+        "check-bun-workspace-manifests.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the zod version check".
+harness_test(
+    name = "check_zod_version_test",
+    src = "check-zod-version.test.sh",
+    data = [
+        "check-zod-version.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the gh version check".
+harness_test(
+    name = "check_gh_version_test",
+    src = "check-gh-version.test.sh",
+    data = [
+        "check-gh-version.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the gitleaks version check".
+harness_test(
+    name = "check_gitleaks_version_test",
+    src = "check-gitleaks-version.test.sh",
+    data = [
+        "check-gitleaks-version.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the workflow path model the path checks import".
+harness_test(
+    name = "workflow_paths_test",
+    src = "workflow_paths.test.sh",
+    data = [
+        "test-lib.sh",
+        "workflow_paths.py",
+    ],
+)
+
+# Job test: "Test the image trigger path check".
+harness_test(
+    name = "check_image_trigger_paths_test",
+    src = "check-image-trigger-paths.test.sh",
+    data = [
+        "check-image-trigger-paths.sh",
+        "test-lib.sh",
+        "workflow_paths.py",
+    ],
+)
+
+# Job test: "Test the image build input check".
+harness_test(
+    name = "check_image_build_inputs_test",
+    src = "check-image-build-inputs.test.sh",
+    data = [
+        "check-image-build-inputs.sh",
+        "image_build_entries.py",
+        "test-lib.sh",
+        "workflow_paths.py",
+    ],
+)
+
+# Job test: "Test the CI image check". Its last case runs the package mode over this repository's
+# own image list, whose built row it holds to the recipe ci_images.recipe_sha256 hashes: every file
+# of .github/docker and the build workflow (reads the gate file missed).
+harness_test(
+    name = "check_ci_images_test",
+    src = "check-ci-images.test.sh",
+    data = [
+        "check-ci-images.sh",
+        "ci_images.py",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/browser-image.yaml",
+        "//:github_docker",
+    ],
+)
+
+# Job test: "Test the CI image mirror". A case hashes this repository's recipe as the check above
+# does (reads the gate file missed).
+harness_test(
+    name = "mirror_ci_images_test",
+    src = "mirror-ci-images.test.sh",
+    data = [
+        "check-ci-images.sh",
+        "ci_images.py",
+        "mirror-ci-images.sh",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/browser-image.yaml",
+        "//:github_docker",
+    ],
+)
+
+# Job test: "Test the tool fetch helper". A stand-in origin on 127.0.0.1 serves the fetches; a case
+# reads this repository's own tool list.
+harness_test(
+    name = "ci_tools_test",
+    src = "ci-tools.test.sh",
+    data = [
+        "ci-tools.sh",
+        "test-lib.sh",
+        "//:.github/ci-tools.yaml",
+    ],
+)
+
+# Job test: "Test the tool copy filler". A stand-in registry on 127.0.0.1 takes the copies.
+harness_test(
+    name = "mirror_ci_tools_test",
+    src = "mirror-ci-tools.test.sh",
+    data = [
+        "ci-tools.sh",
+        "mirror-ci-tools.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the tool manifest check". Cases link the model tools' installer into their trees.
+harness_test(
+    name = "check_ci_tools_test",
+    src = "check-ci-tools.test.sh",
+    data = [
+        "check-ci-tools.sh",
+        "ci-tools.sh",
+        "repo-paths.sh",
+        "test-lib.sh",
+        "//.github/actions/install-model-tools:install.sh",
+    ],
+)
+
+# Job test: "Test the tool fallback rig".
+harness_test(
+    name = "ci_tools_proof_test",
+    src = "ci-tools-proof.test.sh",
+    data = [
+        "ci-tools.sh",
+        "ci-tools-proof.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the action pin check".
+harness_test(
+    name = "check_action_pins_test",
+    src = "check-action-pins.test.sh",
+    data = [
+        "check-action-pins.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the workflow file check". A case holds the guide that names the check to exist.
+harness_test(
+    name = "check_workflow_files_test",
+    src = "check-workflow-files.test.sh",
+    data = [
+        "bun_test_record.py",
+        "bun_test_steps.py",
+        "check-workflow-files.sh",
+        "postgres-service-settings.sh",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//:.github/ci-notes/README.md",
+    ],
+)
+
+# Job test: "Test the Postgres service settings and their read-back".
+harness_test(
+    name = "postgres_service_settings_test",
+    src = "postgres-service-settings.test.sh",
+    data = [
+        "postgres-service-settings.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the private-name check".
+harness_test(
+    name = "check_private_names_test",
+    src = "check-private-names.test.sh",
+    data = [
+        "check-pr-text.sh",
+        "check-private-names.sh",
+        "check-private-names-test-lib.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the private-name check's term list".
+harness_test(
+    name = "check_private_names_terms_test",
+    src = "check-private-names-terms.test.sh",
+    data = [
+        "check-pr-text.sh",
+        "check-private-names.sh",
+        "check-private-names-test-lib.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the private-name check's issue-key rule". Its git scratch repositories took
+# 208 s alone in the two-CPU pod, near the 300 s of a medium test: timeout long.
+harness_test(
+    name = "check_private_names_keys_test",
+    timeout = "long",
+    src = "check-private-names-keys.test.sh",
+    data = [
+        "check-pr-text.sh",
+        "check-private-names.sh",
+        "check-private-names-test-lib.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job private-names-port: "Test the private-name rules' port against the frozen script". It builds
+# the daemon's legion with the host go and runs its port of the rules beside the frozen script.
+# legion embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so
+# the harness runs in the checkout, outside the sandbox, where the job's module and build caches
+# are and the proxy answers what they lack; it holds the Go it builds
+# (//packages/daemon:legion_go_srcs).
+harness_test(
+    name = "check_private_names_port_test",
+    timeout = "long",
+    src = "check-private-names-port.test.sh",
+    checkout = True,
+    data = [
+        "check-private-names.sh",
+        "test-lib.sh",
+        "//:.github/private-names.toml",
+        "//:go_work",
+        "//packages/daemon:legion_go_srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test: "Test changelog fragment warnings".
+harness_test(
+    name = "check_changelog_fragments_test",
+    src = "check-changelog-fragments.test.sh",
+    data = [
+        "check-changelog-fragments.py",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the plugin-name check".
+harness_test(
+    name = "check_plugin_names_test",
+    src = "check-plugin-names.test.sh",
+    data = [
+        "check-plugin-names.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the kept-for-one-release list check".
+harness_test(
+    name = "check_kept_for_one_release_test",
+    src = "check-kept-for-one-release.test.sh",
+    data = [
+        "check-kept-for-one-release.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the fireEvent reason check". Its last case runs the check over the Dispatch web
+# app's own TypeScript.
+harness_test(
+    name = "check_fireevent_reasons_test",
+    src = "check-fireevent-reasons.test.sh",
+    data = [
+        "check-fireevent-reasons.sh",
+        "test-lib.sh",
+        "//packages/dispatch:reads_github_scripts",
+    ],
+)
+
+# Job test: "Test the whole-tree Biome check". Each fixture links this repository's node_modules,
+# which the job's bun install writes into the checkout, and runs its Biome: the harness runs in the
+# checkout, outside the sandbox (the implementer's decision), and the install's inputs decide
+# which Biome that is.
+harness_test(
+    name = "check_biome_tree_test",
+    src = "check-biome-tree.test.sh",
+    checkout = True,
+    data = [
+        "check-biome-tree.sh",
+        "test-lib.sh",
+        "//:bun_install_inputs",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: "Test the daemon API contract number check".
+harness_test(
+    name = "check_daemon_api_contract_test",
+    src = "check-daemon-api-contract.test.sh",
+    data = [
+        "check-daemon-api-contract.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the release credential check".
+harness_test(
+    name = "check_release_credentials_test",
+    src = "check-release-credentials.test.sh",
+    data = [
+        "check-release-credentials.sh",
+        "shell_commands.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the workflow secret check". Its last case runs the check over every workflow of
+# this repository.
+harness_test(
+    name = "check_workflow_secrets_test",
+    src = "check-workflow-secrets.test.sh",
+    data = [
+        "check-workflow-secrets.py",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//:github_workflows",
+    ],
+)
+
+# Job test: "Test the private-names sweep".
+harness_test(
+    name = "private_names_sweep_test",
+    src = "private-names-sweep.test.sh",
+    data = [
+        "private-names-sweep.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the repository path derivation".
+harness_test(
+    name = "repo_paths_test",
+    src = "repo-paths.test.sh",
+    data = [
+        "repo-paths.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the e2e proof selector". Cases read this repository's proof list and the proofs
+# under scripts/e2e.
+harness_test(
+    name = "select_e2e_proofs_test",
+    src = "select-e2e-proofs.test.sh",
+    data = [
+        "select-e2e-proofs.sh",
+        "test-lib.sh",
+        "//:.github/e2e-scripts.json",
+        "//scripts:e2e_proofs",
+    ],
+)
+
+# Job test: "Test the build-tag test lister". A case lists the tagged tests of Envoy's listener.
+harness_test(
+    name = "go_tagged_tests_test",
+    src = "go-tagged-tests.test.sh",
+    data = [
+        "go-tagged-tests.sh",
+        "test-lib.sh",
+        "//packages/envoy/cmd/listener:test_files",
+    ],
+)
+
+# Job test: "Test ci-ok's verdict". A case reads every workflow of this repository.
+harness_test(
+    name = "ci_ok_test",
+    src = "ci-ok.test.sh",
+    data = [
+        "ci-ok.jq",
+        "ci-ok.sh",
+        "gh-read.sh",
+        "runner-shutdown.sh",
+        "test-lib.sh",
+        "//:github_workflows",
+    ],
+)
+
+# Job test: "Test ci-ok's report and the check-run post (a stand-in gh)". Cases read ci.yaml's
+# ci-ok job and its classes.
+harness_test(
+    name = "ci_ok_report_test",
+    src = "ci-ok-report.test.sh",
+    data = [
+        "ci-ok.jq",
+        "ci-ok.sh",
+        "ci-ok-classes.jq",
+        "ci-ok-classes.sh",
+        "ci-ok-hold.sh",
+        "ci-ok-report.sh",
+        "gh-read.sh",
+        "post-check-run.sh",
+        "runner-shutdown.sh",
+        "test-lib.sh",
+        "//:.github/workflows/ci.yaml",
+    ],
+)
+
+# Job test: "Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)".
+harness_test(
+    name = "ci_ok_reconcile_test",
+    src = "ci-ok-reconcile.test.sh",
+    data = [
+        "ci-ok-reconcile.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the large pull request's label and its approval-time ci-ok (a stand-in gh)".
+harness_test(
+    name = "large_pr_lanes_test",
+    src = "large-pr-lanes.test.sh",
+    data = [
+        "gh-read.sh",
+        "large-pr-lanes.sh",
+        "test-lib.sh",
+        "//:.github/workflows/large-pr-label.yaml",
+        "//:.github/workflows/large-pr-lanes.yaml",
+    ],
+)
+
+# Job test: "Test the pull request payload both pr-title checks read (a stand-in gh)".
+harness_test(
+    name = "find_pr_payload_test",
+    src = "find-pr-payload.test.sh",
+    data = [
+        "find-pr-payload.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the priority pull request conflict check (a fixture git origin; a stand-in gh)".
+harness_test(
+    name = "priority_conflicts_test",
+    src = "priority-conflicts.test.sh",
+    data = [
+        "gh-read.sh",
+        "priority-conflicts.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the merge-group cancel decision".
+harness_test(
+    name = "merge_group_cancels_test",
+    src = "merge-group-cancels.test.sh",
+    data = [
+        "merge-group-cancels.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the merge queue's cancel acts and their report (a stand-in gh)".
+harness_test(
+    name = "cancel_started_act_test",
+    src = "cancel-started-act.test.sh",
+    data = [
+        "cancel-started-act.sh",
+        "gh-read.sh",
+        "merge-group-cancels.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the check and the masks of the CI results secret (placeholder values)".
+harness_test(
+    name = "ci_results_private_forms_test",
+    src = "ci-results-private-forms.test.sh",
+    data = [
+        "ci-results-private-forms.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the main bypass check's decision". A case reads the workflow that runs the check.
+harness_test(
+    name = "main_bypass_check_test",
+    src = "main-bypass-check.test.sh",
+    data = [
+        "main-bypass-check.sh",
+        "test-lib.sh",
+        "//:.github/workflows/main-bypass-check.yaml",
+    ],
+)
+
+# Job test: "Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)".
+harness_test(
+    name = "edited_migrations_base_test",
+    src = "edited-migrations-base.test.sh",
+    data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no
+# GitHub)".
+harness_test(
+    name = "fetch_depth_if_shallow_test",
+    src = "fetch-depth-if-shallow.test.sh",
+    data = [
+        "fetch-depth-if-shallow.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the browser lane's blob attempt selection".
+harness_test(
+    name = "dispatch_browser_latest_blobs_test",
+    src = "dispatch-browser-latest-blobs.test.sh",
+    data = [
+        "dispatch-browser-latest-blobs.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the browser lane's second read of its binaries (a stand-in GitHub)". The stand-in
+# answers on 127.0.0.1.
+harness_test(
+    name = "dispatch_browser_fetch_binaries_test",
+    src = "dispatch-browser-fetch-binaries.test.sh",
+    data = [
+        "dispatch-browser-fetch-artifact.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the browser lane's reading of its rows". Cases read the browser lane's workflow.
+harness_test(
+    name = "dispatch_browser_reading_rows_test",
+    src = "dispatch-browser-reading-rows.test.sh",
+    data = [
+        "dispatch-browser-reading-rows.sh",
+        "test-lib.sh",
+        "//:.github/workflows/dispatch-browser.yaml",
+    ],
+)
+
+# Job test: "Test the browser lane's memory and CPU sampler".
+harness_test(
+    name = "dispatch_browser_samples_test",
+    src = "dispatch-browser-samples.test.sh",
+    data = [
+        "dispatch-browser-samples.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the browser lane's shard record".
+harness_test(
+    name = "dispatch_browser_shard_record_test",
+    src = "dispatch-browser-shard-record.test.sh",
+    data = [
+        "dispatch-browser-shard-record.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the race memory sampler".
+harness_test(
+    name = "race_memory_test",
+    src = "race_memory.test.sh",
+    data = [
+        "race_memory.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the wrapper and the reader of the bun test reports". It runs the Bun on PATH over
+# test files of its own.
+harness_test(
+    name = "bun_test_reports_test",
+    src = "bun_test_reports.test.sh",
+    data = [
+        "bun_test_record.py",
+        "bun_test_reports.py",
+        "bun_test_run.py",
+        "test-lib.sh",
+        "//:.bun-version",
+    ],
+)
+
+# Job test: "Test the workflow file check's bun test reports rule". A case reads the upload action.
+harness_test(
+    name = "bun_test_steps_test",
+    src = "bun_test_steps.test.sh",
+    data = [
+        "bun_test_record.py",
+        "bun_test_steps.py",
+        "check-workflow-files.sh",
+        "postgres-service-settings.sh",
+        "test-lib.sh",
+        "workflow_paths.py",
+        "//.github/actions/bun-test-reports-upload:action.yml",
+    ],
+)
+
+# Job test: "Test the machine watch". It starts the watch in a user, mount and PID namespace of its
+# own (unshare, setpriv) and mounts tmpfs there, which the sandbox's own namespaces refuse; the job
+# lets unprivileged user namespaces first (sudo sysctl). Under GITHUB_ACTIONS a refused namespace
+# fails the harness rather than skipping it: no-sandbox.
+harness_test(
+    name = "disk_watch_test",
+    src = "disk_watch.test.sh",
+    data = [
+        "disk_watch.py",
+        "test-lib.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: "Test the worker image's contract order step (a scratch repository)". It reads the
+# step out of the worker image's workflow.
+harness_test(
+    name = "worker_image_contract_order_test",
+    src = "worker-image-contract-order.test.sh",
+    data = ["//:.github/workflows/worker-image.yaml"],
+)
+
+# Job test: "Test that two jobs added to the router merge cleanly, and the carry". Each case builds
+# a repository from this tree's tracked files (git ls-files of the whole checkout), so the harness
+# runs in the checkout and reads the whole tree.
+harness_test(
+    name = "ci_router_carry_test",
+    timeout = "long",
+    src = "ci-router-carry.test.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test: "Test the build cache prune of the cache fills". It builds a scratch module with the
+# host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the Go
+# the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of Envoy's
+# go.mod too (its gate file's reads).
+harness_test(
+    name = "go_cache_working_set_test",
+    src = "go-cache-working-set.test.sh",
+    data = [
+        "go-cache-working-set.sh",
+        "test-lib.sh",
+        "//packages/daemon:go.mod",
+        "//packages/envoy:go.mod",
+    ],
+)
+
+# Job test: "Test the testcontainers link check". The check runs go list over fixture modules with
+# the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE): the
+# sandbox mounts that read-only, so no-sandbox.
+harness_test(
+    name = "testcontainers_links_test",
+    src = "testcontainers_links.test.sh",
+    data = [
+        "go_build_tags.py",
+        "test-lib.sh",
+        "testcontainers_links.py",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: "Test the go.work.sum check over fixture workspaces and a file proxy". The host go,
+# which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
+# own.
+harness_test(
+    name = "check_go_work_sum_test",
+    src = "check-go-work-sum.test.sh",
+    data = [
+        "check-go-work-sum.sh",
+        "test-lib.sh",
+        "//packages/daemon:go.mod",
+    ],
+)
+
+# Job test: "Check that every checksum a root workspace download needs is committed". Not a
+# harness: the check itself, over a copy of the root workspace's go.work, go.work.sum and the
+# go.mod and go.sum of each module go.work uses (//:go_work). The host go downloads every module
+# from the proxy into the job's module cache: no-sandbox, requires-network.
+harness_test(
+    name = "check_go_work_sum",
+    src = "check-go-work-sum.sh",
+    data = ["//:go_work"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test: "Test the go test step expansion". It reads every workflow ci.yaml calls and the
+# scripts their go test steps run, and it imports the read table of the path filters
+# (ci_job_reads.py, rewritten with them, plan D16), whose import reads the tree: the workspaces'
+# manifests, every gate file and the //ci: lines of the tracked Go tests. So the harness runs in
+# the checkout and holds the whole tree until that rewrite.
+harness_test(
+    name = "go_test_step_expansion_test",
+    src = "go-test-step-expansion.test.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = ["no-sandbox"],
+)
+
+# Job test: "Test the legion release path check and the legion build it asks". It runs the host
+# go's go list and go build over scratch modules of its own, which write the job's build cache
+# (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
+harness_test(
+    name = "check_legion_release_paths_test",
+    src = "check-legion-release-paths.test.sh",
+    data = [
+        "check-legion-release-paths.sh",
+        "gh-read.sh",
+        "release-build-legion.sh",
+        "release-bump.sh",
+        "release-push.sh",
+        "test-lib.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: "Test the legion release path check and the legion build it asks", its second harness.
+harness_test(
+    name = "release_build_legion_test",
+    src = "release-build-legion.test.sh",
+    data = [
+        "release-build-legion.sh",
+        "release-push.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: "Test the router outputs' label terms". With no CI_FILTERS_FILE (the changes job's
+# artifact, which the path filters' removal ends, plan D16) the harness computes the filters with
+# check-ci-filters.sh generate over the whole checkout (git ls-files, go list, bunx tsc), so it runs
+# in the checkout and reads the whole tree until that rewrite.
+harness_test(
+    name = "ci_router_outputs_test",
+    timeout = "long",
+    src = "ci-router-outputs.test.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job lint: "Test the citation check". Its last cases scan this repository's own .github and the
+# //ci: lines of every tracked file, with the go run and bun run of the scanners beside it, so it
+# runs in the checkout and reads the whole tree, on every change, as lint runs it.
+harness_test(
+    name = "ci_citations_test",
+    src = "ci-citations.test.sh",
+    checkout = True,
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job tooling-checks: "Check every changelog fragment renders" (`.github/scripts/release-push.sh
+# fold-check $(<.github/changelog-packages)`). Not a harness: the check, over the fragments each
+# listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
+# with the changie the job's install-changie step puts on PATH.
+harness_test(
+    name = "release_push_fold_check",
+    src = "release-push.sh",
+    args = [
+        "fold-check",
+        "@.github/changelog-packages",
+    ],
+    checkout = True,
+    data = [
+        "ci-tools.sh",
+        "//:.github/changelog-packages",
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-changie:all_files",
+        "//packages/claude-envoy:changelog",
+        "//packages/contracts:changelog",
+        "//packages/daemon:changelog",
+        "//packages/envoy:changelog",
+        "//packages/envoy-client:changelog",
+        "//packages/pi-envoy:changelog",
+        "//packages/pi-legion:changelog",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# The files of this package other packages' targets read, one filegroup for each package whose
+# targets read them, named in those targets' data.
+filegroup(
+    name = "reads_claude_envoy",
+    srcs = [
+        # The claude-envoy tests copy the release's scripts into roots of their own and run them.
+        "check-private-names.sh",
+        "release-claude-envoy-check-packed.sh",
+        "release-claude-envoy-manifest-repository.sh",
+        "release-claude-envoy-version.sh",
+        "release-codex-envoy-check-packed.sh",
+        "repo-paths.sh",
+    ],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_claude_envoy_build",
+    # claude-envoy's scripts/verify-build.sh runs its check-built.
+    srcs = ["release-push.sh"],
+    visibility = ["//packages/claude-envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_harness",
+    # dispatch's e2e/reference-lane.ts reads each lane's arm, e2e/__tests__/shard-split.test.ts
+    # holds it.
+    srcs = ["dispatch-browser-shard-suite.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    ["dispatch-browser-wait-for-store.sh"],
+    visibility = ["//packages/envoy/internal/tests3:__pkg__"],
+)
+
+# The library each harness sources, for the harnesses of other directories.
+exports_files(
+    ["test-lib.sh"],
+    visibility = ["//.github/actions/architecture-check:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

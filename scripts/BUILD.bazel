@@ -1,4 +1,35 @@
 load("//bazel/bun:defs.bzl", "bun_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Job test: "Test the daemon contract order script (a scratch repository)" (`bash
+# scripts/daemon-contract-order.test.sh`). Every case reads a scratch git repository of its own.
+harness_test(
+    name = "daemon_contract_order_test",
+    src = "daemon-contract-order.test.sh",
+    data = ["daemon-contract-order.sh"],
+)
+
+# Job test: "Test the red-at-base tool (a scratch repository)" (`bash
+# scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
+# with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
+# GOWORK=off, under the job's build cache (GOCACHE), which the sandbox mounts read-only, so
+# no-sandbox; the Go and the Bun it runs are the ones the job installs from the daemon's go.mod
+# and .bun-version (its gate file's reads).
+harness_test(
+    name = "red_at_base_test",
+    timeout = "long",
+    src = "red-at-base.test.sh",
+    data = [
+        "red-at-base.sh",
+        "//:.bun-version",
+        "//packages/daemon:go.mod",
+        "//scripts/red-at-base:srcs",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Not a target: daemon-contract-convert.test.sh, which no job runs today (bazel/test-inventory.sh's
+# EXCLUDED).
 
 # Job test: "Test third-party notices" (`bun test scripts/third-party-notices.test.ts` from the
 # root). It lists the typeface the Dispatch web app ships and reads its package.json and license.
@@ -49,6 +80,14 @@ filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The live proofs under scripts/e2e, which the e2e proof selector's harness holds to
+# .github/e2e-scripts.json (//.github/scripts:select_e2e_proofs_test).
+filegroup(
+    name = "e2e_proofs",
+    srcs = glob(["e2e/*.sh"]),
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The plugin pack's scripts: scripts/pi-plugin-prepack.sh (each plugin's prepack, which writes

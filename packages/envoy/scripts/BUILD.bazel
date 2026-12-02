@@ -1,0 +1,374 @@
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The shell harnesses of packages/envoy/scripts (dispatch://INFRA-6699's plan, D8), one
+# harness_test per *.test.sh that a job runs today. Each holds this directory's files (:files)
+# and what its lines name outside it, as the implementer decided for envoy-go-checks' harnesses,
+# not the whole of packages/envoy. Each target's comment names the job and the step that run it
+# today; envoy-go-checks runs its harnesses from packages/envoy, and each takes its paths from its
+# own (BASH_SOURCE[0]).
+#
+# Not a target: dev-airlock-lease.test.sh, which no job runs today (bazel/test-inventory.sh's
+# EXCLUDED).
+
+# The scripts of this directory and their lib/ and fixtures/, which the harnesses here source, run
+# and read: every file but the harnesses, each of which is its own target's src.
+filegroup(
+    name = "files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "*.test.sh",
+        ],
+    ),
+)
+
+# Job envoy-go-checks: "Required-input and result test for airlock-check.sh (no stack or network)".
+# Its two control edits copy this tree's airlock.go and anthropicfederation.go.
+harness_test(
+    name = "airlock_check_test",
+    src = "airlock-check.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
+        "//packages/envoy/internal/cipher/secrets:all_files",
+    ],
+)
+
+# Job envoy-go-checks: "Apply test for airlock-mutants.sh's patches (git apply --check of each; no
+# database, model or Lean)". Each mutant patch of proxyrules, proxy, policy and requests must
+# apply to the files it mutates.
+harness_test(
+    name = "airlock_mutants_apply_test",
+    src = "airlock-mutants-apply.test.sh",
+    data = [
+        "//packages/envoy/internal/cipher/policy:all_files",
+        "//packages/envoy/internal/cipher/proxy:all_files",
+        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/cipher/requests:all_files",
+    ],
+)
+
+# Job envoy-go-checks: "Count test for airlock-mutants.sh (a fixture tree and a stand-in go; no
+# database or model)".
+harness_test(
+    name = "airlock_mutants_test",
+    src = "airlock-mutants.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Exit test for approve-check.sh (its steps library alone; no stack)".
+harness_test(
+    name = "approve_check_test",
+    src = "approve-check.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/scripts/approve:all_files",
+    ],
+)
+
+# Job envoy-go-checks: "Count test for backend-count.sh (a stub go; no Go test runs)". It reads the
+# backends the counter names from the secret store's backend list.
+harness_test(
+    name = "backend_count_test",
+    src = "backend-count.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
+    ],
+)
+
+# Job envoy-go-checks: "Verdict test for callout-check.sh (fakes natsprobe and curl; no stack)".
+harness_test(
+    name = "callout_check_test",
+    src = "callout-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Verdict test for daemon-release-gate.sh (fakes gh and docker; no registry
+# or GitHub)", one pool entry per group that --groups prints: harness.sh runs each group, over
+# two shards. The --clients groups find the real npm and node on PATH, as --real-npm does.
+harness_test(
+    name = "daemon_release_gate_test",
+    src = "daemon-release-gate.test.sh",
+    data = [":files"],
+    parts = "--groups",
+    shard_count = 2,
+)
+
+# Job envoy-go-checks: "Isolation test for dev-airlock.sh (fakes psql/go/curl; no real Postgres,
+# network or Go build)".
+harness_test(
+    name = "dev_airlock_test",
+    src = "dev-airlock.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Isolation test for dev-broker.sh (fakes docker/go/curl; no real Postgres or
+# network)".
+harness_test(
+    name = "dev_broker_test",
+    src = "dev-broker.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off
+# the pinned image)".
+harness_test(
+    name = "dev_postgres_test",
+    src = "dev-postgres.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Isolation test for dev-stack.sh, part stops" and "..., part options"
+# (fakes go/psql/curl/python3/docker; no real Postgres or network): with no argument the harness
+# runs both parts, stops first.
+harness_test(
+    name = "dev_stack_test",
+    src = "dev-stack.test.sh",
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+)
+
+# Job envoy-go-checks: "Stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh,
+# which judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in
+# broker; no stack)". A case reads the policy loader's source.
+harness_test(
+    name = "judge_check_test",
+    src = "judge-check.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/internal/cipher/policy:all_files",
+    ],
+)
+
+# Job envoy-go-checks: "Verdict test for legacy-subjects-gate.sh (fakes kubectl, curl and nats; no
+# cluster or bus)", one pool entry per group that --groups prints: harness.sh runs each group,
+# over two shards. A case reads the hub's authorization callout golden of infra/core.
+harness_test(
+    name = "legacy_subjects_gate_test",
+    src = "legacy-subjects-gate.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/infra/core:all_files",
+    ],
+    parts = "--groups",
+    shard_count = 2,
+)
+
+# Job envoy-go-checks: "Verdict test for legacy-subjects-purge.sh (fakes kubectl and nats; no
+# cluster or bus)".
+harness_test(
+    name = "legacy_subjects_purge_test",
+    src = "legacy-subjects-purge.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Verdict test for listener-deploy-probe.sh (two fake listener tasks on
+# 127.0.0.1 and 127.0.0.2)".
+harness_test(
+    name = "listener_deploy_probe_test",
+    src = "listener-deploy-probe.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Isolation test for project-secrets-check.sh (fakes the stack, curl,
+# agent-secrets, bun and psql)".
+harness_test(
+    name = "project_secrets_check_test",
+    src = "project-secrets-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Verdict test for proxy-chain-check.sh (its arguments, call's reading of an
+# s_client-shaped transcript, the clock file, the report; no stack)".
+harness_test(
+    name = "proxy_chain_check_test",
+    src = "proxy-chain-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
+# real Postgres)".
+harness_test(
+    name = "restore_dispatch_dump_test",
+    src = "restore-dispatch-dump.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Isolation test for store-forms-check.sh (stand-ins for dev-broker.sh and
+# agent-secrets; no stack)".
+harness_test(
+    name = "store_forms_check_test",
+    src = "store-forms-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks: "Isolation test for store-live-check.sh (a stub go; no live store and no
+# network)".
+harness_test(
+    name = "store_live_check_test",
+    src = "store-live-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go (its envoy-go-skips runner): "Test the database skip counter". It plants skips into
+# real tests of five packages through Go overlays and runs the counter, whose go list and go test
+# run in a git worktree of the checkout (git stash create, git worktree add), against both
+# databases of the job's Postgres service: it runs in the checkout, outside the sandbox, and holds
+# what those runs compile and read: the sources of each package's tests and of every package they
+# import, test-only helpers among them (database_skips_go_srcs), and each package's own files,
+# its testdata among them.
+harness_test(
+    name = "database_skips_test",
+    timeout = "long",
+    src = "database-skips.test.sh",
+    checkout = True,
+    data = [
+        ":database_skips_go_srcs",
+        ":files",
+        "//:go_work",
+        "//packages/envoy/cmd/cipherd:all_files",
+        "//packages/envoy/internal/cipher/api:all_files",
+        "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/holdrecord:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The packages database-skips.test.sh runs go test over (DATABASE_SKIPS_TEST_PKGS): their go_test
+# targets, each of which holds its test files, its library and every package both import (their
+# visibility names this package).
+go_srcs(
+    name = "database_skips_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/cipherd:cipherd_test",
+        "//packages/envoy/internal/cipher/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/fold:fold_test",
+        "//packages/envoy/internal/holdrecord:holdrecord_test",
+    ],
+)
+
+# Job envoy-go-race (leg 6 of envoy-go-race-legs): "Test forced-order.sh's refusals". Its summary
+# case runs the host go's go test -race in a module of its own against the hooked nats-server,
+# which forced-order.sh copies out of the module cache (go mod download fetches what it lacks) and
+# patches with internal/testnats/testdata/hooked: no-sandbox, requires-network.
+harness_test(
+    name = "forced_order_test",
+    timeout = "long",
+    src = "forced-order.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-e2e-local: "Refusal test for e2e-local.sh" (`bash scripts/e2e-local.test.sh` in
+# packages/envoy). Its last case starts a whole run of the driver, which builds the listener and
+# the NATS server with the host go, imports nats from the checkout's node_modules with bun -e and
+# claims packages/envoy/out/e2e: it runs in the checkout, outside the sandbox, and holds what the
+# driver builds and reads.
+harness_test(
+    name = "e2e_local_test",
+    timeout = "long",
+    src = "e2e-local.test.sh",
+    checkout = True,
+    data = [
+        ":e2e_local_go_srcs",
+        ":files",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# What e2e-local.sh builds with the host go: the listener and the NATS server.
+go_srcs(
+    name = "e2e_local_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+)
+
+# The files of this package other packages' targets read, one filegroup for each package whose
+# targets read them, named in those targets' data.
+filegroup(
+    name = "reads_dispatch",
+    srcs = [
+        # e2e/__tests__/psql-password.test.ts reads its corpus.
+        "fixtures/pg-url.json",
+        # e2e/__tests__/local-instance-support.test.ts reads its cases.
+        "fixtures/shell-quote.json",
+        # e2e/__tests__/psql-password.test.ts and e2e/acceptance/replace-blocks.sh source it.
+        "lib/pg-url.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = ["lib/pg-url.sh"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["fixtures/pg-url.json"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    ["fixtures/github/push.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/architecture:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+    ],
+)
+
+exports_files(
+    ["fixtures/github/workflow-run-default-branch-schedule.json"],
+    visibility = [
+        "//packages/envoy/internal/ghrename:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "files_fixtures_github_any",
+    srcs = glob(["fixtures/github/*"]),
+    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
+)
+
+# The paths the model manifest names, for its test (tools/models/internal/manifest).
+exports_files(
+    ["airlock-lean-axioms.sh"],
+    visibility = ["//tools/models/internal/manifest:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

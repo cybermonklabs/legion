@@ -34,7 +34,7 @@ go_test(
         "timeout_words_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//:.github/actions/dispatch-results/action.yml",  # keep
+        "//.github/actions/dispatch-results:action.yml",  # keep
         "//packages/envoy/internal/dispatch/specreport:files_testdata_spec_any",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/cached.jsonl",  # keep
         "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep

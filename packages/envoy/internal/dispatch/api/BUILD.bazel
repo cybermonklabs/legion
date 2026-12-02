@@ -1463,6 +1463,9 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
+    # The database skip counter's harness compiles this package's tests (go_srcs of
+    # //packages/envoy/scripts:database_skips_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",

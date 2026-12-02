@@ -105,6 +105,21 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The port keeper packages/envoy/scripts/dev-stack.sh starts its servers on, which the harness of
+# that script holds (//packages/envoy/scripts:dev_stack_test).
+filegroup(
+    name = "reads_envoy_scripts",
+    srcs = ["held-port.py"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# The waits the cluster copy's harness sources (//packages/envoy/loadtest:cluster_test).
+filegroup(
+    name = "reads_envoy_loadtest",
+    srcs = ["proof-wait.sh"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
 # What __tests__/ask-census.test.ts of //scripts/dispatch reads here: the jq runner it imports by
 # path, and the jq library of the stage 4b proof's approval requests, which it includes.
 filegroup(

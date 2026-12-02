@@ -21,10 +21,10 @@ go_test(
     data = [
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:scripts/airlock-lean-axioms.sh",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep
     ],

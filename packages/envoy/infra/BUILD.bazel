@@ -41,6 +41,7 @@ filegroup(
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
         "//packages/envoy/infra/routes:all_files",
+        "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
     ],
     visibility = ["//visibility:public"],

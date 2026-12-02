@@ -108,7 +108,8 @@ filegroup(
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data.
+# package whose targets read them, named in those targets' data. The files of .github/scripts and
+# .github/actions are in those packages' own filegroups.
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
@@ -117,22 +118,13 @@ filegroup(
         # The Claude Code release tests/answers-claude.test.ts runs.
         ".claude-code-pin",
         ".claude-plugin/marketplace.json",
-        # The tests copy the release's scripts into roots of their own and run them.
-        ".github/scripts/check-private-names.sh",
-        ".github/scripts/release-claude-envoy-check-packed.sh",
-        ".github/scripts/release-claude-envoy-manifest-repository.sh",
-        ".github/scripts/release-claude-envoy-version.sh",
-        ".github/scripts/release-codex-envoy-check-packed.sh",
-        ".github/scripts/repo-paths.sh",
-    ] + glob([".github/actions/private-names-packed-plugin/**"]),
+    ],
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
 filegroup(
     name = "reads_claude_envoy_build",
     srcs = [
-        # scripts/verify-build.sh runs its check-built.
-        ".github/scripts/release-push.sh",
         # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
         ".github/workflows/release.yaml",
     ],
@@ -142,8 +134,6 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/reference-lane.ts reads each lane's arm, e2e/__tests__/shard-split.test.ts holds it.
-        ".github/scripts/dispatch-browser-shard-suite.sh",
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
         ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
@@ -216,6 +206,7 @@ exports_files(
         "deploy/kubernetes/daemon/legion.yaml.example",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/daemon/cmd/legion:__pkg__",
     ],
 )
@@ -273,6 +264,7 @@ exports_files(
         "bun.lock",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
@@ -295,17 +287,6 @@ exports_files(
 # keep
 exports_files(
     [
-        ".github/actions/dispatch-results/action.yml",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/ci-report:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
         ".dispatch/architecture/dispatch-store.md",
     ],
     visibility = [
@@ -317,10 +298,10 @@ exports_files(
 # keep
 exports_files(
     [
-        ".github/scripts/dispatch-browser-wait-for-store.sh",
         ".github/workflows/dispatch-browser.yaml",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
@@ -351,6 +332,45 @@ exports_files(
     ],
 )
 
+# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it.
+# keep
+exports_files(
+    [
+        ".github/changelog-packages",
+        ".github/ci-images.yaml",
+        ".github/ci-notes/README.md",
+        ".github/docker/browser.Dockerfile",
+        ".github/e2e-scripts.json",
+        ".github/private-names.toml",
+        ".github/workflows/browser-image.yaml",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/large-pr-label.yaml",
+        ".github/workflows/large-pr-lanes.yaml",
+        ".github/workflows/main-bypass-check.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
+# .github/docker, for the harnesses that hash it.
+# keep
+filegroup(
+    name = "github_docker",
+    srcs = glob([".github/docker/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Every workflow, for the harnesses that read each of them (ci-ok's and the workflow secret
+# check's).
+# keep
+filegroup(
+    name = "github_workflows",
+    srcs = glob([".github/workflows/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
@@ -359,6 +379,30 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//.github/actions/architecture-check:all_files",
+        "//.github/actions/bun-test-reports-upload:all_files",
+        "//.github/actions/ci-ok-report:all_files",
+        "//.github/actions/dispatch-results:all_files",
+        "//.github/actions/go-test-events-upload:all_files",
+        "//.github/actions/harness-times-upload:all_files",
+        "//.github/actions/install-changie:all_files",
+        "//.github/actions/install-claude-code:all_files",
+        "//.github/actions/install-crane:all_files",
+        "//.github/actions/install-docker-plugin:all_files",
+        "//.github/actions/install-elan:all_files",
+        "//.github/actions/install-gotestsum:all_files",
+        "//.github/actions/install-helm:all_files",
+        "//.github/actions/install-jj:all_files",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-pulumi:all_files",
+        "//.github/actions/install-uv:all_files",
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/actions/private-names-release-notes:all_files",
+        "//.github/actions/pull-test-images:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/actions/spec-check:all_files",
+        "//.github/scripts:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
         "//bazel/sh:all_files",
@@ -505,6 +549,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
         "//packages/envoy/fileerr:all_files",
@@ -529,6 +574,7 @@ filegroup(
         "//packages/envoy/infra/provider:all_files",
         "//packages/envoy/infra/render:all_files",
         "//packages/envoy/infra/routes:all_files",
+        "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
@@ -793,6 +839,7 @@ filegroup(
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
+        "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
         "//packages/envoy/steprecord:all_files",
@@ -851,9 +898,13 @@ exports_files(
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest).
+# The paths the model manifest names, for its test (tools/models/internal/manifest), and the tool
+# list the harnesses of .github/scripts read.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
-    visibility = ["//tools/models/internal/manifest:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+    ],
 )
