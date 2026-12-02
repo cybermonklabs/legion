@@ -2390,9 +2390,11 @@ func ownPod(cred Credential, podAccount string) bool {
 // enrollment, logging in again from another pod: the same ServiceAccount (both token logins of
 // one subject), the same service, and a pod running as an account BROKER_SERVICES binds to that
 // service, or to a service BROKER_SERVICE_ENROLLERS lists for it — the launcher relation Create
-// already reads (launches). It is what lets a replaced Legion daemon pod end the enrollments its
-// predecessor made, since a machine login is per pod and the new pod holds a credential of its
-// own.
+// already reads (launches). On this release legacySubjectIndex stands, so every login of one
+// ServiceAccount is one credential: a restarted or replaced daemon pod's login is the login that
+// made the enrollment, and Revoke ends it as the enrolling credential without this. From the
+// release that drops that index, each pod's login has a credential of its own, and this is what
+// lets a replaced Legion daemon pod end the enrollments its predecessor made.
 //
 // It decides launchers and nothing else. A pod enrollment of the login's own account never
 // reaches it: Revoke's own-account branch answers that case itself (ownPod), whatever
@@ -2494,14 +2496,17 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 //     pod enrollment under the same launcher logging in again from another pod as well
 //     (sameLauncher): never another service's credential, nor a second credential of the same
 //     service, nor another machine of the same fleet (ErrNotEnrollingCredential for every other
-//     caller). A launcher's machine login is per pod (IssueTokenLoginTx), so a restarted Legion
-//     daemon in the pod it already runs in keeps its credential, while a replaced daemon pod
-//     holds a credential of its own rather than its predecessor's; without sameLauncher one
-//     deploy of the daemon would leave every enrollment its previous pods made with nothing able
-//     to end it. It gives the new credential its predecessor's pods and no others, since it
-//     takes the same ServiceAccount logging in and the pod's own account being one
-//     BROKER_SERVICES binds to that login's service, or to a service BROKER_SERVICE_ENROLLERS
-//     lists for it — the launcher relation POD_NOT_LAUNCHED reads at Create (launches).
+//     caller). On this release legacySubjectIndex stands, so every login of one ServiceAccount
+//     is one credential (IssueTokenLoginTx): a restarted or replaced daemon pod's login is the
+//     login that made the enrollment, and it ends the enrollment as the enrolling credential.
+//     From the release that drops that index, each pod's login has a credential of its own, so
+//     a replaced daemon pod holds a credential of its own rather than its predecessor's, and
+//     without sameLauncher one deploy of the daemon would leave every enrollment its previous
+//     pods made with nothing able to end it. It gives the new credential its predecessor's pods
+//     and no others, since it takes the same ServiceAccount logging in and the pod's own account
+//     being one BROKER_SERVICES binds to that login's service, or to a service
+//     BROKER_SERVICE_ENROLLERS lists for it — the launcher relation POD_NOT_LAUNCHED reads at
+//     Create (launches).
 //
 // A person's pod login (PersonPodLogin) is held to the same two branches. authorized has already
 // refused it every enrollment but a pod enrollment of its own person, and refused a stale one
