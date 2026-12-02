@@ -89,7 +89,7 @@ const TONES = {
 } as const;
 
 /** Whose colours the card draws (`TONES`): `main`'s, as every surface of today's pages draws
- *  it, or the new issue page's (dispatch://INFRA-3940 R13). */
+ *  it, or the new issue page's. */
 export type CardPalette = keyof typeof TONES;
 
 /** One statement a decision shaped, by the tie the decision holds to it. */
@@ -119,7 +119,7 @@ export interface CardDecisionChange {
 }
 
 /**
- * A decision as the card draws it (R19, R20): the card's own shape, so each read a caller holds
+ * A decision as the card draws it: the card's own shape, so each read a caller holds
  * hands it its fields through an adapter (`adapters.ts`). Every field the card can draw that a
  * read may lack is optional, so a read that gains it hands it on with no change of the card.
  */
@@ -161,7 +161,7 @@ export interface DecisionText {
   readonly tree?: DisplayTree;
 }
 
-/** Draws the decision's text. Each surface hands the card a renderer of its own (R21). */
+/** Draws the decision's text. Each surface hands the card a renderer of its own. */
 export type DecisionTextRenderer = (text: DecisionText) => ReactNode;
 
 /** Where the card's links go, which the caller knows and the decision does not. */
@@ -204,7 +204,7 @@ export interface CardHeading {
 }
 
 export interface DecisionCardProps {
-  /** R20's setting: on, the card draws the author and the level word the read holds. */
+  /** The author setting: on, the card draws the author and the level word the read holds. */
   readonly authorLine: boolean;
   /** Change, on a decision that waits for review; none where the caller writes none. */
   readonly change?: CardChangeAct;
@@ -301,11 +301,10 @@ function StatementLink({
 }
 
 /**
- * The decision card (dispatch://INFRA-5702/spec#b-r-decision-card): one agent decision, or a
- * person's, on every surface that draws one. Its parts, in order: root R34's row - a bullet, the
- * heading, and at the right end of that line the kind, the author where the setting is on, and
- * the time; the text whole, through the caller's renderer; the level of uncertainty and its
- * reason; the statements it shaped, each by its first line as a link, with "Changed since" and
+ * The decision card: one agent decision, or a person's, on every surface that draws one. Its
+ * parts, in order: the first line - a bullet, the heading, the kind, the author where the setting
+ * is on, and the time; the text whole, through the caller's renderer; the level of uncertainty and
+ * its reason; the statements it shaped, each by its first line as a link, with "Changed since" and
  * "out of date" where they apply; "The ask it answers" for each ask a person's decision answers;
  * the state word; and Keep and Change on a decision that waits for review. Its root carries
  * `data-decision-card`.
@@ -313,8 +312,7 @@ function StatementLink({
  * It writes nothing of its own: Keep and Change call the acts its caller hands it, so a caller
  * hands it another write with no change of the card. It reads nothing of its own: a statement's
  * words are its caller's (`StatementLink`). It imports neither `DecisionActions` nor
- * `RowText` (R21), and no file under `features/issue-page/` (R22). The caller draws the frame
- * around it.
+ * `RowText`, and no file under `features/issue-page/`. The caller draws the frame around it.
  */
 export function DecisionCard({
   authorLine,
@@ -369,15 +367,14 @@ export function DecisionCard({
         <Dot />
       </span>
     );
-  // The first line: the heading, and at its right end the kind, the author and the time, which
-  // take up to three quarters of the row. In a card narrower than 32rem - today's comments
-  // margin at its default 384 px, a phone - the heading takes the whole line and that end stands
-  // under it, in the same order from the left, each part moving to a line of its own before it
-  // gives up width: the rule of the ask body's first line (`firstLineEnd` in
-  // `ask-body/AskBody.tsx`). The rule reads the card's own box (`@container/decision-card` on its
-  // root), never the window's: beside the end of the line, the margin left the heading about 120
-  // px, too few for a long word such as "internationalization". At 32rem and wider the line is
-  // as it was.
+  // The heading's basis is 20rem and it grows, and the end (the kind, the author and the time)
+  // keeps its own width up to three quarters of the row, so the end stands beside the heading
+  // only where the heading keeps 20rem, and otherwise wraps to the next line at the heading's
+  // left edge. In a card narrower than 32rem by its own box
+  // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
+  // the heading takes the whole line and each part of the end moves to a line of its own before
+  // it gives up width, as the ask body's first line does (`firstLineEnd` in
+  // `ask-body/AskBody.tsx`).
   // The root is drawn as a block as wide as the box each caller gives the card, so the
   // inline-size containment a container takes - its own content no longer widens it - takes no
   // width from the card.
@@ -387,9 +384,9 @@ export function DecisionCard({
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
       <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
       <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex items-start justify-end gap-x-3 @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start">
+        <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
-            className={`min-w-0 flex-1 text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
+            className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (
               heading.node
