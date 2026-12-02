@@ -1112,13 +1112,14 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     expect(await body.innerText(), "the body changed under the pointer").toBe(before);
 
     // F7: with the focus on a statement, its decision's line is the link to the decision that
-    // shaped it, and `w` moves the focus to that line, which then draws the whole answer.
+    // shaped it, in Decisions (the architect's ruling point 5), and `w` moves the focus to that
+    // line, which then draws the whole answer.
     const shaped = nodeRow(page, statement(3)).first();
     await shaped.focus();
     await expect(
       yours(3).locator("a[data-spec-whole]"),
       "the focused statement's line does not link the decision that shaped it"
-    ).toHaveAttribute("href", `/issues/${seeded.key}/asks/${seeded.answeredAskId}`);
+    ).toHaveAttribute("href", `/issues/${seeded.key}/decisions?ask=${seeded.answeredAskId}`);
     await page.keyboard.press("w");
     await expect(
       yours(3),
