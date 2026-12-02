@@ -13,13 +13,13 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { shortCommit } from "../../lib/commits";
 import {
   badgeMed,
   successText,
   textMutedOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { shortCommit } from "../issue-page/verification-filter/statement-state";
 import {
   card,
   dangerText,
