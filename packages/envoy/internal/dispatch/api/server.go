@@ -316,6 +316,8 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// beforeStatusStep lets a test refuse a status change or boot fix step before it writes.
+	beforeStatusStep func(key string) error
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -602,7 +604,7 @@ type server struct {
 	// dependencyFault plants a fault in the tree lock table for the invariant rig.
 	// Zero uses the normal lock modes, as every production server does; only the test
 	// server built with testServerOptions sets a fault.
-	dependencyFault           dependencyFault
+	dependencyFault dependencyFault
 	// recordDependencyStatement records root reads, lock waits and tries, and
 	// savepoint rollbacks for the round tests. Nil records nothing, as in production.
 	// Only the test server built with testServerOptions sets it.

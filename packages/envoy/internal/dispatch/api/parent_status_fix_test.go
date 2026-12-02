@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -17,12 +18,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fixIssue is an issue as the fix's tests load it and read it back.
@@ -130,8 +136,17 @@ type fixRig struct {
 // names is in it.
 func newFixRig(t *testing.T) fixRig {
 	t.Helper()
+	return newFixRigOn(t, testServerOptions{})
+}
+
+func newFixRigOn(t *testing.T, options testServerOptions) fixRig {
+	t.Helper()
 	ctx := context.Background()
-	rig := newRuleRig(t, false)
+	options.parentStatusRule = false
+	options.documentClock = clocktest.Held()
+	handler, database, deps := newTestServer(t, options)
+	createTestProject(t, handler, ruleProject)
+	rig := ruleRig{handler: handler, database: database, deps: deps}
 	createTestProject(t, rig.handler, "ZETA")
 	data, err := os.ReadFile(filepath.Join("testdata", "parent-status-fix", "chains.jsonl"))
 	if err != nil {
@@ -304,6 +319,101 @@ func (rig fixRig) fixWrites(t *testing.T, field string) []string {
 		t.Fatalf("read the fix's writes of %s: %v", field, err)
 	}
 	return keys
+}
+
+func TestTheBootsParentStatusFixRunsAContendedStepAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		refusals   int32
+		retries    int
+		wantFinish bool
+	}{
+		{"finishes after three refusals", 3, 3, true},
+		{"stops after eleven refusals", 11, 10, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+			fake := clocktest.New(start)
+			// Use a different delay from the round's normal one to show that the fix reads it.
+			refusal := &apiError{code: apicode.DependencyContended, retryAfter: 2, message: "the dependency graph did not stabilize"}
+			first, contended := fixUnlinks[0], fixUnlinks[1]
+			var firstAttempts, contendedAttempts atomic.Int32
+			rig := newFixRigOn(t, testServerOptions{
+				beforeStatusStep: func(key string) error {
+					switch key {
+					case first.key:
+						firstAttempts.Add(1)
+					case contended.key:
+						if contendedAttempts.Add(1) <= row.refusals {
+							return refusal
+						}
+					}
+					return nil
+				},
+			})
+			rig.deps.Clock = fake
+			leases := storetest.Leases(t, rig.database.Pool)
+			type bootAnswer struct {
+				rule ParentStatusRule
+				err  error
+			}
+			answered := make(chan bootAnswer, 1)
+			ctx := testwait.Context(t)
+			go func() {
+				rule, err := RunParentStatusFixAtBoot(ctx, rig.deps, leases, true)
+				answered <- bootAnswer{rule, err}
+			}()
+			for retry := 1; retry <= row.retries; retry++ {
+				at := start.Add(time.Duration(retry) * 2 * time.Second)
+				testwait.Until(t, "the contended unlink to arm Retry-After", func() ([]time.Time, bool) {
+					select {
+					case early := <-answered:
+						t.Fatalf("the boot answered rule on=%t and %v before retry %d", early.rule.On(), early.err, retry)
+					default:
+					}
+					armed := fake.Armed()
+					if len(armed) != 0 && (len(armed) != 1 || !armed[0].Equal(at)) {
+						t.Fatalf("retry %d armed %v, want only %s", retry, armed, at)
+					}
+					return armed, len(armed) == 1
+				})
+				if got := firstAttempts.Load(); got != 1 {
+					t.Errorf("before retry %d, the first unlink ran %d times, want once", retry, got)
+				}
+				if got := contendedAttempts.Load(); got != int32(retry) {
+					t.Fatalf("before retry %d, the contended step ran %d times, want %d", retry, got, retry)
+				}
+				fake.Set(at)
+			}
+			answer := testwait.Receive(t, "the boot's parent-status fix to answer", answered)
+			if got := contendedAttempts.Load(); got != int32(row.retries+1) {
+				t.Errorf("the contended unlink ran %d times, want %d", got, row.retries+1)
+			}
+			if row.wantFinish {
+				if answer.err != nil || !answer.rule.On() {
+					t.Fatalf("the boot answered rule on=%t and %v, want the rule on and no error", answer.rule.On(), answer.err)
+				}
+				rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
+				rig.requireIssues(t, rig.fixed())
+				requireComments(t, rig.database, rig.keys, fixComments()...)
+				return
+			}
+			if !errors.Is(answer.err, refusal) || answer.rule.On() {
+				t.Fatalf("the boot answered rule on=%t and %v, want the rule off and the last contention refusal", answer.rule.On(), answer.err)
+			}
+			recorded, err := parentStatusFixRecorded(ctx, rig.database.Pool)
+			if err != nil || recorded {
+				t.Fatalf("read the fix's record: exists=%t, error=%v; want no record and no error", recorded, err)
+			}
+			want := maps.Clone(rig.loaded)
+			unlinked := want[first.key]
+			unlinked.Parent = nil
+			want[first.key] = unlinked
+			rig.requireIssues(t, want)
+			requireComments(t, rig.database, rig.keys, fixUnlinkComment(first))
+		})
+	}
 }
 
 // TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly: the fix's first step unlinks each open

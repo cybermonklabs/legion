@@ -1040,6 +1040,7 @@
   - TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost  # 1.1 s
   - TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim  # 0.7 s
   - TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted  # 1.1 s
+  - TestAKeyedStatusChangeWhoseStepIsContendedGoesOnUnderItsKey
   - TestAKeyedWriteNeverRunsUnkeyed  # 2.2 s
   - TestALaterVersionMovesNoUnanchoredItemsVersion  # 1.4 s
   - TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun  # 0.8 s
@@ -2812,6 +2813,7 @@
   - TestTheBackgroundWaitHoldsForTheDeliveryHub  # 0.6 s
   - TestTheBackgroundWaitHoldsForTheEventStreamRelay  # 0.5 s
   - TestTheBlocksRoutesListAnItemsBlocks  # 1.6 s
+  - TestTheBootsParentStatusFixRunsAContendedStepAgain
   - TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing  # 0.0 s
   - TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords  # 1.0 s
   - TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt  # 1.0 s

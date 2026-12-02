@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -53,7 +55,12 @@ type statusChangeRig struct {
 
 func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 	t.Helper()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{parentStatusRule: on})
+	return newStatusChangeRigOn(t, testServerOptions{parentStatusRule: on})
+}
+
+func newStatusChangeRigOn(t *testing.T, options testServerOptions) statusChangeRig {
+	t.Helper()
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	createTestProject(t, handler, ruleProject)
 	return statusChangeRig{ruleRig: ruleRig{handler: handler, database: database, deps: deps}, served: served}
 }
@@ -2013,7 +2020,13 @@ type repeatRig struct {
 
 func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
-	rig := newStatusChangeRig(t, true)
+	return newRepeatRigOn(t, testServerOptions{})
+}
+
+func newRepeatRigOn(t *testing.T, options testServerOptions) repeatRig {
+	t.Helper()
+	options.parentStatusRule = true
+	rig := newStatusChangeRigOn(t, options)
 	rig.served.requestKeyRenewal = time.Hour
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
@@ -2291,6 +2304,55 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 		movedLine("ACME-99999", "backlog", "in_progress", optionIncludeParent)); got != want {
 		t.Errorf("the comment for three moves is\n%s\nwant\n%s", got, want)
 	}
+}
+
+func TestAKeyedStatusChangeWhoseStepIsContendedGoesOnUnderItsKey(t *testing.T) {
+	t.Parallel()
+	var contended atomic.Bool
+	var failedChild string
+	refusal := &apiError{code: apicode.DependencyContended, retryAfter: 1, message: "the dependency graph did not stabilize"}
+	rig := newRepeatRigOn(t, testServerOptions{beforeStatusStep: func(key string) error {
+		if contended.Load() && key == failedChild {
+			return refusal
+		}
+		return nil
+	}})
+	named := rig.file(t, "Parent closed after two unlinks", "in_progress", "")
+	first := rig.file(t, "Child unlinked before contention", "todo", named)
+	failedChild = rig.file(t, "Child whose unlink is contended", "todo", named)
+	seq := rig.seqs(t, named, first, failedChild)
+	const key = "repeat-contended-unlink"
+	write := statusChangeOf(named, map[string]any{"status": "done", "unlink_children": true, "expected_sequence": seq[named]})
+
+	contended.Store(true)
+	response := rig.keyedStatusChange(t, write, key)
+	firstChange := wantChange{first, "todo", "", seq[first], seq[first] + 2}
+	requireStatusChange(t, write.String()+" contended", response, http.StatusServiceUnavailable,
+		wantRefusal("DEPENDENCY_CONTENDED", refusal.message, firstChange))
+	if got := response.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+	if held := rig.keyRow(t, key); held.status != nil || !held.released || !slices.Equal(held.pointKeys(), []string{first}) || held.point.Finished {
+		t.Fatalf("after contention the key holds %+v, want only the first unlink's recovery point with the lease released", held)
+	}
+	rig.requireIssue(t, named, "in_progress", "")
+	rig.requireIssue(t, first, "todo", "")
+	rig.requireIssue(t, failedChild, "todo", named)
+
+	contended.Store(false)
+	repeat := rig.keyedStatusChange(t, write, key)
+	closed := wantChange{named, "done", "", seq[named] + 2, seq[named] + 3}
+	requireStatusChange(t, write.String()+" retried under the same key", repeat, http.StatusOK, wantAnswer(
+		closed, firstChange, wantChange{failedChild, "todo", "", seq[failedChild], seq[failedChild] + 2}, closed,
+	))
+	if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, failedChild, named}) {
+		t.Errorf("after the retry the key holds attempt %d and recovery point %+v, want attempt 2 with each step once, finished", held.attempt, held.point)
+	}
+	rig.requireIssue(t, failedChild, "todo", "")
+	requireEachClosedOnce(t, rig.database, named)
+	requireComments(t, rig.database, []string{named, first, failedChild},
+		unlinkComment(first, named), unlinkComment(failedChild, named),
+		namedComment(named, "alice", "`unlink_children`", removedLine(first, named), removedLine(failedChild, named)))
 }
 
 // TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft: a keyed call of the route keeps its
