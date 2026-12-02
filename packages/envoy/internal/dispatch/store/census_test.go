@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var censusBase = fstest.MapFS{
@@ -2122,6 +2123,74 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 	}
 	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read ask_followers within 5s (SQLSTATE 55P03)") || !strings.Contains(got[0], exclusive) {
 		t.Errorf("refusals = %v, want one naming ask_followers, 55P03 and %s", got, exclusive)
+	}
+}
+
+// The cursor table passes on size. The cache is too large to inspect row by row, but its
+// rename, drop and concurrent index are exempt. The drop still reports the pre-rename table's
+// size and lock holders under the retired name.
+func TestCensusExemptsTheTextTreesMigrationsAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st := openMigratedTestStore(t, beforeTextTreesRetire)
+	seedLargeTreeCache(t, ctx, st)
+	if _, err := st.Pool.Exec(ctx, threeTreeCursors); err != nil {
+		t.Fatal(err)
+	}
+	holder := holdLock(t, st, "text_trees", "access share")
+	var cursorBytes, cacheBytes int64
+	if err := st.Pool.QueryRow(ctx, `
+		select pg_total_relation_size('text_tree_rebuild'), pg_total_relation_size('text_trees')`,
+	).Scan(&cursorBytes, &cacheBytes); err != nil {
+		t.Fatal(err)
+	}
+	limit := 2 * cursorBytes
+	if cursorBytes <= 0 || cacheBytes <= 10*limit {
+		t.Fatalf("cursor table %d bytes, cache %d bytes; want the cache well above the %d-byte limit", cursorBytes, cacheBytes, limit)
+	}
+	report, err := census(ctx, st.Pool.Config().ConnString(), migrationsThrough(t, textTreesAgeIndexVersion), pgmigrate.CensusOptions{
+		TableLimit: limit, LongTransaction: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		version    int
+		table      string
+		bytes      int64
+		exemption  string
+		concurrent bool
+	}{
+		{textTreeDoneAtVersion, "text_tree_rebuild", cursorBytes, "", false},
+		{textTreesRetireVersion, "text_trees", cacheBytes, "set and rename table and create table", false},
+		{textTreesDropVersion, "text_trees_retired", cacheBytes, "set and drop table", false},
+		{textTreesAgeIndexVersion, "text_trees", cacheBytes, "", true},
+	}
+	if report.Refused() || len(report.Pending) != len(want) {
+		t.Fatalf("want the four pending migrations admitted:\n%s", reportText(report))
+	}
+	for i, expected := range want {
+		entry := report.Pending[i]
+		if entry.Migration.Version != expected.version || entry.TableSizeExemption != expected.exemption ||
+			entry.ConcurrentIndex != expected.concurrent || entry.Count == nil || *entry.Count != 0 {
+			t.Errorf("migration %d did not report the expected exemption and zero census:\n%s", expected.version, reportText(report))
+		}
+		if len(entry.Tables) != 1 {
+			t.Errorf("migration %d should touch only %s:\n%s", expected.version, expected.table, reportText(report))
+			continue
+		}
+		table := entry.Tables[0]
+		if table.Name != expected.table || !table.Exists || table.Bytes != expected.bytes || table.Unread != "" {
+			t.Errorf("migration %d: table = %+v, want %s at %d bytes", expected.version, table, expected.table, expected.bytes)
+		}
+		if expected.version == textTreeDoneAtVersion && table.Rows != 3 {
+			t.Errorf("census counted %d cursor rows, want 3", table.Rows)
+		}
+		if expected.version != textTreeDoneAtVersion && !slices.ContainsFunc(table.Holders, func(session pgmigrate.Session) bool {
+			return session.PID == holder
+		}) {
+			t.Errorf("migration %d: holders = %v, want the old text_trees holder %d", expected.version, table.Holders, holder)
+		}
 	}
 }
 
