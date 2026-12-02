@@ -774,7 +774,7 @@ func moveTo(fake *clocktest.Fake, at time.Time) []time.Time {
 //
 // Each reading takes fake's deadlines first and done's reading second. The code arms its later
 // waits only once the fact done reads holds: installCredential records the issued login before
-// watchExpiry arms its timers (broker.go:756-766), and setEnrolledAt sets a session enrolled
+// watchExpiry arms its timers, and setEnrolledAt sets a session enrolled
 // before renewLoop arms its renew (registry.go:358-369, server.go:1564-1580). So a wait the
 // reading finds armed before done is read is one whose fact done then reads. done runs on the
 // test goroutine (testwait.Until), so it may fail the row itself.
@@ -825,13 +825,13 @@ func fireFirstPoll(t *testing.T, b *Broker) {
 // settled the login: its state is no longer pending. A row calls it after Login, since nothing
 // else moves that wait on a fake. A poll that leaves the login pending (a transport error, an
 // outage, authorization_pending, slow_down) makes pollLogin wait again on the same fake
-// (broker.go:862-863, 885-903, 915), and nothing in the row fires that wait, so the row fails at
-// once, naming it (awaitOnFake). Another login wait lasts at most what is left of the code's
-// lifetime (pollLogin's min(wait, left), broker.go:862-863), less than deviceCodeLifetimeBound, so
-// a deadline that far or farther past the poll is no login wait: the refresh loop's first wait,
-// which a Broker that Start ran arms from a goroutine of its own (broker.go:1113, 1358), a day out
-// by default (defaultRefreshEvery) and an hour where a row sets it. Where b's clock is not a fake,
-// the wait runs out by itself and this returns at once.
+// (loginWait), and nothing in the row fires that wait, so the row fails at once, naming it
+// (awaitOnFake). Another login wait lasts at most what is left of the code's lifetime
+// (pollLogin's min(wait, left)), less than deviceCodeLifetimeBound, so a deadline that far or
+// farther past the poll is no login wait: the refresh loop's first wait, which a Broker that
+// Start ran arms from a goroutine of its own (Broker.Start's refreshLoop), a day out by default
+// (defaultRefreshEvery) and an hour where a row sets it. Where b's clock is not a fake, the wait
+// runs out by itself and this returns at once.
 func fireFirstPollAfter(t *testing.T, b *Broker, interval time.Duration) {
 	t.Helper()
 	fake, ok := b.Clock.(*clocktest.Fake)

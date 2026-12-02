@@ -512,7 +512,7 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	refused := `level=ERROR msg="the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it" credential_id=` + credentialID + " code=LAUNCHER_INVALID"
 	// The refused renew sends the session to revoke its lapsed enrollment, which the broker
 	// refuses 401 LAUNCHER_INVALID. The helper logs that line as it drops the credential
-	// (clearOnInvalid, broker.go:1765-1783, 1810) and only then arms the revoke's retry on the
+	// (clearOnInvalid) and only then arms the revoke's retry on the
 	// Server's fake (revokeLapsed, server.go:1794-1801, 1384), so the row expects no other wait on
 	// that fake: a renew that fails another way arms a wait nothing fires, and fails the row.
 	awaitOnFake(t, cr.clock, "the helper never logged its credential refused", before, nil, func() (string, bool) {

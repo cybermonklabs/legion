@@ -956,7 +956,7 @@ func TestRecoverDropsDeadRecords(t *testing.T) {
 	// (Server.revoke) arms its retry 2 s later on the server's fake, which nothing has moved from
 	// its start. The row waits for that retry before it logs in, since a first try that ran after
 	// the install would succeed and arm none, and fires it once the login is in. A second try
-	// that fails arms the third 2 s on (server.go:2011-2017), which nothing in the row fires, and
+	// that fails arms the third 2 s on (Server.revoke), which nothing in the row fires, and
 	// fails the row at once.
 	retry := r.clock.Now().Add(2 * time.Second)
 	r.clock.AwaitArmedAt(t, "the dead record's revoke retry, 2 s after its first try failed with no credential", retry)
