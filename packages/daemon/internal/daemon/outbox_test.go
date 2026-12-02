@@ -585,18 +585,17 @@ func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArch
 	}
 }
 
-// The status Dispatch itself refuses is set by nothing: the issue keeps the status it has while
-// the daemon's record reads the one the row wrote, and the architect is told that the two
-// disagree from here on.
+// When Dispatch refuses the status itself, the architect is told that the status did not land
+// and that the daemon takes back any status counts that still stand.
 func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *testing.T) {
 	t.Parallel()
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_STATUS", Message: "no such status"}
 	notice := statusWriteRefused("LEGION-208", record.OrdinaryStatusWrite("done", "", ""),
 		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{})
 	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
-		!strings.Contains(notice.Reason, "The status done is not set, so the issue keeps the status it has") ||
-		!strings.Contains(notice.Reason, "the daemon's own record reads done") {
-		t.Fatalf("the notice = %+v, want it saying the status did not land and that the record disagrees", notice)
+		!strings.Contains(notice.Reason, "The status done is not set") ||
+		!strings.Contains(notice.Reason, "takes back each count from the write that still stands") {
+		t.Fatalf("the notice = %+v, want it saying the status did not land and that its count is taken back", notice)
 	}
 	if strings.Contains(notice.Reason, "begins") {
 		t.Fatalf("the notice = %+v, want no reason quoted for a write that carried none", notice)
@@ -606,8 +605,7 @@ func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *test
 // A status Dispatch refuses for good after the reason beside it posted leaves the reason on the
 // issue and the status unwritten, so the architect is told two things the other outcomes do not
 // say: that the reason is there already, which nobody should post a second time, and that the
-// issue keeps its old status while the daemon's record reads the new one, a disagreement no
-// retry of the daemon's will settle.
+// daemon takes back the status count if it still stands.
 func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *testing.T) {
 	t.Parallel()
 	const reason = "Closed by its architect before its first phase: the human decided no change."
@@ -616,8 +614,8 @@ func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *t
 		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{reason: true})
 	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
 		!strings.Contains(notice.Reason, "The status done is not set") ||
-		!strings.Contains(notice.Reason, "the daemon's own record reads done") {
-		t.Fatalf("the notice = %+v, want it saying the status did not land and that the record and Dispatch disagree", notice)
+		!strings.Contains(notice.Reason, "takes back each count from the write that still stands") {
+		t.Fatalf("the notice = %+v, want it saying the status did not land and that its count is taken back", notice)
 	}
 	if !strings.Contains(notice.Reason, "is on the issue already") || strings.Contains(notice.Reason, "is on no issue") {
 		t.Fatalf("the notice = %+v, want it saying the reason posted beside the status is on the issue", notice)

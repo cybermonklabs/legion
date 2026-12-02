@@ -158,6 +158,9 @@ type DispatchIssue struct {
 	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
 	// a decoded event.
 	StatusMove bool
+	// StatusCounted marks Dispatch's reply to a call whose status was already counted on the
+	// named issue. On a recorded issue the reply updates the Dispatch view, not its counted status.
+	StatusCounted bool
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
@@ -1806,9 +1809,9 @@ func StatusCallChanged(op StatusCallOp, key string, read, shown int64) string {
 
 func (f StatusRefused) namedIssue() (string, bool) { return f.Issue, true }
 
-// MovedSettled is the end of an include write (record.StatusWrite.Includes), whose option moves
-// other issues with the row's own, the record counting their statuses when the write was queued
-// beside the row's own issue's (R16 of dispatch://INFRA-3320; record.StatusWrite.Moved): the row's
+// MovedSettled settles the status counts a finished status write made. The record counted the
+// row's own issue and any issues its option moved when the write was queued
+// (R16 of dispatch://INFRA-3320; record.StatusWrite.Moved). The fact names the row's
 // issue (Issue), the outbox row (Row), and each moved issue Dispatch shows on the other side of
 // the edge of the workflow from the status the record counted (Undo), each with that counted
 // status. A moved issue's count stands only where Dispatch moved it, so the fact undoes each of

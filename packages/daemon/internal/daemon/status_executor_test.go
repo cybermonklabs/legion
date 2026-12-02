@@ -210,8 +210,9 @@ func queueOptionRow(t *testing.T, pool *store.Pool, issue string, handlers []int
 	return queueStatusRow(t, pool, issue, write, handlers, script...)
 }
 
-// queueStatusRow queues write as issue's status row on pool, over a key-rule Dispatch giving
-// script, with handlers applying the facts the row makes.
+// queueStatusRow queues write as issue's status row on pool, with handlers applying the facts
+// it makes. An option row uses the request-key script. A plain row uses SetStatusAt, which can
+// be given one error.
 func queueStatusRow(t *testing.T, pool *store.Pool, issue string, write record.StatusWrite, handlers []intake.Handler, script ...keyAnswer) *optionRow {
 	t.Helper()
 	records := record.NewStore()
@@ -221,6 +222,12 @@ func queueStatusRow(t *testing.T, pool *store.Pool, issue string, write record.S
 		t.Fatalf("read the id of the option row of %s: %v", issue, err)
 	}
 	client := newKeyRuleDispatch(t, dispatch.Issue{Key: issue, Status: "in_progress", LastSeq: 10}, script...)
+	if !write.HasOption() && len(script) > 0 {
+		if len(script) != 1 || script[0].file != "" {
+			t.Fatal("a plain status write's script must specify one SetStatusAt error")
+		}
+		client.statusErr = script[0].err
+	}
 	logs := &syncBuffer{}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: handlers,
 		now: time.Now, log: slog.New(slog.NewJSONHandler(logs, nil))}

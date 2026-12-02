@@ -17,11 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused row's finish writes nothing a fact reads, so it never takes the lock every fact applies
-// under (intake.SerializeFacts) and finishes while a fact holds it: here a status row Dispatch
-// refused for good finishes within seconds, its notice queued and its row gone. The control is a
-// fact applied on the same pool under the same held lock: it waits on the lock, and applies once
-// the lock is free.
+// Once the refusal fact has committed and queued the notice, finishing the row needs no fact
+// lock. The control is a fact applied on the same pool under the same held lock: it waits on
+// the lock and applies once the lock is free.
 func TestARefusedRowFinishesWhileAFactHoldsTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,6 +30,16 @@ func TestARefusedRowFinishesWhileAFactHoldsTheFactLock(t *testing.T) {
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no such issue"}
 	ordinary := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-210",
 		record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now().UTC()))
+	write, err := record.DecodeOutboxPayload(ordinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.settleMoved(ctx, ordinary, write.(record.StatusWrite), refusal); err != refusal {
+		t.Fatalf("settle the refused status row: got %v, want %v", err, refusal)
+	}
+	if notices := noticesOf(t, pool, "LEGION-210"); notices != 1 {
+		t.Fatalf("LEGION-210 has %d notices queued after the refusal fact, want one", notices)
+	}
 
 	fact := holdFactLock(t, pool)
 	applied := make(chan error, 1)

@@ -152,8 +152,8 @@ type StatusWrite struct {
 	// from Dispatch and takes back the count of each that Dispatch shows on the other side of the
 	// edge of the workflow (the daemon's settleMoved, workflow's movedSettled; on a refusal under
 	// Dispatch's parent rule, before the refusal's own fact, which takes them back with the row's
-	// issue: parentRuleRefused, statusRefused). At any other refusal for good of an include write's
-	// status (Includes), whether it names any moved issue or none, the settle's one fact takes back
+	// issue: parentRuleRefused, statusRefused). At any other permanent refusal of the status,
+	// with or without moved issues, the settle's one fact takes back
 	// the row's own issue's count too, to the status Dispatch shows of it, before theirs (workflow's
 	// undoRefusedRow), as the parent rule's refusal does; at every other end the row's issue keeps
 	// its count. A later move that takes the row's issue out of the workflow drops the row with
@@ -194,14 +194,6 @@ func (w StatusWrite) HasOption() bool {
 // (StatusWrite.Call, StatusWrite.ObservedSeq).
 func (w StatusWrite) CallFenced() bool {
 	return w.Kind == OrdinaryStatusRow && w.Call != "" && w.ObservedSeq > 0
-}
-
-// Includes says whether the write carries include_children or include_parent, the options that
-// move other issues with the row's own: an include write, whose end the outbox settles
-// (StatusWrite.Moved; the daemon's settleMoved), its own issue's count taken back at a refusal for
-// good whether its option moves a recorded issue or none.
-func (w StatusWrite) Includes() bool {
-	return w.IncludeChildren || w.IncludeParent
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

@@ -68,10 +68,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if err != nil || !proceed {
 		return err
 	}
-	// Somebody moved the issue after the row read it, so the write this row carries is
-	// superseded and the row finishes having written nothing. The shared answer is taken after the
-	// rule, so a kind's own question of the row is asked whichever way the issue stands.
-	if statusMoved(rule, payload, issue) {
+	// For a fenced call, callFence has already decided which Dispatch moves supersede it.
+	// The generic status comparison cannot tell an earlier daemon write from a person's move.
+	if !payload.CallFenced() && statusMoved(rule, payload, issue) {
 		return nil
 	}
 	// A write's reason goes on the issue first, so it is there before the status moves the issue:
@@ -220,11 +219,12 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		row.Issue, payload.Status, statusWriteReads)
 }
 
-// rereadWanted says whether a row may write again after its issue changed under it, read as read
-// shows it now and at another status than the row's: never over a status the row does not take
-// the issue at, which is somebody's move made after the row's read (statusMoved), and otherwise as
-// the row's kind judges (stillWanted).
+// rereadWanted checks a fresh read before retrying. A fenced call has already checked who moved
+// the issue (callFence); it only needs to check that its count still stands on the record.
 func (r *outbox) rereadWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) (bool, error) {
+	if payload.CallFenced() {
+		return r.writeStands(ctx, row, payload, read)
+	}
 	if statusMoved(rule, payload, read) {
 		r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 			"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
@@ -466,9 +466,9 @@ func (r *outbox) statusRefusal(ctx context.Context, row record.OutboxRow, payloa
 // A write that names issues its option moves (record.StatusWrite.Moved) reads them first
 // (movedToUndo), and the one fact takes back the named issue's count and each moved issue's that
 // Dispatch did not move, so the refusal and the settle of the row's end are one (settleMoved
-// finds the fact applied). Any other refusal for good of an include write, whether it names
-// moved issues or none (record.StatusWrite.Includes), takes back the same counts in the settle's
-// own fact (settleMoved, intake.MovedSettled.Kept). A read that fails applies nothing and is the
+// finds the fact applied). Any other refusal for good takes back the same counts in the settle's
+// own fact (settleMoved, intake.MovedSettled.Kept), even if the row names no moved issues.
+// A read that fails applies nothing and is the
 // row's error: the row runs again and Dispatch decides the write again, which stays consistent,
 // since the record still counts it. Applied before the reads, the refusal would undo the named
 // issue, and the write it refused would then be sent again; Dispatch taking it would leave the
@@ -601,10 +601,6 @@ func (r *outbox) tellStatusScopeOnce(ctx context.Context, row record.OutboxRow, 
 // the row. A named issue Dispatch already shows at the row's status is written all the same: its
 // own step may have committed while a later one was refused.
 func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read *dispatch.Issue, attempt record.OutboxAttempt) error {
-	// fenced is the issue as callFence read it after an ISSUE_CHANGED of a status call's write,
-	// which the next attempt goes on from in place of a read of its own, so it is sent at the
-	// sequence the fence checked.
-	var fenced *dispatch.Issue
 	for range statusWriteReads {
 		var sent statusChangeBody
 		if attempt.Open() {
@@ -613,8 +609,13 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 			}
 		} else {
 			if read == nil {
-				read, fenced = fenced, nil
-				if read == nil {
+				if payload.CallFenced() {
+					issue, done, err := r.callFence(ctx, row, payload, rule)
+					if err != nil || done {
+						return err
+					}
+					read = &issue
+				} else {
 					issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 					if err != nil {
 						return fmt.Errorf("read Dispatch issue %s for a new attempt of its status change: %w", row.Issue, err)
@@ -654,13 +655,6 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 		}
 		switch refusal.Code {
 		case "ISSUE_CHANGED", keyCommitted:
-			if refusal.Code == "ISSUE_CHANGED" && payload.CallFenced() {
-				issue, done, err := r.callFence(ctx, row, payload, rule)
-				if err != nil || done {
-					return err
-				}
-				fenced = &issue
-			}
 			read = nil
 			continue
 		case keyReused:
@@ -685,10 +679,9 @@ func (r *outbox) changeStatus(ctx context.Context, row record.OutboxRow, payload
 // when it was called, against the daemon's copy of Dispatch; this fence covers the time after the
 // route answered, in which a write made inside the route, as main makes it, had already landed. So
 // only a change that write would have written over refuses this one: a status move by someone
-// other than the daemon (readingOvertaken). Every other event after the caller's sequence refuses
-// nothing: the daemon's own (intake.StatusChange.DaemonActor: the claim release the call's own
-// stop queued before this row, the daemon's message posts), and a person's comment, reparent,
-// rename, label change, message or document, none of which moves the status. The row goes on to
+// other than the daemon (readingOvertaken). The daemon's own status moves, claim releases
+// and message posts refuse nothing. Neither does a person's edit that does not move the status.
+// The row goes on to
 // write at the sequence of the newest of them, as every status row writes at the read it has just
 // made (writeStatus, changeStatus). A status move after the caller's sequence, or a caller's
 // sequence above the issue's last_seq, makes the row write at the caller's sequence, so Dispatch
@@ -965,21 +958,29 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 			entry.Key != row.Issue && recorded.LastDispatchSeq != entry.PreviousLastSeq {
 			continue
 		}
+		fact := intake.OwnWriteFact(*entry.Issue)
+		if entry.Key == row.Issue && payload.CallFenced() {
+			fact.Delivered.StatusCounted = true
+		}
 		if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("status-change:%s:%s:%d", key, entry.Key, entry.Issue.LastSeq),
-			intake.OwnWriteFact(*entry.Issue), row.Issue, payload, r.handlers...); err != nil {
+			fact, row.Issue, payload, r.handlers...); err != nil {
 			return fmt.Errorf("apply the status change of %s that %s committed: %w", entry.Key, key, err)
 		}
 	}
 	return nil
 }
 
-// applyOwnWrite applies Dispatch's answer to row's landed write, written, where the daemon records
-// nothing of its issue (applyUnrecordedWrite). A write of a recorded issue was counted on its
-// record when it was queued, and its echo moves only the record's view of Dispatch (the workflow's
-// dispatchIssue).
+// applyOwnWrite records Dispatch's successful reply to a status call before the row finishes.
+// The reply confirms the count; it does not apply the move again. An older daemon echo cannot
+// then undo the count after the outbox row has gone. Other plain writes still apply their reply
+// only where the daemon records nothing of the issue (applyUnrecordedWrite).
 func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue) error {
 	if r.pool == nil || written.Key == "" {
 		return nil
+	}
+	if payload.CallFenced() {
+		return r.applyEntries(ctx, row, fmt.Sprintf("plain:%d", row.ID), payload,
+			[]dispatch.StatusChangeEntry{{Key: written.Key, Issue: &written}})
 	}
 	recorded, err := r.recordedIssue(ctx, written.Key)
 	if err != nil || recorded != nil {

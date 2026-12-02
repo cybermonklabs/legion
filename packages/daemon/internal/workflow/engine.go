@@ -571,6 +571,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.Status == issue.Status {
 		return intake.Result{}, nil
 	}
+	if fact.StatusCounted {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
 	// The daemon's own write of an earlier status, while a later status write it queued for the
 	// issue is still in the outbox, is a step the record has already passed: the record counted
 	// each write as it queued it (R16 of dispatch://INFRA-3320), the release's todo and then the
