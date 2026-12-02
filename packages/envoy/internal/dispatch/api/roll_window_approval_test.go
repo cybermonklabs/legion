@@ -15,12 +15,13 @@ import (
 
 // registerTwoBuilds registers, in the registry the document service reads the fleet from
 // (processes.Live), a process of each of two builds, live for the rest of the test, as a roll
-// serves them: one of the release before, with the schema numbers a process of it registers
-// (pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable), and one of this
-// build, with its own; each at the owner lock protocol both builds register
-// (store.OwnerLockProtocol). The document service's fleet guard reads a process below this
-// build's schema version as a build whose pages read an ask's state from its block (docs'
-// anotherBuildServes), so it then keeps every ask block in step with its asks row (docs'
+// serves them: one of the release before the one that took an ask's answer out of the markdown,
+// with the schema numbers a process of it registers (pmdoctest.ReleaseBeforeSchemaVersion,
+// pmdoctest.ReleaseBeforeSchemaCreatable), and one of this build, with its own; each at the owner
+// lock protocol both builds register (store.OwnerLockProtocol). The document service's fleet guard
+// reads a process below the `decision` type's since (docs' answersLeftTheMarkdown) as a build
+// whose pages read an ask's state from its block (docs' anotherBuildServes), so it then keeps
+// every ask block in step with its asks row (docs'
 // rollWindowAskAttributes), the release before's second copy of the answer. A test's editor
 // presents no schema_creatable, so its creatable version is 1, at most the lowest version the
 // fleet reads, and its document socket stays writable beside the release before (docs'

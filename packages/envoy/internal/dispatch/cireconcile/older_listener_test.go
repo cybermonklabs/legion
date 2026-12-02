@@ -97,7 +97,7 @@ func (h *harness) rewriteAsTheOlderListener() {
 // one Interval on reads nothing and the head stays held on a run GitHub has finished.
 func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -146,7 +146,7 @@ func TestBesideAnOlderListenerAHeadHeldOnARunIsReadAtEachPass(t *testing.T) {
 // green.
 func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -242,7 +242,7 @@ func (h *harness) besideAListenerThatMarksRecords() {
 // whatever the bucket holds, under which the pass one Interval on reads the head.
 func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestIsListed(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
@@ -298,7 +298,7 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 // listener, under which the second reads false.
 func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	h.putOlderListenerRecord(cistore.State{
@@ -355,7 +355,7 @@ func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *tes
 // which no pass of it takes the head up again and the head stays held on a run GitHub has finished.
 func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	settlements := h.subscribe()
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "restart-1")
@@ -402,7 +402,7 @@ func (h *harness) successorAt(at time.Time) (*Reconciler, func(time.Duration)) {
 // listener and reads the held head that an event left read.
 func TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.pass()
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "restart-marks-1")
 	h.listHead()
@@ -443,7 +443,7 @@ func TestANewProcessBesideAListenerThatMarkedARecordInTheLastHourClearsNoStamp(t
 // head at neither pass.
 func TestANewProcessBesideABucketWhoseNewestMarkIsOlderThanAnHourReadsEachHeldHeadAtEachPass(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	marked := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	running := atHead(gitHubRepository, marked.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
@@ -516,7 +516,7 @@ func (marksUnread) ReadMarks(context.Context, time.Time, time.Time, cistore.Mark
 // it, under which the stamped head is read.
 func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	stamped := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -589,7 +589,7 @@ func TestAProcessWhoseReadOfTheMarksFailsReadsEachHeldHeadAtEachPassAndClearsNoS
 // reads the held head again.
 func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now()
 	advance := h.clockAt(start)
 	h.pass()
@@ -645,7 +645,7 @@ func TestAfterALeaseMoveThePassReadsTheHeadsAnotherProcessStampedBesideAMarkingL
 // the head no more.
 func TestAStaleMarkThatComesBackOnDispatchsOwnWriteKeepsTheOlderListenersRound(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "stale-clear-1")
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
@@ -697,7 +697,7 @@ func failingMarks(reconciler *Reconciler) {
 // whatever the gap, under which P reads the stamped head.
 func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	stamped := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, stamped.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), stamped.number), "gap-failed-1")
@@ -752,7 +752,7 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 // pass of P reads the stamped head again.
 func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	p, advance := h.stampedThenEveryReadOfTheMarksFails("hour-failed-1")
 
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
@@ -790,7 +790,7 @@ func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testin
 // hour reads no stamped head.
 func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	p, advance := h.stampedThenEveryReadOfTheMarksFails("unbound-1")
 
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
@@ -879,7 +879,7 @@ func (h *harness) stampedByAnotherProcessThenRolledBack(delivery string) (advanc
 // stamped head, under which no pass reads the held head again.
 func TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOlderListenerOverwrote(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance, settlements := h.stampedByAnotherProcessThenRolledBack("short-move-1")
 
 	advance(2 * Interval)
@@ -909,7 +909,7 @@ func TestAfterALeaseMoveUnderAnHourThePassReadsAgainAHeadStampedBesideMarksTheOl
 // the held head again.
 func TestAfterALeaseMoveAndAFailedReadOfTheMarksThePassReadsAgainAHeadStampedBesideMarks(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance, settlements := h.stampedByAnotherProcessThenRolledBack("move-failed-1")
 
 	open := h.reconciler.Open
@@ -950,7 +950,7 @@ func TestAfterALeaseMoveAndAFailedReadOfTheMarksThePassReadsAgainAHeadStampedBes
 // not read.
 func TestBesideAnOlderListenerAGivenUpHeadIsReadAgainInTheRoundAfterTheHeadsReadBeforeIt(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	gaveUp, waiting := head(71), head(72)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)

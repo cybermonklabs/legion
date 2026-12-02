@@ -25,7 +25,7 @@ import (
 // pull request stays at that commit.
 func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
@@ -81,7 +81,7 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 // head next at its doubling wait, 70 minutes after its first read.
 func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	stale := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -193,7 +193,7 @@ func (c reconcilerClock) Now() time.Time { return c.now() }
 // on.
 func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.writerOnTheReconcilersClock()
 	stale := head(990)
@@ -265,7 +265,7 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 // stamped head, under which no pass reads the held head again.
 func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStampedBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.pass()
 	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != true {
@@ -320,7 +320,7 @@ func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStam
 // nothing, under which the held head stays stamped and no pass of Q reads it.
 func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	settlements := h.subscribe()
