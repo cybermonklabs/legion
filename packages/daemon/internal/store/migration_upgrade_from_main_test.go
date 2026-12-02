@@ -215,10 +215,11 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the
-// removal of the merge holds (20261129041016) and the controller publication (20261201022639 and
-// 20261201022640), none of which main has recorded either. Between the run retros and the
-// removal, dispatch://INFRA-4131's outbox waits (20261127174946) add the seven columns of a row's
-// wait to the outbox over those same rows. The upgrade applies each of them whatever main's newest
+// removal of the merge holds (20261129041016) and the controller's publication (20261201022639),
+// none of which main has recorded either. Between the run retros and the removal,
+// dispatch://INFRA-4131's outbox waits (20261127174946) add the seven columns of a row's wait to
+// the outbox over those same rows, and after the controller's publication 20261201022640 adds
+// controllers.publication_revision. The upgrade applies each of them whatever main's newest
 // version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
@@ -239,14 +240,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
-// (20261126164240) and then the removal of the merge holds (20261129041016) over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the eight
-// kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox
-// waits (20261127174946), between the run retros and the removal, add the seven columns of a row's
-// wait over the same rows, each of which waits for nothing after it. After the upgrade the outbox
-// refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's list, which
-// leaves it out, is the last word of the check. The negative controls are each of the eight kinds
-// taken out of any of the four lists, where the Migrate below then fails on that pending row, and
+// (20261126164240), the removal of the merge holds (20261129041016) and then the controller's
+// publication (20261201022639) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows
+// the table holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE
+// 23514) and leave the daemon unable to boot. The outbox waits (20261127174946), between the run
+// retros and the removal, add the seven columns of a row's wait over the same rows, each of which
+// waits for nothing after it. After the upgrade the outbox refuses a merge_holds_changed row, the
+// kind 20261126110259 adds: the controller's publication's list, which leaves it out as the
+// removal's does, is the last word of the check. The negative controls are each of the eight kinds
+// taken out of any of the five lists, where the Migrate below then fails on that pending row, and
 // merge_holds_changed put back in the last one, where the row queued after the upgrade is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
