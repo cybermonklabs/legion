@@ -18,14 +18,8 @@ import {
   useState,
 } from "react";
 
-import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  cardHoverBorder,
-  selectedCardBg,
-  selectedCardBorder,
-  textOptionDescription,
-} from "../../theme/classes";
+import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
@@ -144,6 +138,8 @@ function RefRow({
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // The picker is a popover with a scroll box of its own: this brings its highlighted row into
+    // that box, and moves no box the page's place-keeping watches.
     if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
   return (
@@ -171,14 +167,7 @@ function RefRow({
         <RefKindIcon kind={row.kind} />
         <span className="flex min-w-0 flex-1 flex-col">
           <RefRowLabel row={row} />
-          {item.description === undefined ? null : (
-            <TruncatedText
-              className={`self-stretch text-xs ${textOptionDescription}`}
-              title={item.description}
-            >
-              <RefRowDetail row={row} />
-            </TruncatedText>
-          )}
+          <RefRowDetail className="self-stretch" row={row} />
         </span>
         <RefPartsControl picker={picker} row={row} />
         <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>

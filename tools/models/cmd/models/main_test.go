@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,12 @@ func command(t *testing.T, root string, args []string, wantCode int, wantOut, wa
 		t.Fatalf("%v = (%d, %q, %q), want (%d, %q, %q)", args, code, stdout.String(), stderr.String(), wantCode, wantOut, wantErr)
 	}
 }
+
+// stageStamp is a line the run logs to stderr as one of a model's stages starts or ends.
+var stageStamp = regexp.MustCompile(`(?m)^models: \S+: stage .+ (started|ended) at \d\d:\d\d:\d\d\.\d{3}Z \(\+\d+\.\ds(, \d+\.\ds wall)?\)\n`)
+
+// unstamped is stderr without the stage stamps, which a run that ran a check always prints.
+func unstamped(stderr fmt.Stringer) string { return stageStamp.ReplaceAllString(stderr.String(), "") }
 
 func TestMissingGitIsAPrerequisiteError(t *testing.T) {
 	root := t.TempDir()
@@ -179,7 +186,7 @@ func TestRunAllOnEmptyManifest(t *testing.T) {
 
 func TestCancellationDuringManifestLoad(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	for _, name := range []string{"run", "validate", "list"} {
+	for _, name := range []string{"run", "validate", "list", "select", "job"} {
 		t.Run(name, func(t *testing.T) {
 			root := runRepo(t, catalog)
 			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
@@ -191,6 +198,12 @@ func TestCancellationDuringManifestLoad(t *testing.T) {
 			if name == "run" {
 				assertInterruptedRun(t, root, append(args, "lock", "--depth", "ci"))
 				return
+			}
+			switch name {
+			case "select":
+				args = append(args, "--depth", "ci", "--all")
+			case "job":
+				args = append(args, "lock", "--depth", "ci", "--stage", "exhaustive", "--image", "example-image")
 			}
 			ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
 			defer stop()
@@ -278,9 +291,17 @@ func assertInterruptedRun(t *testing.T, root string, args []string) {
 func TestCancellationTakesPrecedenceOverUsage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, name := range []string{"run", "validate", "list", "tools"} {
+	for _, name := range []string{"run", "validate", "list", "tools", "select", "job"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{name, "--unknown"}
+		code := executeContext(ctx, t.TempDir(), args, &stdout, &stderr)
+		if code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
+			t.Errorf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+		}
+	}
+	// Valid syntax also reaches the per-command flag checks.
+	for _, args := range [][]string{{"select"}, {"job", "lock"}} {
+		var stdout, stderr bytes.Buffer
 		code := executeContext(ctx, t.TempDir(), args, &stdout, &stderr)
 		if code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
 			t.Errorf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
@@ -320,8 +341,53 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || !strings.Contains(stdout.String(), "NOTRUN lock mutex exhaustive: exhaustive runs TLC on a Java runtime only with MODELS_JAVA=1") || stderr.Len() != 0 {
+	wantJob := "go -C tools run ./models/cmd/models job lock --depth ci --stage exhaustive --image "
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || unstamped(&stderr) != "" {
 		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.HasPrefix(line, "NOTRUN lock mutex exhaustive:") {
+			if !strings.Contains(line, wantJob) || !strings.Contains(line, "| kubectl -n <the build namespace> create -f -") ||
+				!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+				t.Fatal(line)
+			}
+			return
+		}
+	}
+	t.Fatal(stdout.String())
+}
+
+func TestRunEnforceLimit(t *testing.T) {
+	root := runRepo(t, strings.Replace(lockCatalog, `"limit":"1m"`, `"limit":"50ms"`, 1))
+	dir := t.TempDir()
+	t.Setenv("MODELS_TOOLS_DIR", dir)
+	const install = `printf 'QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=2\n' "$1" "$1"`
+	if err := os.WriteFile(filepath.Join(root, ".github/actions/install-model-tools/install.sh"), []byte(install), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const quint = "#!/bin/sh\nsleep 0.2\nprintf '[ok] No violation found (200ms).\\nChecked invariants: mutex\\n'\n"
+	if err := os.WriteFile(filepath.Join(dir, "quint"), []byte(quint), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		status int
+		row    string
+		wall   string
+	}{
+		{"report only", nil, 0, "PASS lock mutex simulate:", "wall time, ci limit 50ms, over the ci limit)."},
+		{"enforce", []string{"--enforce-limit"}, 1, "NORESULT lock mutex simulate: reached the ci limit of 50ms", "wall time, ci limit 50ms)."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"run", "lock", "--depth", "ci", "--stage", "simulate"}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			if code := execute(root, args, &stdout, &stderr); code != tc.status || unstamped(&stderr) != "" ||
+				!strings.Contains(stderr.String(), "models: lock: stage simulate started at ") ||
+				!strings.Contains(stdout.String(), tc.row) || !strings.Contains(stdout.String(), tc.wall) {
+				t.Fatalf("%v = (%d, %q, %q)", args, code, &stdout, &stderr)
+			}
+		})
 	}
 }
 
@@ -378,6 +444,108 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		{"shards/elsewhere.qnt", 0},
 		{"tests/models/other/x.qnt", 0},
 		{"unrelated.txt", 0},
+	} {
+		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
+		}
+	}
+}
+
+// A path the manifest names may be a symlink within the repository, which validation and the scratch
+// copy follow, so a change to its target selects the model as a change to the link does. A chain of
+// links selects on every link it passes through: retargeting the middle one changes what the copy
+// reads. A `..` after a link leaves the link's target, as the kernel and the copy walk it, not the
+// directory that holds the link.
+func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"inputs":[]`, `"inputs":[{"path":"inputs/data","depth":"ci","use":"go-test-data"},
+		{"path":"inputs/chain","depth":"ci","use":"go-test-data"},
+		{"path":"inputs/dotted","depth":"ci","use":"go-test-data"},
+		{"path":"linked/file.txt","depth":"ci","use":"go-test-data"}]`, 1)
+	root := runRepo(t, catalog)
+	for _, dir := range []string{"inputs", "shared/data", "shared/v1", "shared/v2/sub"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"shared/file.txt", "shared/v2/data.txt"} {
+		if err := os.WriteFile(filepath.Join(root, file), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"inputs/data": "../shared/data", "linked": "shared",
+		"inputs/chain": "../shared/current", "shared/current": "v1",
+		"inputs/dotted": "../shared/latest/../data.txt", "shared/latest": "v2/sub", // shared/v2/data.txt
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []selection.Model{{Model: m.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"inputs/data", 1},
+		{"linked", 1},
+		{"shared/data/new.txt", 1},
+		{"shared/file.txt", 1},
+		{"shared/other.txt", 0},
+		{"inputs/chain", 1},
+		{"shared/current", 1}, // The middle link: retargeting it reads another directory.
+		{"shared/v1/new.txt", 1},
+		{"shared/v2/new.txt", 0},
+		{"inputs/dotted", 1},
+		{"shared/latest", 1}, // Retargeting it moves what `..` leaves.
+		{"shared/v2/data.txt", 1},
+		{"shared/data.txt", 0}, // Where `..` would lead if it were applied before the link.
+	} {
+		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
+		}
+	}
+}
+
+// A symlink inside a directory the manifest names is followed by the scratch copy, through linked
+// directories too, so a change to its target selects the model. A link that forms a cycle ends the walk.
+func TestChangedSinceSelectsTheTargetOfASymlinkInsideANamedDirectory(t *testing.T) {
+	root := runRepo(t, lockCatalog)
+	for _, path := range []string{"shared/data.txt", "lib/README.md", "deep/file.txt", ".git/linked/x"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"model/data.txt": "../shared/data.txt", "model/lib": "../lib", "lib/more.txt": "../deep/file.txt", "model/loop": ".",
+		"model/.git": "../.git", // The copy leaves out .git, so nothing under it selects the model.
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []selection.Model{{Model: m.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"model/lock.qnt", 1},
+		{"shared/data.txt", 1},
+		{"lib/README.md", 1},
+		{"deep/file.txt", 1},
+		{"shared/other.txt", 0},
+		{"deep/other.txt", 0},
+		{".git/linked/x", 0},
 	} {
 		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)

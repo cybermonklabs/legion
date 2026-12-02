@@ -26,18 +26,38 @@ type treeOptions struct {
 func (s *session) inputs(model manifest.Model, use string) []string {
 	var paths []string
 	for _, input := range model.Inputs {
-		if input.Use == use && (input.Depth == "ci" || s.options.Depth == "deep") {
+		if input.Use == use && manifest.InputAt(input.Depth, s.options.Depth) {
 			paths = append(paths, input.Path)
 		}
 	}
 	return paths
 }
 
+// Quint callers can still enumerate their verdict rows without a tree when the limit ends.
+func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
+	tree, err := s.tree(ctx, model, opts)
+	if err != nil && limitDetail(ctx, "") != "" {
+		return "", nil
+	}
+	return tree, err
+}
+
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
+	if model.Kind == "quint" {
+		// Each Quint file the model imports from outside its directory, which validation requires
+		// an inputs entry to name, goes into every stage's tree.
+		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
+		if err != nil {
+			return "", err
+		}
+		for _, imp := range imports {
+			paths = append(paths, imp.Path)
+		}
+	}
 	copyCode := opts.lean || opts.test != nil
 	for path := range opts.patched {
 		paths = append(paths, path)
@@ -54,6 +74,9 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -117,7 +140,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}
@@ -167,8 +190,8 @@ func copyPaths(ctx context.Context, source, target string, paths []string) error
 }
 
 func copyPath(ctx context.Context, root *os.Root, source, target string, info fs.FileInfo, parents []fs.FileInfo, verbatim bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	if info.IsDir() {
 		for _, parent := range parents {
@@ -189,7 +212,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 				return err
 			}
 			name := entry.Name()
-			if !verbatim && (name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake") {
+			if !verbatim && manifest.SkippedInCopy(name) {
 				continue
 			}
 			p := filepath.Join(source, name)

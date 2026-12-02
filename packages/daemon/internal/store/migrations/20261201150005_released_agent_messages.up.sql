@@ -5,7 +5,7 @@
 -- an idle release of its issue pod, or a project's pause) as it answers for any stopped agent, and
 -- gives that agent everything else it does not answer through one outbox row, which is for waking
 -- the claim and delivering the message once the woken session holds its role: the outbox kind
--- agent_message (record.AgentMessage), which 20261201150008_outbox_kinds_with_the_agent_message
+-- agent_message (record.AgentMessage), which 20261202074000_outbox_kinds_with_the_agent_message
 -- adds to the outbox's kind check.
 --
 -- answer_questions.wake marks a question whose claim was released when the loop received or
