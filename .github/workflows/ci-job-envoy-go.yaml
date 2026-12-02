@@ -214,10 +214,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
-    # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows and the
-    # production build's six, 230 minutes at most after about 2 of setup and the seconds of the
-    # production build's check, then the CPU record's 3, so 238.
-    timeout-minutes: 238
+    # -timeout: twelve of the rows whose bound is on time, five of the race-impossible rows,
+    # and one for all six production-build packages. Allow 180 minutes for the tests and
+    # eight for setup, reports and the CPU record.
+    timeout-minutes: 188
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -236,7 +236,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 238 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 188 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -331,12 +331,7 @@ jobs:
       # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
       - name: Test the production build untagged
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-cmd-dispatch.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheProductionBuildLinksNoTestSupportPackage|TestTheProductionBuildRefusesEachTestSetting|TestTheProductionBuildServesNoHook)$' ./cmd/dispatch/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestAMisnamedAbsentRowLogsInTheProductionBuild|TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce|TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured|TestTheProductionTableMountsNoHook|TestThePublicDocumentsHoldNoTestHook)$' ./internal/dispatch/api/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-internal-dispatch-docs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestARolledBackWriteIsNoAuthorOfTheNextVersion|TestFailedLiveWritesReloadTheDurableDocument|TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened)$' ./internal/dispatch/docs/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-internal-dispatch-pmdoc.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheProductionBuildRefusesToCreateAStagedElement)$' ./internal/dispatch/pmdoc/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-internal-dispatch-embedqueue.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheCountsLoopRecountsAtLeastEveryElevenMinutes)$' ./internal/dispatch/embedqueue/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production-internal-session.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence|TestPutClearingGapDecidesFromEachPassRecord)$' ./internal/session/
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/production.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence|TestAMisnamedAbsentRowLogsInTheProductionBuild|TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce|TestARolledBackWriteIsNoAuthorOfTheNextVersion|TestFailedLiveWritesReloadTheDurableDocument|TestPutClearingGapDecidesFromEachPassRecord|TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened|TestTheCountsLoopRecountsAtLeastEveryElevenMinutes|TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured|TestTheProductionBuildLinksNoTestSupportPackage|TestTheProductionBuildRefusesEachTestSetting|TestTheProductionBuildRefusesToCreateAStagedElement|TestTheProductionBuildServesNoHook|TestTheProductionTableMountsNoHook|TestThePublicDocumentsHoldNoTestHook)$' ./cmd/dispatch/ ./internal/dispatch/api/ ./internal/dispatch/docs/ ./internal/dispatch/pmdoc/ ./internal/dispatch/embedqueue/ ./internal/session/
         working-directory: packages/envoy
       # Fails unless each test named above reported a top-level pass of its own.
       # why: .github/ci-notes/ci-job-envoy-go.md#the-production-builds-untagged-tests
@@ -347,7 +342,7 @@ jobs:
             | [$names | splits(" ") | select(IN($passed[]) | not)]
             | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"
               else "::error::the untagged run of the production build reported no pass of \(join(", ")): a -run that matches no test passes, so each named test must report a pass of its own, and a pass of a subtest, whose Test holds a /, is none\n" | halt_error(1) end
-          ' "$RUNNER_TEMP/go-test-events/production-cmd-dispatch.jsonl" "$RUNNER_TEMP/go-test-events/production-internal-dispatch-api.jsonl" "$RUNNER_TEMP/go-test-events/production-internal-dispatch-docs.jsonl" "$RUNNER_TEMP/go-test-events/production-internal-dispatch-pmdoc.jsonl" "$RUNNER_TEMP/go-test-events/production-internal-dispatch-embedqueue.jsonl" "$RUNNER_TEMP/go-test-events/production-internal-session.jsonl"
+          ' "$RUNNER_TEMP/go-test-events/production.jsonl"
         working-directory: packages/envoy
       - name: Report the CPU time of each test binary
         if: always()

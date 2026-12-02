@@ -219,9 +219,9 @@ jobs:
       # The production build's vet: every package of the module, its tests included, with no tag,
       # as the production build compiles them. A test hook and a test seam build under
       # `//go:build testhooks` alone, so a file that names one and does not carry the tag (or, with
-      # a tag of its own, `X && testhooks`) fails here; the `!testhooks` twins and their tests are
-      # vetted here and in no tagged step. ci_job_reads.py's PRODUCTION_BUILD_STEPS names it, so
-      # check-ci-filters.sh's rule 28 lets it pass no tag.
+      # a tag of its own, `X && testhooks`) fails here. The Darwin vet also compiles the
+      # `!testhooks` twins and their tests in its sets without testhooks. PRODUCTION_BUILD_STEPS
+      # names this step, so check-ci-filters.sh's rule 28 lets it pass no tag.
       - name: Vet the production build untagged
         run: go vet ./...
         working-directory: packages/envoy

@@ -30,15 +30,9 @@ func init() {
 		"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	}
 	maps.Copy(readRowDrives, hooks)
-	for _, copied := range []struct{ v2, v1, target string }{
-		{"/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms"},
-		{"/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes"},
-		{"/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters"},
-		{"/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms"},
-		{"/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued"},
-	} {
-		drive := hooks["GET /api/v1"+copied.v1]
-		drive.target = "/api/v2" + copied.target
-		readRowDrives["GET /api/v2"+copied.v2] = drive
-	}
+	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
+	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
+	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
+	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 }

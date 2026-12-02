@@ -66,6 +66,9 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // lightweight tag can be moved, so the pin is the commit. Two other places hold the same commit:
 // FIRST_ROLLOUT_COMMIT in ci.yaml's dispatch-two-builds job, and DISPATCH_E2E_FIRST_ROLLOUT_COMMIT,
 // which that job gives the browser run against the first-rollout build.
+// This build predates the testhooks tag and needs DISPATCH_TEST_HOOKS=1 to turn its hooks on.
+// When the last pin to a build from before the tag moves to a tagged build, remove the
+// setting from the launchers and remove its row from dispatchd-test's settings table.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // previousBuildParts is every part of a previous build's directory a row reads, as

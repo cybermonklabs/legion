@@ -512,7 +512,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			return answer.status, answer.body.Bytes()
 		}
 	case hookPublishFrame:
-		memory, ok := hookAgentStream(s.deps.AgentStream)
+		memory, ok := s.deps.AgentStream.(*agentstream.Memory)
 		if !ok {
 			return testHookFailure(http.StatusServiceUnavailable, "STREAM_UNAVAILABLE",
 				"a process's relay takes frames from sessions, not from a test hook")

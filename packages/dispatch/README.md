@@ -380,8 +380,10 @@ B then runs that envoy-dispatch and serves that web dist (both paths absolute or
 `packages/envoy`). `build-dispatch-build.sh` builds a commit whose tree holds the `testhooks` tag
 with that tag. A build from before the tag mounts its hooks and takes the `DISPATCH_TEST_*`
 settings only with `DISPATCH_TEST_HOOKS=1`, which `run-server.sh` sets for every server it
-starts, for one release (`test-hooks-setting` in `e2e/acceptance/root-deletes.txt`);
-`dispatchd-test` takes it and ignores it. That build must be `legion-envoy-v30.11.0` or later,
+starts. `dispatchd-test` takes it and ignores it.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting
+from the launchers and remove its row from `dispatchd-test`'s settings table.
+That earlier build must be `legion-envoy-v30.11.0` or later,
 which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every
 project needs since migration `20261111210103`, it serves on the port the harness holds for it,
 as

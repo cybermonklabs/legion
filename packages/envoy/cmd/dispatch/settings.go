@@ -251,7 +251,7 @@ func refuseRemovedSettings(env settingValues) error {
 // DISPATCH_TEST_ variable this list does not hold, such as the tests' DISPATCH_TEST_DATABASE_URL
 // or dispatch-ui's DISPATCH_TEST_BUILD, is no setting of either build and is never read.
 var testSettingNames = []string{
-	"DISPATCH_TEST_HOOKS", // kept for one release: test-hooks-setting
+	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_MARK_WAIT",
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
@@ -313,7 +313,11 @@ type settingValue struct {
 // readSettings looks up every variable the table lists, every removed setting and each of
 // dispatchd-test's settings, once: in the production build that last read is only for the refusal.
 func readSettings(lookup func(string) (string, bool)) settingValues {
-	values := make(settingValues, len(settings)+len(removedSettings)+len(testSettingNames))
+	count := len(settings) + len(removedSettings)
+	if !testSettingsTaken {
+		count += len(testSettingNames)
+	}
+	values := make(settingValues, count)
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -327,8 +331,10 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, removed := range removedSettings {
 		read(removed.Name)
 	}
-	for _, name := range testSettingNames {
-		read(name)
+	if !testSettingsTaken {
+		for _, name := range testSettingNames {
+			read(name)
+		}
 	}
 	return values
 }

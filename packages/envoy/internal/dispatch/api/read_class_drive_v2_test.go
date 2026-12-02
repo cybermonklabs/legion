@@ -5,18 +5,20 @@ import (
 	"strings"
 )
 
+// copyRead gives the v2 route the v1 route's drive, with its target adjusted for v2.
+func copyRead(v2, v1, target string) {
+	drive := readRowDrives["GET /api/v1"+v1]
+	if target == "" {
+		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
+	} else {
+		drive.target = "/api/v2" + target
+	}
+	readRowDrives["GET /api/v2"+v2] = drive
+}
+
 // Each v2 read has a driven request, even where the main-side v1 drive's SQL assertion
 // applies unchanged. New paths and query keys are written explicitly where they differ.
 func init() {
-	copyRead := func(v2, v1, target string) {
-		drive := readRowDrives["GET /api/v1"+v1]
-		if target == "" {
-			drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
-		} else {
-			drive.target = "/api/v2" + target
-		}
-		readRowDrives["GET /api/v2"+v2] = drive
-	}
 	for _, path := range []string{
 		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",

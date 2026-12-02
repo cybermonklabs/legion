@@ -5,7 +5,7 @@ one's `# why:` line names the section below that holds the derivation it rests o
 other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`. A value's own arithmetic
 stays beside the value. The legs themselves, and the rows that run alone, are
 `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`. Every go test and go vet of the envoy
-module here passes its base tag, testhooks (`.github/scripts/ci_job_reads.py`'s `BASE_TAGS`),
+module here passes its base tag, testhooks (`.github/scripts/go_legs.py#BASE_TAGS`),
 joined with its own tag (`-tags natslive,testhooks`), but envoy-go-alone's step "Test the
 production build untagged".
 
@@ -80,15 +80,16 @@ documents' live write and compaction sweep, the staged element's refusal, the co
 loop, and the session registry's reads on the in-process NATS server `testnats.Start` runs, as the
 outbox rows of the step "Test the rows whose bound is on time, alone" do on the same runner. Every
 other step builds these packages under `testhooks`, where a hook's own code answers, so this is the
-one run of the twins. One go test per package, each writing its `go test -json` events to a report
-of its own, built from `PRODUCTION_TESTS` in `.github/ci-gates/envoy-go.py`;
-`.github/scripts/ci_job_reads.py`'s `PRODUCTION_BUILD_STEPS` names the step, so
-check-ci-filters.sh's rule 28 lets its lines pass no tag. Their pairs with the tagged runs of the
-same tests are declared in `.github/scripts/go_test_step_exceptions.py`.
+one test run of the twins. One `go test -json` runs all six packages with the 15 names in
+`.github/ci-gates/envoy-go.py#PRODUCTION_TESTS` and writes one report.
+`.github/scripts/ci_job_reads.py#PRODUCTION_BUILD_STEPS` names the step, so rule 28 of
+`check-ci-filters.sh` lets it run without the tag. One command adds 10 minutes to the job's
+timeout rather than the 60 minutes that six sequential commands would need.
+`.github/scripts/go_test_step_exceptions.py` lists the tests that also run with the tag.
 
 A `-run` that matches no test passes, so the step can pass with a named test gone, renamed or moved
 under the tag. The step after it, "Check each test of the production build passed untagged", reads
-its reports with jq and fails, naming each, unless every named test reported a `pass` event whose
+its report with jq and fails, naming each, unless every named test reported a `pass` event whose
 `Test` is the name itself; a subtest's `Test` holds a `/`, so its pass is none. The check is a step
 of its own: `.github/scripts/go-test-step-expansion.py`'s step reader, which
 `.github/scripts/go-test-step-expansion.test.sh` holds to every go test step, reads no other

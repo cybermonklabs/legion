@@ -7910,7 +7910,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := dispatchdTestBinary(t)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {

@@ -28,7 +28,6 @@ import (
 // refusal of each).
 func addTestSettingCases(cases map[string]func(t *testing.T)) {
 	maps.Copy(cases, map[string]func(t *testing.T){
-		// kept for one release: test-hooks-setting
 		"DISPATCH_TEST_HOOKS": func(t *testing.T) {
 			// Taken and ignored: with it, with 0 and without it, dispatchd-test boots to one
 			// configuration.
@@ -42,12 +41,13 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 			// hooks that close every open live socket, as a restart (1012) or the socket's age (4001)
 			// does. dispatchd-test serves them however it is set.
 			t.Run("router", func(t *testing.T) {
-				for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-					for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
+				for _, overrides := range []map[string]string{{}, {"DISPATCH_TEST_HOOKS": "1"}, {"DISPATCH_TEST_HOOKS": "0"}} {
+					router := routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{})
+					for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 						request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
 						request.Header.Set("Sec-Fetch-Site", "same-origin")
 						response := httptest.NewRecorder()
-						routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{}).ServeHTTP(response, request)
+						router.ServeHTTP(response, request)
 						if response.Code != http.StatusOK {
 							t.Errorf("%v: POST %s answered %d %s, want %d", overrides, hook, response.Code, response.Body.String(), http.StatusOK)
 						}
@@ -557,28 +557,24 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 // both.
 func nameMismatches(aName string, a []string, bName string, b []string) []string {
 	var mismatches []string
-	for _, name := range a {
-		if !slices.Contains(b, name) {
-			mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", aName, name, bName))
-		}
+	for _, name := range missing(a, b) {
+		mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", aName, name, bName))
 	}
-	for _, name := range b {
-		if !slices.Contains(a, name) {
-			mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", bName, name, aName))
-		}
+	for _, name := range missing(b, a) {
+		mismatches = append(mismatches, fmt.Sprintf("%s hold %s, which %s do not", bName, name, aName))
 	}
 	return mismatches
 }
 
 // dispatchd-test serves its hooks with no setting to turn them on: started with no
-// DISPATCH_TEST_HOOKS at all (NoHooksSetting), it answers the live rotate hook as the base, started
+// DISPATCH_TEST_HOOKS at all, it answers the live rotate hook as the base, started
 // with DISPATCH_TEST_HOOKS=1, answered it (200: INFRA-7385's base readings, hook-requests.md), and
 // its boot log says the agent conversation relay and the queue of targeted messages are the test
 // hooks' (testHookAgentStream, testHookAgentPublisher).
 func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NoHooksSetting: true})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Without: []string{"DISPATCH_TEST_HOOKS"}})
 	for _, variable := range process.Cmd.Env {
 		if strings.HasPrefix(variable, "DISPATCH_TEST_HOOKS=") {
 			t.Fatalf("dispatchd-test was started with %s, want no such setting", variable)

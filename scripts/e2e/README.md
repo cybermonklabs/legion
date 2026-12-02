@@ -4812,7 +4812,8 @@ It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a p
 The App key is what makes the delivery intake run at all, and every GitHub call it makes goes to the fake.
 The server also runs its delivery reconcile every two seconds, and its first pass as it starts (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s`, `DISPATCH_TEST_RECONCILE_AT_START=1`, settings of `dispatchd-test`), in place of the five minutes a deployment runs it at:
 the attribution case waits for one pass to re-judge two stored rows.
-A `DISPATCH_BIN` built from before the `testhooks` tag, such as the negative control's below, takes those settings only with `DISPATCH_TEST_HOOKS=1`, which the script sets for every server it starts, for one release (`test-hooks-setting` in `packages/dispatch/e2e/acceptance/root-deletes.txt`); `dispatchd-test` takes it and ignores it.
+A `DISPATCH_BIN` built from before the `testhooks` tag needs `DISPATCH_TEST_HOOKS=1` to turn its hooks on and take those settings.
+The script sets it for every server it starts. `dispatchd-test` takes it and ignores it.
 
 The driver, `verification-results.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
 It also runs the `dispatch` command as a process: the `bin/dispatch.ts` that `VERIFICATION_RESULTS_E2E_DISPATCH_CLI` names, else this checkout's `packages/envoy-client/bin/dispatch.ts`.
@@ -4936,7 +4937,10 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST /api/v1/issues/{key}/results`, the same run fails at `the-results-route-is-served` and stops there:
+The negative control uses the pull request's base commit, `cd99d1b266d7`.
+That build predates the `testhooks` tag and needs `DISPATCH_TEST_HOOKS=1` to turn its hooks on.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
+The base serves no `POST /api/v1/issues/{key}/results`, so the run fails at `the-results-route-is-served` and stops there:
 
 ```sh
 mkdir -p "$TMPDIR/base-src"

@@ -574,11 +574,12 @@
 #      a line's module is the one whose go.mod holds the directory its command runs in (the
 #      step's, moved by a `cd <dir>` line, a `cd <dir> &&` in front of the command and its
 #      `go -C`), so packages/envoy/infra and packages/daemon, modules of their own that link the
-#      production build, keep their flags. A line whose -tags the shell expands is refused, since
-#      whether it holds the tag is unknown; a vet over the tag sets go_build_tags.py prints (the
-#      darwin vets) passes, since the first set holds every tag a constraint of the module names
-#      and rule 20 holds the sets to every file. A step naming an audited script of such a module
-#      in a form no entry reads fails too, and so does a PRODUCTION_BUILD_STEPS entry naming a
+#      production build, keep their flags. The rule does not read a line whose directory the shell
+#      decides. A line whose -tags the shell expands is refused because its tags are unknown.
+#      Only the Darwin vet command that takes its flag from go_build_tags.py's generated sets
+#      passes without a literal tag. Rule 20 holds those sets to every file.
+#      A step naming an audited script of such a module in a form no entry reads fails too, as
+#      does a PRODUCTION_BUILD_STEPS entry naming a
 #      step no workflow has, or one that runs no line without the tag. A `go build` or `go run`
 #      line is neither, and passes: the production build is `go build ./cmd/dispatch`.
 #

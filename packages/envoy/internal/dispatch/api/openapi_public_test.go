@@ -29,7 +29,7 @@ var hookCodeNames = []string{
 // no hook.
 func TestThePublicDocumentsHoldNoTestHook(t *testing.T) {
 	t.Parallel()
-	files, err := RenderOpenAPI()
+	files, err := renderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}

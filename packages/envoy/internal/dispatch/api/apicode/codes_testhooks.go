@@ -18,7 +18,7 @@ func HookCodes() []Code { return slices.Clone(hookCodes) }
 // hookBoth is a test hook's code that both versions answer with one name and one status, as both
 // is the others'.
 func hookBoth(name string, status int) Code {
-	code := Code{name: name, status: status, v1Name: name, v1Status: status}
+	code := bothCode(name, status)
 	hookCodes = append(hookCodes, code)
 	return code
 }

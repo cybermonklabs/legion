@@ -28,12 +28,10 @@ What it checks, per Go module (packages/envoy and packages/daemon unless others 
     (`//go:build memory`), and refused in any other shape, since which build compiles it is then
     not known here.
 
-A module with a base tag (go_legs.py's BASE_TAGS: packages/envoy's `testhooks`, which every go
-test and go vet of it in CI passes) is read under that tag: its default build is the one
-`-tags testhooks` compiles, for its commands, its packages and its test binaries alike, so a
-package whose every file carries the tag is one, and a file of tag X that carries
-`X && testhooks` or `testhooks && X` is read under its one tag X, built with `-tags X,testhooks`.
-Any other shape that joins the base tag is refused, as any other compound line is.
+A module with a base tag (go_legs.py's BASE_TAGS) has its commands checked both without a tag
+and with that tag, such as packages/envoy's `testhooks`. Its test binaries are checked with the
+base tag. A file with `X && testhooks` or `testhooks && X` is read as one tag X and built with
+`-tags X,testhooks`. Any other compound constraint on a file that starts the binary is refused.
 
 The rule reads the source, not what a run does. Product code that starts the test binary through
 os.Executable on a test's behalf, with nothing in the test naming it, is not seen (the launcher's
@@ -69,7 +67,6 @@ DEFAULT_MODULES = [REPO / "packages" / "envoy", REPO / "packages" / "daemon"]
 FORBIDDEN = "github.com/testcontainers/"
 SELF_START = re.compile(r"\bos\.Args\[0\]|\bos\.Executable\(|\btestenv\.Executable\(")
 BARE_TAG = re.compile(r"^[A-Za-z0-9_.]+$")
-TAG = r"[A-Za-z0-9_.]+"
 EXCLUDED_BY_CONSTRAINTS = "build constraints exclude all Go files"
 PACKAGE_FIELDS = "ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,Imports,TestImports,XTestImports"
 
@@ -111,32 +108,12 @@ def go(module: Path, *args: str) -> str:
     return result.stdout
 
 
-def base_tag(module: Path):
-    """The module's base tag, go_legs.BASE_TAGS' entry for its directory under the repository, or
-    None for a module that has none."""
+def module_directory(module: Path) -> str:
+    """The module's directory relative to the repository, or empty for an external module."""
     try:
-        directory = module.resolve().relative_to(REPO.resolve()).as_posix()
+        return module.resolve().relative_to(REPO.resolve()).as_posix()
     except ValueError:
-        return None
-    return go_legs.BASE_TAGS.get(directory)
-
-
-def own_tag(constraint: str, base) -> str:
-    """A constraint as a build that passes the base tag reads it: `X && <base>` and `<base> && X`
-    are X, X one tag, and `<base>` alone is no constraint; any other line as written."""
-    if not base:
-        return constraint
-    if constraint == base:
         return ""
-    found = re.fullmatch(rf"({TAG})\s*&&\s*{re.escape(base)}|{re.escape(base)}\s*&&\s*({TAG})", constraint)
-    return (found.group(1) or found.group(2)) if found else constraint
-
-
-def joined(tag: str, base) -> str:
-    """The -tags value a build of `tag` passes in a module whose base tag is `base`."""
-    return ",".join(t for t in (tag, base) if t)
-
-
 
 
 def first_self_start_line(path: Path):
@@ -191,9 +168,9 @@ def helpers_that_start_the_binary(packages: list) -> dict:
     return helpers
 
 
-def self_starting_tests(packages: list, base=None) -> list:
-    """The test binaries of `packages` (listed under the module's base tag `base`, if it has one)
-    that start themselves, each with the -tags its build passes."""
+def self_starting_tests(packages: list, module: str) -> list:
+    """The test binaries of `packages` that start themselves, with the -tags to build each."""
+    base = go_legs.BASE_TAGS.get(module)
     helpers = helpers_that_start_the_binary(packages)
     found = []
     for package in packages:
@@ -209,7 +186,7 @@ def self_starting_tests(packages: list, base=None) -> list:
                     evidence = f"its tests import {imported}, which starts it ({helpers[imported]})"
                     break
         if evidence:
-            found.append(SelfStart(package["ImportPath"], joined("", base), evidence))
+            found.append(SelfStart(package["ImportPath"], go_legs.with_base_tag(module), evidence))
         tagged = {}
         for name in package.get("IgnoredGoFiles", []):
             if not name.endswith("_test.go"):
@@ -220,7 +197,7 @@ def self_starting_tests(packages: list, base=None) -> list:
                 continue
             constraints = go_build_tags.constraint_lines(path)
             constraint = constraints[0] if len(constraints) == 1 else ""
-            tag = own_tag(constraint, base)
+            tag = go_legs.own_constraint(constraint, base)
             if not BARE_TAG.fullmatch(tag):
                 shapes = f"one tag alone, nor one tag joined with the base tag {base}" if base else "one tag alone"
                 raise Refusal(
@@ -228,7 +205,7 @@ def self_starting_tests(packages: list, base=None) -> list:
                     f"the constraint '{constraint or '(its file name)'}', which is not {shapes}, "
                     f"so which build compiles it is not known here. Put that code in a file "
                     f"constrained by one tag alone, or teach this script the shape.")
-            tagged.setdefault(joined(tag, base), line)
+            tagged.setdefault(go_legs.with_base_tag(module, tag), line)
         for tags, line in sorted(tagged.items()):
             found.append(SelfStart(package["ImportPath"], tags, line))
     return found
@@ -277,11 +254,9 @@ def shown(chain: list) -> str:
     return " -> ".join(steps)
 
 
-def check_module(module: Path) -> Report:
-    report = Report()
-    base = base_tag(module)
-    build = ["-tags", base] if base else []
-    packages = go_build_tags.decode_stream(go(module, "list", *build, f"-json={PACKAGE_FIELDS}", "./..."))
+def command_binaries(module: Path, packages: list, tags: str, has_base: bool) -> list:
+    """The commands of this build, including stand-ins that `go list ./...` leaves out."""
+    build = ["-tags", tags] if tags else []
     mains = [p["ImportPath"] for p in packages if p.get("Name") == "main"]
     extra = testdata_dirs(packages, module)
     if extra:
@@ -294,13 +269,28 @@ def check_module(module: Path) -> Report:
             if p.get("Name") == "main":
                 mains.append(p["ImportPath"])
     if not mains:
+        return []
+    edges = graph(module, *build, *mains)
+    variant = f" (built with -tags {tags})" if tags else " (built with no tags)" if has_base else ""
+    return [Binary(main, edges, f"the command {main}", f"a command pays the init at every start{variant}")
+            for main in mains]
+
+
+def check_module(module: Path) -> Report:
+    report = Report()
+    directory = module_directory(module)
+    base = go_legs.with_base_tag(directory)
+    fields = f"-json={PACKAGE_FIELDS}"
+    if base:
+        untagged = go_build_tags.decode_stream(go(module, "list", fields, "./..."))
+        report.binaries.extend(command_binaries(module, untagged, "", has_base=True))
+    build = ["-tags", base] if base else []
+    packages = go_build_tags.decode_stream(go(module, "list", *build, fields, "./..."))
+    report.binaries.extend(command_binaries(module, packages, base, has_base=bool(base)))
+    if not report.binaries:
         raise Refusal("the module holds no main package, so this check saw no binary there: nothing was checked")
 
-    edges = graph(module, *build, *mains)
-    for main in mains:
-        report.binaries.append(Binary(main, edges, f"the command {main}", "a command pays the init at every start"))
-
-    report.self_starts = self_starting_tests(packages, base)
+    report.self_starts = self_starting_tests(packages, directory)
     by_tags = {}
     for start in report.self_starts:
         by_tags.setdefault(start.tags, []).append(start)

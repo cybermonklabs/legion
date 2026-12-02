@@ -238,10 +238,10 @@ fi
 # scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
 # one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
 # a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
-# two builds at once. That build gets the same environment: a release ignores a setting it does
-# not know and refuses only the ones it removed, none of which is set here, and a release from
-# before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_* settings below only with
-# the setting test_hooks_env gives it. A build the harness
+# two builds at once. That build gets the same environment. No removed setting is set here,
+# but the production build also refuses every named DISPATCH_TEST_* setting with a nonempty
+# value. A build from before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_*
+# settings below only with the setting test_hooks_env gives it. A build the harness
 # gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):
 # that release adopts the held socket (DISPATCH_LISTEN_FD) and knows
 # DISPATCH_DEV_SIGNIN_SHARED_KEY, so it starts on the port the caller holds for it and signs
@@ -453,7 +453,6 @@ fi
 # The switch below is for a server from before the testhooks tag, which DISPATCH_E2E_SERVER_BIN
 # may name (a previous release's build): such a build mounts its hooks and takes the DISPATCH_TEST_*
 # settings below only with it. dispatchd-test, the build above, takes it and ignores it.
-# kept for one release: test-hooks-setting
 test_hooks_env=(DISPATCH_TEST_HOOKS=1)
 # The settings that hold a secret, the caller's DATABASE_URL (password and all), the App key made
 # above and the sign-in keys (signin_secret_env), are exported and so reach the server through the

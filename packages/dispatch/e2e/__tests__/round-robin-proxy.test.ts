@@ -532,7 +532,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
             "  socket=listening",
             "fi",
             '[ -n "$fd" ] || fd=none',
-            // kept for one release: test-hooks-setting
+            // A build from before the testhooks tag needs this setting to turn its hooks on.
             'echo "given binary in $PWD with DISPATCH_TEST_HOOKS=$DISPATCH_TEST_HOOKS' +
               " DISPATCH_WEB_DIST=$DISPATCH_WEB_DIST DISPATCH_LISTEN_FD=$fd socket=$socket" +
               ' DISPATCH_PORT=$DISPATCH_PORT DISPATCH_SERVER_URL=$DISPATCH_SERVER_URL"',
@@ -553,7 +553,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         const { code, stdout } = await run(["bash", runServer], environment);
         expect(code).toBe(0);
         expect(stdout).toBe(
-          // kept for one release: test-hooks-setting
           `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
             "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
             "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
@@ -580,7 +579,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         const port = /DISPATCH_PORT=([1-9][0-9]*) /.exec(held.stdout)?.[1];
         expect(port).toBeDefined();
         expect(held.stdout).toBe(
-          // kept for one release: test-hooks-setting
           `given binary in ${envoyDirectory} with DISPATCH_TEST_HOOKS=1 DISPATCH_WEB_DIST=/given/web ` +
             `DISPATCH_LISTEN_FD=3 socket=listening DISPATCH_PORT=${port} ` +
             `DISPATCH_SERVER_URL=http://127.0.0.1:${port}\n`

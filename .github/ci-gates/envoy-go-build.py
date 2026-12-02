@@ -17,7 +17,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
              ["./cmd/dispatch", "./cmd/listener"], mode="build"),
     # The production build's vet, untagged: every package of the module, its tests included, as
     # the build with no tag compiles them, so a file that names a tag-only symbol without the tag
-    # fails here; the `!testhooks` files are in this closure and in no tagged one.
+    # fails here. The Darwin vet also compiles the `!testhooks` twins in its sets without testhooks.
     step_run("envoy-go-build", PRODUCTION_VET_STEP, "go vet ./...", ENVOY, ["./..."], mode="vet"),
     # The architecture-note and spec-file rules and their commands: the closure of the five
     # packages, tests, testdata and all, built from the list `.github/go-legs.yaml#elsewhere`

@@ -103,11 +103,13 @@ import ci_filter_coverage
 import ci_job_reads as reads
 
 
-def derived(root, lane):
+def derived(root, lane, base=""):
+    if base:
+        reads.BASE_TAGS[root] = base
     reads.ENVOY_RACE_LANE = (reads.RaceJob("a-race-job", "Race-test the packages", "30m", tuple(
         reads.RacePackage(p.removesuffix("/..."), tree=p.endswith("/...")) for p in lane.split())),)
     try:
-        return reads.race_impossible_script(reads.race_impossible_tests(root))
+        return reads.race_impossible_script(reads.race_impossible_tests(root), module=root)
     except ValueError as refusal:
         return f"RAISED: {refusal}"
 
@@ -3433,6 +3435,14 @@ run_check "$root"
 check "passes: the first set holds every tag a constraint of the module names, and rule 20 holds the sets" \
   "$(is "$status" 0)"
 
+echo "case: an untagged test compile after a vet over generated tag sets"
+replace "$root/.github/workflows/ci.yaml" '          done <<< "$flags"' \
+  $'          done <<< "$flags"\n          go test -c ./lib'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names only the test compile, not the vet that consumes the generated flag" \
+  "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with no -tags: `go test -c ./lib`')"
+
 echo "case: a step of a workflow ci.yaml does not call"
 root=$(fixture base-tag-fill)
 base_module "$root"
@@ -6314,8 +6324,12 @@ print(",".join(sorted(NOT_TAGS - toolchain)))
 PY
 )
 check "the one name beyond the toolchain's is odatrace" "$(is "$patched" odatrace)"
-check "and forced-order.sh passes -tags odatrace to go" \
-  "$(contains "$(<"$script_dir/../../packages/envoy/scripts/forced-order.sh")" '^flags=(.* -tags odatrace .*)$')"
+check "and forced-order.sh passes its tags through flags" \
+  "$(contains "$(<"$script_dir/../../packages/envoy/scripts/forced-order.sh")" '^flags=(.* -tags "\$tags" -race)$')"
+check "and those tags default to odatrace" \
+  "$(contains "$(<"$script_dir/../../packages/envoy/scripts/forced-order.sh")" '^tags=odatrace$')"
+check "and the envoy build adds testhooks" \
+  "$(contains "$(<"$script_dir/../../packages/envoy/scripts/forced-order.sh")" '^  tags=odatrace,testhooks$')"
 
 # The typecheck step's own run text, taken from its workflow, over a module with one tag and a
 # file under its negation that does not compile: the script's last set is the one with no tag,
@@ -7689,11 +7703,11 @@ check "naming the table" \
 # packages/envoy under //go:build !race or behind raceEnabled makes check-ci-filters.sh fail
 # naming that step. Only the repository's own tree holds that.
 
-# derived <root> <lane>: the step script ci_job_reads.py's walk builds over <root>, with the race
+# derived <root> <lane> [base-tag]: the step script ci_job_reads.py's walk builds over <root>, with the race
 # lane replaced by <lane>, a space-separated list of package paths under <root> ("pkg" for the
 # package alone, "pkg/..." for the tree). Echoes "RAISED: <what it refused>" when the walk
 # refuses what it reads.
-derived() { ask derived "$1" "$2"; }
+derived() { ask derived "$@"; }
 
 # race_tree: a lane of two packages, one of them a tree, holding every form the walk reads. Echoes
 # its root.
@@ -7872,13 +7886,16 @@ printf '//go:build testhooks\n\npackage pkg\n\nimport "testing"\n\nfunc TestHook
 printf '//go:build natslive && testhooks\n\npackage pkg\n\nimport "testing"\n\nfunc TestLiveHooked(t *testing.T) {}\n' \
   > "$root/pkg/live_hooks_test.go"
 out=$(derived "$root" "pkg")
-check "names the tests of both orders of !race and the base tag, and the base-tag test that reads raceEnabled" \
-  "$(is "$out" 'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-pkg.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -timeout 10m -run '^(TestHookedSmaller|TestNoRaceHooked|TestNoRaceHookedReversed)\$' ./pkg")"
+check "refuses the same compound constraint for a module without that base tag" \
+  "$(contains "$out" 'RAISED: .* `//go:build !race && testhooks` names race in a form ci_job_reads.py does not read')"
+out=$(derived "$root" "pkg" testhooks)
+check "passes the base tag and names the tests of both orders of !race and the base tag, and the base-tag test that reads raceEnabled" \
+  "$(is "$out" 'gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-pkg.jsonl" --format standard-quiet --raw-command -- go test -json'" -count=1 -tags testhooks -timeout 10m -run '^(TestHookedSmaller|TestNoRaceHooked|TestNoRaceHookedReversed)\$' ./pkg")"
 echo "case: a //go:build that joins race with the base tag in a form the walk does not read"
 root="$work/race-base-tag-unread"
 mkdir -p "$root/pkg"
 printf '//go:build !race || testhooks\n\npackage pkg\n\nfunc TestLambda(t *testing.T) {}\n' > "$root/pkg/x_test.go"
-out=$(derived "$root" "pkg")
+out=$(derived "$root" "pkg" testhooks)
 check "refuses it, naming the line as written" \
   "$(contains "$out" 'RAISED: .*x_test.go'"$colon"' `//go:build !race || testhooks` names race in a form ci_job_reads.py does not read')"
 

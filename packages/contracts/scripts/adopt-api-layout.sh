@@ -29,8 +29,8 @@
 #      emitted from its Go and the files that reads.
 #   3. The generated types are rendered again from the documents the tree now holds.
 #   4. Each module leaves the commit (`git rm --cached`, `jj file untrack`) and stays on disk,
-#      ignored: main holds neither in a commit and every `bun install` renders both. A branch that
-#      changed one met main's deletion as a conflict, which this resolves.
+#      ignored: main tracks none of the three modules, and every `bun install` renders all three.
+#      A branch that changed one met main's deletion as a conflict, which this resolves.
 #   5. It fails while the commit still holds a module, so a merge that would carry one back stops
 #      here rather than reaching main.
 #

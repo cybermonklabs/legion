@@ -436,8 +436,9 @@ a module's document and the generator in the module's place
 (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
 gate to them. The contracts package's own program holds the /api/v2 module, and the
 contracts gate takes the whole package. The Go the documents are
-emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares that Go and the public documents.
+emitted from is not named here. Envoy-go-build's two `openapi --check` steps check it: the
+production build checks the two public documents, and `-tags testhooks` checks all three.
+The envoy-go-build gate declares that Go and all three documents.
 
 ## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
 
@@ -3424,7 +3425,7 @@ hooks' own document too), the vet of the module as darwin compiles it, the untag
 production build (`go vet ./...`, the oracle that every file naming a symbol only the
 `testhooks` build declares carries that tag), the check that no
 migration a database may have run is edited, and the build and pack of the envoy commands. Its
-go tests pass the module's base tag, testhooks, as every go test of the module in CI does. It
+go tests pass the module's base tag, testhooks. It
 also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
 internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
 one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
@@ -3529,15 +3530,14 @@ texts and the legs' `-skip` are both built from:
   `//go:build !race` and `raceEnabled`, as that step's are.
 
 It also runs the tests of the production build with no tag, the one untagged go test of the module
-in CI (`PRODUCTION_BUILD_STEPS` in `.github/scripts/ci_job_reads.py`, which check-ci-filters.sh's
+in CI (`.github/scripts/ci_job_reads.py#PRODUCTION_BUILD_STEPS`, which check-ci-filters.sh's
 rule 28 reads): every test of a `//go:build !testhooks` file, and each row that runs a production
-path through a `!testhooks` twin and passes only on its production answer, by name, one go test per
-package (`PRODUCTION_TESTS` in `.github/ci-gates/envoy-go.py`). Every other step builds those
-packages under `testhooks`, so this is the one run of the twins. The rows that start the
+path through a `!testhooks` twin and passes only on its production answer. One `go test -json`
+runs all six packages with those test names (`.github/ci-gates/envoy-go.py#PRODUCTION_TESTS`).
+Every other test step builds those packages under `testhooks`. The rows that start the
 production binary need the job's Postgres, and the session registry's rows the in-process NATS
 server `testnats.Start` runs, as the outbox rows above do. A `-run` that matches no test passes, so
-the step after it reads the step's `go test -json` reports and fails unless each name reported a
-pass of its own.
+the step after it reads the JSON event report and fails unless each name reported a pass of its own.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -3874,7 +3874,7 @@ Its own filter is the closure of this one package, not packages/envoy/**, so a c
 elsewhere in the module does not start this job. No Bun: no test file here runs it, and no
 job of this lane installs it. It runs under -race because a read that walks a live document
 without its lock races the room's peers, which no ordinary run shows
-(`packages/envoy/internal/dispatch/docs/live_read_race_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
+(`packages/envoy/internal/dispatch/docs/live_read_race_hooks_test.go#TestReadsOfALiveDocumentRunBesideItsPeers`,
 LEGION-499).
 
 The same run is the package's run under Go's cleanup detector: GODEBUG=checkfinalizers=1 makes
@@ -3900,9 +3900,9 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
 row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
 resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag, so
+which took envoy-go red at 600 s (run 37116639565). They build under `memory && testhooks`, so
 envoy-go's unit run leaves them out and this job runs them with a deadline of its own. It runs
-only the tests the tag adds: `-tags memory ./cmd/dispatch` would run the package's untagged
+only the tests `memory` adds: `-tags memory,testhooks ./cmd/dispatch` would also run the package's regular
 tests a second time, envoy-go's unit step having run them already, so the -run comes from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
@@ -3922,13 +3922,13 @@ Dispatch tests have ended by then.
 The two-process tests (packages/envoy/cmd/dispatch/multiprocess_test.go, INFRA-66): each row
 starts two real envoy-dispatch processes against one Postgres and one NATS - which is what
 production runs - and drives them over HTTP, their own logs and NATS's own consumer and
-stream reads. They build only under the `multiprocess` tag, so envoy-go's unit run leaves
+stream reads. They build under `multiprocess && testhooks`, so envoy-go's unit run leaves
 them out, and they are a job of their own for the reason dispatch-memory is: envoy-go's unit
 step runs under go test's default ten-minute package deadline, which the memory tests
 already took red at 600 s (run 37116639565), and one row here waits out a durable hand-over
 or a maintenance loop's tick, tens of seconds each. Each row's NATS runs in its own test
 process (internal/testnats), so the job needs no container runtime of its own. It runs only
-the tests the tag adds: `-tags multiprocess ./cmd/dispatch` would run the package's untagged
+the tests `multiprocess` adds: `-tags multiprocess,testhooks ./cmd/dispatch` would also run the package's regular
 tests a second time, envoy-go's unit step having run them already, so the -run comes from
 .github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
@@ -3943,7 +3943,7 @@ The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row s
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+build under `twobuild && testhooks` and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
@@ -4022,8 +4022,8 @@ after it downloaded more: 66 modules in dispatch-memory's memory step, which the
 44 s before its first test ran (job 139546656768), and 101 in envoy-go-race's race step (job
 139546656393). Each push to main fills the entry with the test binary of every package of the
 envoy module, so it holds every module those steps download and the plain objects of every
-package they build. The two plain jobs build cmd/dispatch's tests under `-tags memory` and
-`-tags multiprocess`, so they reuse the entry's modules and the objects of the packages the tag
+package they build. The two plain jobs build cmd/dispatch's tests under `-tags memory,testhooks` and
+`-tags multiprocess,testhooks`, so they reuse the entry's modules and the objects of the packages the suite tag
 leaves as they are; the two race jobs reused its modules, and the ceiling step's plain `go run`,
 since a `-race` build compiles every package again, which go-envoy-race now gives them. The
 restore costs the entry's download: 17 to 21 s in envoy-go on the same arm64 runner (12 jobs of

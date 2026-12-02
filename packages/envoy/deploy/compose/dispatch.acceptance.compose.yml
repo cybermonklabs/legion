@@ -34,7 +34,6 @@ services:
       dockerfile: packages/envoy/docker/Dockerfile
       target: dispatchd-test
     network_mode: host
-    entrypoint: ["/usr/local/bin/dispatchd-test"]
     depends_on:
       postgres-acceptance:
         condition: service_healthy

@@ -219,10 +219,15 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 		}
 	}
 	if len(failures) > 0 {
-		sort.Strings(failures)
-		return nil, fmt.Errorf("emit the OpenAPI documents:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
+		return nil, fmt.Errorf("emit the OpenAPI documents:\n\t%s", joinOpenAPIFailures(failures))
 	}
 	return documents, nil
+}
+
+// joinOpenAPIFailures sorts failures in place and lists each distinct failure once.
+func joinOpenAPIFailures(failures []string) string {
+	sort.Strings(failures)
+	return strings.Join(slices.Compact(failures), "\n\t")
 }
 
 // openAPIDocument builds the document of one version, and answers the emitter beside it, whose

@@ -88,6 +88,9 @@ jobs:
       # lightweight and no ruleset protects it, so it can move: the commit is the pin.
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
       # commit.
+      # This build predates the testhooks tag and needs DISPATCH_TEST_HOOKS=1 to turn its hooks on.
+      # When the last pin to a build from before the tag moves to a tagged build, remove the
+      # setting from the launchers and remove its row from dispatchd-test's settings table.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in

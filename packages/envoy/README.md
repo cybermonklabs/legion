@@ -122,11 +122,11 @@ go vet ./...
 ```
 
 `testhooks` is this module's base tag: the test hooks, and the seams only a test sets, build
-under it alone, so every `go test` and `go vet` passes it, joined with a suite's own tag
-(`-tags natslive,testhooks`). The untagged `go build ./cmd/dispatch` is the production
-build, which serves no hook and refuses every `DISPATCH_TEST_*` setting, and the untagged
-`go vet ./...` vets that build. `dispatchd-test`, the tagged build, is the server the
-end-to-end tests start (`cmd/dispatch/README.md`, "dispatchd-test").
+under it alone. Pass it to `go test` and `go vet`, joined with a suite's own tag (`-tags natslive,testhooks`).
+CI runs two checks without it: `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone.
+The untagged `go build ./cmd/dispatch` builds the production server, which serves no hook and
+refuses every nonempty `DISPATCH_TEST_*` setting it names. The end-to-end tests start
+`dispatchd-test`, the tagged build (`cmd/dispatch/README.md`, "dispatchd-test").
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's

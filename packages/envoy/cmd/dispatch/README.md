@@ -658,11 +658,14 @@ A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
 `dispatchd-test openapi` writes the hooks' own OpenAPI document beside the two public ones (Routes, below).
 
 A test hook, and a seam only a test sets, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value (`cmd/dispatch/AGENTS.md`).
-So every `go test` and `go vet` of the module passes `-tags testhooks` (Tests, below), and the untagged `go vet ./...` fails on a file that names a tag-only symbol without the tag.
+Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
+CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
+The untagged vet fails if a file names a tag-only symbol without the tag.
 
 A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.
-So every launcher that can start such a build still sets `DISPATCH_TEST_HOOKS=1`, for one release (`test-hooks-setting` in `packages/dispatch/e2e/acceptance/root-deletes.txt`).
+Every launcher that can start such a build sets it.
 `dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
+When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
 
 ## Webhook redelivery
 
@@ -2062,6 +2065,7 @@ On the previous build it makes a document again where this build removed one, an
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
+That pinned build predates the tag and needs the setting to turn its hooks on. The deletion rule is in [dispatchd-test](#dispatchd-test) above.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.

@@ -89,7 +89,11 @@ func declare(c Code) Code {
 
 // both is a code both versions answer with one name and one status.
 func both(name string, status int) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status})
+	return declare(bothCode(name, status))
+}
+
+func bothCode(name string, status int) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status}
 }
 
 // renamed is a code /api/v2 answers under another name than /api/v1 does, at one status.

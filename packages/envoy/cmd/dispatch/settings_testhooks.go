@@ -18,7 +18,6 @@ const testSettingsTaken = true
 // them last, in this order, and the production build prints none of them. testSettingNames lists
 // the same names, in the same order, for the production build's refusal.
 var testSettingRows = []setting{
-	// kept for one release: test-hooks-setting
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for a build from before that tag, which mounted the hooks and took those settings only with it. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",

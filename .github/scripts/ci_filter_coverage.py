@@ -3316,10 +3316,23 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
 CD_LINE = re.compile(r"cd\s+(\S+)")
 # A line that moves its own command: `cd <directory> && go …`, `(cd <directory> && go …)`.
 CD_PREFIX = re.compile(r"\(?\s*cd\s+(\S+)\s*&&")
-# The form of a vet over the tag sets .github/scripts/go_build_tags.py prints
-# (ci_job_reads.darwin_vet_script): the step takes them into a variable and passes each as the
-# whole `-tags=` flag of its go vet, so the line itself writes no -tags.
-TAG_SETS_STEP = re.compile(r"\$\(python3 [^)\n]*\.github/scripts/go_build_tags\.py ")
+# The tag-set loop emitted by ci_job_reads.darwin_vet_script and used by the cache fill.
+DARWIN_TAG_SETS = re.compile(r"flags=\$\(python3 \S*\.github/scripts/go_build_tags\.py \. darwin arm64\)")
+DARWIN_TAG_VET = 'GOOS=darwin GOARCH=arm64 go vet "$flag" ./...'
+
+
+def generated_darwin_vets(lines: list) -> set:
+    """Indices of vet commands whose flag comes from go_build_tags.py in the same loop."""
+    vets = set()
+    for start, line in enumerate(lines):
+        if not DARWIN_TAG_SETS.fullmatch(line) or lines[start + 1:start + 2] != ["while IFS= read -r flag; do"]:
+            continue
+        vet = start + 2
+        if lines[vet:vet + 1] == ['echo "Vetting for darwin with $flag"']:
+            vet += 1
+        if lines[vet:vet + 2] == [DARWIN_TAG_VET, 'done <<< "$flags"']:
+            vets.add(vet)
+    return vets
 
 
 def moved(directory, to: str):
@@ -3332,12 +3345,13 @@ def moved(directory, to: str):
 
 
 def go_lines_by_directory(workdir: str, script: str) -> list:
-    """The go test and go vet lines of a script that runs in `workdir`, each with the directory its
-    go command runs in: the script's, moved by each `cd <directory>` line before it, by a `cd
-    <directory> &&` in front of the command and by its `go -C`; None where the shell would decide
-    it. No other shell syntax is read."""
+    """Each go test or go vet line, its working directory, and whether it consumes a generated
+    Darwin tag set. A `cd <dir>`, a `cd <dir> &&` prefix or a `go -C` moves the directory. A
+    directory the shell decides is None. No other shell syntax is read."""
     here, found = workdir, []
-    for line in script_lines(script):
+    lines = script_lines(script)
+    generated = generated_darwin_vets(lines)
+    for index, line in enumerate(lines):
         whole = CD_LINE.fullmatch(line)
         if whole:
             here = moved(here, whole.group(1))
@@ -3351,7 +3365,7 @@ def go_lines_by_directory(workdir: str, script: str) -> list:
             where = moved(where, prefix.group(1))
         if go.group(1):
             where = moved(where, go.group(1))
-        found.append((where, line))
+        found.append((where, line, index in generated))
     return found
 
 
@@ -3377,10 +3391,10 @@ def check_base_tags(data, documents: dict, problems: list[Annotation]) -> list:
     module is the one whose go.mod holds the directory its command runs in (go_lines_by_directory,
     module_dir), so packages/envoy/infra and packages/daemon, modules of their own, are not the
     envoy module's. A line's tags are its last -tags (line_tags); one the shell expands is refused,
-    since whether it holds the tag is unknown. A vet over go_build_tags.py's sets (TAG_SETS_STEP)
-    passes: the first set holds every tag a constraint of the module names, the base tag among them
-    as soon as a file does, and rule 20 holds the sets to every file go builds under some tags. A
-    step that names an audited script of such a module in a form no entry reads is refused, as
+    since whether it holds the tag is unknown. Only a vet line that consumes the flags from
+    go_build_tags.py (generated_darwin_vets) passes without a literal tag. Rule 20 holds those tag
+    sets to every file go builds under some tags. A step that names an audited script of such a
+    module in a form no entry reads is refused, as
     rule 15 refuses one. So is an entry of PRODUCTION_BUILD_STEPS that names a step no workflow
     has, or a step that runs no such line without the tag. A refusal names the workflow file, the
     job, the step and the first line, and says to pass the tag or list the step. Returns the
@@ -3413,17 +3427,14 @@ def check_base_tags(data, documents: dict, problems: list[Annotation]) -> list:
                     continue
                 pairs = (go_lines_by_directory(workdir, run) if reading is None
                          else go_lines_by_directory(reading.entry.module, reading.script))
-                ours = [(module, line) for module, line in
-                        ((None if where is None else module_dir(where), line) for where, line in pairs)
-                        if module in base_tags]
+                ours = [(module_dir(where), line, generated) for where, line, generated in pairs if where is not None]
+                ours = [(module, line, generated) for module, line, generated in ours if module in base_tags]
                 if not ours:
                     continue
                 steps += 1
                 lines += len(ours)
-                takes_sets = TAG_SETS_STEP.search(run)
-                missing = [(module, line, tags) for module, line in ours for tags in [line_tags(line)]
-                           if not (takes_sets and tags == frozenset())
-                           and (tags is None or base_tags[module] not in tags)]
+                missing = [(module, line, tags) for module, line, generated in ours if not generated
+                           for tags in [line_tags(line)] if tags is None or base_tags[module] not in tags]
                 if not missing:
                     continue
                 if key in exempt:

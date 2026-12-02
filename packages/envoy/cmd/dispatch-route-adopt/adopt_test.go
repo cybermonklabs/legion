@@ -1052,6 +1052,8 @@ func TestTheSplitterIsDeterministic(t *testing.T) {
 	}
 }
 
+var testHookField = regexp.MustCompile(`\n\tTestHook: +true,\n`)
+
 // A test hook's route file builds only under the testhooks tag, as each of package api's does: the
 // splitter opens the file of each row of the frozen table's hooks block (its 15 hooks) with
 // `//go:build testhooks` and a blank line above the package clause, and the file of no other row.
@@ -1070,7 +1072,7 @@ func TestTheSplitterWritesEachHookRouteFileUnderTheTesthooksTag(t *testing.T) {
 	}
 	hooks := 0
 	for name, content := range files {
-		hook := regexp.MustCompile(`\n\tTestHook: +true,\n`).Match(content)
+		hook := testHookField.Match(content)
 		tagged := bytes.HasPrefix(content, []byte("//go:build testhooks\n\npackage api\n"))
 		if hook {
 			hooks++

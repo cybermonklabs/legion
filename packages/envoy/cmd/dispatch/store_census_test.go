@@ -710,7 +710,7 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 // deployment runs once the new binary serves.
 func runBackfill(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-graph-store")
+	code, out := runDispatchCommand(t, dispatchdTestBinary(t), databaseURL, "backfill-graph-store")
 	t.Logf("backfill-graph-store:\n%s", out)
 	if code != 0 {
 		t.Fatalf("backfill-graph-store exited %d", code)
@@ -1269,11 +1269,11 @@ type kindCensus struct {
 	addressesPastBound int64
 }
 
-// runStoreCensus runs `envoy-dispatch census --store` on this build and answers what it printed,
+// runStoreCensus runs `dispatchd-test census --store` on this build and answers what it printed,
 // one entry per kind. A census that refuses fails the run, with its whole report.
 func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store")
+	code, out := runDispatchCommand(t, dispatchdTestBinary(t), databaseURL, "census", "--store")
 	t.Logf("census --store:\n%s", out)
 	if code != 0 {
 		t.Fatalf("census --store exited %d, want 0: the store and its projections disagree", code)
@@ -1386,7 +1386,7 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 // pass names the store's tables as not held, and the command exits 0 on the growth pass alone.
 func requireTheSizingRunsBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "census", "--store", "--sizing")
+	code, out := runDispatchCommand(t, dispatchdTestBinary(t), databaseURL, "census", "--store", "--sizing")
 	t.Logf("census --store --sizing before this build's migrations:\n%s", out)
 	if code != 0 {
 		t.Fatalf("census --store --sizing exited %d over the database before this build's migrations, want 0: the growth pass reads only what exists before them", code)

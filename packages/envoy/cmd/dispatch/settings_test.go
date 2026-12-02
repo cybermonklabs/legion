@@ -141,7 +141,7 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 // (TestTheTestSettingRowsAreTheRefusedNames), so a name dropped from the list the code reads fails
 // both.
 var baseTestSettingNames = []string{
-	"DISPATCH_TEST_HOOKS", // kept for one release: test-hooks-setting
+	"DISPATCH_TEST_HOOKS",
 	"DISPATCH_TEST_SETTLE_DELAY",
 	"DISPATCH_TEST_MARK_WAIT",
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL",

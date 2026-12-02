@@ -10,13 +10,15 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     # it (declared_tests, go_legs.go_packages, testcontainers_links.py).
     run(ENVOY, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh", tags="testhooks"),
+    run(ENVOY, ["./..."], f"{at('ci-filters', TC_LINKS_STEP)}: go list of the envoy production build's commands",
+        mode="build", step=TC_LINKS_STEP, text=".github/scripts/testcontainers_links.py"),
     run(INFRA, ["./..."], f"{at('ci-filters', CHECK_STEP)}: go list over the envoy-infra module", mode="vet", step=CHECK_STEP,
         text=".github/scripts/check-ci-filters.sh"),
 ], reads=reads(
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.go", "the pi_legion gate's go run -overlay compiles it"),
     (".github/scripts/check-ci-filters.sh", at("ci-filters", CHECK_STEP)),
-    # Its go list closures, every command's and every self-starting test binary's of the
-    # daemon and envoy modules, are inside the daemon and envoy runs above.
+    # The testcontainers scan of the daemon's commands and tests and of Envoy's testhooks build
+    # reads their closures above. It also reads Envoy's untagged command closure.
     (".github/scripts/testcontainers_links.py", at("ci-filters", TC_LINKS_STEP)),
     (".github/ci-gates/**", f"{at('ci-filters', CHECK_STEP)} reads every gate from them, which every filter is "
                             f"computed from"),
@@ -44,7 +46,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/go_legs.py", "ci_job_reads.py and testcontainers_links.py read the base-tag table "
-                                   "(BASE_TAGS) from it"),
+                                   "(BASE_TAGS) and use its constraint reader and tag joiner"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
     (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "

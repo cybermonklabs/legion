@@ -6,7 +6,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -14,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -235,30 +235,23 @@ func tagsOf(value any, tag string) []string {
 	return keys
 }
 
-// goFilesOfThisPackage is every non-test Go file of this package that this build compiles: a file
-// whose build constraint the test binary's tags (buildTags) do not match is no file of the build,
-// as a test hook's route file is none of the production build's.
-func goFilesOfThisPackage(t *testing.T) []string {
-	t.Helper()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("read this package's directory: %v", err)
-	}
+// buildGoFiles lists the non-test Go files that this build compiles, once per test binary.
+// The api package has no cgo files.
+var buildGoFiles = sync.OnceValues(func() ([]string, error) {
 	thisBuild := build.Default
 	thisBuild.BuildTags = strings.Fields(buildTags)
-	var files []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		compiled, err := thisBuild.MatchFile(".", name)
-		if err != nil {
-			t.Fatalf("read the build constraint of %s: %v", name, err)
-		}
-		if compiled {
-			files = append(files, name)
-		}
+	pkg, err := thisBuild.ImportDir(".", 0)
+	if err != nil {
+		return nil, err
+	}
+	return pkg.GoFiles, nil
+})
+
+func goFilesOfThisPackage(t *testing.T) []string {
+	t.Helper()
+	files, err := buildGoFiles()
+	if err != nil {
+		t.Fatalf("read this package's Go files: %v", err)
 	}
 	return files
 }

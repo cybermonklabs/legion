@@ -122,8 +122,8 @@ jobs:
           provenance: false
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       # The Dockerfile's dispatchd-test stage: Dispatch built with -tags testhooks, the build that
-      # serves the test hooks, which the acceptance compose file builds by its name
-      # (packages/envoy/deploy/compose/dispatch.acceptance.compose.yml, `build.target`). No job runs
+      # serves the test hooks. The acceptance service selects this target in
+      # packages/envoy/deploy/compose/dispatch.acceptance.compose.yml. No job runs
       # that compose file, so this build is what keeps the stage building on every run that builds
       # the release image above. The release is the Dockerfile's last stage, the one a build that
       # names no target makes, and copies nothing from this one, so the image the smoke test runs

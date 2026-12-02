@@ -227,6 +227,17 @@ check "exits 1" "$(is "$status" 1)"
 check "names the command, which go list lists only under the base tag" \
   "$(contains "$out" '^::error::base-command/packages/envoy: the command example.com/envoy/cmd/hooked links testcontainers-go')"
 
+echo "case: a command links testcontainers only without the module's base tag"
+base_repo base-production-command
+gofile "$work/base-production-command/packages/envoy/cmd/seed/production.go" '//go:build !testhooks' '' 'package main' '' \
+  'import _ "example.com/envoy/internal/rig"'
+run_base base-production-command
+check "exits 1" "$(is "$status" 1)"
+check "names the production command with no build tag" \
+  "$(contains "$out" '^::error::base-production-command/packages/envoy: the command example.com/envoy/cmd/seed links testcontainers-go, and a command pays the init at every start (built with no tags)')"
+check "reports no forbidden import in the testhooks variant" \
+  "$(is "$(contains "$out" '^::error::.*cmd/seed .* (built with -tags testhooks)')" false)"
+
 echo "case: a line that joins the base tag in any other shape is refused"
 # The shape is one the build under the base tag leaves out: `memory || testhooks` that build
 # compiles, as its default build.

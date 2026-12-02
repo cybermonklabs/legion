@@ -5,8 +5,6 @@ package api
 import (
 	"fmt"
 	"slices"
-	"sort"
-	"strings"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -28,15 +26,13 @@ const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 // client holds an older reading of it, and a hook answers at /api/v1 what it answers at
 // /api/v2/_test.
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
-	emitter, spec, err := emitOpenAPIDocument(apiV2, openAPIHookDocumentRoutes(), openAPIHooksInfo(),
-		apicode.HookCodes(), markTestHook)
+	routes := openAPIHookDocumentRoutes((&server{}).routes(), (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes())
+	emitter, spec, err := emitOpenAPIDocument(apiV2, routes, openAPIHooksInfo(), apicode.HookCodes(), markTestHook)
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}
 	if len(emitter.failures) > 0 {
-		failures := slices.Clone(emitter.failures)
-		sort.Strings(failures)
-		return nil, fmt.Errorf("emit the test hooks' OpenAPI document:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
+		return nil, fmt.Errorf("emit the test hooks' OpenAPI document:\n\t%s", joinOpenAPIFailures(emitter.failures))
 	}
 	rendered, err := encodeOpenAPI(spec)
 	if err != nil {
@@ -72,26 +68,15 @@ func openAPIHooksInfo() openapi31.Info {
 // openAPIHookDocumentRoutes are the routes the test hooks' document describes: every route a
 // server with Deps.TestHooks.Enabled mounts and a server with the hooks off does not, which is
 // each test hook at its /api/v1 path and at its /api/v2/_test path (testHookRoutes), in the
-// table's order. They are read as the difference between the two tables rather than listed, so a
-// hook added to routes() is described without this file being touched.
-func openAPIHookDocumentRoutes() []apiRoute {
+// table's order. It filters the hooks-on table in place.
+func openAPIHookDocumentRoutes(hooksOff, hooksOn []apiRoute) []apiRoute {
 	public := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range hooksOff {
 		public[route.Method+" "+route.Pattern] = true
 	}
-	return slices.DeleteFunc((&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes(), func(route apiRoute) bool {
+	return slices.DeleteFunc(hooksOn, func(route apiRoute) bool {
 		return public[route.Method+" "+route.Pattern]
 	})
-}
-
-// openAPIHookRoutes names each route of version the test hooks' document describes
-// (openAPIHookDocumentRoutes): the hooks that version serves.
-func openAPIHookRoutes(version apiVersion) map[string]bool {
-	hooks := map[string]bool{}
-	for _, route := range servedAt(version, openAPIHookDocumentRoutes()) {
-		hooks[route.Method+" "+route.Pattern] = true
-	}
-	return hooks
 }
 
 // markTestHook marks a hook's operation x-test-hook, so a reader of the hooks' document, or of a

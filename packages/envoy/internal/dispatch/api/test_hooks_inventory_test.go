@@ -60,22 +60,6 @@ func testHookNamesAt(version apiVersion) []string {
 	})
 }
 
-// mountedHookRoutes names each route the table of a server built with deps mounts and the table
-// of a server with the hooks off does not: the hooks deps mounts.
-func mountedHookRoutes(deps Deps) map[string]bool {
-	public := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		public[route.Method+" "+route.Pattern] = true
-	}
-	hooks := map[string]bool{}
-	for _, route := range (&server{deps: deps}).routes() {
-		if name := route.Method + " " + route.Pattern; !public[name] {
-			hooks[name] = true
-		}
-	}
-	return hooks
-}
-
 // routeNameMismatches names each route of want that got, the routes what names, does not hold,
 // and each route got holds that want does not.
 func routeNameMismatches(what string, got map[string]bool, want []string) []string {
@@ -107,30 +91,43 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // The test hooks a server with Deps.TestHooks.Enabled mounts are the base's 32 hook routes, each
 // of its 16 hooks at its /api/v1 path and at its /api/v2/_test path, named one by one, and that
 // server mounts every route a server with the hooks off does: a table that loses a hook and gains
-// another fails naming both, where a count of its rows would pass. The sub-test is the negative
-// control: a server with the hooks off mounts none of the list, and the walk names each.
+// another fails naming both, where a count of its rows would pass. The negative control checks
+// that the comparison reports both a missing route and an extra route.
 func TestTheHookPathsAreEveryMountedHook(t *testing.T) {
 	t.Parallel()
 	if len(baseHookRoutes) != 32 {
 		t.Fatalf("the list holds %d hook routes, want the base's 32", len(baseHookRoutes))
 	}
-	hooked := (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes()
+	hooksOn := (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes()
+	hooksOff := (&server{}).routes()
 	mounted := map[string]bool{}
-	for _, route := range hooked {
+	for _, route := range hooksOn {
 		mounted[route.Method+" "+route.Pattern] = true
 	}
-	for _, route := range (&server{}).routes() {
+	for _, route := range hooksOff {
 		if name := route.Method + " " + route.Pattern; !mounted[name] {
 			t.Errorf("the server with the test hooks on does not mount %s, which the server with them off does", name)
 		}
 	}
+	hooks := map[string]bool{}
+	for _, route := range openAPIHookDocumentRoutes(hooksOff, hooksOn) {
+		hooks[route.Method+" "+route.Pattern] = true
+	}
 	requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooks.Enabled",
-		mountedHookRoutes(Deps{TestHooks: TestHooks{Enabled: true}}), baseHookRoutes)
+		hooks, baseHookRoutes)
 
-	t.Run("a server with the hooks off mounts none of them, and the walk names each", func(t *testing.T) {
-		if missed := routeNameMismatches("off", mountedHookRoutes(Deps{}), baseHookRoutes); len(missed) != len(baseHookRoutes) {
-			t.Fatalf("the walk of a server with the hooks off named %d mismatches, want each of the %d hooks: %q",
-				len(missed), len(baseHookRoutes), missed)
+	t.Run("the comparison names a missing hook and an extra hook", func(t *testing.T) {
+		const extra = "GET /api/v1/_test/not-a-hook"
+		mutated := map[string]bool{extra: true}
+		for _, name := range baseHookRoutes[1:] {
+			mutated[name] = true
+		}
+		want := []string{
+			"changed table: no " + baseHookRoutes[0],
+			"changed table: " + extra + ", which the list does not name",
+		}
+		if got := routeNameMismatches("changed table", mutated, baseHookRoutes); !slices.Equal(got, want) {
+			t.Fatalf("route mismatches = %q, want %q", got, want)
 		}
 	})
 }

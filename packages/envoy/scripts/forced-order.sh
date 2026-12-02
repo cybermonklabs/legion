@@ -148,10 +148,11 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+tags=odatrace
 if [ "$module" = "$envoy" ]; then
-  flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace,testhooks -race)
+  tags=odatrace,testhooks
 fi
+flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.

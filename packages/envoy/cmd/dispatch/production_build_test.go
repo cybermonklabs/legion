@@ -108,7 +108,7 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 		t.Fatalf("started with DISPATCH_TEST_HOOKS=1, the production build exited %d, want a refusal naming the setting:\n%s", code, refused.Output.String())
 	}
 
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, NoHooksSetting: true, Without: horizon})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: append(horizon, "DISPATCH_TEST_HOOKS")})
 	for _, variable := range process.Cmd.Env {
 		if strings.HasPrefix(variable, "DISPATCH_TEST_") {
 			t.Fatalf("the production build was started with %s, want no DISPATCH_TEST_* setting", variable)

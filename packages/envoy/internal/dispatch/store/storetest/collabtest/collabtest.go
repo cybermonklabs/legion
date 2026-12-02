@@ -1,22 +1,5 @@
 //go:build testhooks
 
-// Package collabtest is the xid window rigs' structural check on Dispatch's collaborators: the
-// services, stores and HTTP peers Dispatch calls outside its own Postgres. A call to one of them
-// made inside a transaction's xid window - from the transaction's first statement that writes,
-// inline or batched, until it ends (store.InXidWindow, which storetest.XidTracer opens) - holds
-// that transaction id, and the pooled connection under it, for as long as the call takes, which
-// starves the pool and stretches the window whatever the machine's speed. A rig that uses this
-// package wraps the collaborators it hands the product in decorators that, at every method that
-// takes a context, fail the test (Check) when the context carries that mark, then call through.
-// The check reads no clock, so it holds in every build and on any machine.
-//
-// A rig's decorators sit beside the rig, in the package whose collaborators it hands: the docs and
-// api interfaces cannot be wrapped here without an import cycle for those packages' own tests. The
-// identity a rig hands is wrapped here (CheckedIdentity): identity is the one collaborator's
-// package this package imports, so a rig's test binary reads no other collaborator's package
-// through it. What the rigs share is here: Check, CheckedIdentity, the HTTP client for the Envoy
-// listener and GitHub App clients, and RecordedFailures, the test a control hands Check in place
-// of its own.
 package collabtest
 
 import (

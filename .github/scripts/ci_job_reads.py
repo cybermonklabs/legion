@@ -115,33 +115,6 @@ BUILD_TAGS = ".github/scripts/go_build_tags.py"
 BASE_TAGS = go_legs.BASE_TAGS
 
 
-def base_constraint(constraint: str) -> str:
-    """A file's `//go:build` constraint as a run that passes the base tag reads it: the base tag
-    alone is no constraint, and `X && <base>` or `<base> && X`, X one tag or one negated tag, is X -
-    the compound line a file of tag X carries when it names a symbol only the base tag's build
-    declares (`natslive && testhooks`, `!race && testhooks`). Any other line is read as written, so
-    a reader that refuses a form it does not read still refuses `!race || testhooks`."""
-    for tag in sorted(set(BASE_TAGS.values())):
-        if constraint == tag:
-            return ""
-        found = re.fullmatch(rf"(!?[\w.]+)\s*&&\s*{re.escape(tag)}|{re.escape(tag)}\s*&&\s*(!?[\w.]+)", constraint)
-        if found:
-            return found.group(1) or found.group(2)
-    return constraint
-
-
-def with_base_tag(module: str, tags: str = "") -> str:
-    """The -tags value a go test, go vet or test compile of `module` passes: its own `tags` (a
-    comma list, or "" for none) joined with the module's base tag (BASE_TAGS), so `natslive` reads
-    `natslive,testhooks` in packages/envoy and "" reads `testhooks`; a module with no base tag
-    (packages/daemon, packages/envoy/infra) keeps `tags` as written. The pins of a step that two
-    modules share a builder of (race_impossible_script, forced_order_run, the text checks) write
-    their -tags through it."""
-    listed = [tag for tag in tags.split(",") if tag]
-    base = BASE_TAGS.get(module)
-    return ",".join(listed + ([base] if base and base not in listed else []))
-
-
 # A ci.yaml job's `uses:` is the one place that says which file holds its steps: the halves of a
 # job that was split so a pull request runs one and the merge queue the other, envoy-refill and
 # step-models-chain each call another job's file there, because ci.yaml already calls as many
@@ -996,7 +969,7 @@ def forced_order_run(job, step, workdir, pkgs, workflow=""):
     in `workflow` when the job's steps are not in its own called file (daemon-go-legs', in
     ci-job-daemon-go.yaml), under odatrace joined with the module's base tag, as the script builds."""
     return script_run(FORCED_ORDER, FORCED_ORDER_GO_TEST, f"run by {at(job, step, workflow)}", workdir, pkgs,
-                      tags=with_base_tag(workdir, "odatrace"), race=True)
+                      tags=go_legs.with_base_tag(workdir, "odatrace"), race=True)
 
 
 def forced_order_reads(job, step, workflow=""):
@@ -2459,7 +2432,7 @@ def pg_stat_statements_packages() -> dict:
     return packages
 
 
-def race_impossible_tests_of(path: Path) -> set:
+def race_impossible_tests_of(path: Path, root: str) -> set:
     """The tests of one _test.go file that only a plain run covers: every test of a file the race
     build does not compile (`//go:build !race`), and every test whose body reads raceEnabled, the
     constant behind which a test runs smaller under the detector, so the plain run is its full-size
@@ -2475,12 +2448,12 @@ def race_impossible_tests_of(path: Path) -> set:
     the claim model's), and it is refused unless it carries the tag and its tests are exactly the
     names that list holds for it. A file PG_STAT_STATEMENTS_TESTS names keeps its tests here, and
     is refused on the same two counts, since race_impossible_script() runs the names that list
-    holds on another Postgres. The line is read as a run that passes the base tag reads it
-    (base_constraint): `!race && testhooks` is `!race`, and `testhooks` alone no constraint."""
+    holds on another Postgres. For packages/envoy, `!race && testhooks` is `!race` and
+    `testhooks` alone is no constraint, since both runs pass that module's base tag."""
     text = path.read_text()
     found = GO_BUILD_LINE.search(text)
     written = found.group(1) if found else ""
-    constraint = base_constraint(written)
+    constraint = go_legs.own_constraint(written, BASE_TAGS.get(root))
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {written}` names race in a form ci_job_reads.py does not read; "
                          "teach race_impossible_tests_of() the form, or the plain step loses the file's tests")
@@ -2553,7 +2526,7 @@ def race_impossible_tests(root, packages=None) -> dict:
         names = set()
         for path in sorted(directory.glob("*_test.go")):
             read.add(path.as_posix())
-            names |= race_impossible_tests_of(path)
+            names |= race_impossible_tests_of(path, root)
         if names:
             found[under] = names
     gone = sorted(f for f in BY_NAME_TESTS if f.startswith(f"{root}/") and f not in read)
@@ -2584,7 +2557,7 @@ def race_impossible_script(packages, preloaded=None, module="") -> str:
     they are a `go test` of their own, after the package's other tests, with
     DISPATCH_TEST_DATABASE_URL naming that Postgres."""
     preloaded = preloaded or {}
-    base = with_base_tag(module)
+    base = go_legs.with_base_tag(module)
     tags = f" -tags {base}" if base else ""
     lines = []
     for under, names in packages.items():
@@ -2701,7 +2674,7 @@ TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
 # none in packages/envoy/infra and packages/daemon, which link the envoy module's production build.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
-TEXT_CHECK_TAGS = {module: with_base_tag(module) for module in TEXT_CHECK_MODULES}
+TEXT_CHECK_TAGS = {module: go_legs.with_base_tag(module) for module in TEXT_CHECK_MODULES}
 TEXT_CHECK_TEXT = {module: f"go test -count=1{' -tags ' + tags if tags else ''} {TEXT_CHECK_PKG}"
                    for module, tags in TEXT_CHECK_TAGS.items()}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job

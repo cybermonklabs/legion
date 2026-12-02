@@ -11,11 +11,10 @@
 # !testhooks` file of the module, and each row of dispatch://INFRA-7385's table "The production
 # twins and their untagged rows", which runs a production path through a twin and passes only on
 # the twin's production answer. Their packages' other runs are tagged, so this step is the one run
-# of those twins. One go test per package, each writing its events to a report of its own, and the
-# step after it (PRODUCTION_PASSED_STEP) fails unless each name reports a pass of its own, since go
-# test passes a -run that matches nothing. That check is a step of its own because
-# go-test-step-expansion.py's reader, which go-test-step-expansion.test.sh holds to every go test
-# step, reads no other command in such a step. Each test's package is its key, in the step's order.
+# of those twins. One go test runs all six packages and writes one report. The next step fails
+# unless each name reports a pass of its own, since go test passes a -run that matches nothing.
+# The pass check is a separate step because go-test-step-expansion.py reads no other command in a
+# go test step. Each test's package is its key, in the step's package order.
 PRODUCTION_TESTS = {
     "cmd/dispatch": ["TestTheProductionBuildLinksNoTestSupportPackage", "TestTheProductionBuildRefusesEachTestSetting",
                      "TestTheProductionBuildServesNoHook"],
@@ -33,26 +32,22 @@ PRODUCTION_TESTS = {
 }
 
 
-def production_report(package):
-    """The name of the report, under $RUNNER_TEMP/go-test-events, of the production step's go test
-    of `package`."""
-    return f"production-{package.replace('/', '-')}"
-
-
-PRODUCTION_TESTS_SCRIPT = "\n".join(
-    f"{gotestsum_prefix(production_report(package))} -count=1 -timeout 10m -run {names_pattern(names)} ./{package}/"
-    for package, names in PRODUCTION_TESTS.items())
-# The check reads the step's reports with jq: every name holds a `pass` event whose Test is that
+PRODUCTION_NAMES = [name for names in PRODUCTION_TESTS.values() for name in names]
+PRODUCTION_REPORT = "production"
+PRODUCTION_TESTS_SCRIPT = (
+    f"{gotestsum_prefix(PRODUCTION_REPORT)} -count=1 -timeout 10m -run {names_pattern(PRODUCTION_NAMES)} "
+    + " ".join(f"./{package}/" for package in PRODUCTION_TESTS))
+# The check reads the step's report with jq: every name holds a `pass` event whose Test is that
 # name, a top-level test's, since a subtest's Test holds a `/`; else it fails naming each test
 # with no such pass. Its words name no go command, which check-ci-filters.sh would read as one.
 PRODUCTION_PASSED_STEP = "Check each test of the production build passed untagged"
 PRODUCTION_PASSED_SCRIPT = (
-    f"jq -rn --arg names '{' '.join(name for names in PRODUCTION_TESTS.values() for name in names)}' '\n"
+    f"jq -rn --arg names '{' '.join(PRODUCTION_NAMES)}' '\n"
     + r"""  [inputs | select(.Action == "pass") | .Test // empty] as $passed
   | [$names | splits(" ") | select(IN($passed[]) | not)]
   | if length == 0 then "each of the \([$names | splits(" ")] | length) tests of the production build reported a pass of its own"
     else "::error::the untagged run of the production build reported no pass of \(join(", ")): a -run that matches no test passes, so each named test must report a pass of its own, and a pass of a subtest, whose Test holds a /, is none\n" | halt_error(1) end
-' """ + " ".join(f'"$RUNNER_TEMP/go-test-events/{production_report(package)}.jsonl"' for package in PRODUCTION_TESTS))
+' """ + f'"$RUNNER_TEMP/go-test-events/{PRODUCTION_REPORT}.jsonl"')
 
 GATE = gate("envoy_go", "envoy-go", runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
@@ -102,14 +97,13 @@ GATE = gate("envoy_go", "envoy-go", runs=[
          {"tags": "testhooks"})
         for package in sorted(UNIT_ALONE_TESTS)
     ], workflow=ENVOY_GO_FILE),
-    # The tests of the production build, untagged (PRODUCTION_TESTS above), one go test -run per
-    # package: each Run is the untagged go test of its package, so the `!testhooks` test files,
-    # which no other step compiles, are this job's reads.
+    # The production step runs all six packages together. Pin one Run per package so the gate
+    # reads each package's untagged closure, including the `!testhooks` test files.
     pinned_step(ENVOY_ALONE_JOB, PRODUCTION_TESTS_STEP, ENVOY, PRODUCTION_TESTS_SCRIPT, [
         (ENVOY, [f"./{package}/"], f"go test -run of the production build's untagged tests of ./{package}/", {})
         for package in PRODUCTION_TESTS
     ], workflow=ENVOY_GO_FILE),
-    # Its check reads the step's reports and compiles nothing; pinned whole, so its names are the
+    # Its check reads the step's report and compiles nothing; pinned whole, so its names are the
     # step's.
     pinned_step(ENVOY_ALONE_JOB, PRODUCTION_PASSED_STEP, ENVOY, PRODUCTION_PASSED_SCRIPT, [], workflow=ENVOY_GO_FILE),
     # The counter's test: its controls run database-skips.sh on DATABASE_SKIPS_TEST_PKGS, one

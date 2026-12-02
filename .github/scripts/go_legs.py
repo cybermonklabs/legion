@@ -278,6 +278,26 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     return found
 
 
+def own_constraint(constraint: str, base: str | None) -> str:
+    """Strip the module's base tag alone or joined with one tag or negated tag by &&."""
+    if not base:
+        return constraint
+    if constraint == base:
+        return ""
+    tag = re.escape(base)
+    found = re.fullmatch(rf"(!?[\w.]+)\s*&&\s*{tag}|{tag}\s*&&\s*(!?[\w.]+)", constraint)
+    return (found.group(1) or found.group(2)) if found else constraint
+
+
+def with_base_tag(module: str, tags: str = "") -> str:
+    """Join the module's base tag to the comma-separated tags unless it is already listed."""
+    listed = [tag for tag in tags.split(",") if tag]
+    base = BASE_TAGS.get(module)
+    if base and base not in listed:
+        listed.append(base)
+    return ",".join(listed)
+
+
 def base_flags(module: str, flags: list) -> list:
     """The leg's build flags with the module's base tag (BASE_TAGS) joined to each `-tags=` that
     lacks it, or added as `-tags=<tag>` where the leg passes none: every go test of the module
@@ -288,8 +308,7 @@ def base_flags(module: str, flags: list) -> list:
     joined = []
     for flag in flags:
         if flag.startswith("-tags="):
-            tags = [name for name in flag.removeprefix("-tags=").split(",") if name]
-            flag = "-tags=" + ",".join(tags if tag in tags else tags + [tag])
+            flag = "-tags=" + with_base_tag(module, flag.removeprefix("-tags="))
         joined.append(flag)
     return joined if any(flag.startswith("-tags=") for flag in flags) else joined + [f"-tags={tag}"]
 

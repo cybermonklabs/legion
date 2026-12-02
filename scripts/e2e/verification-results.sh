@@ -61,7 +61,10 @@
 # the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
 # Dispatch server: built from the base commit it is this change's negative control, and it fails at
 # the first result write, the route it does not serve; unset, the script builds dispatchd-test
-# (./cmd/dispatch with -tags testhooks) from this checkout.
+# (./cmd/dispatch with -tags testhooks) from this checkout. The negative control predates the tag
+# and needs DISPATCH_TEST_HOOKS=1 to turn its hooks on. When the last pin to a build from before
+# the tag moves to a tagged build, remove the setting from the launchers and remove its row
+# from dispatchd-test's settings table.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI is optional and names the bin/dispatch.ts the driver runs
 # in place of this checkout's packages/envoy-client/bin/dispatch.ts; the run refuses a value that
 # is not a readable file and makes it absolute, since `dash-refused` runs the command in another
@@ -251,7 +254,6 @@ begin dispatch
 # five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
 # before the testhooks tag, which takes those settings only with the switch test_hooks_env gives
 # it; dispatchd-test takes the switch and ignores it.
-# kept for one release: test-hooks-setting
 test_hooks_env=(DISPATCH_TEST_HOOKS=1)
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
