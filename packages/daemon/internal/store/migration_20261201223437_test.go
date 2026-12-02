@@ -169,7 +169,7 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 	for n, at := range phase.All {
 		// phase.All now holds phase.Verifying, the phase this migration adds to issues_phase_check;
 		// writing it before the migration is what LEGION-399 below proves the check refuses. The
-		// release before this migration has every other phase, so this loop writes each of those and
+		// store below this migration has every other phase, so this loop writes each of those and
 		// the test writes verifying itself after the migration.
 		if at == phase.Verifying {
 			continue
@@ -336,17 +336,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Block B leaves the store exactly
-// as the release before migrated it, which is the store that release boots on: each column,
-// constraint, function, index and version recorded. The release before applies every embedded
-// migration but this one and the two above it, whose way back runs first and of which only
-// 20261201223438_merged_new_work changes this migration's table of defects. So the check the
-// release before leaves on the outbox is the controller publication's of 20261201022639,
-// project_controller_publish among its kinds, which block B puts back whole, and a difference is
-// what the block leaves of this migration, or what it takes of the release before.
+// the rows the release before cannot decode and keeps every other. The test builds the store of
+// every migration below 20261201223437, every embedded migration but this one and the two above it,
+// whose way back runs first and of which only 20261201223438_merged_new_work changes this
+// migration's table of defects. Block B puts back that store exactly: each column, constraint,
+// function, index and version recorded. So the check that store holds on the outbox is
+// 20261201022639's, project_controller_publish among its kinds, which block B puts back whole, and
+// a difference is what the block leaves of this migration, or what it takes of that store.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
-// then holds that column besides the release before's.
+// then holds that column, which the store below 20261201223437 lacks.
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -389,7 +388,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	migrateAllBut(t, before, doneByChecksVersion, mergedNewWorkVersion, branchRefusalsVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 }
 
