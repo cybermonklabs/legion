@@ -56,24 +56,23 @@ import {
 // signed by a key no real issuer holds, so a broker that verifies GitHub's tokens refuses it on
 // its signature.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The project the stack's result entry writes, whose default repository is {@link REPOSITORY}. */
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production. */
-const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
+ *  Dispatch reads at a run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/ci-results.yaml";
 /** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
  *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
  *  that copy (its token's `job_workflow_ref`). */
 const WORKFLOW_REF = "refs/heads/main";
 /** The workflow file at each commit {@link CIResultsStack.setFiles} sets: the jobs go-checks and
  *  lint, which the probe checks name, each with no matrix, so a check run named exactly the job
- *  is that job's (Dispatch reads the file to know which job makes a check run, spec_results.go
- *  `jobOfCheckRun`). */
+ *  is that job's (Dispatch reads the file to know which job makes a check run, `JobOfCheckRun` in
+ *  packages/envoy/internal/dispatch/specresults). */
 const WORKFLOW_FILE = `name: ci-results
 on: push
 jobs:
@@ -197,11 +196,20 @@ export interface StoredResult {
   readonly id: string;
   readonly seq: number;
   readonly attestation: {
+    readonly subject: readonly { readonly digest: { readonly gitCommit: string } }[];
     readonly predicate: {
       readonly check: string;
+      readonly procedure_digest: string;
       readonly verdict: string;
       readonly observed: string;
-      readonly run: { readonly check_run_id: string };
+      readonly job: string;
+      readonly leg: string;
+      readonly recorded_at: string;
+      readonly run: {
+        readonly run_id: string;
+        readonly attempt: number;
+        readonly check_run_id: string;
+      };
     };
   };
 }

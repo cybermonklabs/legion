@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,7 +101,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		queue.push(frame)
 	})
 	if err != nil {
-		endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
 		return
 	}
 	var stopRelayOnce sync.Once
@@ -111,7 +111,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// before the first turn, not after it.
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
-		endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
 		return
 	}
 
@@ -162,7 +162,31 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	rearm := time.NewTicker(s.agentWatchInterval)
+	// tick is one re-arm's work: the session hears again that a viewer is attached and, while it
+	// has not answered on its control subject, is asked again for its replay. It is false once the
+	// view has ended.
+	tick := func() bool {
+		if err := source.Watch(sessionID); err != nil {
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+			return false
+		}
+		if responding {
+			return true
+		}
+		// The session was not on its control subject when this viewer arrived. It may be now - a
+		// session restarted onto a plugin that streams - so every re-arm asks again, and the first
+		// answer delivers its history without the page subscribing again.
+		retry, answered := s.replayAgentStream(ctx, source, sessionID)
+		if !answered {
+			return true
+		}
+		responding = true
+		return answer(retry, true)
+	}
+	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
+	// from this viewer.
+	rearm := clock.NewTicker(s.clock(), agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -174,26 +198,12 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-dropped:
 		case <-queue.wake:
 			frames, size = queue.take()
-		case <-rearm.C:
-			if err := source.Watch(sessionID); err != nil {
-				stopRelay()
-				endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+		case <-rearm.C():
+			rearm.Took()
+			if !tick() {
 				return
 			}
-			if responding {
-				continue
-			}
-			// The session was not on its control subject when this viewer arrived. It may be now -
-			// a session restarted onto a plugin that streams - so every re-arm asks again, and the
-			// first answer delivers its history without the page subscribing again.
-			retry, answered := s.replayAgentStream(ctx, source, sessionID)
-			if !answered {
-				continue
-			}
-			responding = true
-			if !answer(retry, true) {
-				return
-			}
+			rearm.Next()
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the
@@ -214,15 +224,16 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 
 // endAgentAfterFailure ends a view whose relay call failed with an ended frame (dropped), so its
 // page subscribes again rather than watching a session that never hears of it. It waits
-// agentStreamRetry first: a page answers an ended frame by subscribing again at once, and a relay
-// that keeps failing would otherwise have the page and the subscription take turns as fast as the
-// failure comes back. A view whose own context ended (stopped, or its socket closed) sends nothing.
-func endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+// agentStreamRetry on the server's clock first: a page answers an ended frame by subscribing again
+// at once, and a relay that keeps failing would otherwise have the page and the subscription take
+// turns as fast as the failure comes back. A view whose own context ended (stopped, or its socket
+// closed) sends nothing.
+func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, agentStreamRetry) {
+	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))

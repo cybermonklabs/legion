@@ -20,60 +20,84 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// parseFullTarget and renderFullTarget are
-// TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText's full-size targets.
+// The larger sizes of the rows of this file (growsLinearly), each growthStep times the smaller for a
+// counted row and growthScale² times for a timed one. A count moves with no load, so a counted
+// row's size need only be large enough that work for each pair of units outweighs the rest at its
+// smaller size, and it is kept under the wrap of a 32-bit coverage counter (countedFullMax). A
+// timed row keeps the sizes its CPU time was held at before: a walk that is one scan of the
+// standard library reads a byte many times faster than the parse around it, so it outweighs the
+// parse only at a larger size.
 const (
-	// parseFullTarget is a mebibyte: the write-path limit (MaxDocumentBytes) this loop's parse
-	// reads back, since a caller's write of this much is refused for the elements it makes.
-	parseFullTarget = 1 << 20
-	// renderFullTarget is smaller: large enough for growthScale's quadratic margin, small enough
-	// that even the slowest shape (`<a`) stays fast - rendering is not bound by MaxDocumentBytes.
-	renderFullTarget = 512 << 10
-	// updateSeedTarget is TestUpdateIsLinearInTheBlockCount's seed of one-word paragraphs: the
-	// mebibyte a document may hold, which a rebuild from a stored rendering writes whole.
-	updateSeedTarget = 1 << 20
-	// updateShapeTarget is its other shapes', each 21,845 blocks or fewer, about what the 65,536
-	// elements one upload may make allow of them.
-	updateShapeTarget = 128 << 10
+	// parseFullTarget is a counted parse's.
+	parseFullTarget = countedFullMax
+	// renderFullTarget is a counted render's.
+	renderFullTarget = countedFullMax
+	// timedParseTarget is a timed parse's: a mebibyte, the write-path limit (MaxDocumentBytes) the
+	// parse reads back, since a caller's write of this much is refused for the elements it makes.
+	timedParseTarget = 1 << 20
+	// timedRenderTarget is a timed render's, smaller: rendering is not bound by MaxDocumentBytes.
+	timedRenderTarget = 512 << 10
+	// updateSeedTarget is TestUpdateIsLinearInTheBlockCount's seed of one-word paragraphs.
+	updateSeedTarget = countedFullMax
+	// updateShapeTarget is its other shapes'.
+	updateShapeTarget = countedFullMax
 )
 
-// alternatingBlocks are the documents TestUpdateIsLinearInTheBlockCount replaces every other block
-// of: 16,384 blocks is about the most paragraphs the 65,536 elements one upload may make allow.
-var alternatingBlocks = []int{4_096, 16_384}
+// countedFullMax is the most bytes a counted row's call reads with nothing but its counts to hold
+// it. A coverage counter is 32 bits wide (heavy_bodies_test.go's header), so a block run 2^32
+// times or more reads as the remainder, which a growth bound may pass: a walk over every ordered
+// pair of 65,536 bytes runs one block exactly 2^32 times and reads 0. Under 60 KiB such a walk runs
+// it at most 61,440² times, under 2^32. A row counted at a larger size is held from a wrap by its
+// CPU time too (countedWrapCPU).
+const countedFullMax = 60 << 10
 
-// Parse and Render finish in time linear in the text on the shapes that once cost them quadratic
-// time: the work of each grows less than growthBound times over each growthScale-fold step of its
-// size up to its full size (parseFullTarget/renderFullTarget, above; growsLinearly, below). The
-// work is the CPU time, user and system, of the thread that parses or renders (cputest.Growth, on
-// cputest's thread clock), not wall time and not the process's CPU time: a wait for a core is not
-// in it, nor the collector's work on another thread. The smaller size of a step runs growthScale
-// times in one window and the larger once in another, so that the two windows last about as long
-// and a load of the machine that comes and goes reaches both alike.
+// alternatingBlocks are the two documents TestUpdateIsLinearInTheBlockCount replaces every other
+// block of, growthStep times apart.
+var alternatingBlocks = [2]int{512, 4_096}
+
+// linearRow is one shape whose work must grow in proportion to its size (growsLinearly): its name,
+// the larger size it is held at, the call no counter sees that its fault would repeat, if any, and
+// its input. input builds the input of one size, which is not the code under test, and returns the
+// call, which answers what it made, or an error that fails the row. A refusal the row expects is an
+// answer, not an error.
+//
+// A row's work is counted (countedWork) unless its fault would repeat a call into code no counter
+// is built into: a scan of the standard library (a bytes.IndexByte over the rest of a line is one
+// statement), a regular expression, or goldmark's extension package (countedLeftOut). uncounted
+// names that call, and such a row is held by its CPU time instead (timeGrowsLinearly), as
+// heavy_bodies_test.go holds by CPU time what its counts do not see.
+type linearRow struct {
+	name      string
+	full      int
+	uncounted string
+	input     func(size int) (call func() (string, error))
+}
+
+// Parse and Render do work linear in the text on the shapes that once cost them quadratic time:
+// the work of each grows no faster than its size allows (growsLinearly) up to its full size
+// (parseFullTarget/renderFullTarget, above).
 //
 // A write of a mebibyte of these is refused for the elements it makes (MaxDocumentElements), so
-// the parse here is a read-back's, which counts none and reads all of it. Render's target is
-// smaller than parse's (above). The margin the bound keeps is between the work healthy linear code
-// does and the far greater work of a reintroduced O(n²) bug, which breaks the bound at the smaller
-// step already, in seconds; the test binary's own timeout reports a hang with the name of the test
-// that runs.
+// the parse here is a read-back's, which counts none and reads all of it.
 func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, delimiterRows())
+}
+
+// delimiterRows are TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText's rows.
+func delimiterRows() []linearRow {
+	var rows []linearRow
 	for _, shape := range []string{"a_", "a_b*", "a~b_"} {
-		t.Run(shape, func(t *testing.T) {
-			growsLinearly(t, fmt.Sprintf("parsing %q", shape), parseFullTarget/len(shape)*len(shape), func(size int) func() func() {
-				text := strings.Repeat(shape, size/len(shape))
-				return cputest.Again(func() {
-					if _, err := ParseRendering(text); err != nil {
-						t.Fatalf("parse %d bytes of %q: %v", size, shape, err)
-					}
-				})
-			})
-		})
+		rows = append(rows, linearRow{fmt.Sprintf("parsing %q", shape), parseFullTarget / len(shape) * len(shape), "", func(size int) func() (string, error) {
+			text := strings.Repeat(shape, size/len(shape))
+			return func() (string, error) { return parsed(ParseRendering(text)) }
+		}})
 	}
 	// A block shape: a list item whose typed block holds one list item per blank line. Reading a
 	// blank line inside such a block as the item's walked the whole block once for each of them,
 	// and the list again for each node of it, which is quadratic in a block of blank lines; the
 	// reading is taken once over the document now (readSpreads). A write is
-	// what reads it, so this one is timed through ParseForWrite. The unit is one item and 200
+	// what reads it, so this one is counted through ParseForWrite. The unit is one item and 200
 	// blank lines, so the items and the lines grow together and a mebibyte of them stays under
 	// MaxDocumentElements: the write is accepted at every size here, and any refusal - of the
 	// elements above all, which would stop the read before the cost - fails the case rather than
@@ -81,17 +105,10 @@ func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	{
 		open, closer := "- a\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n", "  :::\n"
 		repeat := "  - p\n" + strings.Repeat("\n", 200)
-		name := "a typed block of spaced items in a list item"
-		t.Run(name, func(t *testing.T) {
-			growsLinearly(t, name, parseFullTarget/len(repeat)*len(repeat), func(size int) func() func() {
-				text := open + strings.Repeat(repeat, size/len(repeat)) + closer
-				return cputest.Again(func() {
-					if _, err := ParseForWrite(text, nil); err != nil {
-						t.Fatalf("%s at %d bytes: %v", name, size, err)
-					}
-				})
-			})
-		})
+		rows = append(rows, linearRow{"a typed block of spaced items in a list item", parseFullTarget / len(repeat) * len(repeat), "", func(size int) func() (string, error) {
+			text := open + strings.Repeat(repeat, size/len(repeat)) + closer
+			return func() (string, error) { return parsed(ParseForWrite(text, nil)) }
+		}})
 	}
 	// A block shape of bare exits: a quoted typed block whose last line holds the quote's marker
 	// alone, then the blank lines that make the cost show. Each such block ends where its content
@@ -101,25 +118,22 @@ func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	// (insertEvents, writeInserts). The unit is one block and 200 blank lines, so the blocks and
 	// the lines grow together and a mebibyte of them stays under MaxDocumentElements: the write is
 	// accepted at every size here, and any refusal - of the elements above all, which would stop
-	// the read before the cost - fails the case rather than passing it.
+	// the read before the cost - fails the case rather than passing it. Moving the stream is a copy
+	// no counter sees, so the count holds the walk of the marks alone: with insertEvents walking
+	// every line's first mark, half of that walk, the count grew 26.9 times at 128 KiB, just past
+	// the bound, and 35.2 times at four times parseFullTarget, 239 KiB, where the row is counted.
+	// That is past countedFullMax, so the row's CPU time holds it from a counter's wrap.
 	{
 		repeat := "> :::callout{#c%d kind=\"note\" title=\"T\"}\n>\nb\n" + strings.Repeat("\n", 200)
 		unit := len(fmt.Sprintf(repeat, 1000))
-		name := "quoted typed blocks ending on a bare line"
-		t.Run(name, func(t *testing.T) {
-			growsLinearly(t, name, parseFullTarget/unit*unit, func(size int) func() func() {
-				var text strings.Builder
-				for index := range size / unit {
-					fmt.Fprintf(&text, repeat, index)
-				}
-				body := text.String()
-				return cputest.Again(func() {
-					if _, err := ParseForWrite(body, nil); err != nil {
-						t.Fatalf("%s at %d bytes: %v", name, size, err)
-					}
-				})
-			})
-		})
+		rows = append(rows, linearRow{"quoted typed blocks ending on a bare line", 4 * parseFullTarget / unit * unit, "", func(size int) func() (string, error) {
+			var text strings.Builder
+			for index := range size / unit {
+				fmt.Fprintf(&text, repeat, index)
+			}
+			body := text.String()
+			return func() (string, error) { return parsed(ParseForWrite(body, nil)) }
+		}})
 	}
 	// Two-part shapes: an opener half repeated, then a closer half repeated, so each closer looks
 	// back past every run before it. goldmark's ProcessDelimiters walks a closer back over every
@@ -127,9 +141,9 @@ func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	// 112 KB, and pairing `~` runs by length makes `~~a ` then `a~ ` and `~a ` then `a~~ ` the same
 	// walk (dispatch://INFRA-534). The rule of three keeps every `*` of `a*a`, which can both open
 	// and close, from every `**` before it, so a walk passed each of them: `**a ` then `a*a` took
-	// 100 s at 437 KiB. Each is read as a rendering is and as a caller's write is; a write of a
-	// mebibyte may be refused for the elements it makes, and a shape nesting past maxInlineNesting
-	// for that, each timed all the same.
+	// 100 s at 437 KiB. Each is read as a rendering is and as a caller's write is; a write may be
+	// refused for the elements it makes, and a shape nesting past maxInlineNesting for that, each
+	// counted all the same.
 	for _, shape := range []struct{ before, open, close, after string }{
 		{"", "~~a ", "a~ ", ""},
 		{"", "~a ", "a~~ ", ""},
@@ -146,35 +160,36 @@ func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 			name  string
 			parse func(string) (*Node, error)
 		}{{"ParseRendering", ParseRendering}, {"Parse", Parse}} {
-			t.Run(reader.name+" "+name, func(t *testing.T) {
-				growsLinearly(t, fmt.Sprintf("%s of %q", reader.name, name), parseFullTarget/pair*pair, func(size int) func() func() {
-					repeats := size / pair
-					text := shape.before + strings.Repeat(shape.open, repeats) + strings.Repeat(shape.close, repeats) + shape.after
-					return cputest.Again(func() {
-						if _, err := reader.parse(text); err != nil && !refusedForItsMarks(err) {
-							t.Fatalf("%s of %d bytes of %q: %v", reader.name, size, name, err)
-						}
-					})
-				})
-			})
-		}
-	}
-	for _, shape := range []string{"[a", "a_b&", "<a", "[^a"} {
-		doc := func(repeats int) *Node {
-			return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat(shape, repeats)}}}}}
-		}
-		t.Run(shape, func(t *testing.T) {
-			growsLinearly(t, fmt.Sprintf("rendering %q", shape), renderFullTarget/len(shape)*len(shape), func(size int) func() func() {
-				tree := doc(size / len(shape))
-				return cputest.Again(func() {
-					if _, err := Render(tree); err != nil {
-						t.Fatalf("render %d bytes of %q: %v", size, shape, err)
+			rows = append(rows, linearRow{reader.name + " of " + name, parseFullTarget / pair * pair, "", func(size int) func() (string, error) {
+				repeats := size / pair
+				text := shape.before + strings.Repeat(shape.open, repeats) + strings.Repeat(shape.close, repeats) + shape.after
+				return func() (string, error) {
+					tree, err := reader.parse(text)
+					if err != nil && refusedForItsMarks(err) {
+						return "refused for its marks: " + err.Error(), nil
 					}
-				})
-			})
-		})
+					return parsed(tree, err)
+				}
+			}})
+		}
 	}
+	for _, shape := range []struct{ text, uncounted string }{
+		{"[a", rendererCloserScan}, {"a_b&", rendererCloserScan}, {"<a", rendererCloserScan}, {"[^a", rendererCloserScan},
+	} {
+		rows = append(rows, linearRow{fmt.Sprintf("rendering %q", shape.text), timedRenderTarget / len(shape.text) * len(shape.text), shape.uncounted, func(size int) func() (string, error) {
+			tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat(shape.text, size/len(shape.text))}}}}}
+			return func() (string, error) { return rendered(Render(tree)) }
+		}})
+	}
+	return rows
 }
+
+// rendererCloserScan is the walk the renderer repeated from each opener of the text before
+// LEGION-465: one strings.IndexByte over the rest of the text for the `]` or `>` that closes it,
+// which its record of the closer it last found (forwardScan) now answers, and for the `;` that
+// ends a character reference, whose name it now reads only as far as a name reaches. With that
+// record answering none, each of `[a`, `<a` and `[^a` grew past growthBound at its first step.
+const rendererCloserScan = "the renderer's strings.IndexByte for the closer over the rest of the text"
 
 // refusedForItsMarks reports whether err refuses markdown for the inline marks it makes: more
 // elements than a write may make, or marks nested past maxInlineNesting.
@@ -189,9 +204,16 @@ func refusedForItsMarks(err error) bool {
 // labels; a text of many line feeds, whose every line joined the rest of the text to ask whether
 // only whitespace followed; and a run of `~` in a paragraph, which goldmark's strikethrough parser
 // scanned again from every `~` in it. Before the fix 128 KiB of each text took 18-115 s to render
-// and 32 KiB of `[^a` 7.7 s. Each shape's work grows less than growthBound times from a
-// growthScale-th of its full size to the full size (growsLinearly).
+// and 32 KiB of `[^a` 7.7 s. Each shape's work grows no faster than its size allows
+// (growsLinearly); the `[^a` labels' by their CPU time, since the renderer's scan for a label's
+// `]` is one call (rendererCloserScan).
 func TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, runRows())
+}
+
+// runRows are TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds's rows.
+func runRows() []linearRow {
 	paragraph := func(text string) *Node {
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}
 	}
@@ -205,32 +227,32 @@ func TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds(t *testing.T) {
 		label := strings.Repeat("[^a", (size-1)/3) + "]"
 		return label + strings.Repeat("x", size-len(label))
 	}
+	var rows []linearRow
 	for _, test := range []struct {
-		name string
-		doc  func(int) *Node
+		name      string
+		uncounted string
+		doc       func(int) *Node
 	}{
-		{"a run of *", func(size int) *Node { return doc(paragraph(strings.Repeat("*", size))) }},
-		{"a run of _", func(size int) *Node { return doc(paragraph(strings.Repeat("_", size))) }},
-		{"a run of ~", func(size int) *Node { return doc(paragraph(strings.Repeat("~", size))) }},
-		{"[^a before one ] with no footnote", func(size int) *Node { return doc(paragraph(labels(size))) }},
-		{"[^a before one ] with a short label defined", func(size int) *Node {
+		{"a run of *", "", func(size int) *Node { return doc(paragraph(strings.Repeat("*", size))) }},
+		{"a run of _", "", func(size int) *Node { return doc(paragraph(strings.Repeat("_", size))) }},
+		{"a run of ~", "", func(size int) *Node { return doc(paragraph(strings.Repeat("~", size))) }},
+		{"[^a before one ] with no footnote", rendererCloserScan, func(size int) *Node { return doc(paragraph(labels(size))) }},
+		{"[^a before one ] with a short label defined", rendererCloserScan, func(size int) *Node {
 			return doc(paragraph(labels(size)), definition("a"))
 		}},
-		{"[^a before one ] with a long label defined", func(size int) *Node {
+		{"[^a before one ] with a long label defined", rendererCloserScan, func(size int) *Node {
 			return doc(paragraph(labels(size)), definition(strings.Repeat("b", 1000)))
 		}},
-		{"line feeds", func(size int) *Node { return doc(paragraph(strings.Repeat("a\n", size/2))) }},
+		{"line feeds", "", func(size int) *Node { return doc(paragraph(strings.Repeat("a\n", size/2))) }},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			growsLinearly(t, "rendering "+test.name, renderFullTarget, func(size int) func() func() {
-				document := test.doc(size)
-				return cputest.Again(func() {
-					if _, err := Render(document); err != nil {
-						t.Fatalf("render %s at %s: %v", test.name, sizeText(size), err)
-					}
-				})
-			})
-		})
+		full := renderFullTarget
+		if test.uncounted != "" {
+			full = timedRenderTarget
+		}
+		rows = append(rows, linearRow{"rendering " + test.name, full, test.uncounted, func(size int) func() (string, error) {
+			document := test.doc(size)
+			return func() (string, error) { return rendered(Render(document)) }
+		}})
 	}
 	// A run after an escaped `~` may open or close, so its run is scanned rather than refused. A
 	// write of a mebibyte of escapes is refused for the elements they make, so `a\~~` repeated is
@@ -244,48 +266,51 @@ func TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds(t *testing.T) {
 		{"\\~ and a run of ~", func(size int) string { return "\\~" + strings.Repeat("~", size-2) }, Parse},
 		{"a\\~~ repeated", func(size int) string { return strings.Repeat("a\\~~", size/4) }, ParseRendering},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			growsLinearly(t, "parsing "+test.name, parseFullTarget, func(size int) func() func() {
-				markdown := test.markdown(size)
-				return cputest.Again(func() {
-					if _, err := test.parse(markdown); err != nil {
-						t.Fatalf("parse %s at %s: %v", test.name, sizeText(size), err)
-					}
-				})
-			})
-		})
+		rows = append(rows, linearRow{"parsing " + test.name, parseFullTarget, "", func(size int) func() (string, error) {
+			markdown := test.markdown(size)
+			return func() (string, error) { return parsed(test.parse(markdown)) }
+		}})
 	}
+	return rows
 }
 
-// A table whose every row holds an escaped pipe in a code span parses in time linear in its size,
-// up to the 1 MiB a document may be. goldmark's table transformer checked every code span's text
-// against every escaped pipe in the document: on one machine at a load of about 300, 16 KiB of such
-// rows parsed in 35 ms and 256 KiB in 6.8 s, and 1 MiB took 2 min 9 s. unescapeTablePipes,
-// which replaced it, parsed 16 KiB in 19 ms, 256 KiB in 0.6-0.8 s and 1 MiB in 2.0-2.4 s there. No
-// wall-clock bound holds on every runner, so the work of the parse is bounded in its growth
-// (growsLinearly), as TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText bounds it. A
-// caller's write of a table that size passes the element limit and is refused, so it is read as a
-// rendering is, whose parse no element limit stops.
+// A table whose every row holds an escaped pipe in a code span parses in work linear in its size.
+// goldmark's table transformer checked every code span's text against every escaped pipe in the
+// document: on one machine at a load of about 300, 16 KiB of such rows parsed in 35 ms and 256 KiB
+// in 6.8 s, and 1 MiB took 2 min 9 s. unescapeTablePipes, which replaced it, parsed 16 KiB in 19
+// ms, 256 KiB in 0.6-0.8 s and 1 MiB in 2.0-2.4 s there. That walk is goldmark's, of its extension
+// package (countedLeftOut), which no counter is built into, so the parse is held by its CPU time
+// (timeGrowsLinearly). A caller's write of a table that size passes the element limit and is
+// refused, so it is read as a rendering is, whose parse no element limit stops.
 func TestParseIsLinearInATableOfEscapedPipes(t *testing.T) {
-	const header, row = "| a |\n| --- |\n", "`\\|`\n"
-	growsLinearly(t, "parsing a table of `\\|` cells", 1<<20, func(size int) func() func() {
-		markdown := header + strings.Repeat(row, (size-len(header))/len(row))
-		return cputest.Again(func() {
-			if _, err := ParseRendering(markdown); err != nil {
-				t.Fatalf("parse %d bytes of `\\|` rows: %v", size, err)
-			}
-		})
-	})
+	t.Parallel()
+	growEachLinearly(t, tablePipeRows())
 }
 
-// A document of many footnote references and many definitions parses in time linear in its size,
-// up to the 1 MiB a document may be: one paragraph that refers to each definition, many paragraphs
-// that each refer to a definition of their own, and references that match their definitions only
-// up to case. goldmark's footnote reference parser walked its whole list of definitions for each
-// reference: on one machine at a load of about 800, one paragraph of 16,000 references parsed in
-// 1.1 s, 16 times the 65 ms of 4,000. footnoteReferenceParser finds each definition in a map built
-// once for each parse.
+// tablePipeRows is TestParseIsLinearInATableOfEscapedPipes's row.
+func tablePipeRows() []linearRow {
+	const header, row = "| a |\n| --- |\n", "`\\|`\n"
+	return []linearRow{{"parsing a table of `\\|` cells", timedParseTarget, "goldmark's table transformer, of its extension package, which checked every code span against every escaped pipe", func(size int) func() (string, error) {
+		markdown := header + strings.Repeat(row, (size-len(header))/len(row))
+		return func() (string, error) { return parsed(ParseRendering(markdown)) }
+	}}}
+}
+
+// A document of many footnote references and many definitions parses in work linear in its size:
+// one paragraph that refers to each definition, many paragraphs that each refer to a definition of
+// their own, and references that match their definitions only up to case. goldmark's footnote
+// reference parser walked its whole list of definitions for each reference: on one machine at a
+// load of about 800, one paragraph of 16,000 references parsed in 1.1 s, 16 times the 65 ms of
+// 4,000. footnoteReferenceParser finds each definition in a map built once for each parse. The
+// walk it replaced is goldmark's, of its extension package (countedLeftOut), which no counter is
+// built into, so each parse is held by its CPU time (timeGrowsLinearly).
 func TestParseIsLinearInFootnoteReferences(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, footnoteRows())
+}
+
+// footnoteRows are TestParseIsLinearInFootnoteReferences's rows.
+func footnoteRows() []linearRow {
 	references := func(size int, each func(index int) (reference, definition string)) string {
 		var markdown, definitions strings.Builder
 		for index := 1; markdown.Len()+definitions.Len() < size; index++ {
@@ -295,6 +320,7 @@ func TestParseIsLinearInFootnoteReferences(t *testing.T) {
 		}
 		return markdown.String() + "\n\n" + definitions.String()
 	}
+	var rows []linearRow
 	for _, shape := range []struct {
 		name string
 		each func(index int) (reference, definition string)
@@ -309,20 +335,19 @@ func TestParseIsLinearInFootnoteReferences(t *testing.T) {
 			return fmt.Sprintf("x[^N%d]", index), fmt.Sprintf("[^n%d]: Note %[1]d.\n\n", index)
 		}},
 	} {
-		t.Run(shape.name, func(t *testing.T) {
-			growsLinearly(t, "parsing "+shape.name, 1<<20, func(size int) func() func() {
-				markdown := references(size, shape.each)
-				return cputest.Again(func() {
-					if _, err := ParseRendering(markdown); err != nil {
-						t.Fatalf("parse %d bytes of footnotes: %v", size, err)
-					}
-				})
-			})
-		})
+		rows = append(rows, linearRow{"parsing " + shape.name, timedParseTarget, goldmarkFootnoteReferences, func(size int) func() (string, error) {
+			markdown := references(size, shape.each)
+			return func() (string, error) { return parsed(ParseRendering(markdown)) }
+		}})
 	}
+	return rows
 }
 
-// A bare URL or email is read and written in time linear in its line. A line can hold an address
+// goldmarkFootnoteReferences is the walk TestParseIsLinearInFootnoteReferences's rows were written
+// against.
+const goldmarkFootnoteReferences = "goldmark's footnote reference parser, of its extension package, which walked every definition for each reference"
+
+// A bare URL or email is read and written in work linear in its line. A line can hold an address
 // opening at every place the browser editor's engine starts one - after whitespace, any
 // punctuation, an escape, a character reference or a letter outside ASCII, in the markdown its
 // tokenizer reads and in the decoded text its transform reads - that the engine refuses only at
@@ -339,25 +364,41 @@ func TestParseIsLinearInFootnoteReferences(t *testing.T) {
 // A paragraph that reads back in no spelling is written in every spelling runSpellings lists for
 // it, and unreadableRun calls for every family of them. The plain text after it is in each writing,
 // and each distinct writing is read back once (TestRenderReadsEachWritingBackUnderAReaderOnce). It
-// is timed up to renderFullTarget, as TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText
-// times a render.
+// is counted up to renderFullTarget, as TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText
+// counts a render.
 func TestBareURLShapesParseAndRenderLinearly(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, bareURLRows())
+}
+
+// bareURLRows are TestBareURLShapesParseAndRenderLinearly's rows.
+func bareURLRows() []linearRow {
+	var rows []linearRow
 	for _, shape := range []string{
 		"_www.a", "-www.x_", `(https://-a.b\`, ".www.a&", ".www", "www.", `www\.`, `www\.a `, "HTTP://a ", ` "'https://-a.b`, `(""www.a_`, ` ".www.a`,
 		";https://-a.b", "x;www.a_", `\*https://-a`, "&amp;https://-a.", "éhttps://-a.", `http\://-a.`, `www\.a_`, `x"www.a_`, ";;", `\*`, ";a_a@", "é+a@b-", `www\.a@`,
 	} {
-		readsAndWritesLinearly(t, "", shape, "", 1<<20)
+		rows = append(rows, readsAndWritesLinearly("", shape, "", parseFullTarget, ""))
 	}
 	for _, shape := range []struct{ opener, closer string }{
 		{"&lt;!-- a@b.cc ", "-->"}, {"&lt;?x;https://a.bc/ ", "?>"}, {"&lt;!X a@b.cc ", ">"}, {"&lt;![CDATA[ a@b.cc ", "]]>"},
 		{`&lt;a b="x;a@b.cc `, `">`}, {`&lt;a b='&lt;a c="x;a@b.cc `, `'>`},
 	} {
-		readsAndWritesLinearly(t, "", shape.opener, shape.closer, 1<<20)
+		rows = append(rows, readsAndWritesLinearly("", shape.opener, shape.closer, timedParseTarget, writerHTMLScan))
 	}
-	readsAndWritesLinearly(t, unreadableRun, "lorem ipsum ", "", renderFullTarget)
+	return append(rows, readsAndWritesLinearly(unreadableRun, "lorem ipsum ", "", renderFullTarget, ""))
 }
 
-// A paragraph of declarations no `>` closes is read and written in time linear in its size. A
+// writerHTMLScan is what the writer would repeat from each text `<` of a run that opens raw HTML,
+// were its record of its own asks (rawHTMLScan.ends) to answer none: goldmark's parseUntil, one
+// bytes.Index for the closer over the rest of the run, or openTagPattern, a regular expression,
+// read past each `<` inside a quoted attribute value. The rows of the bare addresses are counted:
+// their reads are loops of linkify.go and autolink_transform.go, and with the line's domain read
+// again from each trigger (literalDomains) the row of `_www.a` executed 52.8 times the statements
+// at 128 KiB that it executed at 16 KiB.
+const writerHTMLScan = "the writer's rawHTMLScan: goldmark's parseUntil, a bytes.Index over the rest of the run, or openTagPattern, a regular expression"
+
+// A paragraph of declarations no `>` closes is read and written in work linear in its size. A
 // declaration opens at `<!` and any ASCII letter (opensDeclaration) and ends at the first `>`
 // after it, over as many lines of its block as that takes, so an opener with no `>` after it
 // walked to the block's end and kept nothing: every later opener in the paragraph walked the same
@@ -387,35 +428,59 @@ func TestBareURLShapesParseAndRenderLinearly(t *testing.T) {
 // a caller's write of a mebibyte of them is refused for the elements they make, which the
 // read-back counts none of.
 func TestUnclosedRawHTMLShapesParseAndRenderLinearly(t *testing.T) {
-	for _, form := range []struct{ head, shape string }{
-		{"p ", "<!a"}, {"p ", "<!A"}, {"", "x <!a\n"},
-		{"p ", "<!--"}, {"p ", "<?"}, {"p ", "<![CDATA["},
-	} {
-		readsAndWritesLinearly(t, form.head, form.shape, "", 1<<20)
-	}
+	t.Parallel()
+	growEachLinearly(t, unclosedRawHTMLRows())
 }
 
-// readsAndWritesLinearly requires a paragraph of head, then shape repeated to a size of full and
-// then tail to be read as a rendering is and written from that tree in time linear in its size
-// (growsLinearly).
-func readsAndWritesLinearly(t *testing.T, head, shape, tail string, full int) {
-	t.Helper()
+// unclosedRawHTMLRows are TestUnclosedRawHTMLShapesParseAndRenderLinearly's rows.
+func unclosedRawHTMLRows() []linearRow {
+	var rows []linearRow
+	for _, form := range []struct{ head, shape, uncounted string }{
+		{"p ", "<!a", declarationScan}, {"p ", "<!A", declarationScan}, {"", "x <!a\n", ""},
+		{"p ", "<!--", closerScan}, {"p ", "<?", closerScan}, {"p ", "<![CDATA[", closerScan},
+	} {
+		full := parseFullTarget
+		if form.uncounted != "" {
+			full = timedParseTarget
+		}
+		rows = append(rows, readsAndWritesLinearly(form.head, form.shape, "", full, form.uncounted))
+	}
+	return rows
+}
+
+// The calls the rows of TestUnclosedRawHTMLShapesParseAndRenderLinearly would repeat from each
+// opener of a line were its record (unclosedRawHTML) to answer none: the walk of a declaration
+// (parseDeclaration) and of a comment, a processing instruction and a CDATA section (goldmark's
+// parseUntil) each search the rest of a line for their closer in one call. The walk of
+// `x <!a\n` crosses every later line of its paragraph, one counted turn of its loop each, so its
+// row is counted: with the record answering none it executed 61 times the statements at 128 KiB
+// that it executed at 16 KiB, where each one-line row executed 8.0 times.
+const (
+	declarationScan = "parseDeclaration's bytes.IndexByte for `>` over the rest of the line"
+	closerScan      = "goldmark's parseUntil, a bytes.Index for the closer over the rest of the line"
+)
+
+// readsAndWritesLinearly is the row of a paragraph of head, then shape repeated to a size of full
+// and then tail, read as a rendering is and written from that tree. uncounted is as linearRow's.
+func readsAndWritesLinearly(head, shape, tail string, full int, uncounted string) linearRow {
 	what := head + shape + tail
-	growsLinearly(t, fmt.Sprintf("reading and writing %q", what), full, func(size int) func() func() {
+	return linearRow{fmt.Sprintf("reading and writing %q", what), full, uncounted, func(size int) func() (string, error) {
 		markdown := head + strings.Repeat(shape, (size-len(head))/len(shape)) + tail + "._\n"
-		return cputest.Again(func() {
+		return func() (string, error) {
 			doc, err := ParseRendering(markdown)
 			if err != nil {
-				t.Fatalf("parse %d bytes of %q: %v", size, what, err)
+				return "", fmt.Errorf("parse: %w", err)
 			}
-			if _, err := Render(doc); err != nil {
-				t.Fatalf("render %d bytes of %q: %v", size, what, err)
+			written, err := Render(doc)
+			if err != nil {
+				return "", fmt.Errorf("render: %w", err)
 			}
-		})
-	})
+			return fmt.Sprintf("%d nodes, %d bytes written", treeNodes(doc), len(written)), nil
+		}
+	}}
 }
 
-// Writing a tree of many blocks into a document takes time linear in its blocks when the blocks it
+// Writing a tree of many blocks into a document takes work linear in its blocks when the blocks it
 // adds or replaces stand together (LEGION-465). Update inserted the children a fragment gains one
 // index at a time, and ygo's fragment insert walks the fragment's children to the index it is given
 // - an element no document holds yet copies the children it has buffered instead - so n blocks
@@ -423,23 +488,59 @@ func readsAndWritesLinearly(t *testing.T, head, shape, tail string, full int) {
 // paragraphs took 2.1 s of CPU and 65,536 took 36 s, a quote of 21,844 rules 4.3 s, and replacing
 // a quote of 21,844 empty headings with a quote of as many rules 11 s through the upload route.
 // Nothing in Update bounds the blocks: a rebuild from the latest version writes a stored rendering
-// whole, whatever it weighs, so the seed of paragraphs runs to the mebibyte a document may hold
-// (updateSeedTarget). The work of each write grows less than growthBound times from a
-// growthScale-th of its blocks to all of them (growsLinearly), and each write goes into a document
-// of its own, which Growth builds and seeds before the window opens.
+// whole, whatever it weighs. The work of each write grows less than linearSlack times as fast as
+// its blocks from a growthStep-th of them to all of them (growsLinearly), and each write goes into
+// a document of its own, built and seeded before the count starts.
 //
 // Replaced blocks that stand apart are not linear. ygo's Delete and Insert walk the fragment from
 // its start to the index each is given (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
 // sjawhar/ygo v1.55.1-sami.2), and a replaced block between two kept ones is a run of its own, so a
 // document whose every other block changes type costs a walk per replaced block, as it did before
-// runs were batched. That shape is held to ygo's own walks instead: the work of Update is no more
-// than alternatingAllowance times the work of a Delete and an Insert at each replaced index on the
-// same document, the two timed in turn on cputest.Growth at a scale of 1. On one machine at a
-// load of 105 to 121, back to back, it took 134 ms and 5.83 s at 4,096 and 16,384
-// blocks (2.1 and 1.6 times ygo's walks), the Update before sjawhar/legion#1892 112 ms and 5.65 s
-// (1.6 and 1.6 times); the write that typed its batch from the live fragment's children, walking
-// the whole fragment once more per replaced block, took 936 ms at 4,096 (12.7 times).
+// runs were batched. That shape is held to ygo's own walks instead: the statements Update executes
+// are no more than alternatingAllowance times those of a Delete and an Insert at each replaced
+// index on the same document, and the bytes it allocates grow less than linearSlack times as fast
+// as its blocks (countGrowthVerdict). On one machine at a load of 105 to 121, back to back, it took
+// 134 ms and 5.83 s of CPU at 4,096 and 16,384 blocks (2.1 and 1.6 times ygo's walks), the Update
+// before sjawhar/legion#1892 112 ms and 5.65 s (1.6 and 1.6 times); the write that typed its batch
+// from the live fragment's children, walking the whole fragment once more per replaced block, took
+// 936 ms at 4,096 (12.7 times). Counted, Update executes 1.0 to 1.2 times the statements of ygo's
+// walks, and 1.4 to 1.5 times them with that walk put back, since a walk executes few statements
+// for each child; the slice of every child it allocates for each replaced block grows its bytes
+// with the square of the blocks too.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, updateRows())
+	t.Run("replacing every other block", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		var allocated [2]uint64
+		for index, blocks := range alternatingBlocks {
+			walked := countedWork(t, dir, alternatingWalksRow, blocks).steps
+			update := countedWork(t, dir, alternatingUpdateRow, blocks)
+			allocated[index] = update.bytes
+			ratio := float64(update.steps) / float64(walked)
+			if walked == 0 || ratio > alternatingAllowance {
+				t.Errorf("replacing every other block of %d executed %d statements, %.2f times the %d that ygo's own Delete and Insert at those indexes execute (at most %.2f)",
+					blocks, update.steps, ratio, walked, alternatingAllowance)
+				continue
+			}
+			t.Logf("replacing every other block of %d: %d statements, %.2f times ygo's walks (%d, at most %.2f)", blocks, update.steps, ratio, walked, alternatingAllowance)
+		}
+		growth := alternatingBlocks[1] / alternatingBlocks[0]
+		ratio := float64(allocated[1]) / float64(allocated[0])
+		if allocated[0] == 0 || ratio > float64(linearSlack*growth) {
+			t.Errorf("replacing every other block of %d allocated %d bytes, %.1f times the %d it allocated for %d: the blocks grew %d times, and work linear in them may grow %d times at most",
+				alternatingBlocks[1], allocated[1], ratio, allocated[0], alternatingBlocks[0], growth, linearSlack*growth)
+			return
+		}
+		t.Logf("replacing every other block: %d bytes allocated for %d, %d for %d, %.1f times for %d times the blocks (at most %d)",
+			allocated[0], alternatingBlocks[0], allocated[1], alternatingBlocks[1], ratio, growth, linearSlack*growth)
+	})
+}
+
+// updateRows are TestUpdateIsLinearInTheBlockCount's growth rows.
+func updateRows() []linearRow {
+	var rows []linearRow
 	for _, test := range []struct {
 		name, from, to string
 		target         int
@@ -449,146 +550,392 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 		{"replacing headings with paragraphs", "#\n", "a\n\n", updateShapeTarget},
 		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", updateShapeTarget},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			growsLinearly(t, test.name, test.target/len(test.to)*len(test.to), func(size int) func() func() {
-				blocks := size / len(test.to)
-				var seed *Node
-				if test.from != "" {
-					seed = repeatedBlocks(t, test.from, blocks)
+		rows = append(rows, linearRow{test.name, test.target / len(test.to) * len(test.to), "", func(size int) func() (string, error) {
+			blocks := size / len(test.to)
+			want, err := ParseRendering(strings.Repeat(test.to, blocks))
+			if err != nil {
+				return failedInput(err)
+			}
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			if test.from != "" {
+				seed, err := ParseRendering(strings.Repeat(test.from, blocks))
+				if err == nil {
+					err = updateDocument(doc, fragment, seed)
 				}
-				want := repeatedBlocks(t, test.to, blocks)
-				seeded := func() (*crdt.Doc, *crdt.YXmlFragment) {
-					doc := crdt.New()
-					fragment := doc.GetXmlFragment("prosemirror")
-					if seed != nil {
-						writeUpdate(t, doc, fragment, seed)
-					}
-					return doc, fragment
+				if err != nil {
+					return failedInput(err)
 				}
-				readsBack(t, test.name, seeded, want)
-				return func() func() {
-					doc, fragment := seeded()
-					return func() { writeUpdate(t, doc, fragment, want) }
+			}
+			return writesAndReadsBack(doc, fragment, want)
+		}})
+	}
+	return rows
+}
+
+// alternatingUpdateRow and alternatingWalksRow are the two writes TestUpdateIsLinearInTheBlockCount
+// compares where every other block is replaced, each of a document of headings and paragraphs in
+// turn, the size being its blocks: Update writing a tree of as many paragraphs, and ygo's own
+// Delete and Insert at each index Update replaces. Every heading is a run of its own, between two
+// paragraphs Update keeps.
+var (
+	alternatingUpdateRow = linearRow{"replacing every other block: Update", 0, "", func(blocks int) func() (string, error) {
+		doc, fragment, err := alternatingDocument(blocks)
+		if err != nil {
+			return failedInput(err)
+		}
+		want, err := ParseRendering(strings.Repeat("a\n\n", blocks))
+		if err != nil {
+			return failedInput(err)
+		}
+		return writesAndReadsBack(doc, fragment, want)
+	}}
+	alternatingWalksRow = linearRow{"replacing every other block: ygo's walks", 0, "", func(blocks int) func() (string, error) {
+		doc, fragment, err := alternatingDocument(blocks)
+		if err != nil {
+			return failedInput(err)
+		}
+		return func() (string, error) {
+			doc.Transact(func(txn *crdt.Transaction) {
+				for index := 0; index < blocks; index += 2 {
+					fragment.Delete(txn, index, 1)
+					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
 				}
 			})
-		})
-	}
-	t.Run("replacing every other block", func(t *testing.T) {
-		for _, blocks := range alternatingBlocks {
-			// Headings and paragraphs alternate, and every block becomes a paragraph: every heading
-			// is a run of its own, between two paragraphs Update keeps.
-			seed := repeatedBlocks(t, "#\n\na\n\n", blocks/2)
-			from := func() (*crdt.Doc, *crdt.YXmlFragment) {
-				doc := crdt.New()
-				fragment := doc.GetXmlFragment("prosemirror")
-				writeUpdate(t, doc, fragment, seed)
-				return doc, fragment
-			}
-			want := repeatedBlocks(t, "a\n\n", blocks)
-			readsBack(t, "replacing every other block", from, want)
-			update := func() func() {
-				doc, fragment := from()
-				return func() { writeUpdate(t, doc, fragment, want) }
-			}
-			walks := func() func() {
-				doc, fragment := from()
-				return func() {
-					doc.Transact(func(txn *crdt.Transaction) {
-						for index := 0; index < blocks; index += 2 {
-							fragment.Delete(txn, index, 1)
-							fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
-						}
-					})
-				}
-			}
-			ratio, walked, took := cputest.Growth(growthSamples, 1, walks, update)
-			if ratio > alternatingAllowance {
-				t.Errorf("replacing every other block of %d took %v, %.1f times the %v that ygo's own Delete and Insert at those indexes take (at most %d)",
-					blocks, took, ratio, walked, alternatingAllowance)
-			}
-			t.Logf("replacing every other block of %d: %v, %.1f times ygo's walks (%v, at most %d)", blocks, took, ratio, walked, alternatingAllowance)
+			return fmt.Sprintf("replaced %d blocks", (blocks+1)/2), nil
 		}
-	})
-}
+	}}
+)
 
-// readsBack writes want, untimed, into the document that seeded makes, and requires the document
-// to read back as want: so each timed write of want into a document that seeded makes writes it.
-func readsBack(t *testing.T, what string, seeded func() (*crdt.Doc, *crdt.YXmlFragment), want *Node) {
-	t.Helper()
-	doc, fragment := seeded()
-	writeUpdate(t, doc, fragment, want)
-	if got, err := Read(fragment); err != nil || !got.Equal(want) {
-		t.Fatalf("%s: %d blocks read back otherwise (%v)", what, len(want.Children), err)
-	}
-}
-
-// alternatingAllowance is how many times ygo's own index walks replacing every other block may
-// take (TestUpdateIsLinearInTheBlockCount). Update's work beside the walks - building each block
-// and comparing the trees - grows linearly while the walks grow quadratically, so the ratio falls
-// as the document grows: 1.6 to 2.6 at the sizes the test runs, the Update before
-// sjawhar/legion#1892 included, against 12.7 for a write that walks the fragment once more per
-// replaced block.
-const alternatingAllowance = 4
-
-// repeatedBlocks is the tree of unit written blocks times, read as a stored rendering is, which no
-// element limit stops.
-func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
-	t.Helper()
-	tree, err := ParseRendering(strings.Repeat(unit, blocks))
+// alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
+func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
+	seed, err := ParseRendering(strings.Repeat("#\n\na\n\n", blocks/2))
 	if err != nil {
-		t.Fatalf("parse %d of %q: %v", blocks, unit, err)
+		return nil, nil, err
 	}
-	return tree
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment("prosemirror")
+	return doc, fragment, updateDocument(doc, fragment, seed)
 }
+
+// writesAndReadsBack is the call that writes want into fragment of doc and answers the blocks it
+// wrote, once the document reads back as want, so each counted write of want writes it. Only this
+// build reads it back (checksItsWrites): in the counted build that read would be counted as the
+// write's work.
+func writesAndReadsBack(doc *crdt.Doc, fragment *crdt.YXmlFragment, want *Node) func() (string, error) {
+	return func() (string, error) {
+		if err := updateDocument(doc, fragment, want); err != nil {
+			return "", err
+		}
+		if checksItsWrites {
+			if got, err := Read(fragment); err != nil || !got.Equal(want) {
+				return "", fmt.Errorf("%d blocks read back otherwise (%v)", len(want.Children), err)
+			}
+		}
+		return fmt.Sprintf("wrote %d blocks", len(want.Children)), nil
+	}
+}
+
+// failedInput is the call of a row whose input could not be built: it fails the row.
+func failedInput(err error) func() (string, error) {
+	return func() (string, error) { return "", fmt.Errorf("building the input: %w", err) }
+}
+
+// alternatingAllowance is how many times the statements of ygo's own index walks replacing every
+// other block Update's may be (TestUpdateIsLinearInTheBlockCount). Update's work beside the walks
+// - building each block and comparing the trees - grows linearly while the walks grow
+// quadratically, so the ratio falls as the document grows: 1.0 to 1.2 at the sizes the test counts,
+// and 1.4 to 1.5 with the walk of the live fragment once more per replaced block put back. A count
+// moves with no load, so the allowance sits between the two.
+const alternatingAllowance = 1.25
 
 // writeUpdate writes tree into fragment in one transaction of doc.
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+	if err := updateDocument(doc, fragment, tree); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }
 
-// growthScale is how many times the full size of each growth row of this package is its smaller
-// size, and growthBound how many times its work may grow from the smaller size to the full one
-// (growsLinearly): work in proportion to the input grows about growthScale times, and work for
-// each pair of units about growthScale² (256) times, so a walk for each pair breaks the bound once
-// it is about a sixth of the work at the smaller size.
+// updateDocument is writeUpdate for a row's call, which answers its error rather than failing a
+// test.
+func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
+	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
+}
+
+// parsed is a parse's answer: the nodes of its tree.
+func parsed(tree *Node, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d nodes", treeNodes(tree)), nil
+}
+
+// rendered is a render's answer: the bytes it wrote.
+func rendered(markdown string, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d bytes written", len(markdown)), nil
+}
+
+// treeNodes is how many nodes tree holds, itself among them.
+func treeNodes(tree *Node) int {
+	nodes := 1
+	for _, child := range tree.Children {
+		nodes += treeNodes(child)
+	}
+	return nodes
+}
+
+// growEachLinearly holds each of rows to growsLinearly, each beside the others: a row's counts and
+// its CPU time are each taken in a process of its own (countedChild, timedChild), which nothing in
+// this one moves.
+func growEachLinearly(t *testing.T, rows []linearRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			growsLinearly(t, row)
+		})
+	}
+}
+
+// growsLinearly holds row's work to growth linear in its size. A counted row's work is counted at
+// a growthStep-th of its full size and at the full size, once each, since a count is the work
+// itself and needs no sample (countedWork), and t fails where the statements or the bytes
+// allocated grew more than linearSlack times as fast as the size (workGrowsLinearly): work in
+// proportion to the input grows about growthStep times, and work for each pair of units about
+// growthStep² times, past the bound once it is about two fifths of the rest at the smaller size. A
+// row whose walk no counter sees (linearRow.uncounted) is held by its CPU time instead
+// (timedChild).
+func growsLinearly(t *testing.T, row linearRow) {
+	t.Helper()
+	if row.uncounted != "" {
+		timedChild(t, row)
+		return
+	}
+	dir := t.TempDir()
+	sizes := []int{row.full / growthStep, row.full}
+	workGrowsLinearly(t, row.name, sizes, linearSlack, func(size int) callWork {
+		return countedWork(t, dir, row, size)
+	})
+}
+
+// countedWork is the work of row's call at size: the statements it executes in the counted build
+// (countedChild, heavy_bodies_test.go) and the bytes it allocates there, which no counter changes.
+// The counted build runs twice, once to build the input alone and once to build it and make the
+// call, and the call's statements are the second run's less the first's, so neither the start of
+// the binary nor the building of the input, which may parse and write, is counted as the call's.
+// The call runs here first and must answer what the counted build's answers, so a counter that
+// changed what a package reads fails the row rather than counting another path. dir holds the
+// counted runs' coverage profiles.
+func countedWork(t *testing.T, dir string, row linearRow, size int) callWork {
+	t.Helper()
+	answer, err := row.input(size)()
+	if err != nil {
+		t.Fatalf("%s at %s: %v", row.name, sizeText(size), err)
+	}
+	run := func(mode string) (out string, statements uint64) {
+		key := fmt.Sprintf("%s %d %q", mode, size, row.name)
+		return countedChild(t, dir, "TestLinearRowHelper", linearRowEnv+"="+key, linearRowRan+key+": ")
+	}
+	_, built := run(linearBuilt)
+	out, total := run(linearCall)
+	answered := fmt.Sprintf("%s%s %d %q: %s; ", linearRowRan, linearCall, size, row.name, answer)
+	at := strings.Index(out, answered)
+	if at < 0 {
+		t.Fatalf("the counted build answered %s at %s otherwise than this build, %q: a counter changed what it reads, so its count is of another path:\n%s", row.name, sizeText(size), answer, out)
+	}
+	var bytes uint64
+	var nanoseconds int64
+	if _, err := fmt.Sscanf(out[at+len(answered):], "%d bytes allocated; %d ns of CPU", &bytes, &nanoseconds); err != nil {
+		t.Fatalf("the counted build's answer for %s at %s names no bytes allocated and CPU time (%v):\n%s", row.name, sizeText(size), err, out)
+	}
+	if took := time.Duration(nanoseconds); size > countedFullMax {
+		if took >= countedWrapCPU {
+			t.Fatalf("%s at %s took %v of CPU in the counted build, enough to run one block 2^32 times, past which its coverage counter wraps and its count of %d statements says nothing (countedWrapCPU, %v)",
+				row.name, sizeText(size), took, total-min(built, total), countedWrapCPU)
+		}
+		t.Logf("%s at %s took %v of CPU in the counted build, under the %v a counter's wrap takes at least (countedWrapCPU)", row.name, sizeText(size), took, countedWrapCPU)
+	}
+	if total < built {
+		t.Fatalf("%s at %s: the run that made the call executed %d statements, fewer than the %d of the run that only built its input", row.name, sizeText(size), total, built)
+	}
+	return callWork{steps: total - built, bytes: bytes, characters: size}
+}
+
+// countedWrapCPU is the CPU time a counted call past countedFullMax may take. Running one block
+// 2^32 times takes 2^32 cycles at least, each run adding one to the same counter after the last:
+// 0.7 s at 6 GHz. A call that takes this long may have wrapped a counter, so its count is refused.
+// The CPU time is the call's thread's (cputest.OnThread), which a load on the machine only raises,
+// so a call that stays under it wrapped nothing. The one row counted past countedFullMax, quoted
+// typed blocks ending on a bare line, takes 62 to 82 ms of it at its full size.
+const countedWrapCPU = 500 * time.Millisecond
+
+// timedChild holds row to timeGrowsLinearly in a run of this test binary of its own, with one
+// processor for the program (GOMAXPROCS 1). The CPU time is the thread clock's (cputest.Growth),
+// which counts the row's own goroutine alone, and in a process of its own no other row's
+// allocation starts a collection whose assists that goroutine would pay. t fails, with what the
+// run wrote, where the run failed.
+func timedChild(t *testing.T, row linearRow) {
+	t.Helper()
+	key := fmt.Sprintf("%s %d %q", linearTimed, row.full, row.name)
+	child := exec.Command(os.Args[0], "-test.run", "^TestLinearRowHelper$", "-test.count=1", "-test.v")
+	child.Env = append(os.Environ(), linearRowEnv+"="+key, "GOMAXPROCS=1")
+	out, err := child.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), linearRowRan+key) {
+		t.Fatalf("%s, held by its CPU time since its walk would be %s (%v):\n%s", row.name, row.uncounted, err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); strings.Contains(line, " times, ") {
+			t.Log(line)
+		}
+	}
+}
+
+// timeGrowsLinearly requires row's CPU time at each size to grow less than growthBound times over
+// its time at a growthScale-th of it (cputest.Growth), first from full/growthScale² to
+// full/growthScale, then from there to full, and stops at the first step whose time grows past the
+// bound, failing there. Time for each pair of units grows about growthScale² times at either step,
+// so a walk that takes minutes at full size fails at the first step, in seconds, and the full size
+// is not timed. The time is the CPU time, user and system, of the thread the call runs on, not
+// wall time: a wait for a core is not in it, nor the collector's work on another thread. The
+// smaller size of a step runs growthScale times in one window and the larger once in another, so
+// that the two windows last about as long and a load of the machine that comes and goes reaches
+// both alike. Each run is of an input built for it, before its window opens.
+func timeGrowsLinearly(t *testing.T, row linearRow) {
+	t.Helper()
+	input := func(size int) func() func() {
+		return func() func() {
+			call := row.input(size)
+			return func() {
+				if _, err := call(); err != nil {
+					t.Fatalf("%s at %s: %v", row.name, sizeText(size), err)
+				}
+			}
+		}
+	}
+	for _, large := range []int{row.full / growthScale, row.full} {
+		small := large / growthScale
+		growth, smallWork, largeWork := cputest.Growth(growthSamples, growthScale, input(small), input(large))
+		if growth >= growthBound {
+			untimed := ""
+			if large < row.full {
+				untimed = fmt.Sprintf("; %s, the full size, is not timed", sizeText(row.full))
+			}
+			t.Errorf("%s: the CPU time grew %.1f times, from %v for %d runs of %s to %v for one run of %s, want less than %d times%s",
+				row.name, growth, smallWork, growthScale, sizeText(small), largeWork, sizeText(large), growthBound, untimed)
+			return
+		}
+		t.Logf("%s: %s %d times %v, %s once %v: %.1f times, at most %d", row.name, sizeText(small), growthScale, smallWork, sizeText(large), largeWork, growth, growthBound)
+	}
+}
+
+// growthScale is how many times the larger size of each step of a timed row is the smaller, and
+// growthBound how many times its CPU time may grow over that step (timeGrowsLinearly): time in
+// proportion to the input grows about growthScale times, and time for each pair of units about
+// growthScale² (256) times, so a walk for each pair breaks the bound once it is about a sixth of
+// the time at the smaller size.
 const (
 	growthScale = 16
 	growthBound = 48
 )
 
-// growthSamples is how many times cputest.Growth times each window of a row.
-const growthSamples = 3
+// growthSamples is how many times cputest.Growth times each window of a timed row, the two sizes in
+// turn, keeping the least time of each: a load on the runner only adds to a window's time, so a
+// spike that lands on the larger size raises the ratio only if it lands on all growthSamples of its
+// windows. At three, a loaded envoy-go leg grew linear rows past growthBound: `p <?` 49.3 times in
+// run 46526770984 (job 142237115093), where it grew 16 to 20 times in 40 runs on a development
+// machine, half of them beside four cache thrashers and four memory writers on its CPUs.
+const growthSamples = 5
 
-// growsLinearly requires the work at each size to grow less than growthBound times over the work at
-// a growthScale-th of it (cputest.Growth), first from full/growthScale² to full/growthScale, then
-// from there to full, and stops at the first step whose work grows past the bound, failing there.
-// Work for each pair of units grows about growthScale² times at either step, so it fails the first,
-// where each window holds a growthScale²-th of the work it would hold at full size: a quadratic
-// walk that takes minutes at full size, such as a parse of a mebibyte of footnote references that
-// builds its map of definitions again for each reference, fails in seconds, and the full size is
-// not timed. Linear work with a cost of its own for each run grows less over the smaller step than
-// over the larger, so the bound holds it with more room there. input builds the input of one size,
-// untimed, and returns the small or large of cputest.Growth for it: cputest.Again of a run that
-// changes nothing, or a function that builds a fresh input for each run.
-func growsLinearly(t *testing.T, what string, full int, input func(size int) func() func()) {
-	t.Helper()
-	for _, large := range []int{full / growthScale, full} {
-		small := large / growthScale
-		growth, smallWork, largeWork := cputest.Growth(growthSamples, growthScale, input(small), input(large))
-		t.Logf("%s: %s %d times %v, %s once %v: %.1f times", what, sizeText(small), growthScale, smallWork, sizeText(large), largeWork, growth)
-		if growth >= growthBound {
-			untimed := ""
-			if large < full {
-				untimed = fmt.Sprintf("; %s, the full size, is not timed", sizeText(full))
-			}
-			t.Errorf("%s: the work grew %.1f times, from %v for %d runs of %s to %v for one run of %s, want less than %d times%s",
-				what, growth, smallWork, growthScale, sizeText(small), largeWork, sizeText(large), growthBound, untimed)
-			return
+const (
+	// linearRowEnv hands TestLinearRowHelper what to do (linearBuilt, linearCall or linearTimed),
+	// the size of the input it builds, and the row's name, quoted.
+	linearRowEnv = "PMDOC_LINEAR_ROW"
+	// linearRowRan begins the line TestLinearRowHelper logs once it has run: what it was handed,
+	// then the call's answer and the bytes it allocated for linearCall.
+	linearRowRan = "linear row ran: "
+	// linearBuilt builds the row's input alone, linearCall builds it and makes the call once, both
+	// in the counted build, and linearTimed holds the row to timeGrowsLinearly in this one.
+	linearBuilt = "built"
+	linearCall  = "call"
+	linearTimed = "timed"
+)
+
+// checksItsWrites is whether a row's call reads its write back (writesAndReadsBack): in this
+// build, and not in the counted build's run of a call (TestLinearRowHelper).
+var checksItsWrites = os.Getenv(linearRowEnv) == ""
+
+// TestLinearRowHelper is the run of a linear row in a process of its own, as linearRowEnv hands it:
+// it builds the row's input at its size, and for linearCall makes the call once and logs what it
+// answered with the bytes it allocated (runtime.MemStats.TotalAlloc between a reading before the
+// call and one after it, this process running nothing else), and for linearTimed holds the row to
+// timeGrowsLinearly. It then logs linearRowRan with what it was handed.
+func TestLinearRowHelper(t *testing.T) {
+	t.Parallel()
+	text := os.Getenv(linearRowEnv)
+	if text == "" {
+		t.Skip("the child process a linear row is counted or timed in")
+	}
+	var mode, name string
+	var size int
+	if _, err := fmt.Sscanf(text, "%s %d %q", &mode, &size, &name); err != nil {
+		t.Fatalf("%q is not what to do, a size and a quoted row name: %v", text, err)
+	}
+	var row linearRow
+	for _, each := range allLinearRows() {
+		if each.name == name {
+			row = each
 		}
 	}
+	if row.input == nil {
+		t.Fatalf("no linear row is named %q", name)
+	}
+	switch mode {
+	case linearBuilt:
+		row.input(size)
+		t.Logf("%s%s: built", linearRowRan, text)
+	case linearCall:
+		call := row.input(size)
+		runtime.GC()
+		var before, after runtime.MemStats
+		var answer string
+		var err error
+		runtime.ReadMemStats(&before)
+		took := cputest.OnThread(func() { answer, err = call() })
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatalf("%s at %s: %v", name, sizeText(size), err)
+		}
+		t.Logf("%s%s: %s; %d bytes allocated; %d ns of CPU", linearRowRan, text, answer, after.TotalAlloc-before.TotalAlloc, took.Nanoseconds())
+	case linearTimed:
+		// The process times one row and nothing else, so the collector stays stopped for it, up to
+		// windowMemoryLimit: cputest.Growth collects before each window, and a collection inside
+		// one would charge the row's goroutine assists that depend on when it lands and on how
+		// much of a core the collector's own workers get on a loaded runner, not on the row's
+		// work.
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), windowMemoryLimit)))
+		row.full = size
+		timeGrowsLinearly(t, row)
+		t.Logf("%s%s: timed", linearRowRan, text)
+	default:
+		t.Fatalf("%q: no such thing to do as %q", text, mode)
+	}
+}
+
+// allLinearRows is every row of this file, which TestLinearRowHelper finds a row among by its name.
+func allLinearRows() []linearRow {
+	var rows []linearRow
+	for _, group := range [][]linearRow{
+		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(),
+		{alternatingUpdateRow, alternatingWalksRow},
+	} {
+		rows = append(rows, group...)
+	}
+	return rows
 }
 
 // processCPUTime is this process's total CPU time, user and system, since it started
@@ -598,7 +945,8 @@ func growsLinearly(t *testing.T, what string, full int, input func(size int) fun
 // starts a run's parallel tests only once every serial test of that run has ended, so ordinarily
 // at most one measured call runs at a time and nothing else runs beside it. leakedCallGuard
 // (below) is what keeps that true even once a call has missed its own deadline and gone on running
-// in the background. Every measured call reads it through timedWindow.
+// in the background. Every measured call reads it through timedWindow or cpuOf
+// (heavy_bodies_test.go).
 func processCPUTime() time.Duration { return cputest.Process() }
 
 // cpuTimeOf is the CPU time one run of an operation takes, for a test that holds one run to a

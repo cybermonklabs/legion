@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,29 +45,47 @@ const maintenanceLease = "suggestion-outcomes"
 // rather than on it, finds that interval served; leases is required, as it is of every leased
 // loop (cmd/dispatch exits at boot if the lease pool cannot be opened). The period is interval
 // itself and not MaintenanceSweepInterval: this loop ticks on what its caller asked for. The
-// ticks are duty.RunLeased's, a ticker's: the first one interval after the call, then one each
+// ticks are duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
 // interval; the first tick a pass overran comes at once with the moment it was due, and only the
-// ones after it are dropped. The sweeps fail apart: one's failure is logged and the others still
-// run.
+// ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
+// logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,
 ) {
-	duty.RunLeased(ctx, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		if err := sweepRequestKeys(ctx, pool); err != nil {
-			slog.Warn("dispatch: idempotency key sweep failed", "error", err)
-		}
-		if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
-			slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
-		}
-		if err := sweepGoingRequests(ctx, pool); err != nil {
-			slog.Warn("dispatch: going request sweep failed", "error", err)
-		}
-		if resumeDeliveries == nil {
-			return
-		}
-		if err := resumeDeliveries(ctx); err != nil {
-			slog.Warn("dispatch: delivery sweep failed", "error", err)
-		}
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+}
+
+// runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
+// moves a fake to the next tick rather than shortening the interval.
+func runMaintenanceSweepOn(
+	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
+	resumeDeliveries func(context.Context) error,
+) {
+	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
+		maintenancePass(ctx, pool, resumeDeliveries)
 	})
+}
+
+// maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
+// each tick: the Idempotency-Key sweep, the DPoP proof sweep and the answer run sweep, in that
+// order, then the owed deliveries' resume where resumeDeliveries is not nil. Each sweep's failure
+// is logged and the next still runs. A test triggers one pass by calling it, rather than running
+// the loop on an interval shortened to bring a tick sooner.
+func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
+	if err := sweepRequestKeys(ctx, pool); err != nil {
+		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
+	}
+	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
+		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
+	}
+	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
+		slog.Warn("dispatch: going request sweep failed", "error", err)
+	}
+	if resumeDeliveries == nil {
+		return
+	}
+	if err := resumeDeliveries(ctx); err != nil {
+		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	}
 }

@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: the keys of an IME composition, which user-event has no form for
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import {
   architectureTree,
   issueCollaborators,
@@ -45,6 +45,7 @@ function Host({ keys, writing }: { keys: HostKeys; writing: DispatchWritingBoxRo
 
 function renderField(writing = dispatchWritingBox("conversation-composer", "comment")) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     // The issue has a person on it, whom the picker's People rows are read from.
     issueCollaborators({
@@ -77,6 +78,7 @@ function renderField(writing = dispatchWritingBox("conversation-composer", "comm
       getArchitecture.mockRestore();
       getIssueCollaborators.mockRestore();
       listAgents.mockRestore();
+      listUsers.mockRestore();
       view.unmount();
     },
   };
@@ -123,10 +125,9 @@ test("an open picker leaves a composition's Enter and Escape to the host", async
     await screen.findByRole("option", PLANNER_ROW);
     keys.fromField.length = 0;
     keys.fromWindow.length = 0;
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(field, { isComposing: true, key: "Enter" });
-    fireEvent.keyDown(field, { isComposing: true, key: "Escape" });
-    fireEvent.keyDown(field, { isComposing: false, key: "Enter", keyCode: 229 });
+    pressInputMethodKey(field, "Enter", COMPOSING);
+    pressInputMethodKey(field, "Escape", COMPOSING);
+    pressInputMethodKey(field, "Enter", KEY_CODE_229);
     expect(field.value).toBe("@");
     expect(screen.getByRole("option", PLANNER_ROW)).toBeInTheDocument();
     expect(keys.fromField).toEqual(["Enter", "Escape", "Enter"]);
@@ -165,7 +166,7 @@ test("Enter takes the highlighted row into the draft at the caret", async () => 
     await user.click(field);
     await user.paste("ask @");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("ask [@Planner](dispatch://agent/planner-session)")
     );
@@ -186,7 +187,7 @@ test("a pick replaces the trigger and leaves the text after the caret", async ()
     field.setSelectionRange(0, 0);
     await user.paste("@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/planner-session)tail")
     );
@@ -232,7 +233,7 @@ test("a door opens in a link's address, and a party picked there is its bare add
     await user.click(field);
     await user.paste("[the plan](@");
     await screen.findByRole("option", PLANNER_ROW);
-    await user.keyboard("{ArrowDown}{Enter}");
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(field.value).toBe("[the plan](dispatch://agent/planner-session"));
   } finally {
     restore();

@@ -1,6 +1,6 @@
-import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts";
+import { SEARCH_DEGRADED_MEANING_TIMEOUT } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
-import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import {
   Fragment,
@@ -22,39 +22,37 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  backdrop50,
   badgeLow,
-  borderDefault,
-  card,
-  inputClasses,
-  kbdHint,
   searchHitBg,
   searchHitText,
   selectedCardBg,
   selectedCardBorder,
-  surfaceMutedBg,
   textMutedOnSelectedCard,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textPrimaryOnSurface,
-  textSecondaryOnSurface,
   textSecondaryOnSurfaceMuted,
 } from "../../theme/classes";
+import {
+  backdrop50,
+  borderDefault,
+  card,
+  inputClasses,
+  kbdHint,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { referenceTriggerProps } from "../refs/RefPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  type DispatchReferenceRoute,
-  nodeRouteFromHref,
-} from "../refs/routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
@@ -486,7 +484,7 @@ function SearchNarrowing({
               onKeyDown={(event) => {
                 // An Enter that ends or moves an input method's composition is the composition's
                 // (`inputMethodKey`).
-                if (event.key === "Enter" && !inputMethodKey(event.nativeEvent)) {
+                if (event.key === "Enter" && !inputMethodKey(event)) {
                   event.preventDefault();
                   takeAuthor();
                 }
@@ -860,7 +858,7 @@ function PaletteDialog({
     // A key that is part of an input method's composition, or the one that ends it
     // (`inputMethodKey`), is the composition's, and its default stays the browser's: it moves no
     // highlight, moves no chip (Tab, Backspace) and picks no row.
-    if (inputMethodKey(event.nativeEvent)) {
+    if (inputMethodKey(event)) {
       return;
     }
     if (scope.handleKey(event)) {

@@ -535,31 +535,47 @@ func (s *Server) Reload(t testing.TB, config string) error {
 	// server's as well: a reload can neither move the one nor turn the other on or off.
 	opts.ConfigFile = s.configPath
 	opts.JetStream = jetStream
-	end := boundOf(t)
-	release, err := s.relay.hold(t, end)
-	if err == nil {
-		err = s.relay.barrier(t, end)
-	}
-	if err == nil {
-		err = awaitServed(t, srv, end)
-	}
-	if err != nil {
-		release()
-		t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
-	}
-	// ConfigureOptions and ReloadOptions meet over natsserver.FlagSnapshot, a package-level
-	// variable of nats-server; serverOptions clears it under the same lock this takes.
-	flagsMu.Lock()
-	err = srv.ReloadOptions(opts)
-	flagsMu.Unlock()
-	release()
-	if err != nil {
+	if err := s.reloadHeld(t, srv, opts, boundOf(t)); err != nil {
 		return err
 	}
 	if err := os.Rename(pending, s.configPath); err != nil {
 		t.Fatalf("keep the configuration the server took: %v", err)
 	}
 	return nil
+}
+
+// reloadHeld has srv take opts with its clients held still (Reload) and returns the server's
+// refusal; the relay's waits end at end. ConfigureOptions and ReloadOptions meet over
+// natsserver.FlagSnapshot, a package-level variable of nats-server, so the reload takes flagsMu,
+// which every server start and reload in the process takes too (serverOptions). Any other server's
+// reload keeps that lock for as long as the reload takes, which can be longer than a test's request
+// waits, so the clients are never held while the reload waits for it: when another goroutine holds
+// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
+// and then holds them still again.
+func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
+	t.Helper()
+	for {
+		release, err := s.relay.hold(t, end)
+		if err == nil {
+			err = s.relay.barrier(t, end)
+		}
+		if err == nil {
+			err = awaitServed(t, srv, end)
+		}
+		if err != nil {
+			release()
+			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
+		}
+		if flagsMu.TryLock() {
+			err = srv.ReloadOptions(opts)
+			flagsMu.Unlock()
+			release()
+			return err
+		}
+		release()
+		flagsMu.Lock()
+		flagsMu.Unlock()
+	}
 }
 
 // awaitServed returns once srv has served every request its clients sent before the relay's
@@ -905,7 +921,11 @@ func (s *Server) launch(t testing.TB) {
 	}
 	s.log.clearFatal()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	go srv.Start()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		srv.Start()
+	}()
 	launched := false
 	defer func() {
 		if !launched {
@@ -917,6 +937,11 @@ func (s *Server) launch(t testing.TB) {
 		// The log as the wait left it, before the shutdown, which has no bound of its own.
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
+	// nats-server says "Server is ready" as its Start returns (server.go, Start: `defer
+	// s.Noticef("Server is ready")`, v2.15.1), after its client listener accepts connections, which
+	// is all awaitReady reads. So a start also waits for Start to return, and the log then holds all
+	// that Start said: a test that read it as soon as the listener accepted could miss that line.
+	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	// Before s.srv is set the relay refuses every connection, so no client request reaches the
 	// server before its system account's response timers are set past any test (responseThreshold).
 	if err := outliveResponseTimers(srv); err != nil {
