@@ -107,7 +107,8 @@ func (r *Reconciler) stampRead(ctx context.Context, head unreadHead) {
 // A pass that took up its heads with no rate limit ending it then reads each CI-results run an
 // event missed (readCIResultsRuns): the completed runs of the two CI-results workflows of each
 // repository a project defaults to, created since the listing's watermark, or once each
-// CIResultsSweepInterval since CIResultsRetention ago (readRunsOf), whose latest attempt no read is
+// CIResultsSweepInterval since CIResultsRerunLimit ago, resumed from the sweep's own position
+// where a pass cut it short (readRunsOf), whose latest attempt no read is
 // recorded of, at most CIResultsReadsPerPass of them, each read with the reader of CI-results runs
 // (CIResults) under the same bound, pace and limits as the heads. Its counts are on the pass's one
 // line (report).

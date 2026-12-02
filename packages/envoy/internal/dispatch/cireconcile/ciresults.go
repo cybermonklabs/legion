@@ -17,22 +17,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-// CIResultsRetention is how far back a pass lists the runs of the two CI-results workflows at most
-// (readCIResultsRuns): the 7 days each job of ci-results.yaml keeps its report artifact, past which
-// a read of the run finds no report to record.
+// CIResultsRetention is how far back the listing of the runs of the two CI-results workflows from
+// its watermark reaches at most, the watermark's floor (readRunsOf): the 7 days each job of
+// ci-results.yaml keeps its report artifact after it uploads it, past which a read of a run no
+// attempt re-ran finds no report to record.
 const CIResultsRetention = 7 * 24 * time.Hour
 
+// CIResultsRerunLimit is how far back a sweep lists those runs (readRunsOf): the 30 days after a
+// run's creation in which GitHub lets it be re-run. The listing filters runs by their creation
+// time, which a re-run keeps, and the re-run uploads a fresh report, kept CIResultsRetention from
+// that upload, so a run re-run on its eighth day has a report to record that no listing of
+// CIResultsRetention lists.
+const CIResultsRerunLimit = 30 * 24 * time.Hour
+
 // CIResultsReadsPerPass is the most CI-results runs one pass reads from GitHub (readRun): a read is
-// several requests, so the first pass after a restart, which lists CIResultsRetention of runs no
+// several requests, so the first pass after a restart, which sweeps CIResultsRerunLimit of runs no
 // read may be recorded of, would spend the App's shared budget on them alone. A run whose read is
 // recorded costs no request and is not counted. The runs the cap leaves are the next pass's: the
-// watermark stops at the first of them (readRunsOf).
+// watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
-// CIResultsSweepInterval is how often a listing starts at CIResultsRetention ago rather than at its
-// watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later attempt of a
-// run created before the watermark, whose workflow_run event was lost, is listed only by such a
-// sweep. A process's first listing of each workflow of each repository is one.
+// CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsRerunLimit ago rather
+// than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
+// attempt of a run created before the watermark, whose workflow_run event was lost, is listed only
+// by such a sweep. A process's first listing of each workflow of each repository is one, and the
+// interval runs from the pass in which a sweep finished its range.
 const CIResultsSweepInterval = 24 * time.Hour
 
 // ciResultsRunsPerWindow is the most runs one window of a listing holds before the listing halves
@@ -60,18 +69,20 @@ type ciRunsKey struct {
 }
 
 // ciRunsListing is what a process keeps of the listings of one workflow's runs of one repository:
-// from, the watermark, the creation time the next listing starts at (advance), and sweptAt, when a
-// listing last started at CIResultsRetention ago instead (CIResultsSweepInterval), zero before the
-// process's first.
+// from, the watermark, the creation time the next listing starts at outside a sweep (advance);
+// resume, the creation time an unfinished sweep goes on from (sweepTo), zero where none is
+// unfinished; and sweptAt, when a sweep last finished its range (CIResultsSweepInterval), zero
+// before the process's first has.
 type ciRunsListing struct {
-	from, sweptAt time.Time
+	from, resume, sweptAt time.Time
 }
 
 // readCIResultsRuns reads each CI-results run an event missed, once the pass has taken up its heads.
 // For each repository a project defaults to (projectDefaults), under the name it has now, by the
 // rename pairs the reader of CI-results runs was built with (delivery.CIResults.Renames), it lists
 // the runs of each of the two CI-results workflows created at or after that listing's watermark,
-// or from CIResultsRetention ago once each CIResultsSweepInterval, and never before (readRunsOf),
+// never before CIResultsRetention ago, or, once each CIResultsSweepInterval, from
+// CIResultsRerunLimit ago, a sweep a later pass goes on with from where it stopped (readRunsOf),
 // and reads each completed run whose latest attempt no read is recorded of (specresults.ReadOf)
 // with that reader (delivery.CIResults.Read), for the first project by key that defaults to the
 // repository (specresults.DefaultRepositoryProjects), asked under the same pairs: the read refuses
@@ -97,7 +108,6 @@ func (r *Reconciler) readCIResultsRuns(ctx context.Context, c *counts) (*stop, s
 	}
 	renames := r.CIResults.Renames()
 	until := r.clock()
-	floor := until.Add(-CIResultsRetention)
 	for _, repository := range namesNow(renames, defaults) {
 		projects, err := specresults.DefaultRepositoryProjects(ctx, r.Pool, renames, repository)
 		if err != nil {
@@ -118,7 +128,7 @@ func (r *Reconciler) readCIResultsRuns(ctx context.Context, c *counts) (*stop, s
 			if c.runsRead >= CIResultsReadsPerPass {
 				return nil, ""
 			}
-			if at, where, ended := r.readRunsOf(ctx, c, projects[0], owner, name, path, floor, until); ended {
+			if at, where, ended := r.readRunsOf(ctx, c, projects[0], owner, name, path, until); ended {
 				return at, where
 			}
 		}
@@ -140,10 +150,10 @@ func namesNow(renames refs.Renames, defaults []string) []string {
 }
 
 // readRunsOf lists the runs of path of owner/name created from the listing's watermark, or from
-// floor, CIResultsRetention before until, where the watermark is earlier, the process has none, or
-// the listing's last sweep is CIResultsSweepInterval old, to until, and reads each completed one
-// whose latest attempt no read is recorded of, for project (readCIResultsRuns). ended reports that
-// the pass ends here: at its bound, or at the limit at, where.
+// CIResultsRetention before until where the watermark is earlier or the process has none, to
+// until, and reads each completed one whose latest attempt no read is recorded of, for project
+// (readCIResultsRuns); a sweep starts the listing earlier (below). ended reports that the pass ends
+// here: at its bound, or at the limit at, where.
 //
 // The listing walks its windows oldest first (delivery.ListWorkflowRuns), and reads each window's
 // runs oldest first, so the runs a pass did not reach are all newer than those it read. After each
@@ -156,22 +166,31 @@ func namesNow(renames refs.Renames, defaults []string) []string {
 // finished; the window in which CIResultsReadsPerPass first left a run unread is the last it lists,
 // so the watermark stops at that run, the oldest the cap left.
 //
-// A sweep, the listing from floor whatever the watermark, takes place once each
-// CIResultsSweepInterval, from the moment it asks for its first page: a later attempt of a run
-// created before the watermark keeps that run's creation time, so it is listed by a sweep alone,
-// and its read is the latest attempt's. A sweep cut short goes on from the watermark, as every
-// listing does, and lists no run older than it until the next sweep. The watermark and the sweep's
-// time are held in memory alone: a process's first listing, a new holder of the lease's among
-// them, is a sweep.
-func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, name, path string, floor, until time.Time) (at *stop, where string, ended bool) {
+// A sweep lists from earlier, once each CIResultsSweepInterval: from CIResultsRerunLimit before
+// until, since a later attempt of a run created before the watermark keeps that run's creation
+// time, so it is listed by a sweep alone, and its read is the latest attempt's. After each window
+// it finished the sweep moves its own resume position on (sweepTo), to the oldest run it saw and
+// did not finish, as the watermark moves, or to the end of that window where it finished every run
+// it saw, never back and never before CIResultsRerunLimit ago. The sweep is done only once that
+// position reaches where the listing from the watermark started, the runs from there on being the
+// watermark's; the interval to the next sweep runs from then. Until then each pass's listing starts
+// at the position, so a sweep the pass's bound, a rate limit or the cap cut short, or one that left
+// a run pending or unread after a failed read, goes on from where it stopped before the runs from
+// the watermark. The watermark, the position and the sweep's time are held in memory alone: a
+// process's first listing, a new holder of the lease's among them, is a sweep.
+func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, name, path string, until time.Time) (at *stop, where string, ended bool) {
 	repository := owner + "/" + name
 	listing := "the listing of the " + path + " runs of " + repository
 	key := ciRunsKey{repository: repository, path: path}
 	state := r.ciRuns[key]
-	sweep := state.sweptAt.IsZero() || until.Sub(state.sweptAt) >= CIResultsSweepInterval
-	since := laterOf(state.from, floor)
+	// ordinary is where the listing starts outside a sweep, and where a sweep's range ends: the
+	// watermark, never before CIResultsRetention ago. A sweep starts before it, at its resume
+	// position or, for a new one, at CIResultsRerunLimit ago.
+	ordinary := laterOf(state.from, until.Add(-CIResultsRetention))
+	sweep := !state.resume.IsZero() || state.sweptAt.IsZero() || until.Sub(state.sweptAt) >= CIResultsSweepInterval
+	since := ordinary
 	if sweep {
-		since = floor
+		since = laterOf(state.resume, until.Add(-CIResultsRerunLimit))
 	}
 	// windowStart is the start of the window the listing visits next: since for the first, and for
 	// each window after it the end of the window before, which is a second before the window's own
@@ -190,10 +209,6 @@ func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, 
 		if limit := r.limited(ctx, githubapp.AppScope); limit != nil {
 			at, where, ended = limit, listing, true
 			return errRunsEnded
-		}
-		if sweep {
-			sweep = false
-			r.swept(key, until)
 		}
 		r.pace(ctx, c)
 		c.runCalls++
@@ -222,6 +237,9 @@ func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, 
 			}
 		}
 		r.advance(key, since, open, windowStart)
+		if sweep {
+			sweep = !r.sweepTo(key, ordinary, open, windowUntil, until)
+		}
 		if c.runsCapped > capped {
 			return errRunsCapped
 		}
@@ -248,7 +266,7 @@ func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, 
 // advance moves key's watermark on after a listing from since finished a window (readRunsOf): to
 // open, the creation time of the oldest run the listing saw and did not finish, or to windowStart,
 // the start of the window it finished, where it finished every run it saw. It never moves the
-// watermark back, nor below since, which is never before the listing's floor.
+// watermark back, nor below since, where the listing started.
 func (r *Reconciler) advance(key ciRunsKey, since, open, windowStart time.Time) {
 	from := windowStart
 	if !open.IsZero() {
@@ -261,11 +279,26 @@ func (r *Reconciler) advance(key ciRunsKey, since, open, windowStart time.Time) 
 	}
 }
 
-// swept records that a listing of key's runs from CIResultsRetention ago began at now.
-func (r *Reconciler) swept(key ciRunsKey, now time.Time) {
+// sweepTo moves key's sweep on after its listing finished a window that ends at windowUntil
+// (readRunsOf): its resume position goes to open, the creation time of the oldest run the listing
+// saw and did not finish, or, where it finished every run it saw, to windowUntil. Neither is
+// before the listing's start, the position it resumed from, so the position never moves back. Once
+// the position reaches ordinary, where the listing from the watermark started, the sweep has
+// finished its range: it holds no position and is recorded as swept at now, and sweepTo answers
+// that it has.
+func (r *Reconciler) sweepTo(key ciRunsKey, ordinary, open, windowUntil, now time.Time) (finished bool) {
+	resume := windowUntil
+	if !open.IsZero() {
+		resume = open
+	}
 	state := r.ciRuns[key]
-	state.sweptAt = now
+	if finished = !resume.Before(ordinary); finished {
+		state.resume, state.sweptAt = time.Time{}, now
+	} else {
+		state.resume = resume
+	}
 	remember(&r.ciRuns, key, state)
+	return finished
 }
 
 // laterOf is the later of a and b.
