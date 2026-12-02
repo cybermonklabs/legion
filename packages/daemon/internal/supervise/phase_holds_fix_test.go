@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -98,5 +99,53 @@ func TestAPendingFixTaskOutlivesTheIssuesMove(t *testing.T) {
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the claim still holds %+v, want the fix's task retired: its fix no longer runs", p)
 		}
+	})
+}
+
+// Until D1 Deps.PhaseHolds keeps #6589's four-argument function shape beside the five-argument
+// shape so callers above X5 compile and judge deliveries by phase and generation, as main does.
+func TestPhaseHoldsOldShape(t *testing.T) {
+	t.Run("old four-argument shape holds and retires as main does", func(t *testing.T) {
+		h := newBareHarness(t)
+		holds := true
+		var gotIssue string
+		var gotPhase phase.Phase
+		var gotGen uint64
+		h.deps.PhaseHolds = func(_ context.Context, issue string, p phase.Phase, generation uint64) (bool, error) {
+			gotIssue, gotPhase, gotGen = issue, p, generation
+			return holds, nil
+		}
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		h.conns.Remove(h.token)
+		h.must(RequestDeliver{Claim: testToken, Task: "review the head", Phase: phase.Reviewing, Generation: 5})
+		holds = false
+		h.conns.Register(h.token, h.conn)
+		h.observe(runtime.Alive)
+		if wantIssue := queuedClaim().Issue; gotIssue != wantIssue || gotPhase != phase.Reviewing || gotGen != 5 {
+			t.Fatalf("old PhaseHolds saw (%q, %s, %d), want (%q, %s, 5)", gotIssue, gotPhase, gotGen, wantIssue, phase.Reviewing)
+		}
+		h.wantPrompts(0)
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("the claim still holds %+v, want the stale task retired", p)
+		}
+	})
+
+	t.Run("unknown non-nil shape panics naming both shapes", func(t *testing.T) {
+		m := &Machine{claim: Claim{Issue: queuedClaim().Issue, Token: testToken}, deps: Deps{PhaseHolds: "wrong"}}
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Fatal("phaseHolds did not panic on wrong Deps.PhaseHolds type")
+			}
+			msg, _ := r.(string)
+			if !strings.Contains(msg, "uint64, int") || !strings.Contains(msg, "uint64)") {
+				t.Fatalf("panic %q does not name both PhaseHolds shapes", msg)
+			}
+		}()
+		_, _ = m.phaseHolds(context.Background(), Delivery{Phase: phase.Reviewing, Generation: 5})
 	})
 }

@@ -177,9 +177,22 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // (standingStep). A start of the retro also marks the run's retro started at that moment
 // (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
 // the retro it had (retroAtClose), a retro after a close included.
-// Until D1 the fix's check and the role beside it are variadic, so a caller of the release
-// before — one in a slice above this one — still compiles and starts a step beside no fix.
+// Until W6 the fix's check and the role beside it are variadic, so callers of both shapes
+// compile; any other count or type panics.
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixStart ...any) error {
+	var fixCheck string
+	switch len(fixStart) {
+	case 0:
+	case 2:
+		var ok1, ok2 bool
+		fixCheck, ok1 = fixStart[0].(string)
+		_, ok2 = fixStart[1].(claim.Role)
+		if !ok1 || !ok2 {
+			panic(fmt.Sprintf("startStep: want (ctx, tx, issue, step, agent) or (ctx, tx, issue, step, agent, string, claim.Role), got (%T, %T)", fixStart[0], fixStart[1]))
+		}
+	default:
+		panic(fmt.Sprintf("startStep: want 0 or 2 extra args (string, claim.Role), got %d", len(fixStart)))
+	}
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
@@ -193,6 +206,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	write, err := e.store.RaiseStepStarts(ctx, tx, issue.Key, step.place, func(starts int64) record.StepRecord {
 		write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), starts)
 		write.StartedAt = new(now)
+		if fixCheck != "" {
+			write.FixCheck = new(fixCheck)
+		}
 		return write
 	})
 	if err != nil {
