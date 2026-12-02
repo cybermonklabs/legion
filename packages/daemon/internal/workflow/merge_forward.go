@@ -686,13 +686,11 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
 // message of step reaches (record.MergeForwardWorker: at step, the role of the running step), and
 // false where none does: a phase whose role is told nothing, and a step whose role the engine's
-// deployment no longer defines (lostRole). Such a role's task is stopped (stopLostRole) and starts
-// again only once the role is defined again, so a hold or a landed message to it is no work of the
-// issue's, and a message held for its released claim would bring that claim back (the daemon's
-// deliverHeld). The messages a merge forward sends the step's role all read it: its hold when the
-// ask is made (mergeForward) and at each start (holdSentWorker, and holdStartedWorker through the
-// same lostRole), and its landed (mergeForwardLanded); a row of any of them queued before a
-// restart that dropped the role is ended by leftMergeForwardAt.
+// deployment no longer defines (lostRole). Such a role's task is stopped (stopLostRole), and the
+// owner's next version of the plan, or a person who defines the role again and sets the root back
+// to todo, starts it again; so a hold or a landed message to the role is no work of the issue's,
+// and a message held for its released claim would bring that claim back (the daemon's
+// deliverHeld). A row of such a message already queued ends undelivered (leftMergeForwardAt).
 func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step record.MergeForwardStep) (claim.Role, bool) {
 	worker, reaches := record.MergeForwardWorker(step, issue, at)
 	if !reaches || lostRole(worker, e.cfg.Deployment) {
@@ -701,9 +699,14 @@ func (e *Engine) mergeForwardWorker(issue record.Issue, at phase.Phase, step rec
 	return worker, true
 }
 
-// lostRole says whether role is a role of the deployment that deployment no longer defines: one
-// a daemon restarted without, whose task is stopped (stopLostRole) and whose claim no message of a
-// merge forward reaches. Legion's own roles are never lost.
+// lostRole says whether deployment lost role: whether role is a role of a deployment's own
+// (claim.IsDeploymentRole) that deployment does not define, so no role may start a step of it and
+// no message may wake its claim. It is the one rule of a lost role, for a step and a message
+// alike. Legion's six roles (claim.Roles) are never lost, whatever deployment is read: the merger
+// and the architect, which a merge forward can tell, name no step, so no deployment's table holds
+// them, and the other four are in every deployment an engine holds (config.Config.Deployment, and
+// New's default). acceptance, the step of Legion's own that the architect works, has the shape of
+// a role of a deployment's own, and every such deployment defines it too.
 func lostRole(role claim.Role, deployment plan.Deployment) bool {
 	return claim.IsDeploymentRole(role) && !deployment.Defines(string(role))
 }
@@ -712,8 +715,10 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 // key to role is judged by: the issue, whether its tree lingers (record.TreeLingers) and the pull
 // request the record holds for it. It returns the issue and that pull request, with why a message
 // of step to role about the merge forward asked of head is no longer to be delivered
-// (leftMergeForwardAt), "" while it is; deployment is the roles of a step the reading daemon's
-// settings define, which its engine reads too. An issue the record does not hold is a nil issue,
+// (leftMergeForwardAt), "" while it is. deployment is the roles of a step the engine that writes
+// these rows holds (Engine.Deployment), which the daemon's outbox takes from that engine, so this
+// rule and that engine judge a role by one deployment; in this release the daemon's engine holds
+// Legion's own roles alone (Config.Deployment). An issue the record does not hold is a nil issue,
 // no pull request and no reason. The daemon's executor is its one caller: it reads the rule in one
 // transaction at each attempt of a row, just before it delivers (the daemon's mergeForwardMessage),
 // so the executor judges each queued row by this rule, and no row outlives the state it was written
@@ -873,9 +878,7 @@ func mergedForwardHead(pr record.PullRequest) bool {
 // completion names that commit: neither the replaced head nor the head the pull request stands at,
 // it passes. Refusing it would take the commit's ancestry, which the daemon does not hold: the
 // record keeps each merge forward's replaced head and the head it left, not a commit graph, and a
-// commit the role did not push is on no remote that GitHub could be asked about. Such a
-// completion is taken, and the troubleshooting guide's "The work loops or stops" says how an
-// operator finds it and sends the task back to the step.
+// commit the role did not push is on no remote that GitHub could be asked about.
 //
 // It answers false where it does not refuse.
 func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {

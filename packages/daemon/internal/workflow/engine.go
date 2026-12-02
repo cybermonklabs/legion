@@ -275,6 +275,12 @@ func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 // tree and issue it records, which reads it here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
+// Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
+// own where its Config set none): the one deployment the engine judges a lost role by (lostRole).
+// The daemon's outbox takes it from here to judge a queued merge-forward message
+// (MergeForwardAt), so the executor and the engine that wrote the row read one deployment.
+func (e *Engine) Deployment() plan.Deployment { return e.cfg.Deployment }
+
 // byReviewApp says whether login is the review App's bot (Config.ReviewAppLogin). With no login
 // configured, it is no one's.
 func (e *Engine) byReviewApp(login string) bool {

@@ -402,20 +402,18 @@ func (w Walk) backwardPlace(from, to phase.Phase) (record.TaskPlace, bool, []rec
 	return record.TaskPlace{}, false, nil
 }
 
-// lostAt says whether place is a step of w's task whose role d does not define: a role the
-// deployment lost, whose step no role may start. Legion's own roles are in every deployment
-// (config.Config.Deployment, and New's default), so only a role of a deployment's own can be lost.
+// lostAt says whether place is a step of w's task whose role d lost (lostRole): a step no role may
+// start.
 func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlace, bool) {
-	role := record.StepRoleAt(w.Steps, place)
-	if !w.Stored || role == "" || d.Defines(string(role)) {
+	if !w.Stored || !lostRole(record.StepRoleAt(w.Steps, place), d) {
 		return record.TaskPlace{}, false
 	}
 	return place, true
 }
 
-// lostStep is the first step w's task still has to run whose role d does not define (lostAt): the
-// step it stands at and each after it, or every step of a task at no act; none for a task at its
-// retro or its merge, done, left or stopped.
+// lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
+// stands at and each after it, or every step of a task at no act; none for a task at its retro or
+// its merge, done, left or stopped.
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false
@@ -430,7 +428,7 @@ func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	return w.lostFrom(first, d)
 }
 
-// lostFrom is the first step of w's task from step first on whose role d does not define (lostAt).
+// lostFrom is the first step of w's task from step first on whose role d lost (lostAt).
 func (w Walk) lostFrom(first int, d plan.Deployment) (record.TaskPlace, bool) {
 	for n := first; n <= len(w.Steps); n++ {
 		if lost, ok := w.lostAt(record.TaskPlace{Kind: record.PlaceStep, Position: n}, d); ok {
