@@ -76,8 +76,9 @@ func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key st
 	return kv.leader.NewestFromLeader(ctx, key)
 }
 
-// observeSessionLeaderRead reports each leader read of key through sessions' bucket handle as it
-// starts. delivery is as swapSessionHandle takes it.
+// observeSessionLeaderRead returns the context of a leader read of key through sessions' bucket
+// handle as that read starts; a read that starts while an earlier one is still unread is not
+// reported. delivery is as swapSessionHandle takes it.
 func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
 	t.Helper()
 	started := make(chan context.Context, 1)
