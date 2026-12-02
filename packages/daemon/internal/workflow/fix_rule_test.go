@@ -37,8 +37,8 @@ func failureOf(check, wentTo string, fix int) string {
 }
 
 // settledFields are the fields the role message of the listener's settlement settledAt(fixHead, 1,
-// "unit") carries, which is what a test reads of it: no test reads a word of its body
-// (assertToldRows, checks_red_test.go).
+// "unit") carries, which is what this file reads of it: assertToldRows compares each row with its
+// body left out (checks_red_test.go).
 var settledFields = settledHead(fixHead, "build=succeeded", "unit=failed")
 
 // fixChecks is the set of checks of LEGION-208 at every head of these tests: k-unit, which no CI
@@ -486,10 +486,9 @@ func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 	applyRefusingNothing(t, r.pool, r.engine, settledAt(fixHead, 1, "unit"))
 	assertStrings(t, "the fixes", r.fixes(), nil)
 	assertStrings(t, "the failures", r.failures(), nil)
-	// The implementer hears of the failed CI job at the failure, by its own fields
-	// (ciFailureMessage); the settlement then tells the architect, the reviewer and the
-	// implementer, each by the fields its role message carries. No test reads a word of either body
-	// (assertToldRows).
+	// The implementer hears of the failed CI job at the failure, by the fields of tellCIFailure's
+	// message; the settlement then tells the architect, the reviewer and the implementer, each by
+	// the fields its role message carries. assertToldRows reads no word of either body.
 	settled := settledFields.to
 	ciFailed := record.RoleMessage{Role: roleToken(t, claim.RoleImplementer), PullRequest: 42, Head: fixHead, Check: "k-ci", CICase: "failure"}
 	assertToldRows(t, r.pool, "LEGION-208", []record.RoleMessage{
