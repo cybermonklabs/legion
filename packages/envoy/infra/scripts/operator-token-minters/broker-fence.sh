@@ -373,7 +373,7 @@ residual_allowance() {
   RECORDED["$key"]=1
   [ -n "$RESIDUAL_FIELDS" ] ||
     RESIDUAL_FIELDS="$(jq -r '.residual | [(.text // "" | gsub("[\t\r\n]"; " ")), (.tracked_by // "")] | @tsv' <<<"$FENCE_CREDITED")" || true
-  IFS=$'\t' read -r text tracked <<<"$RESIDUAL_FIELDS"
+  tab_read "$RESIDUAL_FIELDS" 2; text="${TAB_FIELDS[0]-}" tracked="${TAB_FIELDS[1]-}"
   RESIDUALS+=("$principal"$'\t'"$right"$'\t'"$resource"$'\t'"$granted"$'\t'"$text"$'\t'"$tracked")
   echo "ALLOWANCE $principal: $right, $text"
 }

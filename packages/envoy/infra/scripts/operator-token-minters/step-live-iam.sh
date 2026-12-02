@@ -100,7 +100,7 @@ declare -A FOUND_CHECKED=() RESIDUAL_CHECKED=() MEMBER_FOLLOWED=() accounts=()
 while :; do
   new=false accounts=()
   for entry in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-    IFS=$'\t' read -r principal _ _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[3]-}"
     cluster_account "$principal" "$resource" || continue
     [ -n "${FOUND_CHECKED[$CLUSTER_ACCOUNT]:-}" ] || accounts[$CLUSTER_ACCOUNT]=1
   done
@@ -111,7 +111,7 @@ while :; do
   done
   members='{}'
   for entry in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-    IFS=$'\t' read -r principal _ _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[3]-}"
     pool_member "$principal" "$resource" || continue
     [ -n "${FOUND_CHECKED[$POOL_ACCOUNT]:-}" ] || continue
     [ -z "$POOL_UNREAD" ] || pool_unknown "rbac-account:$POOL_ACCOUNT" "$principal"
@@ -129,7 +129,7 @@ while :; do
   [ "$new" = false ] || continue
   accounts=()
   for entry in ${RESIDUALS[@]+"${RESIDUALS[@]}"}; do
-    IFS=$'\t' read -r principal right resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" right="${TAB_FIELDS[1]-}" resource="${TAB_FIELDS[2]-}"
     cluster_account "$principal" "$resource" || continue
     [ -z "${FOUND_CHECKED[$CLUSTER_ACCOUNT]:-}" ] && [ -z "${RESIDUAL_CHECKED[$CLUSTER_ACCOUNT]:-}" ] || continue
     keep_least accounts "$CLUSTER_ACCOUNT" "$right"
@@ -142,7 +142,7 @@ while :; do
   done
   members='{}'
   for entry in ${RESIDUALS[@]+"${RESIDUALS[@]}"}; do
-    IFS=$'\t' read -r principal _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[2]-}"
     pool_member "$principal" "$resource" || continue
     [ -n "${RESIDUAL_CHECKED[$POOL_ACCOUNT]:-}" ] && [ -z "${FOUND_CHECKED[$POOL_ACCOUNT]:-}" ] || continue
     [ -z "$POOL_UNREAD" ] || pool_unknown "residual-account:$POOL_ACCOUNT" "$principal"
