@@ -619,8 +619,8 @@ jobs:
       # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
       # socket; and after the harnesses above are queued, so they run beside it rather than
       # after it (check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
-      # nats-image.test.ts is left out: lint's "Check every NATS server a script starts or installs
-      # is one the floor takes" runs that file on every run, and lint runs whenever this job does.
+      # nats-image.test.ts and worker-tar.test.ts are left out: lint runs both on every run,
+      # whether or not the test job runs.
       # The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use
       # one command (bun run hands it the --path-ignore-patterns after the script's own words):
       # --timeout bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's
@@ -638,7 +638,10 @@ jobs:
       # one file in one worker, the floor of the step at any worker count.
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
-        run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+        run: >-
+          .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
+          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
+          --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
 
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming

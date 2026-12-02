@@ -1431,7 +1431,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1455,7 +1457,13 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Implementer · session-live-0001",
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
+      // The ask's reference is the header's, at the end of the first line (`AskHeader`), and the
+      // session's handles open onto their own line under the ask body.
       "Copy reference dispatch://CORE-1/ask/ask-1",
+      // Answer and Ask back are `RefusableButton`s, which carry a refusal as their `title`
+      // outside `NoTooltips`.
+      "Pick an option or write an answer.",
+      "Write something first.",
       "Copy session ID session-live-0001",
       "Copy session title Implementer",
       "Copy tmux target legion:3",
@@ -1469,6 +1477,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Open live conversation with Implementer",
       localTime("2026-10-08T00:00:00Z"),
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      // The compact card's box and its sends stand in place, and
+      // each refuses an empty draft with its reason.
+      "Pick an option or write an answer.",
+      "Write something first.",
     ],
   ],
   [
@@ -1476,9 +1488,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     [
       "alice",
       localTime("2026-10-08T00:00:00Z"),
-      // The card's reference stands under the ask body, after its submit (INFRA-5702 R16).
-      "Add a reason to send Request changes",
+      // The card's reference stands at the end of the ask body's first line, in its one header
+      // (`ask-body/AskHeader.tsx`).
       "Copy reference dispatch://CORE-1/ask/ask-2",
+      "Add a reason to send Request changes",
+      // Ask back's refusal of an empty box, its `RefusableButton`'s `title`.
+      "Write something first.",
     ],
   ],
   // The priorities' line draws each priority as its chip (`PriorityChip`), which carries the
@@ -2137,7 +2152,10 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskCard.tsx",
   "features/inbox/AskThread.tsx",
   "features/issue-page/IssueFieldForms.tsx",
