@@ -84,9 +84,7 @@ jobs:
     # A job its own limit cuts off reports `cancelled`, which ci-ok fails, and 10 did that to
     # the merge groups of 2026-11-08T23:22Z and 2026-11-09T00:53Z with every step of the job
     # concluded `success`, when the files still ran one after another under a 10-minute limit.
-    # 31 minutes leaves test:score's guard its room (package.json's test:score note). #2918
-    # (dispatch://INFRA-1545) makes install-jj retry on a 1057 s ladder and gates a job's
-    # ceiling above its slowest retried step, a refusal that names 18 minutes; 31 is above it.
+    # 31 minutes leaves test:score's guard its room (package.json's test:score note).
     # Every figure here is a cold-Bun one: off main the setup-bun wrapper passes no-cache, so a
     # pull request's run and a merge group's both download the 34 MB release asset rather than
     # restore it, and that download is the 2 s above.
@@ -177,7 +175,7 @@ jobs:
     # install and contracts' build (14), the typecheck (16), the pack, the upload and the ci-ok
     # report (4), the post steps (5) and the job's own clock over its steps (5): 61 s, measured on
     # ubuntu-24.04. Ten minutes is about ten times that, room for a slow runner and a cold Bun
-    # download, and it still cuts off a hung pack long before pi-legion's 28.
+    # download, and it still cuts off a hung pack long before pi-legion's 31.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
