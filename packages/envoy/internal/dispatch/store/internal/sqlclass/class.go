@@ -184,7 +184,9 @@ func (r *reader) statement(depth int) {
 	head := r.t
 	r.advance()
 	switch {
-	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"), r.word(head, "set"):
+	case r.word(head, "select"), r.word(head, "values"), r.word(head, "show"):
+	// PostgreSQL treats SET CONSTRAINTS as a separate command from variable-setting SET.
+	case r.word(head, "set") && !r.word(r.t, "constraints"):
 	case r.word(head, "insert"), r.word(head, "merge"):
 		r.writeTarget(r.take("into"))
 	case r.word(head, "delete"):

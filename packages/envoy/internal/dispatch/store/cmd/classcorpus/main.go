@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ func main() {
 
 func run(args []string, output io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: classcorpus label --texts <dir> --out <tsv> | diff --texts <dir> --tsv <tsv>")
+		return errors.New("usage: classcorpus label --texts <dir> --out <tsv> | diff --texts <dir> --tsv <tsv[.gz]>")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := flags.String("texts", "", "directory of census text files")
@@ -39,7 +40,7 @@ func run(args []string, output io.Writer) error {
 	case "label":
 		tsv = flags.String("out", "", "path of the TSV to write")
 	case "diff":
-		tsv = flags.String("tsv", "", "path of the labeled TSV")
+		tsv = flags.String("tsv", "", "path of the labeled TSV (plain or .gz)")
 	default:
 		return fmt.Errorf("unknown classcorpus command %q", args[0])
 	}
@@ -190,7 +191,16 @@ func diff(texts []string, path string, output io.Writer) error {
 		return err
 	}
 	defer file.Close()
-	r := csv.NewReader(file)
+	var input io.Reader = file
+	if strings.HasSuffix(path, ".gz") {
+		gz, err := gzip.NewReader(file)
+		if err != nil {
+			return fmt.Errorf("%s gzip header: %w", path, err)
+		}
+		defer gz.Close()
+		input = gz
+	}
+	r := csv.NewReader(input)
 	r.Comma, r.Comment = '\t', '#'
 	header, err := r.Read()
 	if err != nil {

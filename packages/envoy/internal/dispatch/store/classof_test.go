@@ -1,6 +1,7 @@
 package store
 
 import (
+	"compress/gzip"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -26,6 +27,9 @@ var statementClassesCorpus = []classRow{
 	{"set statement_timeout = '5s'", Read},
 	{"set local statement_timeout = '5s'", Read},
 	{"set local transaction_read_only = off", Read},
+	{"set role dispatch_reader", Read},
+	{"set constraints all immediate", Write},
+	{"set constraints some_fk deferred", Write},
 	{"select nextval('seq'), set_config('statement_timeout', '5s', false), pg_notify('chan', '')", Read},
 	{"select 'update things set stopped = true', \"delete\" from t", Read},
 	{`select E'quote\'; truncate things;'`, Read},
@@ -133,16 +137,21 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 	}
 	check(classRow{"select 1; rollback", Write})
 
-	const corpus = "testdata/classof_sent.tsv"
+	const corpus = "testdata/classof_sent.tsv.gz"
 	file, err := os.Open(corpus)
 	if errors.Is(err, os.ErrNotExist) {
-		return // W2 captures the statements that the server actually sends.
+		t.Fatalf("%s is missing; the statement census writes it", corpus)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	r := csv.NewReader(file)
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("%s gzip header: %v", corpus, err)
+	}
+	defer gz.Close()
+	r := csv.NewReader(gz)
 	r.Comma, r.Comment = '\t', '#'
 	header, err := r.Read()
 	if err != nil {
