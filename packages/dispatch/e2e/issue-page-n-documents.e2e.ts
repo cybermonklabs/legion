@@ -21,6 +21,7 @@ import type {
   MyRepliesResponse,
 } from "../web/src/api/types";
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -2118,20 +2119,29 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       await readChrome(where);
     }
 
-    // c-documents (4) at the press, on Dashboard at 1440 px and at 390 px, over three refused
+    // c-documents (4) at the press, on Dashboard at 1440 px and at 390 px, over four refused
     // sends. The open question's item holds two over one box: Answer, which refuses while no
     // option is picked and no words are written, and Ask back, which sends the box to the asker
     // as a reply and refuses an empty box (`inbox/draft-store.ts`). The thread of a question the
     // planner asked, the reader answered and the planner replied under holds the third: the
     // Reply of its reply box (`inbox/AskThread.tsx`'s `AskReplyComposer`), which refuses an empty
-    // box with the same reason. The seed writes no thread Dashboard lists, so the row writes one
-    // here, after the walk, whose count of the seed's rows it would change. Before any act each
-    // send carries its reason as its description, and the screen draws it nowhere; a press draws
-    // it on a line under the box, and the description still holds it. The reading leaves out a
-    // hidden description only, so once the lines are drawn it reads all three.
+    // box with the same reason. A comment of the reader's that the planner replied under holds
+    // the fourth: the Send of its reply box (`conversation/MentionComposer.tsx`), which refuses
+    // an empty box (`conversation/composer-words.ts`). The seed writes no thread Dashboard lists,
+    // so the row writes both here, after the walk, whose count of the seed's rows they would
+    // change. Before any act each send carries its reason as its description, and the screen
+    // draws it nowhere; a press draws it on a line under the box, and the description still
+    // holds it. The reading leaves out a hidden description only, so once the lines are drawn it
+    // reads all four.
     const asked = await createAsk(seeded.key, { question: "Which runs did it pass?" }, asPlanner);
     await answerAsk(asked.id, { expected_edited_at: null, selected: [], text: "The phone runs." });
     await createComment(seeded.key, { ask_id: asked.id, body: "And on a laptop?" }, asPlanner);
+    const comment = await createComment(seeded.key, { body: "Which runs did the change pass?" });
+    await createComment(
+      seeded.key,
+      { body: "The runs it passed, one line each.", reply_to: comment.id },
+      asPlanner
+    );
     for (const width of [DESKTOP.width, PHONE.width]) {
       await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
       const dashboard = { kind: "view", preset: "dashboard" } as const;
@@ -2140,18 +2150,24 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       const question = dashboardWaiting(page).getByTestId(
         `dashboard-item-question-${seeded.openQuestion.askId}`
       );
-      const thread = dashboardWaiting(page).getByTestId(`dashboard-item-thread-${asked.id}`);
-      // The thread is the newest item and the question one of the oldest, which can stand past
-      // the five Dashboard draws first.
+      const askThread = dashboardWaiting(page).getByTestId(`dashboard-item-thread-${asked.id}`);
+      const commentThread = dashboardWaiting(page).getByTestId(
+        `dashboard-item-thread-${comment.id}`
+      );
+      // The two threads are the newest items and the question one of the oldest, which can stand
+      // past the five Dashboard draws first.
       await showDashboardItem(page, question);
       await expect(question, `${where} draws no item for the open question`).toBeVisible();
-      await expect(thread, `${where} draws no item for the reader's thread`).toBeVisible();
+      await expect(askThread, `${where} draws no item for the answered question`).toBeVisible();
+      await expect(commentThread, `${where} draws no item for the reader's comment`).toBeVisible();
       const answerBox = question.getByRole("textbox", {
         exact: true,
         name: ASK_FORM_WORDS.your_answer,
       });
-      // The reply box and its send are named in `AskReplyComposer`'s own words: both "Reply".
-      const replyBox = thread.getByRole("textbox", { exact: true, name: "Reply" });
+      // Each thread's reply box is named "Reply". The answered question's send is named "Reply"
+      // too (`AskReplyComposer`), and the comment's "Send" (`MentionComposer`).
+      const askReplyBox = askThread.getByRole("textbox", { exact: true, name: "Reply" });
+      const commentReplyBox = commentThread.getByRole("textbox", { exact: true, name: "Reply" });
       const send = (item: Locator, box: Locator, name: string, reason: string) => ({
         box,
         button: item.getByRole("button", { exact: true, name }),
@@ -2162,7 +2178,8 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       const sends = [
         send(question, answerBox, ASK_FORM_WORDS.answer, ASK_FORM_WORDS.refused.answer),
         send(question, answerBox, ASK_FORM_WORDS.ask_back, ASK_FORM_WORDS.refused.empty),
-        send(thread, replyBox, "Reply", ASK_FORM_WORDS.refused.empty),
+        send(askThread, askReplyBox, "Reply", ASK_FORM_WORDS.refused.empty),
+        send(commentThread, commentReplyBox, "Send", COMPOSER_WORDS.refusals.empty),
       ];
       for (const { button, name, reason } of sends) {
         await expect(button, `${where}: ${name} is not refused before any act`).toHaveAttribute(
