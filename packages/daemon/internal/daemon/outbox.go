@@ -2587,7 +2587,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns). The Reason of one
 	// that runs is the whole task of the owner's acceptance as the workflow composed it (workflow's
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
-	// row waits, so the Reason takes the text the plan in force gives now in its owners part
+	// row waits, so the Reason takes the text the plan in force gives now in its task_text block
 	// (withTextInForce) before Published, and the publish and the copy noticeAnswered holds again
 	// carry one text. A notice records no generation (record.Notice), so the read is held to the
 	// issue's generation as readNoticeTree read it at the start of this delivery, before

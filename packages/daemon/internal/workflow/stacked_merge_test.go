@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -41,8 +42,12 @@ func stackedArchitect(t *testing.T, issue string) claim.Token {
 func assertStackedMergeNotice(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Notice {
 	t.Helper()
 	notices := noticesOf(t, pool, issue.Key, texts.PRMergedIntoBase)
-	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-		t.Fatalf("merge notices for %s = %+v, want one %s for an architect", issue.Key, notices, texts.PRMergedIntoBase)
+	if len(notices) != 1 {
+		t.Fatalf("merge notices for %s = %+v, want one %s", issue.Key, notices, texts.PRMergedIntoBase)
+	}
+	// A notice of the list carries its reader in its kind's entry, not in a field of its row.
+	if entry, ok := texts.Lookup(texts.PRMergedIntoBase); !ok || entry.Form != texts.Notice || !slices.Equal(entry.Readers, []claim.Role{claim.RoleArchitect}) {
+		t.Fatalf("the list holds %+v for %s, want a notice whose reader is the architect", entry, texts.PRMergedIntoBase)
 	}
 	notice := notices[0]
 	parent, child := stackedArchitect(t, issue.Tree), stackedArchitect(t, issue.Key)
