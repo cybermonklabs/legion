@@ -427,13 +427,12 @@ leak_engine=''
 # file is absent, the rule file does not parse, an asset cannot be listed - says
 # it is one, names what it met, and refuses the write just the same.
 #
-# The engine is fetched once per run, by the first write that needs it, into a
-# directory of its own that the EXIT trap removes. $RELEASE_PUSH_LEAK_ENGINE
-# names a gitleaks binary to run instead of fetching one: that seam is what
-# release-push.test.sh fills with stand-ins of its own, so no case of it reaches
-# the network. Every real run leaves it unset and fetches the pin above.
+# Each invocation verifies the pinned archive and extracts a private copy of the
+# scanner. In GitHub Actions the first successful fetch keeps the verified archive
+# in that job's runner temp directory, so later writes do not need the network.
+# Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
 leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir status=0 index=0
+  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
   local setup="the leak guard could not run, so $write is refused and nothing was written:"
   shift
   while [ $# -gt 0 ]; do
@@ -449,28 +448,42 @@ leak_guard() {
     if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
       leak_engine=$RELEASE_PUSH_LEAK_ENGINE
     else
-      dir=$(mktemp -d)
+      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
+        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
+        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
+      else
+        dir=$(mktemp -d)
+      fi
       on_exit_remove "$dir"
-      # The leak engine is a release asset like any other this repository fetches, so it
-      # comes down through the one helper at the release-asset bound of .github/ci-budgets.md,
-      # 5 x 60 + 150 = 450 s. Written as `--retry 3 --max-time 120` it sat below that floor,
-      # and rule 8 of check-download-retry.sh charges every step that calls this script the
-      # arithmetic of the floor it would have to meet, once per call site: 6522 s on 46 steps,
-      # 13044 on five and 26088 on one, which no `timeout-minutes` can hold under GitHub's
-      # 360-minute job ceiling (review round 17 of dispatch://INFRA-1545).
-      # Sourced here rather than at the top of this file: the helper is what the fetch needs,
-      # and a copy of this script that never fetches - the engine seam below, which every case
-      # of release-push.test.sh fills - needs no copy of the helper beside it.
-      # shellcheck source=.github/scripts/ci-retry.sh
-      . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-retry.sh"
-      retry_fetch "the leak engine" 60 -- \
-        curl --fail --silent --show-error --location \
-        --output "$dir/gitleaks.tar.gz" "$leak_engine_url" ||
-        fail_error "$setup $leak_engine_url could not be fetched"
-      printf '%s  %s\n' "$leak_engine_sha256" "$dir/gitleaks.tar.gz" > "$dir/SHA256SUMS"
+      archive=$dir/gitleaks.tar.gz
+      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
+        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
+          fail_error "$setup the job's scanner archive could not be read"
+        reused=true
+      else
+        # The leak engine is a release asset like any other this repository fetches, so it
+        # comes down through the one helper at the release-asset bound of .github/ci-budgets.md,
+        # 5 x 60 + 150 = 450 s, and every step that runs this script carries that once for each
+        # call site of leak_guard, as rule 8 of check-download-retry.sh charges it.
+        # Sourced here rather than at the top of this file: the helper is what the fetch needs,
+        # and a copy of this script that never fetches - the $RELEASE_PUSH_LEAK_ENGINE seam
+        # above, which every case of release-push.test.sh fills - needs no copy of the helper
+        # beside it.
+        # shellcheck source=.github/scripts/ci-retry.sh
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-retry.sh"
+        retry_fetch "the leak engine" 60 -- \
+          curl --fail --silent --show-error --location \
+          --output "$archive" "$leak_engine_url" ||
+          fail_error "$setup $leak_engine_url could not be fetched"
+      fi
+      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
       sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the fetched archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks ||
+        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
+      if [ -n "$cached" ] && ! "$reused"; then
+        ln -T -- "$archive" "$cached" ||
+          fail_error "$setup the verified scanner archive could not be saved for the job"
+      fi
+      tar -xzf "$archive" -C "$dir" gitleaks ||
         fail_error "$setup the fetched archive holds no gitleaks binary"
       leak_engine=$dir/gitleaks
     fi
