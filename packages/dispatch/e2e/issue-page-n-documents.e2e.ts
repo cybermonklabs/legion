@@ -74,6 +74,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { DOCUMENT_OPENINGS, type OpeningWay } from "./document-openings";
+import { barAction, selectEditorText } from "./editor";
 import { nextFrames } from "./frames";
 import {
   type BaselineSeed,
@@ -221,8 +222,10 @@ import {
   isDaemon,
   NEW_REPLIES,
   openedRecord,
+  recordBox,
   recordEntry,
   threadRows,
+  threadsPath,
   threadsView,
 } from "./issue-page-threads";
 import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
@@ -1876,8 +1879,8 @@ function linesWithKey(value: unknown, key: string): string[] {
   return Object.values(value).flatMap((child) => linesWithKey(child, key));
 }
 
-/** The text the issue page and the Outline sheet draw now, as `innerText` reads it, less one kind
- *  of element: a refused button's own reason, which the screen does not draw. A refused
+/** The text the issue page, the Outline sheet and Details draw now, as `innerText` reads it, less
+ *  one kind of element: a refused button's own reason, which the screen does not draw. A refused
  *  `RefusableButton` (`aria-disabled="true"`) carries its reason as its accessible description
  *  from the load on, in a line of its own that its `aria-describedby` names and `sr-only` clips
  *  to 1 px (`components/RefusableButton.tsx`); the answer area draws the reason on screen, under
@@ -1886,12 +1889,17 @@ function linesWithKey(value: unknown, key: string): string[] {
  *  element clipped to 1 px all the same. So each element whose id a button with
  *  `aria-disabled="true"` names in `aria-describedby`, and whose box is at most 1 px wide and
  *  1 px high, is left out of the reading. Nothing else is: a reason drawn on screen, and hidden
- *  text that describes no refused button, are read. The elements are hidden, the texts read and
- *  each element's inline `display` put back in one call in the page, so no drawing in between is
- *  read with them half hidden. */
+ *  text that describes no refused button, are read. Details and the phone's Thread dialog stand
+ *  outside the issue page's root (the shell mounts the margin, `app.tsx`), so each is a root of
+ *  its own; a root that is not rendered now draws nothing and is not read, since `innerText`
+ *  reads all the text of an element that is not rendered. The elements are hidden, the texts
+ *  read and each element's inline `display` put back in one call in the page, so no drawing in
+ *  between is read with them half hidden. */
 async function drawnText(page: Page): Promise<string> {
   return await issuePage(page)
     .or(outlineSheet(page))
+    .or(marginShell(page))
+    .or(page.getByRole("dialog", { exact: true, name: "Thread" }))
     .evaluateAll((roots: HTMLElement[]) => {
       const descriptions = new Set(
         [...document.querySelectorAll('button[aria-disabled="true"][aria-describedby]')]
@@ -1909,7 +1917,10 @@ async function drawnText(page: Page): Promise<string> {
       }));
       try {
         for (const { element } of kept) element.style.display = "none";
-        return roots.map((root) => root.innerText).join("\n");
+        return roots
+          .filter((root) => root.checkVisibility())
+          .map((root) => root.innerText)
+          .join("\n");
       } finally {
         for (const { display, element } of kept) element.style.display = display;
       }
@@ -1931,6 +1942,105 @@ async function showDashboardItem(page: Page, item: Locator): Promise<void> {
   }
 }
 
+/** One refused send the row presses: the item that holds it and the line its reason is drawn on
+ *  after the press, the box it sends, and its name and reason. */
+interface RefusedSend {
+  readonly box: Locator;
+  readonly button: Locator;
+  readonly item: Locator;
+  readonly name: string;
+  readonly reason: string;
+}
+
+/** The send named `name` in `item`, which sends `box` and refuses it with `reason`. */
+function refusedSend(item: Locator, box: Locator, name: string, reason: string): RefusedSend {
+  return { box, button: item.getByRole("button", { exact: true, name }), item, name, reason };
+}
+
+/** The send named `send` of the `MentionComposer` in `scope` that draws the box named `box`, over
+ *  an empty draft, which it refuses with `COMPOSER_WORDS.refusals.empty`
+ *  (`conversation/MentionComposer.tsx`'s `draftRefusal`). Every composer is a form named "Comment
+ *  composer", and a thread card or a record draws two at once, so the form is narrowed to the one
+ *  that holds the box, and the line of its reason is read inside it. */
+function emptyDraftSend(page: Page, scope: Locator, box: string, send: string): RefusedSend {
+  const form = scope
+    .getByRole("form", { name: "Comment composer" })
+    .filter({ has: page.getByRole("textbox", { exact: true, name: box }) });
+  const field = form.getByRole("textbox", { exact: true, name: box });
+  return refusedSend(form, field, send, COMPOSER_WORDS.refusals.empty);
+}
+
+/**
+ * c-documents (4) at the press, over `sends` drawn together at `where`. Before any act each send
+ * is refused and carries its reason as its description, and the screen draws the reason nowhere
+ * (`drawnText`); a press draws it on a line under the box the send sends, wider and taller than
+ * the 1 px a hidden description is clipped to, and the description still holds it. The reading
+ * leaves out a hidden description only, so once the lines are drawn it reads every reason.
+ */
+async function expectReasonsAtThePress(
+  page: Page,
+  where: string,
+  sends: readonly RefusedSend[]
+): Promise<void> {
+  for (const { button, name, reason } of sends) {
+    await expect(button, `${where}: ${name} is not refused before any act`).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await expect(
+      button,
+      `${where}: ${name}'s description does not hold its reason at load`
+    ).toHaveAccessibleDescription(reason);
+  }
+  const atLoad = await drawnText(page);
+  for (const { name, reason } of sends) {
+    expect(atLoad, `${where} draws ${name}'s reason before the reader presses it`).not.toContain(
+      reason
+    );
+  }
+  for (const { box, button, item, name, reason } of sends) {
+    // The press is made with the focus on the button and the button at the middle of the
+    // screen, and the focus says where it landed: a refused button takes no unforced press
+    // (`aria-disabled` is Playwright's "not enabled"), and a forced one lands on whatever is
+    // drawn at that point, which on a phone can be the box pinned at the page's foot.
+    await button.focus();
+    await expect(button, `${where}: ${name} takes no focus`).toBeFocused();
+    await button.evaluate((element) => {
+      element.scrollIntoView({ block: "center" });
+    });
+    await button.click({ force: true });
+    await expect(button, `${where}: the press did not land on ${name}`).toBeFocused();
+    const line = item.getByText(reason, { exact: true });
+    await expect(line, `${where}: a press on ${name} draws no line with its reason`).toBeVisible();
+    // The line is read where it stands: wider and taller than the 1 px a hidden description is
+    // clipped to, and its top at or below the bottom of the box the send sends.
+    await expect
+      .poll(
+        async () => {
+          const lineBox = await line.boundingBox();
+          const fieldBox = await box.boundingBox();
+          if (lineBox === null || fieldBox === null) return "not drawn";
+          if (lineBox.width <= 1 || lineBox.height <= 1) return "clipped to 1 px";
+          const under = lineBox.y >= fieldBox.y + fieldBox.height;
+          return under ? "drawn under the box" : "drawn above the box's bottom";
+        },
+        { message: `${where}: where a press on ${name} draws its reason` }
+      )
+      .toBe("drawn under the box");
+    await expect(
+      button,
+      `${where}: ${name}'s description does not hold its reason after the press`
+    ).toHaveAccessibleDescription(reason);
+  }
+  const afterPress = await drawnText(page);
+  for (const { name, reason } of sends) {
+    expect(
+      afterPress,
+      `${where}: the reading leaves out ${name}'s reason drawn on screen`
+    ).toContain(reason);
+  }
+}
+
 // c-plain-words, and part N's R9 over INV-2's word states (`WORD_STATES`): each control of the
 // view row on, Documents' list among them, and a document open, at 1440 px and at 390 px.
 test("the page draws no internal word and no helper text @phone", async ({ browser }) => {
@@ -1941,10 +2051,11 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
   // offender it finds and names them in one assertion, which reads the same strength and says
   // more: a state that draws three internal words names all three rather than the first.
   // Measured in the issue pod, alone, over every state but the document's two loads: 28.5 s on
-  // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg. Dashboard's
-  // two loads with their presses, at the row's end, are two loads more of the kind each state
-  // makes, which the bound holds.
-  test.setTimeout(180_000);
+  // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg. The press
+  // readings at the row's end - Dashboard, Threads' record, and the opened document's thread
+  // card and Comments tab, each at two widths - are eight loads more, not measured; at about 3 s
+  // each, a load with its presses, they add some 24 s, so the bound is about six times 53 s.
+  test.setTimeout(320_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     // The page's one declared list of what it draws unasked holds names, states, labels and
     // one-line lines that say what a place, a node or the issue holds or lacks; an entry that
@@ -2168,80 +2279,95 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
       // too (`AskReplyComposer`), and the comment's "Send" (`MentionComposer`).
       const askReplyBox = askThread.getByRole("textbox", { exact: true, name: "Reply" });
       const commentReplyBox = commentThread.getByRole("textbox", { exact: true, name: "Reply" });
-      const send = (item: Locator, box: Locator, name: string, reason: string) => ({
-        box,
-        button: item.getByRole("button", { exact: true, name }),
-        item,
-        name,
-        reason,
-      });
-      const sends = [
-        send(question, answerBox, ASK_FORM_WORDS.answer, ASK_FORM_WORDS.refused.answer),
-        send(question, answerBox, ASK_FORM_WORDS.ask_back, ASK_FORM_WORDS.refused.empty),
-        send(askThread, askReplyBox, "Reply", ASK_FORM_WORDS.refused.empty),
-        send(commentThread, commentReplyBox, "Send", COMPOSER_WORDS.refusals.empty),
-      ];
-      for (const { button, name, reason } of sends) {
-        await expect(button, `${where}: ${name} is not refused before any act`).toHaveAttribute(
-          "aria-disabled",
-          "true"
-        );
-        await expect(
-          button,
-          `${where}: ${name}'s description does not hold its reason at load`
-        ).toHaveAccessibleDescription(reason);
-      }
-      const atLoad = await drawnText(page);
-      for (const { name, reason } of sends) {
-        expect(
-          atLoad,
-          `${where} draws ${name}'s reason before the reader presses it`
-        ).not.toContain(reason);
-      }
-      for (const { box, button, item, name, reason } of sends) {
-        // The press is made with the focus on the button and the button at the middle of the
-        // screen, and the focus says where it landed: a refused button takes no unforced press
-        // (`aria-disabled` is Playwright's "not enabled"), and a forced one lands on whatever is
-        // drawn at that point, which on a phone can be the box pinned at the page's foot.
-        await button.focus();
-        await expect(button, `${where}: ${name} takes no focus`).toBeFocused();
-        await button.evaluate((element) => {
-          element.scrollIntoView({ block: "center" });
-        });
-        await button.click({ force: true });
-        await expect(button, `${where}: the press did not land on ${name}`).toBeFocused();
-        const line = item.getByText(reason, { exact: true });
-        await expect(
-          line,
-          `${where}: a press on ${name} draws no line with its reason`
-        ).toBeVisible();
-        // The line is read where it stands: wider and taller than the 1 px a hidden description
-        // is clipped to, and its top at or below the bottom of the box the send sends.
-        await expect
-          .poll(
-            async () => {
-              const lineBox = await line.boundingBox();
-              const fieldBox = await box.boundingBox();
-              if (lineBox === null || fieldBox === null) return "not drawn";
-              if (lineBox.width <= 1 || lineBox.height <= 1) return "clipped to 1 px";
-              const under = lineBox.y >= fieldBox.y + fieldBox.height;
-              return under ? "drawn under the box" : "drawn above the box's bottom";
-            },
-            { message: `${where}: where a press on ${name} draws its reason` }
-          )
-          .toBe("drawn under the box");
-        await expect(
-          button,
-          `${where}: ${name}'s description does not hold its reason after the press`
-        ).toHaveAccessibleDescription(reason);
-      }
-      const afterPress = await drawnText(page);
-      for (const { name, reason } of sends) {
-        expect(
-          afterPress,
-          `${where}: the reading leaves out ${name}'s reason drawn on screen`
-        ).toContain(reason);
-      }
+      await expectReasonsAtThePress(page, where, [
+        refusedSend(question, answerBox, ASK_FORM_WORDS.answer, ASK_FORM_WORDS.refused.answer),
+        refusedSend(question, answerBox, ASK_FORM_WORDS.ask_back, ASK_FORM_WORDS.refused.empty),
+        refusedSend(askThread, askReplyBox, "Reply", ASK_FORM_WORDS.refused.empty),
+        refusedSend(commentThread, commentReplyBox, "Send", COMPOSER_WORDS.refusals.empty),
+      ]);
+    }
+
+    // The same reading over the other plain-layout composers the new page draws, each at 1440 px
+    // and at 390 px: Threads' record of the comment thread above, with the reply box at its foot
+    // and the reader's comment opened to edit; and the spec opened with Details open, with the
+    // card of a comment of the reader's anchored on it opened - its reply box, and the comment
+    // opened to edit - and the Comments tab's box, which the selection bar's Comment opens. An
+    // edit box opens holding the comment's words, and its Save refuses an empty draft and no
+    // other (`conversation/MentionComposer.tsx`'s `draftRefusal`: words left as they were are no
+    // refusal), so each edit box is emptied first and read with an empty draft's reason. None of
+    // these places is among the states above, so each is read once on load too.
+    const anchored = await createComment(seeded.key, {
+      anchor: { artifact: "spec", quote: requirementText(3) },
+      body: "The third requirement is the one the margin reads.",
+    });
+    const readOnLoad = async (where: string) => {
+      const loaded = await drawnText(page);
+      expect(
+        answers.filter((answer) => loaded.includes(answer)),
+        `${where} draws on load what the page says only in answer to the reader`
+      ).toEqual([]);
+    };
+    for (const width of [DESKTOP.width, PHONE.width]) {
+      await page.setViewportSize({ height: width < 1024 ? PHONE.height : DESKTOP.height, width });
+
+      const atThreads = `the reader's comment opened in Threads at ${width} px`;
+      await gotoIssue(page, threadsPath(seeded.key, comment.id));
+      await expect(openedRecord(page), `${atThreads}: no record`).toHaveAttribute(
+        "data-thread-record",
+        comment.id
+      );
+      await readOnLoad(atThreads);
+      const threadsReply = emptyDraftSend(page, recordBox(page, "foot"), "Reply", "Send");
+      const rootEntry = recordEntry(page, comment.id);
+      await rootEntry.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+      const threadsEdit = emptyDraftSend(page, rootEntry, "Edit comment", "Save");
+      await expect(
+        threadsEdit.box,
+        `${atThreads}: Edit opens no box holding the comment's words`
+      ).toHaveValue(/\S/u);
+      await threadsEdit.box.fill("");
+      await expectReasonsAtThePress(page, atThreads, [threadsReply, threadsEdit]);
+
+      const atDocument = `the spec opened with Details at ${width} px`;
+      await openPageState(page, seeded.key, { kind: "document" });
+      await openDetails(page);
+      await readOnLoad(atDocument);
+      const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
+      await expect(
+        card,
+        `${atDocument}: Details draws no card for the reader's comment`
+      ).toBeVisible();
+      // Below 768 px the margin opens a card in the phone's Thread dialog
+      // (`margin/MarginSheet.tsx`'s `isPhoneViewport`), and from there up in place, in Details.
+      await card.locator('button[aria-expanded="false"]').first().click();
+      const threadCard =
+        width < 768 ? page.getByRole("dialog", { exact: true, name: "Thread" }) : card;
+      const atCard = `the card of the reader's comment on the spec at ${width} px`;
+      await threadCard.getByRole("button", { exact: true, name: "Edit" }).click();
+      const cardReply = emptyDraftSend(page, threadCard, "Reply", "Send");
+      const cardEdit = emptyDraftSend(page, threadCard, "Edit comment", "Save");
+      await expect(
+        cardEdit.box,
+        `${atCard}: Edit opens no box holding the comment's words`
+      ).toHaveValue(/\S/u);
+      await cardEdit.box.fill("");
+      await expectReasonsAtThePress(page, atCard, [cardReply, cardEdit]);
+
+      // The Comments tab's box opens over words the reader selects, from the selection bar's
+      // Comment, in Details, which is then opened with the header's control: the Shift+M that
+      // `openDetails` presses would be typed into a box that holds the focus.
+      const atComments = `the Comments tab's box over the spec at ${width} px`;
+      await openPageState(page, seeded.key, { kind: "document" });
+      await selectEditorText(page, requirementText(4));
+      await barAction(page, "Comment");
+      await identityBlock(page)
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.details })
+        .click();
+      const commentsTab = marginShell(page).locator("[data-margin-composer]:not([hidden])");
+      await expect(commentsTab, `${atComments}: Details draws no box`).toBeVisible();
+      await expectReasonsAtThePress(page, atComments, [
+        emptyDraftSend(page, commentsTab, "Comment", "Send"),
+      ]);
     }
   });
 });
