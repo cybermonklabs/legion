@@ -629,7 +629,7 @@ echo "agent $agent"
 const ps = hostGate({ programs: ["ps"] });
 
 // proc_start gives a zombie no start, since a zombie runs nothing any more and a signal held to its
-// start would reach no process; and the environment readers (env_of, env_has, env_length,
+// start would reach no process; and the environment readers (env_of, env_has,
 // names_dir) answer 2 for an environment that is empty, a process that has gone or one with no
 // variable at all, never 1, the answer of an environment that lacks the name.
 host.describe("proc_start and the environment readers", () => {
@@ -714,14 +714,12 @@ until_true 20 "the empty one's arguments" args_laid_out "$empty"
 for pid in "$empty" "$full"; do
   st=0; v=$(env_of "$pid" NAME) || st=$?; printf 'env_of %s [%s]; ' "$st" "$v"
   st=0; env_has "$pid" OTHER || st=$?; printf 'env_has %s; ' "$st"
-  st=0; v=$(env_length "$pid" NAME) || st=$?; printf 'env_length %s [%s]; ' "$st" "$v"
   st=0; names_dir /elsewhere NAME "$pid" || st=$?; printf 'names_dir %s\\n' "$st"
 done
 `);
       expect(r.err).toBe("");
       expect(r.out).toBe(
-        "env_of 2 []; env_has 2; env_length 2 []; names_dir 2\n" +
-          "env_of 0 [value]; env_has 1; env_length 0 [5]; names_dir 1\n"
+        "env_of 2 []; env_has 2; names_dir 2\n" + "env_of 0 [value]; env_has 1; names_dir 1\n"
       );
     },
     slow

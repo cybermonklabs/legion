@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { endianness } from "node:os";
 import { join } from "node:path";
 import { hostGate, hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -146,7 +146,11 @@ ${body}`,
 function rowRoot(): string {
   return procRootOf(dir, [...started.held.map(({ pid }) => pid), process.pid]);
 }
-const markedPids = (out: string) => out.split("\n").filter(Boolean).map((line) => line.split(" ")[0]);
+const markedPids = (out: string) =>
+  out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ")[0]);
 
 host.test(
   "names each process that carries the run's mark and none that only works under the run's directory or names it, running no command for each /proc entry",
@@ -617,47 +621,6 @@ fail "a check of the run"`,
 );
 
 host.test(
-  "stop_marked_processes with a grace gives each marked process SIGTERM and the grace to exit, then SIGKILLs only the survivors",
-  async () => {
-    const work = join(dir, "grace");
-    mkdirSync(work);
-    const graceful = join(dir, "graceful-exited");
-    const stubborn = join(dir, "stubborn-killed");
-    // One exits on SIGTERM after a short write (a token refresh finishing), one ignores SIGTERM. Each
-    // says "ready" once its trap is set, and the stop starts only then.
-    const env = { PATH: process.env.PATH ?? "", LEGION_E2E_RUN: work };
-    const a = Bun.spawn(
-      ownGroup([
-        "bash",
-        "-c",
-        `trap 'sleep 0.3; touch ${JSON.stringify(graceful)}; exit 0' TERM; echo ready; while :; do sleep 0.1; done`,
-      ]),
-      { env, stdout: "pipe" }
-    );
-    started.push(a.pid);
-    const b = Bun.spawn(
-      ownGroup([
-        "bash",
-        "-c",
-        `trap '' TERM; echo ready; while :; do sleep 0.1; done; touch ${JSON.stringify(stubborn)}`,
-      ]),
-      { env, stdout: "pipe" }
-    );
-    started.push(b.pid);
-    await a.stdout.getReader().read();
-    await b.stdout.getReader().read();
-    const r = harness(work, `stop_marked_processes "$work" 1; echo "status $?"`);
-    expect(r.err).toBe("");
-    expect(r.out).toBe("status 0\n");
-    expect(await a.exited).toBe(0);
-    expect(existsSync(graceful)).toBe(true);
-    await b.exited;
-    expect(b.signalCode).toBe("SIGKILL");
-    expect(existsSync(stubborn)).toBe(false);
-  }
-);
-
-host.test(
   "stop_marked_processes signals no pid whose start time is not the one its walk read, and leaves it running",
   async () => {
     // The walk's pairs stand in for a pid that ended and passed to another marked process between the
@@ -729,36 +692,6 @@ host.test(
 );
 
 host.test(
-  "stop_marked_processes with a grace ends a child that cleared its environment when the marked process that started it exits on its SIGTERM",
-  async () => {
-    // The marked process exits on the TERM and leaves its child behind; its children were read while
-    // it was stopped for the TERM, so the child is still ended, by its own start time.
-    const work = join(dir, "cleared-grace");
-    mkdirSync(work);
-    const childFile = join(dir, "cleared-grace-child.pid");
-    const parent = Bun.spawn(
-      ownGroup([
-        "bash",
-        "-c",
-        `env -i sleep 300 </dev/null >/dev/null 2>&1 & echo $! >"$1"; trap 'exit 0' TERM; echo ready; while :; do sleep 0.1; done`,
-        "marked",
-        childFile,
-      ]),
-      { cwd: dir, env: { PATH: process.env.PATH ?? "", LEGION_E2E_RUN: work }, stdout: "pipe" }
-    );
-    started.push(parent.pid);
-    await parent.stdout.getReader().read();
-    const child = Number(readFileSync(childFile, "utf8").trim());
-    started.push(child);
-    const r = harness(work, `stop_marked_processes "$work" 1; echo "status $?"`);
-    expect(r.err).toBe("");
-    expect(r.out).toBe("status 0\n");
-    expect(await parent.exited).toBe(0);
-    await untilGone(child, "the child the marked process started under env -i", waits.end());
-  }
-);
-
-host.test(
   "stop_marked_processes ends a marked process it froze even where its parent reads otherwise the second time, as when the parent exits after the freeze",
   async () => {
     // proc_parent answers the real parent on its first read of the process and pid 1 on every read
@@ -779,79 +712,6 @@ stop_marked_processes "$work"; echo "status $?"`
     expect(r.err).toBe("");
     expect(r.out).toBe("status 0\n");
     await untilGone(pid, "the marked process the sweep froze", waits.end());
-  }
-);
-
-host.test(
-  "stop_marked_processes with a grace leaves running a pid below a marked process whose parent is not the process it was read under, as a pid a stranger took",
-  async () => {
-    // proc_children answers, for the marked bash's child, the pid of a stranger: an unmarked process
-    // of this user that no process of the run started, which is what a grandchild's pid reused under
-    // a running parent looks like. The sweep ends the bash and its child, and not the stranger.
-    const work = join(dir, "reused-below");
-    mkdirSync(work);
-    const stranger = spawn(["sleep", "60"], { cwd: dir });
-    await untilRunning(stranger, "sleep", waits.end());
-    const parent = Bun.spawn(
-      ownGroup(["bash", "-c", "sleep 300 </dev/null >/dev/null 2>&1 & echo $!; wait"]),
-      { cwd: dir, env: { PATH: process.env.PATH ?? "", LEGION_E2E_RUN: work }, stdout: "pipe" }
-    );
-    started.push(parent.pid);
-    const said = await parent.stdout.getReader().read();
-    const child = Number(new TextDecoder().decode(said.value).trim());
-    started.push(child);
-    const r = harness(
-      work,
-      `eval "real_$(declare -f proc_children)"
-proc_children() { if [ "$1" = ${child} ]; then echo ${stranger}; else real_proc_children "$1"; fi; }
-stop_marked_processes "$work" 1; echo "status $?"`
-    );
-    expect(r.err).toBe("");
-    expect(r.out).toBe("status 0\n");
-    await untilGone(parent.pid, "the marked process", waits.end());
-    await untilGone(child, "its child", waits.end());
-    expect(stateOf(stranger)).toBe("S");
-  }
-);
-
-host.test(
-  "stop_marked_processes with a grace leaves running the children of a stranger that took the pid of a process below a marked one",
-  async () => {
-    // The marked bash's child, which carries no mark, is read and printed; then its pid passes to
-    // a stranger before its own children are read: proc_children answers, for that pid, an
-    // unmarked process of this user that no process of the run started, which names the pid as its
-    // parent, and from then on the pid's start reads one more, the stranger's. A walk that held the
-    // child only to its pid number took the stranger's child and SIGKILLed it after the grace.
-    const work = join(dir, "reused-parent");
-    mkdirSync(work);
-    const strangers = spawn(["sleep", "60"], { cwd: dir });
-    await untilRunning(strangers, "sleep", waits.end());
-    const marked = Bun.spawn(
-      ownGroup([
-        "bash",
-        "-c",
-        "env -u LEGION_E2E_RUN sleep 300 </dev/null >/dev/null 2>&1 & echo $!; wait",
-      ]),
-      { cwd: dir, env: { PATH: process.env.PATH ?? "", LEGION_E2E_RUN: work }, stdout: "pipe" }
-    );
-    started.push(marked.pid);
-    const said = await marked.stdout.getReader().read();
-    const child = Number(new TextDecoder().decode(said.value).trim());
-    started.push(child);
-    const r = harness(
-      work,
-      `eval "real_$(declare -f proc_children)"
-eval "real_$(declare -f proc_start)"
-eval "real_$(declare -f proc_parent)"
-proc_children() { if [ "$1" = ${child} ]; then : >"$work/reused"; echo ${strangers}; else real_proc_children "$1"; fi; }
-proc_start() { if [ "$1" = ${child} ] && [ -e "$work/reused" ]; then echo "$(($(real_proc_start "$1") + 1))"; else real_proc_start "$1"; fi; }
-proc_parent() { if [ "$1" = ${strangers} ]; then echo ${child}; else real_proc_parent "$1"; fi; }
-stop_marked_processes "$work" 1; echo "status $?"`
-    );
-    expect(r.err).toBe("");
-    expect(r.out).toBe("status 0\n");
-    await untilGone(marked.pid, "the marked process", waits.end());
-    expect(stateOf(strangers)).toBe("S");
   }
 );
 

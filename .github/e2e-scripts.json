@@ -440,10 +440,6 @@
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
     {
-      "script": "controller-start-tmux.sh",
-      "needs": "a devbox: tmux, the pinned Oh My Pi through mise, and its own Postgres and NATS containers, which it fetches from a registry outside this repository's own package (sjawhar/legion#2512)"
-    },
-    {
       "script": "controller-sweep-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
@@ -518,10 +514,6 @@
     {
       "script": "share-volumes-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
-    },
-    {
-      "script": "stage2-tmux-supervision.sh",
-      "needs": "a devbox: tmux, a real Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE), docker, and the secret store's GEMINI_API_KEY_TESTS"
     },
     {
       "script": "step-models-check.sh",

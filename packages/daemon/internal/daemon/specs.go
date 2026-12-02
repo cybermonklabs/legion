@@ -33,7 +33,7 @@ import (
 var _ supervise.Specs = specs{}
 
 // specs builds the part of every launch the claim does not carry. An operator may retain a
-// one-off prompt under the state directory for the Stage 2 proof; otherwise the Go daemon
+// one-off prompt under the state directory as a test override; otherwise the Go daemon
 // composes the shipped role parts plus its own role-specific instructions. The repository is the
 // one the claim's issue's record names, at the default branch the record names; a runtime that
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
