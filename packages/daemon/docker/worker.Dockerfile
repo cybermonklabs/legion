@@ -294,9 +294,9 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion --ref main -f
 # script=tar-pin` prints them at any time. A commit that moves one line without the others fails
 # the tar stage's `sha256sum --check --strict`.
-ARG TAR_VERSION=1.35+dfsg-4ubuntu0.4
+ARG TAR_VERSION=1.35+dfsg-4ubuntu0.3
 ARG TAR_ORIG_SHA256=9ae57e981c1e73c0eebc2b26c9b0c4497fe310ef1d516ea430efb5470b71f7a8
-ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d
+ARG TAR_DEBIAN_SHA256=b6ec2e049b1babb3b12c8e923e6dcb68107be8032a4607e3fc6b374e9bd75cb1
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
 # musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
