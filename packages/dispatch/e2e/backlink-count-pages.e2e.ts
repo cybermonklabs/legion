@@ -81,9 +81,10 @@ async function openIssueOnPage(
 }
 
 /** The reads among `requests` of the issue's own Referenced by list
- *  (`GET /api/v1/references?to=dispatch://<issueKey>`). Every other read under
- *  `/api/v1/references` - a reference written in the issue's documents or comments, which the
- *  page resolves to draw it, and `/api/v1/references/questions` - is not that list. */
+ *  (`GET /api/v1/references?to=dispatch://<issueKey>`, with no `kind`). Every other read under
+ *  `/api/v1/references` is not that list: a reference written in the issue's documents or
+ *  comments, which the page resolves to draw it; a read of one kind of link to the issue, such as
+ *  `kind=blocked_by`, the issues it blocks; and `/api/v1/references/questions`. */
 function issueListReads(
   requests: readonly { readonly path: string }[],
   issueKey: string
@@ -92,7 +93,7 @@ function issueListReads(
     .map((request) => request.path)
     .filter((path) => {
       const url = new URL(path, "http://reads.invalid");
-      if (url.pathname !== "/api/v1/references") return false;
+      if (url.pathname !== "/api/v1/references" || url.searchParams.has("kind")) return false;
       return new RegExp(`^dispatch://${issueKey}/?$`).test(url.searchParams.get("to") ?? "");
     });
 }
