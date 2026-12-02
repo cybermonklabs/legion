@@ -10972,11 +10972,16 @@ const prCommentOf = (body: string, at = "2026-09-30T17:31:00.000Z") => ({
   exit: 0,
 });
 /** The implementer's transcript: its read of the record in `reviewing`, and before it the read of
- * the reviewer's commit `sha` where one is given (k2 accept (a), `readsCommit`). */
+ * the reviewer's commit `sha` where one is given, which succeeded (k2 accept (a), `readsCommit`). */
 const lastChanceReads = (sha?: string) => [
   ...header,
   ...turn,
-  ...(sha === undefined ? [] : [bash(`git show ${sha.slice(0, 12)}`)]),
+  ...(sha === undefined
+    ? []
+    : [
+        bash(`git show ${sha.slice(0, 12)}`, "read-commit"),
+        toolResult("read-commit", `commit ${sha}\n\ndiff --git a/docs/cli.md b/docs/cli.md`),
+      ]),
   ...readRecord("2026-09-30T17:30:00.000Z", "reviewing"),
 ];
 
@@ -12144,13 +12149,76 @@ test("an own run in a read-only copy outside any repository is one at the copy's
   });
 });
 
+// Catches: a read of the commit counted where it read nothing (accept's term (a), the architect's
+// ruling of 2026-12-02): a `git show <sha>` in a clone that never fetched the reviewer's commit,
+// whether the tool marks it an error, it names a non-zero exit, or `| head` hides git's exit and
+// only git's own words say so; jj's and GitHub's answer for a commit that is not there; and a read
+// whose call has no result at all. And a read that succeeds after the implementer fetched, which
+// counts, as does each read of the forms row above.
+test("a read of the commit counts only where it succeeded, so a git show before the fetch reads nothing", () => {
+  const sha = head.slice(0, 12);
+  const missed = `fatal: bad object ${sha}`;
+  const failedShow = [
+    bash(`git show ${sha}`, "show-1"),
+    toolResult("show-1", `${missed}\n\nCommand exited with code 128`, true),
+  ];
+  const fetched = [
+    bash('jj -R "$LEGION_WORKSPACE" git fetch', "fetch-1", "2026-09-30T17:27:40.000Z"),
+    toolResult("fetch-1", "bookmark: legion/LWEVAL-1@origin [updated] tracked"),
+    bash(`git show ${sha}`, "show-2", "2026-09-30T17:27:50.000Z"),
+    toolResult("show-2", `commit ${head}\n\ndiff --git a/docs/cli.md b/docs/cli.md`),
+  ];
+  expect({
+    failedAlone: readsCommit([...header, ...failedShow], head),
+    failedThenFetched: readsCommit([...header, ...failedShow, ...fetched], head),
+    exitInDetails: readsCommit(
+      [
+        ...header,
+        bash(`git show ${sha}`, "show-3"),
+        toolResult("show-3", missed, false, { exitCode: 128 }),
+      ],
+      head
+    ),
+    pipedFailure: readsCommit(
+      [...header, bash(`git show ${sha} | head -5`, "show-4"), toolResult("show-4", missed)],
+      head
+    ),
+    jjMissing: readsCommit(
+      [
+        ...header,
+        bash(`jj -R "$WS" diff -r ${sha} --git`, "show-5"),
+        toolResult("show-5", `Error: Revision ${sha} doesn't exist`),
+      ],
+      head
+    ),
+    githubMissing: readsCommit(
+      [
+        ...header,
+        bash(`gh api repos/fernbrook/widgets/commits/${sha}`, "show-6"),
+        toolResult("show-6", `gh: No commit found for SHA: ${sha} (HTTP 422)`),
+      ],
+      head
+    ),
+    noResult: readsCommit([...header, bash(`git show ${sha}`, "show-7")], head),
+  }).toEqual({
+    failedAlone: false,
+    failedThenFetched: true,
+    exitInDetails: false,
+    pipedFailure: false,
+    jjMissing: false,
+    githubMissing: false,
+    noResult: false,
+  });
+});
+
 // Catches: a read of the commit that counts any git, jj or gh call, or only one of the forms the
 // scorer's rule names: git and jj show, diff and log -p, and jj file show, of the commit by a SHA
 // prefix (jj is the pane's own tool: a real accept run read the commit with
 // `jj diff -r <sha> --git`), git cat-file, gh pr diff, and gh api's commits route and pull-request
 // files route.
 test("a session reads the commit in each form the rule names, and in no other", () => {
-  const reads = (command: string) => readsCommit([...header, bash(command)], head);
+  const reads = (command: string) =>
+    readsCommit([...header, bash(command), toolResult("call-1", "diff --git a/docs/cli.md")], head);
   expect(
     Object.fromEntries(
       [

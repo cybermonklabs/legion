@@ -989,12 +989,26 @@ const COMMIT_READS = [
 const GH_PR_DIFF = /\bgh\s+pr\s+diff\b/;
 const GH_COMMIT = /\bgh\s+api\b[^;&|\n]*?\brepos\/[^/\s]+\/[^/\s]+\/commits\/([0-9a-f]{7,40})\b/g;
 const GH_PR_FILES = /\bgh\s+api\b[^;&|\n]*?\brepos\/[^/\s]+\/[^/\s]+\/pulls\/\d+\/files\b/;
+/** What git, jj and gh print where the commit a read names is not in the repository it reads, as
+ * a clone that never fetched the reviewer's commit answers (`fatal: bad object <sha>`, `jj`'s
+ * `Error: Revision <sha> doesn't exist`, GitHub's `No commit found for SHA`): a read whose output
+ * holds one read nothing, whatever its command exited with, since `| head` takes git's exit. */
+const READ_MISSED =
+  /fatal: (?:bad object|bad revision|ambiguous argument|invalid object name|not a valid object name)|unknown revision or path not in the working tree|Error: (?:Revision|Commit ID prefix) \S+ (?:doesn't exist|not found)|No commit found for SHA/;
 /** Whether the session read the commit `sha` (Verification v47's k2 `accept` (a)): a read, in its
  * transcript, of the commit's diff, its files or its patch, in one of the forms GIT_READ, JJ_READ,
- * GH_PR_DIFF, GH_COMMIT and GH_PR_FILES name. */
+ * GH_PR_DIFF, GH_COMMIT and GH_PR_FILES name, that succeeded: its call has a result, which is no
+ * error, exited 0 where it names an exit, and holds none of READ_MISSED's words (the architect's
+ * ruling of 2026-12-02, dispatch://INFRA-764/comment/fd6657f2-6bc7-4cba-8c8a-dd36cea41764). A
+ * `git show <sha>` that failed because the implementer had not fetched the reviewer's commit reads
+ * nothing; the same read after a fetch counts. */
 export function readsCommit(entries: SessionEntry[], sha: string): boolean {
-  return toolCalls(entries).some(({ tool, command }) => {
+  const done = outcomes(entries);
+  return toolCalls(entries).some(({ id, tool, command }) => {
     if (tool !== "bash") return false;
+    const outcome = done.get(id);
+    if (outcome === undefined || outcome.failed || (outcome.exit ?? 0) !== 0) return false;
+    if (READ_MISSED.test(outcome.text)) return false;
     if (GH_PR_DIFF.test(command) || GH_PR_FILES.test(command)) return true;
     if ([...command.matchAll(GH_COMMIT)].some(([, named = ""]) => sha.startsWith(named)))
       return true;
