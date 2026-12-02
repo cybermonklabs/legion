@@ -110,7 +110,10 @@ func newFixLineRig(t *testing.T) *fixLineRig {
 	admission := admit.New(records, engine, 2, "LEGION", log)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records, log: log}).phaseHolds
-	adoptingAsTheDaemonDoes(sup)
+	// The two deps a phase task's adopting send needs, and not the background read: this
+	// supervisor is built over no store (newOutboxSupervisor), and no agent of the rig reports
+	// background work, so the read would have nothing to answer from (adoptingWithNoBackgroundRead).
+	adoptingWithNoBackgroundRead(sup)
 	conns := map[claim.Role]*fake.Conn{}
 	for role, token := range tokens {
 		conns[role] = fake.NewConn()

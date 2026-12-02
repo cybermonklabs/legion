@@ -55,12 +55,18 @@ func (r *fixRig) asked() *record.MergeForward {
 	return recordedPR(r.t, r.pool, "LEGION-208").MergeForward
 }
 
-// undelivered is, for each merge-forward message the outbox holds, why the executor would finish
-// it undelivered at its next attempt (MergeForwardAt), "" for one it would deliver.
+// undelivered is, for each merge-forward message of an ask or a hold the outbox holds, why the
+// executor would finish it undelivered at its next attempt (MergeForwardAt), "" for one it would
+// deliver. The withdrawal of an ask (record.MergeForwardWithdrawn) is no message of the ask: it
+// is the news that the merge is no longer the implementer's, which a move out of implementing
+// writes (withdrawUnowed, cybermonklabs/legion#6233) and which is delivered.
 func (r *fixRig) undelivered() []string {
 	r.t.Helper()
 	var whys []string
 	for _, message := range mergeForwardMessages(r.t, r.pool) {
+		if message.Step == record.MergeForwardWithdrawn {
+			continue
+		}
 		applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
 			_, _, why, err := MergeForwardAt(ctx, r.engine.store, tx, "LEGION-208", message.Role, message.Step, message.Head)
 			whys = append(whys, why)
@@ -106,6 +112,17 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 			if told := capNotices(t, r.pool, "checks-red"); told != 0 {
 				t.Fatalf("%d checks-red notices, want none while the fix holds the branch", told)
 			}
+			// #6233's rule beside a fix: a conflict confirmed in reviewing asks nobody and defers
+			// for the round, and the phase's own worker is told of it once, whatever else is read
+			// at the head; a second read of the same head tells it nothing more.
+			told := r.told(claim.RoleReviewer)
+			r.conflictRead("conflict-again", fixHead, unreadRules)
+			if again := r.told(claim.RoleReviewer); len(told) != 1 || len(again) != len(told) {
+				t.Fatalf("the reviewer's messages = %q, and %q after a second read of the same head; want the one conflict notice, told once", told, again)
+			}
+			if facts := r.startFactsIn(phase.Implementing); facts.MergeHead != "" || facts.MergeBase != "" {
+				t.Fatalf("the fix's start facts = %+v, want no merge: the fix takes a merge only where an ask stands", facts)
+			}
 			pr := recordedPR(t, r.pool, "LEGION-208")
 			if pr.MergeForward != nil || pr.ConflictingHead != fixHead {
 				t.Fatalf("the record holds merge forward %+v and conflicting head %q, want no ask and %s still conflicting", pr.MergeForward, pr.ConflictingHead, fixHead)
@@ -114,12 +131,16 @@ func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
 	}
 }
 
-// askedOfImplementer is LEGION-208 on `implementer tester reviewer`, its task standing at the step
-// whose phase moves leave, with the record's confirmed conflict at X asked of the implementer
-// there: the ask, and in a phase after implementing the hold of that phase's worker.
-func askedOfImplementer(t *testing.T, engine *Engine, moves ...TriggerKind) *fixRig {
+// askedOfImplementer is LEGION-208 on `implementer tester reviewer`, standing at its implementer
+// step, with the record's confirmed conflict at X asked of the implementer there: the ask, and no
+// hold, since the role asked is the role that works. The ask is made in implementing because that
+// is where one stands: a conflict confirmed in testing or in reviewing defers for the round and
+// asks nobody (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so a fix of a task
+// takes the merge its agent owes only where such an ask stands.
+func askedOfImplementer(t *testing.T, engine *Engine) *fixRig {
 	t.Helper()
-	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, moves...)
+	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"})
+	assertPhase(t, r.pool, phase.Implementing)
 	r.conflictRecorded(fixHead, false)
 	r.conflictRead("conflict", fixHead, unreadRules)
 	if asked := r.asked(); asked == nil || asked.Head != fixHead || asked.Asked() != claim.RoleImplementer || asked.Landed != "" || asked.Fix != nil {
@@ -142,11 +163,13 @@ func askedOfImplementer(t *testing.T, engine *Engine, moves ...TriggerKind) *fix
 // untaken by the fix (takeOwedMerge), under which the record's ask names no fix.
 func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 	t.Parallel()
-	t.Run("the takeover, in reviewing", func(t *testing.T) {
-		r := askedOfImplementer(t, returnEngine(), TriggerImplementationReady, TriggerTesterPassed)
+	t.Run("the takeover, of an ask made in implementing", func(t *testing.T) {
+		r := askedOfImplementer(t, returnEngine())
+		move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", record.PhaseRow{})
 		queued := len(mergeForwardMessages(t, r.pool))
 		if queued != 2 {
-			t.Fatalf("merge-forward messages %+v, want the ask to the implementer and the hold to the reviewer", mergeForwardMessages(t, r.pool))
+			t.Fatalf("merge-forward messages %+v, want the ask made in implementing and its withdrawal on the move out of it", mergeForwardMessages(t, r.pool))
 		}
 		implementerStarts := len(r.startsOf(claim.RoleImplementer))
 		r.fails(fixHead, "k-ci")
@@ -196,9 +219,10 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 		}
 	})
 
-	// In testing the ask holds the tester as well. After the takeover no message of the ask reaches
-	// either role of the shared working copy; the fix's end push lands the merge at Y; the check no
-	// CI job runs passes at X; and the tester's completion at X, through the engine's handoff, is
+	// The fix takes the merge in implementing, where the ask stands, and the task then moves to
+	// testing with the merge the fix's: after the takeover no message of the ask reaches either
+	// role of the shared working copy; the fix's end push lands the merge at Y; the check no CI
+	// job runs passes at X; and the tester's completion at X, through the engine's handoff, is
 	// recorded with its report and its end, and the way after the fix starts the tester once more,
 	// at Y, with one return. So again after a restart of the daemon, and after the fix's landing
 	// moved into the record's earlier landings. Its red is the ask left a merge no fix took
@@ -219,9 +243,10 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := returnEngine()
-			r := askedOfImplementer(t, engine, TriggerImplementationReady)
-			assertPhase(t, r.pool, phase.Testing)
+			r := askedOfImplementer(t, engine)
+			move(t, r.pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 			r.fails(fixHead, "k-ci")
+			assertPhase(t, r.pool, phase.Testing)
 			for i, why := range r.undelivered() {
 				if why == "" {
 					t.Fatalf("merge-forward message %d of %+v answers %q at its next attempt; want every message of the taken ask finished undelivered", i, mergeForwardMessages(t, r.pool), why)
@@ -291,10 +316,13 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 // commit. Way 2 starts the tester at X, writes no merge-forward row in its transaction, and queues
 // one read of GitHub's merge state, whose answer R0 judges at X: CONFLICTING with every check the
 // base requires green and no current-branch rule asks nobody; the same answer with the required
-// check not green asks the implementer once, with one hold of the tester, and a second answer asks
-// nothing more. Where the fix's end push moved the head to Y (row 3), the way reads nothing for X.
-// Its reds are the conflict asked at the way with no rules read (mergeForwardAfterFix), which asks
-// the implementer in case one, and the read taken out of the way, which asks nothing in case two.
+// check not green asks the implementer once, where an ask stands, and a second answer asks
+// nothing more. A conflict confirmed in testing or in reviewing defers for the round
+// (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so the second case reads its
+// answer in implementing, which the tester's fail returns the work to. Where the fix's end push
+// moved the head to Y (row 3), the way reads nothing for X. Its reds are the conflict asked at
+// the way with no rules read (mergeForwardAfterFix), which asks the implementer in case one, and
+// the read taken out of the way, which asks nothing in case two.
 func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 	t.Parallel()
 	ciRequired := &record.BaseRules{Required: []string{"ci"}}
@@ -341,15 +369,19 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 		}
 	})
 
-	t.Run("case two: a conflict R0 acts on is asked once at the answer", func(t *testing.T) {
+	t.Run("case two: a conflict R0 acts on is asked once at the answer, in implementing", func(t *testing.T) {
 		r, reads := beside(t, returnEngine(), false, fixHead)
 		if messages := asks(r); len(messages) != 0 || len(*reads) != 1 {
 			t.Fatalf("merge-forward messages %+v and reads %v after the way, want none and one read", messages, *reads)
 		}
+		// A conflict confirmed in testing or in reviewing defers for the round and asks nobody
+		// (classify.ConflictDefersForRound, cybermonklabs/legion#6233), so the answer is read
+		// where an ask stands: implementing, which the tester's fail returns the work to.
+		r.move(TriggerTesterFailed, "", record.PhaseRow{})
+		assertPhase(t, r.pool, phase.Implementing)
 		r.conflictRead("answer-1", fixHead, ciRequired)
 		want := []record.MergeForwardMessage{
-			{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: fixHead, Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen},
-			{Role: claim.RoleTester, Step: record.MergeForwardHold, Head: fixHead, Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen},
+			{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: fixHead, Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: record.ConflictCheckNotGreen},
 		}
 		if got := asks(r); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("merge-forward messages %+v, want %+v", got, want)

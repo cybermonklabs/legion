@@ -533,6 +533,13 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 // climbFailed starts the line a climb logs for a read that failed (climbMergeState).
 const climbFailed = "read GitHub's merge state for an issue whose read was asked for"
 
+// conflictDeferred is the line the engine logs where a confirmed conflict needs no merge yet
+// (workflow's mergeability), which is what a conflict confirmed in testing or in reviewing gets:
+// it waits for the round and asks nobody (classify.ConflictDefersForRound). The live proofs'
+// harness names the same line under the e2e tag (conflict_live_test.go's conflictNoMergeLine),
+// which no run without that tag builds.
+const conflictDeferred = "workflow: a confirmed conflict needs no merge yet"
+
 // owesCapture says whether w's reader still holds a ladder for CAPTURE-1 (mergeStateRunning), read
 // under the lock the reader marks and unmarks it under.
 func owesCapture(w *workflowRuntime) bool {
@@ -614,12 +621,14 @@ func (rig *readRig) keptAfterTheFailures(t *testing.T, waits ...time.Duration) {
 	}
 }
 
-// confirmedAndAskedOnce holds that GitHub's CONFLICTING answer after the failure took the road of
+// confirmedAndDeferred holds that GitHub's CONFLICTING answer after the failure took the road of
 // every CONFLICTING answer: a first conflicting read of head code that asks nothing, with the
-// reader done; the second read a minute on, which confirms the conflict; and then the one ask of a
-// merge forward the confirmed conflict makes, to the implementer at code. GitHub was read reads
-// times in all.
-func (rig *readRig) confirmedAndAskedOnce(t *testing.T, reads int32) {
+// reader done; the second read a minute on, which confirms the conflict; and then, the issue
+// standing in reviewing, the deferral of the merge that a confirmed conflict makes there — a
+// conflict confirmed in testing or in reviewing waits for the round and asks nobody
+// (classify.ConflictDefersForRound, cybermonklabs/legion#6233), which the engine logs at the
+// commit of that read, naming the head and the phase. GitHub was read reads times in all.
+func (rig *readRig) confirmedAndDeferred(t *testing.T, reads int32) {
 	t.Helper()
 	_ = testwait.Until(t, "GitHub's CONFLICTING to be recorded and the reader to end", func() (string, bool) {
 		_, pr := capturePhase(t, rig.pool)
@@ -640,8 +649,12 @@ func (rig *readRig) confirmedAndAskedOnce(t *testing.T, reads int32) {
 	if _, pr := capturePhase(t, rig.pool); pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 		t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 	}
-	if asks := mergeForwardAsks(t, rig.pool); len(asks) != 1 || asks[0].Role != claim.RoleImplementer || asks[0].Head != "code" {
-		t.Fatalf("the outbox holds the merge-forward asks %+v, want one, to the implementer at head code", asks)
+	if asks := mergeForwardAsks(t, rig.pool); len(asks) != 0 {
+		t.Fatalf("the outbox holds the merge-forward asks %+v, want none: a conflict confirmed in reviewing waits for its round", asks)
+	}
+	deferred := rig.lines(t, conflictDeferred)
+	if len(deferred) != 1 || deferred[0]["head"] != "code" || deferred[0]["phase"] != string(phase.Reviewing) {
+		t.Fatalf("the lines %q = %v, want one of head code in reviewing", conflictDeferred, deferred)
 	}
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d", got, reads)
@@ -657,12 +670,13 @@ func (rig *readRig) confirmedAndAskedOnce(t *testing.T, reads int32) {
 // it, up to twenty of the ladder's, none of the failures counting as one of the climb's five
 // reads. A request for a read ends that wait, and the read is made at once (climbWait). Either way
 // GitHub's CONFLICTING then takes the road of every CONFLICTING answer: a first conflicting read,
-// the second read a minute on that confirms it, and the one ask of a merge forward the confirmed
-// conflict makes.
+// the second read a minute on that confirms it, and, the issue standing in reviewing, the
+// deferral of the merge that a confirmed conflict makes there, which the engine logs and which
+// asks nobody (classify.ConflictDefersForRound, cybermonklabs/legion#6233).
 func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 	t.Parallel()
 
-	t.Run("a failed read of GitHub hands the head to its base, whose CONFLICTING answer is recorded, confirmed and asked once", func(t *testing.T) {
+	t.Run("a failed read of GitHub hands the head to its base, whose CONFLICTING answer is recorded, confirmed and deferred for the round", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
 			if read == 1 {
 				return unavailablePull
@@ -670,7 +684,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 			return conflictingPull
 		})
 		rig.start(t)
-		rig.confirmedAndAskedOnce(t, 3)
+		rig.confirmedAndDeferred(t, 3)
 		if failed := rig.lines(t, climbFailed); len(failed) != 1 || failed[0]["read"] != float64(1) || failed[0]["handedToBase"] != true {
 			t.Fatalf("the climb logged %v, want its first read failed once and the head handed to its base", failed)
 		}
@@ -679,7 +693,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed read of the record is made again by the climb, and GitHub's CONFLICTING answer is confirmed and asked once", func(t *testing.T) {
+	t.Run("a failed read of the record is made again by the climb, and GitHub's CONFLICTING answer is confirmed and deferred for the round", func(t *testing.T) {
 		// GitHub's answer is held until the test has seen the reader keep the read.
 		held := make(chan struct{})
 		var once sync.Once
@@ -703,7 +717,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 			}
 		}
 		release()
-		rig.confirmedAndAskedOnce(t, 2)
+		rig.confirmedAndDeferred(t, 2)
 		if follows := rig.follows(t); len(follows) != 0 {
 			t.Fatalf("the base's reads logged %v, want none: no pull request was handed to them", follows)
 		}
@@ -727,7 +741,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		unit := rig.w.mergeStateWait()
 		rig.keptAfterTheFailures(t, unit, 2*unit, 4*unit, 8*unit, 16*unit, 20*unit, 20*unit)
 		release()
-		rig.confirmedAndAskedOnce(t, 2)
+		rig.confirmedAndDeferred(t, 2)
 	})
 
 	t.Run("a request for a read ends the wait after a failed read of the record and reads at once", func(t *testing.T) {
@@ -749,7 +763,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		later.Generation, later.Snapshot = 2, "settled-later"
 		later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
 		applyFact(t, rig.pool, "github", "checks-on-code-again", later, rig.w.handlers...)
-		rig.confirmedAndAskedOnce(t, 2)
+		rig.confirmedAndDeferred(t, 2)
 		if waited := time.Since(asked); waited >= time.Minute/2 {
 			t.Fatalf("GitHub answered %s after the request, want the request to end the minute's wait", waited)
 		}
