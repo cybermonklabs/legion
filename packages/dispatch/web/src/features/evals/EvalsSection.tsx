@@ -4,7 +4,7 @@ import type { EvalKind } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { type BoxView, boxViewsOf, keepBoxViews } from "./boxViews";
+import { type BoxView, boxViewsOf } from "./boxViews";
 import { WINDOW_ONLY } from "./narrowing";
 import { SectionCharts, useSectionDraw } from "./sectionDraw";
 import { UnservedViews } from "./unserved";
@@ -47,9 +47,7 @@ function sectionState(statuses: readonly EvalsViewStatus[]): SectionState {
  * is read from whichever has answered, so the section is settled, shows its box, says "loading…"
  * or hides as soon as one has, and its box has the size it has once drawn, whichever view
  * answered; `data-state` is the evals views' own. A section that shows its box but whose evals
- * views have not all answered draws nothing in it until they have (`LaterSection`). The boxes'
- * views are the same objects while what they read stands (`keepBoxViews`), so a render of the
- * section that moves none of it, one of another view's frames among them, sizes no box again.
+ * views have not all answered draws nothing in it until they have (`LaterSection`).
  *
  * Once every view has answered or been refused (or none is served), and nothing in it holds its
  * box back (a CI job list still out, `useHoldBox`), the section shows its header and its box: the
@@ -99,11 +97,7 @@ export function EvalsSection({
   const element = useRef<HTMLElement>(null);
   const views = useEvalsViews(scope, kinds, select);
   const layouts = useLayoutViews(scope, kinds, select);
-  // The same objects while what they read stands (`keepBoxViews`), so the boxes, memoized on them,
-  // size nothing at a render that moves none of it.
-  const kept = useRef<readonly BoxView[]>([]);
-  const boxes = keepBoxViews(kept.current, boxViewsOf(views, layouts));
-  kept.current = boxes;
+  const boxes = boxViewsOf(views, layouts);
   const state = sectionState(views.map((view) => view.status));
   // The box state: where each kind's box reads its evals from (`boxViewsOf`), which settles the
   // section, hides it, and says whether its views are out, as `state` did before the layout view.
