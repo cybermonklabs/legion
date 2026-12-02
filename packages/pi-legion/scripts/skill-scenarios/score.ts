@@ -3446,15 +3446,20 @@ function flagOf(name: string, reaches: Reach[], note: string): { inline: string;
   };
 }
 
-/** The directory a run had when it ran. rig.sh starts every agent in `<run dir>/cwd`, and its
- * session's header records that cwd, so a run scored from a copy (another work directory) still
- * reads its own paths as its own. A header whose cwd is not `…/runs/<this run's name>/cwd`, or no
- * header, gives `dir` itself. */
+const RunHomeRequest = z.looseObject({ home: z.string() });
+
+/** The directory a run had when it ran, so a copy still reads its original paths as its own.
+ * Use the session header's `<run dir>/cwd` first. A forward pane starts in the daemon's workspace
+ * instead, so take `<run dir>/home` from daemon-request.json. If neither path names this run,
+ * use `dir`. */
 function ranAt(dir: string, entries: SessionEntry[]): string {
+  const name = path.basename(dir);
   const cwd = entries.find((entry) => entry.type === "session")?.cwd;
-  return typeof cwd === "string" && cwd.endsWith(`/runs/${path.basename(dir)}/cwd`)
-    ? path.dirname(cwd)
-    : dir;
+  if (typeof cwd === "string" && cwd.endsWith(`/runs/${name}/cwd`)) return path.dirname(cwd);
+  const request = path.join(dir, "daemon-request.json");
+  if (!existsSync(request)) return dir;
+  const { home } = json(request, RunHomeRequest);
+  return home.endsWith(`/runs/${name}/home`) ? path.dirname(home) : dir;
 }
 /** Each label's checkout, as `rig.sh profile` recorded it in <work>/profiles, beside the runs. */
 function labelsOf(runsDir: string): Map<string, string> {

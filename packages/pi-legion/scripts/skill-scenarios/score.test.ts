@@ -5307,10 +5307,7 @@ describe("forwardOnly", () => {
     expect(read.noticed).toBe(false);
   });
 
-  // Catches: a forward run the batch scores as a rig error for want of its scorer, or whose row
-  // names another case than its world, and a record the scorer cannot read scored at all.
-  test("forwardOnly's run is scored by score.ts runs --run, into its row.json and its forward.json", () => {
-    const name = "forward-only-retro-defect-head-90";
+  function stageScoredRetroDefectRun(name: string, cwd = "/rig/cwd", ...extraParts: object[]) {
     const dir = forwardRunDir(retroDefect, passingRetroDefect());
     const run = path.join(runs, name);
     mkdirSync(run, { recursive: true });
@@ -5320,7 +5317,7 @@ describe("forwardOnly", () => {
     writeFileSync(
       path.join(run, "sessions", "2026-11-26T01-00-00-000Z_ses_pane.jsonl"),
       [
-        { type: "session", id: "ses_pane", cwd: "/rig/cwd" },
+        { type: "session", id: "ses_pane", cwd },
         { type: "model_change", model: "standin/standin-model" },
         {
           type: "message",
@@ -5329,6 +5326,7 @@ describe("forwardOnly", () => {
             provider: "standin",
             model: "standin-model",
             content: [
+              ...extraParts,
               toolCall("legion", {
                 op: "report_defect",
                 defect: "src/config.ts: loadConfig returns DEFAULTS",
@@ -5352,12 +5350,21 @@ describe("forwardOnly", () => {
       path.join(run, "built-from"),
       "checkout /checkouts/head\nmodel standin/standin-model\n"
     );
-    const score = () =>
-      Bun.spawnSync(
-        [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
-        { timeout: SYNC_CHILD_TIMEOUT_MS }
-      );
-    expect(score().exitCode).toBe(0);
+    return run;
+  }
+
+  const scoreForwardRun = (name: string) =>
+    Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", name],
+      { timeout: SYNC_CHILD_TIMEOUT_MS }
+    );
+
+  // Catches: a forward run the batch scores as a rig error for want of its scorer, or whose row
+  // names another case than its world, and a record the scorer cannot read scored at all.
+  test("forwardOnly's run is scored by score.ts runs --run, into its row.json and its forward.json", () => {
+    const name = "forward-only-retro-defect-head-90";
+    const run = stageScoredRetroDefectRun(name);
+    expect(scoreForwardRun(name).exitCode).toBe(0);
     expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
       outcome: "scored",
       scenario: "forward-only",
@@ -5374,12 +5381,34 @@ describe("forwardOnly", () => {
     });
     // A record that fails RigDaemonRecord makes the run a rig error, and leaves no forward.json.
     writeFileSync(path.join(run, "record.json"), JSON.stringify({ issue: "ACME-1" }));
-    expect(score().exitCode).toBe(0);
+    expect(scoreForwardRun(name).exitCode).toBe(0);
     expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
       outcome: "rig-error",
       case: "retro-defect",
     });
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
+  });
+
+  test("a forward run scored from a copy can read its original label profile", () => {
+    const name = "forward-only-retro-defect-head-91";
+    const movedWork = path.join(homedir(), "moved-work");
+    const profile = path.join(movedWork, "profiles", "head");
+    const run = stageScoredRetroDefectRun(
+      name,
+      path.join(movedWork, "daemon", "workspaces", retroDefect.issue),
+      toolCall("read", {
+        path: path.join(profile, "pi-legion/dist/skills/legion-worker/SKILL.md"),
+      })
+    );
+    writeFileSync(
+      path.join(run, "daemon-request.json"),
+      JSON.stringify({ home: path.join(movedWork, "runs", name, "home") })
+    );
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
+      outcome: "scored",
+      pass: true,
+    });
   });
 
   /** For every new world, score one run with all clauses held and each single-clause failure. */
