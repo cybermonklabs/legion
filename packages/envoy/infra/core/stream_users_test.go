@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -193,15 +194,19 @@ const (
 // written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds it, so the list is still compared
 // element for element: every set built on natsgrant's listener grant gained the listener state and
 // last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest
-// bucket's purge and the known-session bucket's purge just after it, and Dispatch's set (dispatch)
-// gained the Legion state intake's durable, legion-state-events, after delivery-jobs'
-// acknowledgement.
-func sinceRecord(t *testing.T, recorded []string, machineID string, dispatch bool) []string {
+// bucket's purge and the known-session bucket's purge just after it, the listener's two sets
+// (taskReads) end with the Legion task bucket's reads (natsgrant.KVRead of legiontasks.Bucket),
+// and Dispatch's set (dispatch) gained the Legion state intake's durable, legion-state-events,
+// after delivery-jobs' acknowledgement.
+func sinceRecord(t *testing.T, recorded []string, machineID string, taskReads, dispatch bool) []string {
 	t.Helper()
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
 		recorded[at:at+1], []string{knownSessionPurge}, recorded[at+1:])
+	if taskReads {
+		publish = append(publish, natsgrant.KVRead(legiontasks.Bucket)...)
+	}
 	if !dispatch {
 		return publish
 	}
@@ -234,17 +239,18 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	require.NotEmpty(t, base.MachineIDs, "the record names no machine id, so the sets below are checked against nothing")
 	for _, id := range base.MachineIDs {
 		for name, pair := range map[string]struct {
-			got      core.Permissions
-			want     recordedSet
-			dispatch bool
+			got       core.Permissions
+			want      recordedSet
+			taskReads bool
+			dispatch  bool
 		}{
-			"ListenerPermissions":     {core.ListenerPermissions(id), base.Listener[id], false},
-			"ListenerHostPermissions": {core.ListenerHostPermissions(id), base.ListenerHost[id], false},
-			"DispatchPermissions":     {core.DispatchPermissions(id), base.Dispatch[id], true},
-			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false},
+			"ListenerPermissions":     {core.ListenerPermissions(id), base.Listener[id], true, false},
+			"ListenerHostPermissions": {core.ListenerHostPermissions(id), base.ListenerHost[id], true, false},
+			"DispatchPermissions":     {core.DispatchPermissions(id), base.Dispatch[id], false, true},
+			"HostPermissions":         {core.HostPermissions(id), base.Host[id], false, false},
 		} {
 			require.NotEmpty(t, pair.want.Publish, "%s(%s): the record holds no set", name, id)
-			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
+			require.Equal(t, sinceRecord(t, pair.want.Publish, id, pair.taskReads, pair.dispatch), pair.got.Publish.Allow, "%s(%s) publish", name, id)
 			require.Equal(t, pair.want.Subscribe, pair.got.Subscribe.Allow, "%s(%s) subscribe", name, id)
 		}
 	}
