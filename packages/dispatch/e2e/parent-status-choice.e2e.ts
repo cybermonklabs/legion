@@ -1262,6 +1262,76 @@ test("parent-status-choice: a drop at the head of a column that the children Mov
   }
 });
 
+// A drop below the head of a column is placed where the reader let it go, between the two cards
+// it fell between, even where the children Move them with it moves come into that column above
+// those cards. Here a parent in Todo, its child in work and its grandchild rank before the child
+// Dispatch already holds in Backlog, which ranks before a lone card in Backlog. The reader drags
+// the parent's card onto the lone card, which puts it between the two Backlog cards, chooses Move
+// them with it and presses Escape while that change is held at the route; then the change lands,
+// and the child in work and the grandchild come into Backlog at its head. The rank assertion
+// fails where the late place plans the drop by its position in the column at the press: the
+// children above take the positions, so the card is written one card or more above where it was
+// dropped, with nothing said.
+// SLOW(>=2s): a seeded tree of four issues and a lone card, a load of the board, a whole-card
+// drag, the question's dry runs and the held change's landing.
+test("parent-status-choice: a drop between two cards of a column that the children Move them with it moved come into is placed between them once the change lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Between", "todo");
+  const parent = tree.parent.key;
+  const lone = await createIssue({ project: "CORE", title: "Between lone card" });
+  await patchIssue(lone.key, { status: "backlog" });
+  const seeded = await Promise.all(
+    [tree.working, tree.grandchild, tree.waiting, lone].map(({ key }) => getIssue(key))
+  );
+  const [working, grandchild, waiting, last] = seeded;
+  expect(
+    working.rank < waiting.rank && grandchild.rank < waiting.rank && waiting.rank < last.rank,
+    "the seed does not rank the moved children before Backlog's two cards"
+  ).toBe(true);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    await openBoard(page, false);
+    const backlog = page.getByRole("region", { name: "Backlog", exact: true });
+    await expect(backlog.getByRole("article")).toHaveCount(2);
+    // A drop over a card goes above it: over the lone card, between the two Backlog cards.
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      page.locator(`[data-board-card="${parent}"]`),
+      backlog.getByRole("article", { name: `${lone.key} ${lone.title}` })
+    );
+    change.land();
+    await expect.poll(async () => (await getIssue(tree.working.key)).status).toBe("backlog");
+    await expect
+      .poll(
+        async () => {
+          const [card, before, after] = await Promise.all([
+            getIssue(parent),
+            getIssue(tree.waiting.key),
+            getIssue(lone.key),
+          ]);
+          return card.status === "backlog" && before.rank < card.rank && card.rank < after.rank;
+        },
+        {
+          message:
+            "the drop between the two Backlog cards was lost: the late place wrote the card above where it was dropped",
+          timeout: 15_000,
+        }
+      )
+      .toBe(true);
+    await expect(
+      page.getByRole("region", { name: "Project board" }).getByRole("alert")
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 /** Ends `page`'s session and signs the same person in again from another tab, as a lapse does:
  *  `lapse` lets a write the page has out answer 401 while `whoami` answers 401 too, so the page
  *  asks who is signed in, finds no one and empties its cache for the sign-in page (`AuthGate`,
