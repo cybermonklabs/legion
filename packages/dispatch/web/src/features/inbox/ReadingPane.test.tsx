@@ -957,8 +957,15 @@ test("an approval whose document read fails and then lands holds the box it then
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       )
     );
-    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
-    if (box === null) throw new Error("the question has no box under it");
+    const box = await waitFor(() => {
+      const held = screen.getByTestId("inbox-pane").querySelector("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
+    // The replies and their reply box stand between the question and the held box, outside it.
+    const under = screen.getByTestId("pane-approval-question").nextElementSibling;
+    expect(under).not.toBe(box);
+    expect(under?.contains(await screen.findByRole("textbox", { name: "Reply" }))).toBe(true);
     await waitFor(() =>
       expect(resizing.observed().some((watched) => box.contains(watched))).toBe(true)
     );
@@ -997,8 +1004,13 @@ test("an approval's floor rises inside its observer's notification and comes dow
   });
 
   try {
-    const box = (await screen.findByTestId("pane-approval-question")).nextElementSibling;
-    if (!(box instanceof HTMLElement)) throw new Error("the question has no box under it");
+    const box = await waitFor(() => {
+      const held = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
     const drawn = box.firstElementChild;
     if (drawn === null) throw new Error("the box holds no block");
     await waitFor(() => expect(resizing.observed()).toContain(drawn));

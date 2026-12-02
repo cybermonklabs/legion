@@ -165,13 +165,14 @@ export interface AskBodyProps {
  * (`inbox/ask-card.ts`).
  *
  * An open ask starts with a bullet in the question's colour, as `NodeRow.tsx` draws a question's
- * bullet, beside the body's own layout: a first line holding the kind's tag (in its colour from
- * `NodeRow.tsx`'s `RowMargin`), who asked and when, the state label and the copy control on a
- * line of their own (`AskHeader`, the one header every place draws an ask's fields through), the
- * question's words under it across the row's whole width, and under the words everything else the
- * body draws. In a document's ask block the block's frame draws the question and its kind, so the
- * body draws neither, and no bullet; its first line keeps who asked and when. The answer box
- * always stands in place under the options, in the ask's one answer area (`AskAnswerArea`).
+ * bullet, beside the body's own layout: a first line holding the kind's tag (in
+ * `theme/classes.ts`'s `pageKindTag.question`, the colour `NodeRow.tsx`'s `RowMargin` draws a
+ * question's tag in), who asked and when, the state label and the copy control on a line of their
+ * own (`AskHeader`, the one header every place draws an ask's fields through), the question's
+ * words under it across the row's whole width, and under the words everything else the body draws.
+ * In a document's ask block the block's frame draws the question and its kind, so the body draws
+ * neither, and no bullet; its first line keeps who asked and when. The answer box always stands
+ * in place under the options, in the ask's one answer area (`AskAnswerArea`).
  *
  * It sends no request of its own: it draws from the ask its caller hands it and the form
  * (`useAskAnswerForm`), and a control reads only when the reader presses it or reaches for it
@@ -543,11 +544,12 @@ export function AskBody({
 
   // What leads the first line's end, before who asked and when (`AskHeader`'s first line): an
   // approval request's mark and the urgency word a caller asked for beside the kind, then the kind
-  // in its colour (the new page's tag, `NodeRow.tsx`'s `RowMargin`). In a document's ask block the
-  // block's frame draws the kind, so nothing leads. Each word of the body's on it, and each dot
-  // between two parts, carries the mark of the body's words on its own element
-  // (`AskBodyProps.marks`). The dot after the kind is who asked's, which draws it (`AskHeader`),
-  // so a who asked that moves to a line of its own takes its dot with it.
+  // in `theme/classes.ts`'s `pageKindTag.question`, the colour `NodeRow.tsx`'s `RowMargin` draws a
+  // question's tag in. In a document's ask block the block's frame draws the kind, so nothing
+  // leads. Each word of the body's on it, and each dot between two parts, carries the mark of the
+  // body's words on its own element (`AskBodyProps.marks`). The dot after the kind is who asked's,
+  // which draws it (`AskHeader`), so a who asked that moves to a line of its own takes its dot
+  // with it.
   const dot = ownPart(marks, <Dot />);
   const lead = inBlock ? null : (
     <>

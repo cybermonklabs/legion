@@ -61,7 +61,7 @@ beforeEach(() => {
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components, and
-  // the people Dispatch knows.
+  // everyone who has signed in.
   getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: "CORE-1",

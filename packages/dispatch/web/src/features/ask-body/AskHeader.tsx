@@ -554,11 +554,12 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
 
 /**
  * The ask body's first line: what the host leads with (`leading`: an approval request's mark and
- * the urgency word a caller asked for beside the kind, the kind's tag in its colour from
- * `NodeRow.tsx`'s `RowMargin`), then who asked and when, then the state label and the copy
- * control, on a line of their own above the question's words (`children`), which take the row's
- * whole width at every width of the body. In a document's ask block the block's frame draws the
- * question and the kind, so the line holds the rest alone.
+ * the urgency word a caller asked for beside the kind, the kind's tag in `theme/classes.ts`'s
+ * `pageKindTag.question`, the colour `NodeRow.tsx`'s `RowMargin` draws a question's tag in), then
+ * who asked and when, then the state label and the copy control, on a line of their own above the
+ * question's words (`children`), which take the row's whole width at every width of the body. In
+ * a document's ask block the block's frame draws the question and the kind, so the line holds the
+ * rest alone.
  *
  * Outside `NoTooltips` the asker's name is what gives up width first, cut with its tooltip;
  * inside it no title gives back what an ellipsis cut, and a name and an instant are values,

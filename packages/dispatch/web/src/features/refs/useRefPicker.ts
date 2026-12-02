@@ -431,7 +431,7 @@ export function useRefPicker({
   useEffect(() => {
     // Refresh as the picker starts to read parties even if the cached list is fresh, but
     // share a read already in flight. The shell's registry poller keeps the list fresh while
-    // the picker stays open.
+    // the picker reads parties.
     if (readsParties) void refreshAgents({ cancelRefetch: false });
   }, [readsParties, refreshAgents]);
   const agentText = useAgentText();

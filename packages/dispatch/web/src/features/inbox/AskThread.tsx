@@ -94,13 +94,14 @@ function AskReply({
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
       >
-        {/* The spaces around the dot draw nothing between the row's items; they keep the
-            byline's text reading `alice on <KEY> · <time> · edited`, as every other byline's
-            does. */}
-        <AgentName actor={comment.author} inline />
-        <ThreadOn owner={threadOn} /> <span aria-hidden="true">·</span>{" "}
-        <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+        {/* The byline is one run of text, as the thread body's turn heads draw it
+            (`ThreadBody.tsx`), so ` on <KEY>` never stands apart from its key; the copy control
+            stands beside it. */}
+        <span>
+          <AgentName actor={comment.author} inline />
+          <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
+          <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
+        </span>
         {/* A reply is a node like any other, so it carries the one copy control for its own
             reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do. */}
         {reference === undefined ? null : <CopyRefButton route={reference} />}
