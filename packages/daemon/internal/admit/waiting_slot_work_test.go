@@ -168,7 +168,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s holds a row in merging, want none: merging keeps no row", waiter)
 		}
 		if marked := issue(t, pool, waiter).ReleasedForWaitAt; marked != nil {
-			t.Fatalf("%s carries a release for a wait at %v, want none: in merging it holds no slot to give back", waiter, marked)
+			t.Fatalf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", waiter, marked)
 		}
 		got := startsOf(t, pool, waiter)
 		if len(got) != 1 || got[0].role != claim.RoleMerger || got[0].needsSlot || !got[0].claimable {

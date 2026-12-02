@@ -3582,16 +3582,16 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // where a root waits in the line (record.Waiting), and in none of the states that explain a root
 // holding no slot.
 //
-// Holding no slot is the normal state of a root waiting to start: the cap counts the issues the
-// daemon has started whose change is still to write, so a root waiting in the line, one whose
-// tree has left the workflow and one standing in accepting, retro or
-// merging hold none, and a started root in a phase that keeps one that waits on another issue — a
-// blocker of it that is not done, or an open child its own first phase waits for — gives its row
-// back for that wait as well. Three started roots keep the row they were started with through
-// such a wait (blockers.waitsOf): one waiting on a person (awaiting_person, answered or not), one
-// at admitted whose design gate has never opened (record.AtWork), and a queued root that arrived
-// from another tree carrying its row (record.QueuedRoot). Every one of those is a tree whose
-// lifecycle stands open under the workflow, or whose root waits in the line or on a person,
+// A root waiting in the line or whose tree has left the workflow normally holds no slot.
+// In accepting, retro and merging a root keeps a slot only with a live approval binding
+// (record.SlotRule.KeepsSlotAt). A root in those phases does not give a slot back for a wait.
+// In other phases that keep a slot, a started root can give its row back while it waits for an
+// unfinished blocker or an open child its own first phase waits for (blockers.waitsOf).
+// Three started roots keep their row through such a wait: one waiting on a person
+// (awaiting_person, answered or not), one at admitted whose design gate has never opened
+// (record.AtWork), and a queued root that arrived from another tree carrying its row
+// (record.QueuedRoot). Each of these trees stands open under the workflow, or its root waits
+// in the line or on a person,
 // which is exactly record.LiveRoots: so liveness is the term that replaces the old slot test,
 // and it covers the slots, the line and the awaiting_person wait together. The children-first
 // wait is asked of the issue as well, so that a later rule which holds an issue somewhere

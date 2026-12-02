@@ -183,9 +183,9 @@ const cutoverEntrySweep = time.Second
 //     (ResumeSlottedWorker) wrote it while S stood in merging, at the assignment the merger's
 //     phase row names, and the merger's READY moved S to `awaiting_merge` before the start ran,
 //     where that release kept no slot for it to take. After the upgrade it is still S's owed
-//     start: 20261110233602 takes its slot mark off, since merging holds no slot, so it is
-//     claimable at once, and the fill of 20261111225552, which reads only a marked start, leaves
-//     it as it stood, with no entry. A claim takes such a row by the row's id, which it never
+//     start. Migration 20261110233602 clears the slot mark on old starts like this one, so it
+//     is claimable at once. The fill of 20261111225552 reads only marked starts and leaves
+//     this one as it stood, with no entry. A claim takes such a row by the row's id, which it never
 //     delivered (supervise's queue), so the merger is given its task once. A start already
 //     covers S's merger (StartFor answers false), so the repair passes over it.
 //
@@ -202,12 +202,10 @@ const cutoverEntrySweep = time.Second
 //
 //   - The repair writes one record naming 2 mergers, G and E: the selection of
 //     cutoverMergerRepair, read on the ten kinds of merger the old record holds.
-//   - Its line for each of them names the slot mark of the start it owed, and that mark is the one
-//     workflow.StartOrOwe writes for a start of `merging`, read here from a start StartOrOwe
-//     writes for a control issue in `merging` inside a transaction the test rolls back. The start
-//     takes the mark the slot rule gives `merging` and no mark of the repair's own (decision D9
-//     of dispatch://INFRA-3274's plan), which is no mark, since `merging` holds no slot
-//     (record.KeepsSlot), so it is claimable at once, as any start of `merging` is.
+//   - Each line names the slot mark of the start it owed. The test compares it to a control
+//     start workflow.StartOrOwe writes in a transaction the test rolls back. The repair uses
+//     record.SlotRule.KeepsSlotAt through StartOrOwe, not a rule of its own. G, E and the
+//     control issue have no live binding, so their merging starts carry no slot mark.
 //   - E's merger is not started while its gate is closed, and gets exactly one merging task once
 //     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
 //     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
@@ -638,8 +636,8 @@ func cutoverReleaseStore(t *testing.T) (*store.Store, string) {
 // that entry, since it reads only a start that still carries the slot mark: S's merger is the
 // only one with a start owed, the start that release's slot repair (cutoverSlotRepairTask) wrote
 // at the assignment the merger's phases row names, waiting for a slot (needsSlot, which that
-// release's StartOrOwe set on every start it wrote), and 20261110233602 takes that mark off
-// first, since merging holds no slot. T's tester is the one other role with a phases
+// release's StartOrOwe set on every start it wrote). Migration 20261110233602 clears the mark
+// from that old start before the fill. T's tester is the one other role with a phases
 // row: it holds the assignment that release minted when it started the tester on testing, and the
 // tester's claim served it, so the fill puts the tester at entry 1, given and served, too. No
 // other role has a phases row here, and its claim holds no token.

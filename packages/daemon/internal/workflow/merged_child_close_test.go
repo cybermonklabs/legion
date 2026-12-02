@@ -16,10 +16,10 @@ import (
 // grandchild, and what must follow is the close when that grandchild goes.
 //
 // It matters beyond the one issue: a merged issue in merging is in the workflow, so while it
-// stands there its tree's root cannot be accepted (SIGNOFF_CHILD_IN_WORKFLOW) or closed. The
-// issue itself holds no admission slot, since merging keeps none (record.KeepsSlot), and stands
-// in no part of the waiting line. Its merging phase is finished (PhaseFinished), so nothing but
-// this close moves it on.
+// stands there its tree's root cannot be accepted (SIGNOFF_CHILD_IN_WORKFLOW) or closed. This
+// child has no live binding, so it needs no admission slot (record.KeepsSlot) and stands in
+// no part of the waiting line. Its merging phase is finished (PhaseFinished), so nothing
+// but this close moves it on.
 func TestAMergedChildClosesWhenTheIssueBeneathItLeaves(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -456,8 +456,9 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 // A daemon of the release before, sharing the database, promotes a root this release's migration
 // marked: its promotion brings the members back and never names the mark, so the mark outlives it,
 // while the root holds the slot that promotion granted, or has given it back for a wait, or has
-// moved on into accepting, which keeps no slot and clears the wait mark. Once the root's gate has
-// opened, the first pass of this release clears that mark and brings nothing back a second time.
+// moved on into accepting without a live binding. In that case it holds neither a slot nor a
+// wait mark. Once the root's gate has opened, the first pass of this release clears the
+// promotion mark and brings nothing back a second time.
 func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t *testing.T) {
 	for _, row := range []struct {
 		name string

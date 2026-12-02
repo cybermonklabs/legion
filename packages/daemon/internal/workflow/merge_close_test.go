@@ -321,9 +321,9 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 
 // A root's merge while a child runs records the merge and waits: the root stays in merging
 // with nothing written to Dispatch, no linger deadline and no member suspended, and its architect
-// is told once, by name, which issue the close waits for. The merged root holds no slot while it
-// waits, since merging keeps none (record.KeepsSlot), and the merge takes none from the running
-// child.
+// is told once, by name, which issue the close waits for. This merged root has no live binding,
+// so it holds no slot while it waits (record.KeepsSlot). The merge takes no slot from the
+// running child.
 func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -351,7 +351,7 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 		t.Fatalf("the child's issue suspensions = %+v, want none: nothing of the tree is suspended", got)
 	}
 	if got := slottedIssues(t, rig.pool); len(got) != 1 || got[0] != "LEGION-209" {
-		t.Fatalf("slots = %v, want the running child's alone: the merged root stands past its review and holds none while it waits", got)
+		t.Fatalf("slots = %v, want the running child's alone: the merged root has no live binding", got)
 	}
 	if check := productionCheck(t, rig.pool, "LEGION-208"); check != nil {
 		t.Fatalf("the waiting root's production check = %+v, want none until it closes", check)
@@ -601,9 +601,8 @@ func seedMergedRoot(t *testing.T, children ...record.Issue) mergedRootRig {
 // its open tree, and one child of it per entry of children — each seeded with the key, phase,
 // status and hold its entry names — then merges the root's pull request at merge, under an engine
 // whose production checks are role's, and which opens none when role is empty. The slot rows are
-// the ones the admission pass leaves such a tree: the root in merging stands past its review and
-// holds none (record.KeepsSlot), and a child holds one where it has started in a phase that keeps
-// one, which is every phase it is seeded in here but admitted.
+// the ones the admission pass leaves such a tree: the root in merging has no live binding,
+// and a child holds a slot where it has started in a phase that keeps one (record.KeepsSlot).
 func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	pool := migratedPool(t)

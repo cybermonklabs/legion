@@ -295,9 +295,9 @@ func linkReason(waitsOn []string) string {
 // phase its members stand in. A root a person parked is the shape that proves it: its linger
 // suspends every claim of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
-// again until the root is admitted afresh. A parked member that reaches this arm is served
-// `unlisted` with its held word's sentence: parking returns every member's slot, whatever
-// the phase (record.NeedsSlot).
+// again until the root is admitted afresh. A parked member that reaches this arm reads
+// `unlisted` with its held word's sentence because its tree does not run. Parking returns every
+// member's slot (record.NeedsSlot), so a parked member can reach this arm from any phase.
 //
 // The claim is the first arm's and is not read again here. A claim nothing will wake is the
 // daemon's own judgement (workflow.Stranded, which refuses a tree that does not run by this same

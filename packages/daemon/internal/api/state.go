@@ -693,22 +693,19 @@ type Admission struct {
 	// it and when (P0BoundView, P0BoundStateTx). Every body the daemon's state route serves at
 	// p0BoundContract carries it; a body served a caller below that contract leaves it out.
 	P0Bound *P0BoundView `json:"p0Bound,omitempty"`
-	// Active is every issue holding an admission slot, a child as much as a root: the cap counts
-	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), and an
-	// issue holds one of the cap's slots while it stands in a phase that keeps one, from the moment
-	// the daemon starts it until it is done or Dispatch takes it out of the workflow — accepting,
-	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
-	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
-	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, one in merging whose start a
-	// closed design gate holds (the outbox's mergerWaitsForTheDesignGate) and a merged root
-	// standing in merging while the rest of its tree runs — and one whose phase has left the
-	// workflow, done or a status Dispatch took it out of the workflow with, are in neither list.
-	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
-	// missing from here too, other than the three roots that keep their slot through such a wait
-	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
-	// admit.releaseSlotsForWaits) and stands in `waiting` and in `blocked`, which is how a reader
-	// tells it from an issue a person parked, which stands in none of the three.
+	// Active is every issue holding an admission slot, a child as much as a root. The cap counts
+	// the issues the daemon has started rather than the trees (dispatch://INFRA-980), so one tree
+	// with three slot holders has three entries here. A slot holder can be at work, held or
+	// waiting on a person. In accepting, retro and merging an issue keeps a slot only with a live
+	// approval binding (record.SlotRule.KeepsSlotAt). An issue at work in those phases without
+	// that binding is in neither `active` nor `waiting`. Neither is an issue that is done or
+	// out of the workflow. A step after accepting that requires a slot waits for one if the
+	// issue does not already hold one.
+	// An issue released to wait on another issue holds no slot while it waits
+	// (record.Issue.ReleasedForWaitAt, admit.releaseSlotsForWaits). It stands in `waiting` and
+	// `blocked`, unlike a parked issue, which stands in none of the three lists. Not every wait
+	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
+	// merging gives no slot back (blockers.waitsOf).
 	Active []string `json:"active"`
 	// Waiting is the admission line, in the line's own order: by priority first (the priority
 	// Dispatch resolves for each issue, or with an older Dispatch release its own priority else
