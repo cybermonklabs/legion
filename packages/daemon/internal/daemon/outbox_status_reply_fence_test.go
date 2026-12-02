@@ -89,6 +89,7 @@ func applyOptionReply(runner *outbox, ctx context.Context, row record.OutboxRow,
 }
 
 func TestOutboxCloseRefusalCarriesItsRowsReturnCount(t *testing.T) {
+	t.Parallel()
 	write := record.CloseStatusWrite("done", "retro", "", 2)
 	write.Generation, write.Entry = 2, 3
 	row := mustOutboxRow(t, "LEGION-208", write, time.Now())

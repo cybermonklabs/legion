@@ -476,13 +476,11 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, ke
 		return false, err
 	}
 	if delivered {
-		phases, err := store.Phases(ctx, tx, key)
-		if err != nil {
-			return false, err
-		}
-		// Do not credit a reply that became late while the publish was in flight.
-		// The undelivered path can still send the current ask if it is owed.
-		delivered = !record.LateAt(record.IssueFence(*issue, phases), ask)
+		// An in-flight delivery is the ask's delivery across a phase move inside the run (#6002),
+		// so the phase entry does not fence it; one of an earlier run or queued before a return
+		// credits no launch (R20).
+		fence := record.IssueFence(*issue, nil)
+		delivered = !fence.Outlives(record.Fence{Generation: ask.Generation}) && ask.Returns >= fence.Returns
 	}
 	if err := recordAskEnd(ctx, store, tx, key, ask, delivered, told); err != nil {
 		return false, err
