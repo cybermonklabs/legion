@@ -3345,18 +3345,19 @@ async function openStoredText(
 test("every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone", async ({
   browser,
 }) => {
-  // Threads' record and Dashboard's thread both draw the reader's one thread. The record marks
-  // that thread read once its newest entry has stood on screen for a second (`useMarkThreadRead`
-  // in `ThreadRecord.tsx`), and Dashboard's thread item draws only the replies the reader has not
-  // read (`unreadEntries` in `ThreadItem.tsx`). Read first, the record took Dashboard's reply
-  // away whenever the walk stayed a second on it. It did under four workers, in the builds Job
-  // `e2e-rows-x5tz7`: the page sent `PUT /api/v1/me/threads/<id>/read` while the record was
-  // open, `/api/v1/me/replies` then answered no row, and Dashboard drew no item for the thread.
-  // So the places of Threads are read after every other place, each part in the list's order.
+  // Dashboard's thread item draws only the replies the reader has not read (`unreadEntries` in
+  // `ThreadItem.tsx`). Two other places mark the reader's thread read once it has stood on screen
+  // for a second: Threads' record (`useMarkThreadRead` in `ThreadRecord.tsx`) and the outline's
+  // row of the thread's newest entry (`ThreadReadMark` in `outline-thread-read.tsx`). Read after
+  // either, Dashboard drew no reply. In the builds Job `e2e-rows-x5tz7` it came after the record:
+  // the page sent `PUT /api/v1/me/threads/<id>/read` there, and `/api/v1/me/replies` then
+  // answered no row. In the builds Job `e2e-rows-tpjfw` it came after the outline, once the
+  // outline unfolded every branch, and failed 6 of 8 runs. So Dashboard's places are read first,
+  // and every other place after them in the list's order.
   const seedable = STORED_TEXT_PLACES.filter((place) => place.unseedableReason === undefined);
   const read = [
-    ...seedable.filter((place) => place.view !== "threads"),
-    ...seedable.filter((place) => place.view === "threads"),
+    ...seedable.filter((place) => place.view === "dashboard"),
+    ...seedable.filter((place) => place.view !== "dashboard"),
   ];
   test.setTimeout(STORED_TEXT_SEED_MS + read.length * STORED_TEXT_READ_MS);
   for (const place of STORED_TEXT_PLACES) {
