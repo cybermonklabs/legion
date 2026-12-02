@@ -399,7 +399,8 @@ other account is refused `403 POD_NOT_LAUNCHED`. With `E=S` listed, a login of s
 enrols the pods of every account `BROKER_SERVICES` binds to `S`. The login that made such an
 enrolment ends it at any time; another token login of the same ServiceAccount and service `E`,
 such as a replaced daemon pod's, ends it only while `BROKER_SERVICES` binds the pod's account to
-`S` and the setting lists `E=S`; every other login is refused `403 NOT_ENROLLING_CREDENTIAL`.
+`S` and the setting lists `E=S`; every other service login is refused
+`403 NOT_ENROLLING_CREDENTIAL`, and a person's login `403 OPERATOR_MISMATCH`.
 Such a pod asks for secrets as `S` and never as `E`: it gets `S`'s secrets and none of `E`'s. The
 broker refuses to start, naming the entry, on an entry not of that form, an `E` that no
 `BROKER_SERVICE_LOGINS` entry logs in as, and an `S` that no `BROKER_SERVICES` entry binds an

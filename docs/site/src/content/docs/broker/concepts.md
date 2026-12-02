@@ -173,7 +173,10 @@ does not run as the login's own account: the login that made it, at any time, wh
 say, and another token login of the same ServiceAccount and service, such as a replaced Legion
 daemon pod's, only while `BROKER_SERVICES` binds the pod's account to that service or to one
 `BROKER_SERVICE_ENROLLERS` lists for it ([Operate](/legion/broker/operate/#what-to-run)). Every
-other login is refused `NOT_ENROLLING_CREDENTIAL`. A token login is per pod, so a Legion daemon
+other service login is refused `NOT_ENROLLING_CREDENTIAL` — a login of another account or service,
+a service's login that a person approved, which carries no subject, and another login of the same
+account and service once its service no longer launches the pod's account — and a person's login
+is refused `OPERATOR_MISMATCH`. A token login is per pod, so a Legion daemon
 that restarts in its pod, or logs in again after its login reached its expiry, keeps its credential
 and is the login that made the enrollment. Unless one of the two ends it, that pod's enrollment
 ends with its lease or with the machine login that made it. From the moment the lease lapses, its

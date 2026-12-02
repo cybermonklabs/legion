@@ -59,7 +59,9 @@ var (
 	// says why). Nothing is written.
 	ErrInvalidClaim = errors.New("a claim is only for a pod a launcher enrols and must match ^[a-z][a-z0-9-]{0,127}$")
 	// ErrNotEnrollingCredential refuses a revoke of an enrollment by any launcher credential but
-	// the one that made it (Revoke). It holds for the enrollments that carry no operator, a
+	// the one that made it, except, for a pod enrollment a launcher made of another account's pod,
+	// another token login of the same account and service while launches admits the pod
+	// (sameLauncher, Revoke). It holds for the enrollments that carry no operator, a
 	// service's pod's or a machine's own session. It holds too for the pod enrollments that a
 	// person's pod login makes (PersonPodLogin), which carry that person as their operator.
 	ErrNotEnrollingCredential = errors.New("only the machine login that made this enrollment may end it")
@@ -369,8 +371,8 @@ type Service struct {
 	// own account: the login that made it, at any time, whatever the settings say, and another
 	// token login of the same ServiceAccount and service, such as a replaced daemon pod's, only
 	// while launches holds for that service and the pod's account (sameLauncher); every other
-	// login is refused ErrNotEnrollingCredential. Unset, a login launches only the pods of its own
-	// service.
+	// service login is refused ErrNotEnrollingCredential, and a person's login ErrOperatorMismatch
+	// (authorized). Unset, a login launches only the pods of its own service.
 	ServiceEnrollers map[string][]string
 	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
 	// service the machines of that account are listed as. AuthenticateLauncher reads it for
