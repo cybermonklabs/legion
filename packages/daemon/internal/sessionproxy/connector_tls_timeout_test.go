@@ -88,10 +88,9 @@ func TestTheSessionProxysIAMCredentialsCallRecordsATLSHandshakeTimeout(t *testin
 		replaced.Proxy = nil
 		replaced.TLSHandshakeTimeout = time.Second
 		dial := replaced.DialContext
-		// Each dial of the silent peer holds dials for reading, and the restore holds it for
-		// writing: the race detector orders the connector's reads of http.DefaultTransport before
-		// the restore only through such a synchronization, and the end of the goroutine that read
-		// is none. Each such read is the IAM Credentials client's, which then sends its call over
+		// The race detector orders the connector's reads of http.DefaultTransport before the
+		// restore only through the lock dials, and the end of the goroutine that read gives no such
+		// order. Each such read is the IAM Credentials client's, which then sends its call over
 		// replaced; the silent peer never answers TLS, so no connection is kept to reuse, and each
 		// call dials iamcredentials.googleapis.com:443 here while its goroutine waits, since only
 		// the client's own 30 s bound ends the call's context (writerCallTimeout), neither the
@@ -151,9 +150,11 @@ type writerTokenDial struct {
 // dialWithAWriterToken dials testInstance through the real connector with the writer token
 // tlsTimeoutWriterToken, whose exchange goes to stsURL and whose IAM Credentials client sends over
 // iam (googleEndpoints), and the admin API a fake of the test's own, and closes the connector and
-// ends the proxy's serving context once the dial is over. It returns once every goroutine its
-// connector started has ended: Close stops the refreshes but waits for none in flight, a failed
-// refresh schedules the next at once, and the IAM Credentials call's own context is not the dial's.
+// ends the proxy's serving context once the dial is over. It returns once no goroutine that started
+// after NewDialer and whose stack names the connector (connectorGoroutines) still runs: Close stops
+// the refreshes but waits for none in flight, a failed refresh schedules the next at once, and the
+// IAM Credentials call's own context is not the dial's. A goroutine that net/http started for a
+// connection of the clients, whose stack names no frame of the connector, can still run then.
 // Each record writes its line on the goroutine of the call that timed out (tlstimeout.Transport),
 // so every record line is in the dial's stderr once it returns. The records of both clients write
 // to the dial's stderr, each probe has a second, and the record's curl, which names no program,
@@ -199,7 +200,7 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 		t.Errorf("close the connector: %v", err)
 	}
 	stop()
-	testwait.Until(t, "every goroutine the connector started to end", func() (string, bool) {
+	testwait.Until(t, "every goroutine started after NewDialer whose stack names the connector to end", func() (string, bool) {
 		running := connectorGoroutinesSince(before)
 		return running, running == ""
 	})
@@ -228,13 +229,15 @@ func (d *writerTokenDial) checkRecord(t *testing.T, what, host string, words ...
 	}
 }
 
-// connectorPackage is the import path of the Cloud SQL connector; a goroutine whose stack dump
-// names it, in a frame or in its "created by" line, is one the connector started.
+// connectorPackage is the import path of the Cloud SQL connector. A goroutine whose stack dump
+// names it, in a frame or in its "created by" line, is what this file calls a connector goroutine.
 const connectorPackage = "cloud.google.com/go/cloudsqlconn"
 
-// connectorGoroutines returns the stacks of every goroutine of the Cloud SQL connector running
-// now, keyed by its header (the text before " [", e.g. "goroutine 346"). Goroutine ids are never
-// reused, so a snapshot taken earlier excludes goroutines already running then.
+// connectorGoroutines returns the stacks of every connector goroutine running now
+// (connectorPackage), keyed by its header, the text before " [" (e.g. "goroutine 346").
+// runtime.Stack writes each header at traceback level 1 whatever GOTRACEBACK says, so the header is
+// the goroutine's id alone. Goroutine ids are never reused, so a snapshot taken earlier excludes
+// goroutines already running then.
 func connectorGoroutines() map[string]string {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
