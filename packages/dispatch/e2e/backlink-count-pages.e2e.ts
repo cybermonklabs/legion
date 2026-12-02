@@ -609,7 +609,10 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   //    ReferencedByCountControl.
   reads.reset();
   await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
-  await expect(inboxPane(page).getByText("Inbox thread check of the three forms.")).toBeVisible();
+  // The pane draws the thread's first words twice at 390 px: in its heading and in the comment.
+  await expect(
+    inboxPane(page).getByText("Inbox thread check of the three forms.").first()
+  ).toBeVisible();
   await expectLoadSettled(reads);
 
   const inboxIssueReads = reads.requests
