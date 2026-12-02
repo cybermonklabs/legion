@@ -299,7 +299,7 @@ func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, 
 // repository routes to (ghconfig.RouteDir), cybermonklabs' wherever the pair resolves.
 func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
 	t.Helper()
-	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, slog.Default())
+	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, nil, slog.Default())
 	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -404,12 +404,12 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	return root, ghconfig.Dir(root, dflt)
 }
 
-// forkReadFixture is the absolute path of testdata/fork-read/<name>: one of GitHub's own answers
-// to `GET /repos/<owner>/<name>`, as `curl --include` prints it, with the outside names replaced
-// (that directory's README names each capture).
+// forkReadFixture is the absolute path of ../../internal/leakguard/testdata/fork-read/<name>.
+// The directory's README describes each capture of GitHub's `GET /repos/<owner>/<name>` answer
+// as `curl --include` prints it, with the outside names replaced.
 func forkReadFixture(t *testing.T, name string) string {
 	t.Helper()
-	path, err := filepath.Abs(filepath.Join("testdata", "fork-read", name))
+	path, err := filepath.Abs(filepath.Join("..", "..", "internal", "leakguard", "testdata", "fork-read", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,10 +596,10 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 		// root is the bundle, configDir the directory of it GH_CONFIG_DIR names, and readToken
 		// that directory's token, the one the fake GitHub takes.
 		root, configDir, readToken string
-		path                       string // the path git asks for
-		answer                     string // the file the fake GitHub prints
-		viaGh                      bool   // asked through `legion gh auth git-credential get`
-		token                      string // the token answered
+		path                       string
+		answer                     string
+		viaGh                      bool
+		token                      string
 	}{
 		{
 			name: "a fork of a served repository", root: root, configDir: acme, readToken: "ghs_acme_write",

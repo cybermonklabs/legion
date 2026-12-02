@@ -1,30 +1,24 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
-import {
-  askBlockPill,
-  badgeBlocking,
-  badgeLow,
-  dangerText,
-  surfaceBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
+import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
+import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AskCard } from "../inbox/AskCard";
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
-import { AgentName } from "../refs/AgentName";
 import { blockFragment } from "../refs/block-reference";
-import { CopyRefButton } from "../refs/CopyRefButton";
-import { itemRoute, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { type AskBlockFacts, type AskBlockHost, askBlockFacts } from "./typed-block-drawing";
-
-const PILL_CLASS = "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
+import {
+  type AskBlockFacts,
+  type AskBlockHost,
+  askBlockFacts,
+  type ServedAsk,
+} from "./typed-block-drawing";
 
 export interface AskBlockCardProps {
   /** The indexed ask row for this block, once the server has created it. */
@@ -42,12 +36,19 @@ export interface AskBlockCardProps {
   onAnswered?: (id: string) => void;
   /** The project document holding the block, for an ask that has no issue to be referenced
    *  under; an issue document's asks carry their `issue_key`. */
-  owner: { project: string; slug: string } | undefined;
+  owner: DocumentOwner | undefined;
   readOnly: boolean;
   /** Whether a resolved block whose indexed ask row is resolved too shows the row's resolution
    *  record: the current document of a closed issue, whose close withdrew the ask. A saved
    *  version reads its own attributes only, so a later withdrawal never appears on it. */
   rowResolution: boolean;
+  /** The server's read of the ask the block shows, keyed by its block id: its own ask, or a
+   *  copy's source, from the owner's asks (`servedAskOf`) or, for a copy whose source they do not
+   *  list, from what the live text answers for the block in its asks (`liveAskOf`). The block's
+   *  state, answer, answerer, time and a copy's source are read from it, since the answer is held
+   *  on the ask alone; without it the block's own attributes are read, as a text body and a
+   *  version that holds them carry them, and a block that records no state reads as open. */
+  served?: ServedAsk;
 }
 
 /** The decision block's host for the one ask card every surface shares. It portals into the
@@ -72,89 +73,70 @@ export function AskBlockCard({
   owner,
   readOnly,
   rowResolution,
+  served,
 }: AskBlockCardProps): ReactNode {
-  const facts = askBlockFacts(host.node);
+  const facts = askBlockFacts(host.node, served);
+  // The frame's state stamp (`data-dispatch-ask-state`) is what the document's styles read to keep
+  // the source option list folded under the caret once the decision is no longer open. The node
+  // view stamps the block's own `state` at every redraw of the shell (`applyAskBlockShell`), and
+  // the block no longer records an answer, so the card stamps the state it shows over it: the
+  // server's read of the ask where it holds one. A new host comes with each redraw, so the stamp
+  // follows it.
+  useLayoutEffect(() => {
+    host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
+  }, [host, facts.state]);
   const malformed = facts.malformedReason !== undefined;
-  const open = facts.state === "open";
   const answered = facts.state === "answered";
   const hosted = !malformed && !readOnly && ask !== undefined;
   const resolvedRow =
     !malformed && rowResolution && facts.state === "resolved" && ask?.state === "resolved"
       ? ask
       : undefined;
-  // Whether the footer shows a card naming who asked and how it ended, so the header does not.
+  // Whether the footer shows a card naming who asked and how it ended, so the header does not:
+  // that card draws its own header, which carries the provenance and the reference.
   const carded = hosted || resolvedRow !== undefined;
-  const pill = askBlockPill[facts.urgency];
-  // A block ask indexed without an actor (the server settled it with no pending author, an
-  // empty login) still shows when it was asked; "asked by" waits for a name.
-  const named = ask !== undefined && (ask.author.kind === "session" || ask.author.id !== "");
-  const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
   return (
     <>
       {createPortal(
         <>
-          <header
-            className={`mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurfaceMuted}`}
-          >
-            {malformed ? (
-              <span className={`${PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
-                Malformed
-              </span>
-            ) : (
-              <span
-                className={`${PILL_CLASS} ${pill.bg} ${pill.text}`}
-                data-dispatch-ask-pill={facts.urgency}
-              >
-                {URGENCY_LABELS[facts.urgency]}
-              </span>
-            )}
-            <strong className={textPrimaryOnSurface}>Decision</strong>
-            {carded || ask === undefined ? null : (
-              <span className="inline-flex items-center gap-x-2" data-dispatch-ask-asked="">
-                <span aria-hidden="true">·</span>
-                <span>
-                  {named ? (
-                    <>
-                      asked by <AgentName actor={ask.author} inline />
-                    </>
-                  ) : (
-                    "asked"
-                  )}
-                </span>
-                {named ? <span aria-hidden="true">·</span> : null}
-                <Timestamp at={ask.created_at} />
-              </span>
-            )}
-            {/* The open card's metadata line carries the reference itself; the record it shows
-                once answered or resolved does not, so the header keeps it then. */}
-            {(hosted && ask.state === "open") || reference === undefined ? null : (
-              <CopyRefButton route={reference} />
-            )}
-            {!carded && answered ? (
-              <span className="inline-flex items-center gap-x-2" data-dispatch-ask-answered="">
-                <span aria-hidden="true">·</span>
-                <span>Answered by {facts.answeredBy}</span>
-                {facts.answeredAt === undefined ? null : (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <Timestamp at={facts.answeredAt} />
-                  </>
-                )}
-              </span>
-            ) : null}
-            {!carded && !malformed && !open && !answered ? (
-              <span className={`${PILL_CLASS} ${badgeLow.bg} ${badgeLow.text}`}>
-                {facts.state === "resolved" ? "Resolved" : "Closed"}
-              </span>
-            ) : null}
-            {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-              <CopiedFromLink
-                blockId={facts.blockId}
-                copied={facts.copiedFrom}
-                state={facts.state}
-              />
-            ) : null}
-          </header>
+          <AskHeader
+            ask={ask}
+            block={{ malformed, state: facts.state, urgency: facts.urgency }}
+            carded={carded}
+            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
+            owner={owner}
+            place="block"
+            trailing={
+              <>
+                {!carded && answered ? (
+                  // From 36rem of header it follows the header's first line where it fits and
+                  // takes the next row where it does not; below 36rem it is a row of its own,
+                  // under who asked and when (`BlockAskHeader`). Its words wrap as text does, the
+                  // dot held to the words beside it (`RECORD_DOT`), so no line of it starts or
+                  // ends on a bare dot.
+                  <span
+                    className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
+                    data-dispatch-ask-answered=""
+                  >
+                    Answered by {facts.answeredBy}
+                    {facts.answeredAt === undefined ? null : (
+                      <>
+                        <span aria-hidden="true">{RECORD_DOT}</span>
+                        <Timestamp at={facts.answeredAt} />
+                      </>
+                    )}
+                  </span>
+                ) : null}
+                {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
+                  <CopiedFromLink
+                    blockId={facts.blockId}
+                    copied={facts.copiedFrom}
+                    state={facts.state}
+                  />
+                ) : null}
+              </>
+            }
+          />
           {malformed ? (
             <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
           ) : null}
@@ -186,6 +168,7 @@ export function AskBlockCard({
               documentLink={false}
               edits={[]}
               frame="block"
+              owner={owner}
             />
           ) : (
             <AttributeRecord ask={ask} facts={facts} />
@@ -220,17 +203,17 @@ export function TextAskBlockCard({ host }: { host: AskBlockHost }): ReactNode {
   );
 }
 
-/** Where a copied block's source stands, by the state settlement wrote into the block. */
+/** Where a copied block's source stands, by the state the server reads of it. */
 const COPY_STATE_LABELS: Record<string, string> = {
   answered: "answered there",
   open: "open there",
   resolved: "resolved there",
 };
 
-/** Where a copied block is answered: the document settlement names in the block's
- * `copied_from_document`, linked at the block, and the source's state there, which settlement
- * wrote into the block. Both come from the block, so the card reads no ask to show them; the
- * document's reference is the server's, read whatever the length of its name. */
+/** Where a copied block is answered: the document its source ask is on, linked at the block,
+ * and the source's state there, both read from the server's read of that ask (`servedAskOf`),
+ * or from the block's attributes on a version that records them. The document's reference is
+ * the server's, read whatever the length of its name. */
 function CopiedFromLink({
   blockId,
   copied,

@@ -34,6 +34,9 @@
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
 # ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
 # so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
+# internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
+# run's, 46655994905 (daemon-go job 142675319216), which printed
+# `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -86,6 +89,8 @@ packages/daemon:
       - internal/bootprobe
       - internal/testtmp
       - internal/redact
+      - internal/fleetalert
+      - internal/timewords
       - internal/runtime
       - internal/registry
       - internal/store/storetext
@@ -135,6 +140,7 @@ packages/daemon:
       - internal/supervise/supervisetest
       - internal/testbinary
       - internal/testbuild
+      - internal/testdoc
       - internal/testlog
       - internal/testnkeys
       - internal/testtypes
@@ -145,6 +151,8 @@ packages/daemon:
       - internal/repocache/fakegcs/cmd/fakegcs
       - internal/subreaper
       - internal/startwalk
+      - internal/notify/publishcapture
+      - internal/notify/publishfixture
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
@@ -160,6 +168,7 @@ packages/daemon:
       - internal/modeltoken                     # 11 s
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
+      - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
   # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
@@ -222,6 +231,7 @@ packages/envoy:
       - internal/cipher/machine                 # 12 s
       - internal/cipher/oauthstore              # 12 s
       - internal/ciphertoken                    # 8 s
+      - internal/cipher/identity/boot           # 8 s (run 46579131681, job 142426699987)
       - cmd/cipher-helper                       # 5 s
       - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/secrets                 # 3 s
@@ -234,6 +244,10 @@ packages/envoy:
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
       - internal/cipher/secretstore/aws         # 1 s (locally)
+      - internal/cipher/identity/google
+      - internal/cipher/identity/kubernetes
+      - internal/cipher/identity/github
+      - internal/cipher/identity
       - internal/cipher/secretstore
       - internal/cipher/secretstore/aws/awstest
       - internal/cipher/secretstore/gcp/gcptest
@@ -265,7 +279,9 @@ packages/envoy:
       - internal/cipher/ciphertest/requestseed
       - internal/cipher/ciphertest/podclient
       - internal/cipher/dispatchread
+      - internal/cipher/enroll/enrolltest
       - internal/cipher/groups/groupstest
+      - internal/cipher/identity/identitytest
       - internal/cipher/placeholder
       - internal/cipher/policy/policytest
       - internal/cipher/projectaccess/projectaccesstest
@@ -287,6 +303,7 @@ packages/envoy:
       - internal/dispatch/access                # 9 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
+      - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/dashboard             # 5 s
       - internal/dispatch/legion/metrics        # 5 s
       - internal/dispatch/startup               # 5 s
@@ -306,6 +323,8 @@ packages/envoy:
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
+      - internal/dispatch/specreport
+      - internal/dispatch/specresults
     # Dispatch's heavier packages.
     4:
       - internal/dispatch/outbox                # 320 s
@@ -335,6 +354,8 @@ packages/envoy:
       - internal/dispatch/testlimits
       - internal/dispatch/model
       - internal/dispatch/accesslog
+      - internal/dispatch/accesslog/accesslogtest
+      - internal/dispatch/searchorigin
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime
@@ -344,6 +365,7 @@ packages/envoy:
       - internal/dispatch/api/apicode
       - internal/dispatch/docs/crafted
       - internal/dispatch/docs/docstest
+      - internal/dispatch/docs/docstest/newerversion
       - internal/dispatch/embed/embedtest
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
@@ -357,6 +379,7 @@ packages/envoy:
     5:
       - internal/testnats                       # 142 s
       - internal/pgmigrate                      # 84 s
+      - internal/dispatch/legionfacts           # ~70 s
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
@@ -369,7 +392,7 @@ packages/envoy:
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
-      - internal/legionrole
+      - internal/legionclaim
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
@@ -459,6 +482,9 @@ packages/envoy:
       - internal/shapetest
       - testparallel
       - testpool
+      - testexec
+      - programfile
+      - lockwaittest
       - fileerr
       - githubrate
       - httpoutage
@@ -467,6 +493,11 @@ packages/envoy:
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest
+      - internal/dispatch/legionfacts/independent/cmd
+      - internal/dispatch/legion/legionbench
+      - internal/dispatch/legion/legionbench/cmd
+      - modelreplay
+      - modelreplay/fixturelock
   # envoy-go-race (.github/workflows/ci-job-envoy-go-race.yaml, job envoy-go-race-legs): under the
   # race detector, the packages of ci_job_reads.py's ENVOY_RACE_LANE entry for envoy-go-race.
   envoy-go-race:
@@ -554,6 +585,7 @@ packages/envoy:
     internal/dispatch/specgraph: envoy-go-build
     cmd/architecture-check: envoy-go-build
     cmd/spec-check: envoy-go-build
+    cmd/ci-report: envoy-go-build
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips

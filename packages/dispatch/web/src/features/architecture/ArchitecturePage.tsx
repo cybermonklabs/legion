@@ -12,29 +12,32 @@ import type {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { addressPath } from "../../lib/page-address";
 import {
   badgeHigh,
   badgeLow,
-  borderStrong,
-  calloutDangerBg,
-  calloutDangerBorder,
-  card,
   cardHoverBorder,
-  dangerText,
-  focusVisibleRing,
   inlineWarningText,
-  linkHoverText,
-  linkText,
   progressFill,
   progressFillDone,
   progressTrack,
   textMutedOnCanvas,
-  textMutedOnSurface,
   textPrimaryOnSurface,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
   trustWarningBorder,
 } from "../../theme/classes";
+import {
+  borderStrong,
+  calloutDangerBg,
+  calloutDangerBorder,
+  card,
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -60,13 +63,9 @@ function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-const VIEWS: Record<string, AttachmentView> = {
-  none: "none",
-  retired: "retired",
-  unassigned: "unassigned",
-};
-
 type PaneView = AttachmentView | "no-work";
+
+const VIEWS: readonly PaneView[] = ["none", "no-work", "retired", "unassigned"];
 
 /** Rewrites the pane's URL state; `null` deletes a parameter, `undefined` leaves it alone. */
 type UpdatePaneState = (changes: { component?: string | null; view?: PaneView | null }) => void;
@@ -81,8 +80,7 @@ function usePaneState(): {
   const [searchParams, setSearchParams] = useSearchParams();
   const component = searchParams.get(ARCHITECTURE_COMPONENT_PARAM);
   const viewParam = searchParams.get("view");
-  const view: PaneView | null =
-    viewParam === "no-work" ? "no-work" : (VIEWS[viewParam ?? ""] ?? null);
+  const view = VIEWS.find((one) => one === viewParam) ?? null;
   const update: UpdatePaneState = useCallback(
     (changes) => {
       setSearchParams((current) => {
@@ -263,7 +261,9 @@ function ArchitectureTreeView({
   useKeymapScope("architecture");
   useKeymap("architecture", [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
+    // Every binding here moves the focus to a row, a level or a component's page.
     {
+      effect: "moves the reader",
       id: "next",
       keys: "j",
       label: "Next component",
@@ -271,6 +271,7 @@ function ArchitectureTreeView({
       run: () => rove(1),
     },
     {
+      effect: "moves the reader",
       id: "previous",
       keys: "k",
       label: "Previous component",
@@ -278,6 +279,7 @@ function ArchitectureTreeView({
       run: () => rove(-1),
     },
     {
+      effect: "moves the reader",
       id: "arrows",
       keys: ["ArrowDown", "ArrowUp"],
       label: "Next / previous component while one is focused",
@@ -286,6 +288,7 @@ function ArchitectureTreeView({
     },
     {
       // Both keys do the same thing, so the palette offers it; a row presses Enter.
+      effect: "moves the reader",
       id: "open",
       keys: ["Enter", "o"],
       label: "Open the focused component: its children, else its details",
@@ -306,6 +309,7 @@ function ArchitectureTreeView({
     {
       // Out of the palette: on a row with children `open` above already goes into them, and on
       // a leaf this row would do nothing.
+      effect: "moves the reader",
       id: "descend",
       keys: ["l", "ArrowRight"],
       label: "Into the focused component's children",
@@ -315,6 +319,7 @@ function ArchitectureTreeView({
     },
     {
       // Both keys do the same thing, and its `when` needs no focused row, so it is a row.
+      effect: "moves the reader",
       id: "ascend",
       keys: ["h", "ArrowLeft"],
       label: "Up one level",
@@ -323,6 +328,7 @@ function ArchitectureTreeView({
       when: () => level !== undefined,
     },
     {
+      effect: "moves the reader",
       id: "back",
       inEditable: true,
       keys: "Escape",
@@ -341,7 +347,8 @@ function ArchitectureTreeView({
   ]);
 
   const path = levelId === null ? [] : componentPath(index, levelId);
-  const rowSearch = (id: string) => `?${ARCHITECTURE_COMPONENT_PARAM}=${encodeURIComponent(id)}`;
+  const rowSearch = (id: string) =>
+    addressPath("", new URLSearchParams({ [ARCHITECTURE_COMPONENT_PARAM]: id }));
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>

@@ -11,8 +11,8 @@
 # its recipe, and .github/workflows/browser-image-publish.yaml publishes it from main. A
 # row carries exactly one of the two keys, because each of them says where the row's bytes came
 # from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
-# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on: a
-# pull request, a merge group and a dispatch. This check holds the two sides to each other.
+# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on. This
+# check holds the two sides to each other.
 #
 # THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
 # no mode, or that names more than one, fails naming both.
@@ -374,6 +374,7 @@ REACH = (
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
+    "scripts/e2e/tar-pin.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
     # job's report runs with docker.
     "tools/quality/internal/tools/shellcheck.go",

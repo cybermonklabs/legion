@@ -70,16 +70,22 @@ jobs:
     # call included, and which tests-closed.yaml joins when the pull request closes, cancelling a
     # build still waiting or running then; this group also cancels a build that a re-run of an
     # older head's run starts. Only a head that starts a run of its own can do this. Another pull
-    # request's build is in another group. Other events key on github.sha, not github.ref, so a
-    # pending run of one main commit never drops another commit's, and no main commit's publish
-    # waits on another's.
+    # request's build is in another group. A scheduled run keys on its run id (a called workflow's
+    # `github` context is its caller's), as ci.yaml's own group does: keyed on github.sha, a
+    # scheduled run would share main's tip's group with the bypass check's dispatch there, and
+    # GitHub cancels a pending job of a group when another is queued in it, whatever
+    # cancel-in-progress says
+    # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip). Every
+    # other event keys on github.sha, not github.ref, so a pending run of one main commit never
+    # drops another commit's, and no main commit is left without the image its `container:` jobs
+    # pin.
     # On a pull request, the run that reaches the group last wins, and GitHub does not guarantee
     # arrival order: two pushes seconds apart, or a re-run of an older head's run, can cancel the
     # newest head's build, and ci.yaml's ci-ok then fails, or is never posted, for that run.
     # `gh run rerun` of the newest head's run restores it, so re-run an older head's run only
     # after the newest head's build has completed. The job has no draft or closed `if:`: `.github/workflows/ci.yaml#changes` skips a draft, and ci.yaml has no `closed` trigger.
     concurrency:
-      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+      group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
