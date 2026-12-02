@@ -428,6 +428,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 // holdOptions.Renew, a longer value is cut to it, and a shorter one is taken, so the setting can
 // only shorten the release and production's keeps its five seconds.
 func TestTheFillsReleaseBoundIsTheRenewalUnlessShorter(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		timeout time.Duration
