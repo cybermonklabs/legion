@@ -273,3 +273,67 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 		t.Fatalf("the merger of %s reads not merged in merging once b's #%d merged, want merged", planIssue, ofB.Number)
 	}
 }
+
+// A conflict notice is written on the one pull request its caller read, the one its number names
+// (PutConflictNotice), not on every row of the issue at the notice's head. LEGION-208's plan holds
+// task a, on legion/LEGION-208, and task b, on legion/LEGION-208.b (AssignTaskBranch), with their
+// pull requests #7 and #8, both at head-shared. The notice of head-shared written on #8 is b's
+// alone: b's row holds it, and a's row still holds no notice. A notice on #8 of a head #8 is not
+// at is refused, since that head is no longer recorded. Control (ctl-p2-conflict-notice.patch):
+// the update on the issue and the head alone, which writes the notice on a's row with b's.
+func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
+	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
+	a.HeadSHA, b.HeadSHA = "head-shared", "head-shared"
+	notice := ConflictNoticeState{Head: "head-shared", Generation: issue.Generation, Phase: phase.Reviewing,
+		Owner: "legion-legion-legion-208-reviewer"}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskRunning},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
+				Merges: true, State: TaskWaiting},
+		}, nil)
+		for _, task := range []string{"a", "b"} {
+			if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, task); err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+		}
+		must(t, records.PutPullRequest(ctx, tx, a))
+		must(t, records.PutPullRequest(ctx, tx, b))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutConflictNotice(ctx, tx, planIssue, b.Number, notice))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		noticeOf := func(want PullRequest) *ConflictNoticeState {
+			t.Helper()
+			got, err := records.PullRequestOfTask(ctx, tx, planIssue, want.Task)
+			must(t, err)
+			if got == nil || got.Number != want.Number {
+				t.Fatalf("the pull request of task %s = %+v, want #%d", want.Task, got, want.Number)
+			}
+			return got.ConflictNotice
+		}
+		if got := noticeOf(b); got == nil || *got != notice {
+			t.Fatalf("the conflict notice of b's #%d = %+v, want %+v, the notice written on it", b.Number, got, notice)
+		}
+		if got := noticeOf(a); got != nil {
+			t.Fatalf("the conflict notice of a's #%d = %+v, want none: the notice was written on #%d alone, though both stand at %s",
+				a.Number, got, b.Number, notice.Head)
+		}
+	})
+	moved := notice
+	moved.Head = "head-other"
+	inTx(t, st, func(tx pgx.Tx) {
+		if err := records.PutConflictNotice(ctx, tx, planIssue, b.Number, moved); err == nil || !strings.Contains(err.Error(), "no longer recorded") {
+			t.Fatalf("the notice of %s on #%d, which stands at %s = %v, want head %s no longer recorded", moved.Head, b.Number, b.HeadSHA, err, moved.Head)
+		}
+	})
+}
