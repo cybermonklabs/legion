@@ -483,16 +483,16 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 // renderDocumentForUpdate reads and renders the replica's fragment without copying its values.
 // The result carries the markdown, block offsets and layout of one render. The caller holds the
 // replica lock until it is done with the tree, including any walk to find the update's asks.
-func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (string, *pmdoc.Node, *replicaRendering, error) {
+func renderDocumentForUpdate(fragment *crdt.YXmlFragment) (*pmdoc.Node, *replicaRendering, error) {
 	tree, err := readFragmentForRendering(fragment)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
 	rendered, err := replicaRenderingOf(tree)
 	if err != nil {
-		return "", tree, nil, err
+		return tree, nil, err
 	}
-	return rendered.markdown, tree, rendered, nil
+	return tree, rendered, nil
 }
 
 // renderFragmentMarkdown is renderDocumentForUpdate's read and render without its layout and

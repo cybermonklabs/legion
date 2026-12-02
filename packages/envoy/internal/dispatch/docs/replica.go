@@ -646,7 +646,7 @@ func (r *renderedReplica) startAt(doc *crdt.Doc) {
 	var err error
 	if base == nil {
 		r.paths.catchUpRendered.Add(1)
-		_, _, base, err = renderDocumentForUpdate(fragment)
+		_, base, err = renderDocumentForUpdate(fragment)
 	}
 	r.rendering = base
 	if initial {
@@ -940,7 +940,7 @@ func (r *renderedReplica) updateChangesMarkdown(room string) (bool, func() map[s
 		}
 	}
 	r.paths.observerRendered.Add(1)
-	_, tree, rendered, err := renderDocumentForUpdate(r.fragment)
+	tree, rendered, err := renderDocumentForUpdate(r.fragment)
 	r.recordVerdict(err)
 	if err != nil {
 		r.rendering = nil

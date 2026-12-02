@@ -44,15 +44,11 @@ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, viewTextReader(view), false)
 }
 
-// ReadValidInView reads the same validated fragment as ReadInView, but owns the tree's values.
-// A resident room reader can release the document's lock before rendering or keeping the tree:
-// no later Yjs write can change the snapshot it builds from.
-func ReadValidInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (ValidDocument, error) {
-	doc, err := readDocument(frag, viewTextReader(view), true)
-	if err != nil {
-		return ValidDocument{}, err
-	}
-	return ValidDocument{doc: doc}, nil
+// ReadOwnedInView reads frag through view without validating the tree. Its values
+// are owned, so the caller can validate it with ValidateReadDocument after the view
+// returns, without holding the document's lock.
+func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+	return readDocumentTree(frag, viewTextReader(view), true)
 }
 
 // viewTextReader reads a text through view's delta of it (crdt.ApplyView.TextDelta), which is the
@@ -71,11 +67,7 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 // nodes, and it returns the tree validated once, with the Validate and so the errors Read gives,
 // so its holder never validates it again.
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	doc, err := readDocument(frag, readUnsharedText, true)
-	if err != nil {
-		return ValidDocument{}, err
-	}
-	return ValidDocument{doc: doc}, nil
+	return readValidatedDocument(frag, readUnsharedText, true)
 }
 
 // ReadInTransaction reads a live tree while the caller's Yjs transaction holds
@@ -108,19 +100,36 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
-// readDocument is what every read of a whole fragment into a tree does: Read, ReadForRendering,
-// ReadUnshared, ReadInTransaction, ReadInView, and a write's read of the document it starts from
-// (heldInFragment).
+// readDocument reads and validates a whole fragment for Read, ReadForRendering,
+// ReadInTransaction, ReadInView, and heldInFragment.
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+	doc, err := readValidatedDocument(frag, readText, copyAttrs)
+	return doc.Node(), err
+}
+
+func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
+	doc, err := readDocumentTree(frag, readText, copyAttrs)
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidateReadDocument(doc)
+}
+
+func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
 	children, err := readChildren(frag, readText, 1, copyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	doc := &Node{Type: "doc", Children: children}
+	return &Node{Type: "doc", Children: children}, nil
+}
+
+// ValidateReadDocument validates a fragment's tree, such as one from ReadOwnedInView.
+// It reports unknown elements alongside schema errors, as Read does.
+func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	if err := doc.Validate(); err != nil {
-		return nil, unknownBeside(doc, err)
+		return ValidDocument{}, unknownBeside(doc, err)
 	}
-	return doc, nil
+	return ValidDocument{doc: doc}, nil
 }
 
 func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {

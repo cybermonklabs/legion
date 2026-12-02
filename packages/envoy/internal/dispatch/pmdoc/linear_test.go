@@ -620,13 +620,7 @@ var (
 
 // alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
 func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
-	seed, err := ParseRendering(strings.Repeat("#\n\na\n\n", blocks/2))
-	if err != nil {
-		return nil, nil, err
-	}
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment("prosemirror")
-	return doc, fragment, updateDocument(doc, fragment, seed)
+	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }
 
 // writesAndReadsBack is the call that writes want into fragment of doc and answers the blocks it

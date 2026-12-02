@@ -20,6 +20,7 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 					} else {
 						old, next, bytesReplaced = scatteredProse(runs)
 					}
+					want := scatteredReplacement(b, next)
 					for b.Loop() {
 						b.StopTimer()
 						var doc *crdt.Doc
@@ -33,7 +34,6 @@ func BenchmarkUpdateReplacingEveryOtherBlock(b *testing.B) {
 						if err != nil {
 							b.Fatal(err)
 						}
-						want := scatteredReplacement(b, next)
 						b.StartTimer()
 						err = replaceScattered(doc, fragment, want)
 						if err != nil {

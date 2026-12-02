@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -136,14 +137,10 @@ type residentReadFlight struct {
 func (r *renderedReplica) noteFragmentCommit(_ *crdt.Transaction, view *crdt.ApplyView) any {
 	cache := &r.resident
 	root := crdt.SharedType(cache.fragment)
-	changed := false
-	for _, kind := range view.ChangedTypes() {
+	changed := slices.ContainsFunc(view.ChangedTypes(), func(kind crdt.SharedType) bool {
 		block, whole := fragmentChange(root, kind)
-		if block != nil || whole {
-			changed = true
-			break
-		}
-	}
+		return block != nil || whole
+	})
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if changed {
@@ -182,7 +179,7 @@ func (r *renderedReplica) dropReplicaRendering() {
 
 // residentRead returns the current room entry or shares one build of a miss. It joins or
 // starts the flight under the live view, the same view the leader reads the tree from.
-// Rendering runs after releasing that view. If the generation changed in the meantime,
+// Validation and rendering run after releasing that view. If the generation changed,
 // the old result answers its readers but cannot replace the room's current entry.
 func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
@@ -216,7 +213,7 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 		}
 	}()
 
-	var valid pmdoc.ValidDocument
+	var snapshot *pmdoc.Node
 	var rendered *replicaRendering
 	var prepareBase bool
 	live.View(func(view *crdt.ApplyView) {
@@ -235,7 +232,7 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 		prepareBase = cache.generation == 0 && !cache.baseTaken
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		valid, err = pmdoc.ReadValidInView(view, cache.fragment)
+		snapshot, err = pmdoc.ReadOwnedInView(view, cache.fragment)
 	})
 	if read != nil {
 		return read, nil, nil
@@ -250,6 +247,10 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 			}
 			return flight.read, flight.tree, flight.err
 		}
+	}
+	var valid pmdoc.ValidDocument
+	if err == nil {
+		valid, err = pmdoc.ValidateReadDocument(snapshot)
 	}
 	if err != nil {
 		return nil, nil, documentSchemaError(err)

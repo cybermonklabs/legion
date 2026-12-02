@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,15 +41,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
-	dir, err := os.MkdirTemp("", "docs-block-path-counted-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
+	dir := t.TempDir()
 	module := filepath.Join("..", "..", "..")
 	binary := filepath.Join(dir, "counted.test")
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
