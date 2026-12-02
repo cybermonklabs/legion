@@ -212,8 +212,8 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 			return done, err
 		}
 		moved = append(moved, refused...)
-		var remaining int64
-		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
+		remaining, err := countUnmarked(ctx, database, kind)
+		if err != nil {
 			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
 		}
 		report.Remaining = remaining
@@ -221,6 +221,34 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 		done = append(done, report)
 	}
 	return done, errors.Join(moved...)
+}
+
+// countUnmarked counts kind's rows their marker does not mark, in a read of its own (objectRead).
+func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) (int64, error) {
+	var remaining int64
+	count := func(rows pgx.Rows) error {
+		var err error
+		remaining, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		return err
+	}
+	err := database.Pool.SendBatch(ctx, objectRead(`select count(*) from (`+kind.read+`) as remaining`, []any{kind.start, nil}, count)).Close()
+	return remaining, err
+}
+
+// objectReadStatementTimeout is the statement_timeout of each read of the object pass's rows
+// (objectRead), past the role's default: the read of a kind's rows its marker does not mark, the
+// messages' a recursive walk over their threads, runs for minutes on a large store.
+const objectReadStatementTimeout = 340 * time.Second // twice 165.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+
+// objectRead is the pipeline one read of the object pass sends on the pool - a batch of a kind's
+// rows its marker does not mark (readObjectNodes), or the count of those left (countUnmarked) -
+// sql with args, its rows handed to read, behind the statements that run it read-only under
+// objectReadStatementTimeout in a transaction of its own (store.QueueBoundedRead).
+func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, objectReadStatementTimeout)
+	batch.Queue(sql, args...).Query(read)
+	return batch
 }
 
 // ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
@@ -446,52 +474,58 @@ type objectRow struct {
 
 // readObjectNodes reads one batch of a kind's rows their marker does not mark, and answers the node its
 // kind's writer writes for each (graphstore.IssueNode and its siblings), caused by the row's own
-// create event where the read found one, and at the sentinel otherwise.
+// create event where the read found one, and at the sentinel otherwise. The read is one of its
+// own (objectRead).
 func readObjectNodes(ctx context.Context, database *store.Store, kind, read, after string, limit int) ([]objectRow, error) {
-	rows, err := database.Pool.Query(ctx, read, after, limit)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s rows their marker does not mark: %w", kind, err)
-	}
-	defer rows.Close()
 	var nodes []objectRow
-	for rows.Next() {
-		var id, identity string
-		var createdAt time.Time
-		var authorJSON, rootAuthorJSON []byte
-		var project, session, rootTarget *string
-		var ownEvent *int64
-		if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
-			return nil, fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
-		}
-		var author model.Actor
-		if err := json.Unmarshal(authorJSON, &author); err != nil {
-			return nil, fmt.Errorf("read the author of %s %s: %w", kind, id, err)
-		}
-		_, parties := graphstore.SessionScope(derefText(project), derefText(session))
-		var node graphstore.Node
-		switch kind {
-		case graphstore.KindIssue:
-			node = graphstore.IssueNode(id, derefText(project), author, createdAt)
-		case graphstore.KindArtifact:
-			node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
-		case graphstore.KindAsk:
-			node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
-		case graphstore.KindMessage:
-			if project == nil {
-				if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
-					return nil, err
-				}
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id, identity string
+			var createdAt time.Time
+			var authorJSON, rootAuthorJSON []byte
+			var project, session, rootTarget *string
+			var ownEvent *int64
+			if err := rows.Scan(&id, &createdAt, &authorJSON, &project, &session, &rootAuthorJSON, &rootTarget, &ownEvent, &identity); err != nil {
+				return fmt.Errorf("read a %s row its marker does not mark: %w", kind, err)
 			}
-			node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
-		default:
-			return nil, fmt.Errorf("the backfill writes no node of kind %q", kind)
+			var author model.Actor
+			if err := json.Unmarshal(authorJSON, &author); err != nil {
+				return fmt.Errorf("read the author of %s %s: %w", kind, id, err)
+			}
+			_, parties := graphstore.SessionScope(derefText(project), derefText(session))
+			var node graphstore.Node
+			switch kind {
+			case graphstore.KindIssue:
+				node = graphstore.IssueNode(id, derefText(project), author, createdAt)
+			case graphstore.KindArtifact:
+				node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
+			case graphstore.KindAsk:
+				node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
+			case graphstore.KindMessage:
+				if project == nil {
+					var err error
+					if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {
+						return err
+					}
+				}
+				node = graphstore.MessageNode(id, derefText(project), parties, author, createdAt)
+			default:
+				return fmt.Errorf("the backfill writes no node of kind %q", kind)
+			}
+			if ownEvent != nil {
+				node.SourceEvent = *ownEvent
+			}
+			nodes = append(nodes, objectRow{Node: node, identity: identity})
 		}
-		if ownEvent != nil {
-			node.SourceEvent = *ownEvent
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the %s rows their marker does not mark: %w", kind, err)
 		}
-		nodes = append(nodes, objectRow{Node: node, identity: identity})
+		return nil
 	}
-	return nodes, rows.Err()
+	if err := database.Pool.SendBatch(ctx, objectRead(read, []any{after, limit}, scan)).Close(); err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
 
 // threadParties is the parties of message id on no issue: those of its thread's root, whose author

@@ -1,0 +1,186 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// Each background transaction that runs a statement past the role's default carries a bound of its
+// own, read inside the transaction the code opens: a page of the suggestion outcome sweep
+// (beginSuggestionPage) and a project's refresh of its term statistics (beginSearchTermRefresh).
+// The pool's own is the role's default before and after each: `set local` leaves the pooled
+// connection as it found it.
+func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, transaction := range []struct {
+		name  string
+		begin func(context.Context, *store.Pool) (pgx.Tx, error)
+		bound time.Duration
+	}{
+		{"a page of the suggestion outcome sweep", beginSuggestionPage, suggestionPageStatementTimeout},
+		{"a project's refresh of its term statistics", beginSearchTermRefresh, searchTermRefreshStatementTimeout},
+	} {
+		if before := boundOn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
+			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
+				before, transaction.name, store.RoleStatementTimeout)
+		}
+		tx, err := transaction.begin(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("begin %s: %v", transaction.name, err)
+		}
+		if inside := boundOn(t, tx, "inside "+transaction.name); inside != transaction.bound {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("statement_timeout = %s inside %s, want its own bound, %s", inside, transaction.name, transaction.bound)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("end %s: %v", transaction.name, err)
+		}
+		if after := boundOn(t, database.Pool, "on the pool after "+transaction.name); after != store.RoleStatementTimeout {
+			t.Fatalf("statement_timeout = %s on the pool after %s, want the role's default %s: set local must not follow a pooled connection",
+				after, transaction.name, store.RoleStatementTimeout)
+		}
+	}
+}
+
+// An issue's read at a cut runs its first batch, whose statements read the history the shadows put
+// in front of the tables they name, under issueReadAtCutStatementTimeout, not the role's default.
+// At a cut the store runs the batch in a read-only transaction of its own, and the bound is read
+// there, by a statement queued after it (boundIssueReadAtCut). The read itself sends the bound
+// first: the statements of its read at a cut, traced, open with it once the store has begun the
+// batch's transaction, and the read of the present sends none. The pool's own is the role's
+// default after.
+func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	atCut := asof.WithCut(ctx, databaseCut(t, database))
+	bound := store.StatementTimeoutSetting(issueReadAtCutStatementTimeout)
+
+	batch := &pgx.Batch{}
+	boundIssueReadAtCut(atCut, batch)
+	var inside time.Duration
+	batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`).QueryRow(func(row pgx.Row) error {
+		var milliseconds int64
+		err := row.Scan(&milliseconds)
+		inside = time.Duration(milliseconds) * time.Millisecond
+		return err
+	})
+	if err := database.Pool.SendBatch(atCut, batch).Close(); err != nil {
+		t.Fatalf("send a batch at a cut: %v", err)
+	}
+	if inside != issueReadAtCutStatementTimeout {
+		t.Fatalf("statement_timeout = %s inside the issue read's first batch at a cut, want its own bound, %s", inside, issueReadAtCutStatementTimeout)
+	}
+	if after := boundOn(t, database.Pool, "on the pool after the read at a cut"); after != store.RoleStatementTimeout {
+		t.Fatalf("statement_timeout = %s on the pool after the read at a cut, want the role's default %s", after, store.RoleStatementTimeout)
+	}
+	present := &pgx.Batch{}
+	boundIssueReadAtCut(ctx, present)
+	if present.Len() != 0 {
+		t.Fatalf("an issue's read of the present queues %d statements to bound its first batch, want none: it runs under the role's default", present.Len())
+	}
+
+	counter := &statementCounter{}
+	read := directServer(Deps{Store: storetest.TracedStore(t, database, counter)})
+	for _, at := range []struct {
+		name  string
+		ctx   context.Context
+		first bool
+	}{{"at a cut", atCut, true}, {"of the present", ctx, false}} {
+		since := counter.mark()
+		if _, err := read.readIssueParts(at.ctx, model.Actor{}, "BOUND-1", everyIssueReadPart); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read an issue no row holds %s: %v, want pgx.ErrNoRows", at.name, err)
+		}
+		counter.mu.Lock()
+		sent := counter.sent[since:]
+		if len(sent) > 0 && strings.HasPrefix(sent[0].sql, "begin") {
+			sent = sent[1:]
+		}
+		opens := len(sent) > 0 && sent[0].sql == bound
+		counter.mu.Unlock()
+		if opens != at.first {
+			t.Fatalf("the issue's read %s opens with its bound %t, want %t: %v", at.name, opens, at.first, sent)
+		}
+	}
+}
+
+// The priorities read's full statement runs read-only under priorityReadStatementTimeout, not the
+// role's default: priorityReadBatch sends it in one pipeline behind the set_configs that make its
+// transaction read-only and bound it, and a statement queued after it in that pipeline, in the same
+// implicit transaction, reads both. readPriorities sends that pipeline: its statements, traced, are
+// the two set_configs and then the statement. The pool's own are the role's default and read-write
+// after.
+func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+
+	var answer priorityReadAnswer
+	batch := priorityReadBatch([]string{}, nil, &answer)
+	var inside time.Duration
+	var readOnly string
+	batch.Queue(`select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only')`).
+		QueryRow(func(row pgx.Row) error {
+			var milliseconds int64
+			err := row.Scan(&milliseconds, &readOnly)
+			inside = time.Duration(milliseconds) * time.Millisecond
+			return err
+		})
+	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		t.Fatalf("send the priorities read's pipeline: %v", err)
+	}
+	if inside != priorityReadStatementTimeout || readOnly != "on" {
+		t.Fatalf("statement_timeout = %s and transaction_read_only = %s in the priorities read's pipeline, want its own bound, %s, and on",
+			inside, readOnly, priorityReadStatementTimeout)
+	}
+	if after := boundOn(t, database.Pool, "on the pool after the priorities read"); after != store.RoleStatementTimeout {
+		t.Fatalf("statement_timeout = %s on the pool after the priorities read, want the role's default %s", after, store.RoleStatementTimeout)
+	}
+	if err := database.Pool.QueryRow(ctx, `show transaction_read_only`).Scan(&readOnly); err != nil || readOnly != "off" {
+		t.Fatalf("transaction_read_only = %s (%v) on the pool after the priorities read, want off", readOnly, err)
+	}
+
+	counter := &statementCounter{}
+	since := counter.mark()
+	if _, _, err := directServer(Deps{Store: storetest.TracedStore(t, database, counter)}).readPriorities(ctx, nil, false); err != nil {
+		t.Fatalf("read the priorities: %v", err)
+	}
+	counter.mu.Lock()
+	sent := counter.sent[since:]
+	counter.mu.Unlock()
+	bounded := false
+	for index := 2; index < len(sent); index++ {
+		if sent[index].sql == priorityReadQuery && sent[index-2].sql == store.ReadOnlyConfig &&
+			sent[index-1].sql == store.StatementTimeoutConfig(priorityReadStatementTimeout) {
+			bounded = true
+		}
+	}
+	if !bounded {
+		t.Fatalf("readPriorities sent no priorityReadQuery just after the set_configs of its read-only bound: %v", sent)
+	}
+}
+
+// boundOn reads the statement_timeout in force on q, as pg_settings holds it in milliseconds;
+// where says where for a failure.
+func boundOn(t *testing.T, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, where string) time.Duration {
+	t.Helper()
+	var milliseconds int64
+	if err := q.QueryRow(context.Background(), `select setting::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds); err != nil {
+		t.Fatalf("read statement_timeout %s: %v", where, err)
+	}
+	return time.Duration(milliseconds) * time.Millisecond
+}

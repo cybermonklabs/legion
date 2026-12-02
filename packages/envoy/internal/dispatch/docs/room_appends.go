@@ -206,8 +206,18 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 
+	// The lock's wait runs with no statement_timeout: the lock's holder - a live write of the
+	// document, a settlement, another process's room - may rightly hold it past the role's
+	// default, and a wait that bound cut would fail the room (appendFailed), which evicts it with
+	// its run unstored. The statements that lift the bound before the lock and give back the one
+	// in force before it after the lock (store.QueueNoStatementTimeout) go in the opening
+	// pipeline's one round trip, so the transaction's statements run under that bound. All are
+	// transaction-local, in the transaction the pipeline opens with its first statement and
+	// `begin` makes the append's own.
 	opening := &pgx.Batch{}
+	restore := store.QueueNoStatementTimeout(opening)
 	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+	restore()
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
 	// finish is deferred only once the opening pipeline, which takes the session lock, has

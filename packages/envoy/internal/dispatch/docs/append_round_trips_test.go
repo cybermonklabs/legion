@@ -154,16 +154,17 @@ func (r *roundTripRecorder) recorded() []roundTrip {
 // that released it (holdRoom, lockRoom). Nothing else runs on that connection meanwhile - the
 // holder marks its context as holding the connection (store.HoldsConnection) and does all its
 // work through it - so a run is the whole cost of one such store. A room's own batch takes the
-// lock in the first statement of a pipeline (appendRoomTx) and releases it in the last of
-// another, so a run begins at the trip whose first statement takes the lock, pipeline or
-// statement, and ends at the trip that holds the unlock. The prepare pgx sends just before a
-// pipeline it has uncached statements for belongs to the store that owes it, so a prepare
-// recorded on this connection right before the run's first trip is part of the run.
+// lock in a statement of a pipeline (appendRoomTx), after the statements that lift its wait's
+// statement_timeout, and releases it in the last of another, so a run begins at the trip that
+// takes the lock, pipeline or statement (takesRoomLock), and ends at the trip that holds the
+// unlock. The prepare pgx sends just before a pipeline it has uncached statements for belongs to
+// the store that owes it, so a prepare recorded on this connection right before the run's first
+// trip is part of the run.
 func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.names(room) || !strings.Contains(trip.sql[0], "pg_advisory_lock(hashtext") {
+		if trip.prepare || !trip.names(room) || !takesRoomLock(trip) {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -186,6 +187,13 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 		runs = append(runs, run)
 	}
 	return runs
+}
+
+// takesRoomLock is whether trip holds the session-level pg_advisory_lock of a document's room.
+func takesRoomLock(trip roundTrip) bool {
+	return slices.ContainsFunc(trip.sql, func(sql string) bool {
+		return strings.Contains(sql, "pg_advisory_lock(hashtext")
+	})
 }
 
 // connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
@@ -278,20 +286,23 @@ func statementLabel(sql string) string {
 // statement an append writes its update rows with is the append's writes wherever in the batch
 // it sits (isAppendInsert), since a transaction whose writes are queued puts the append's
 // statements among its own, in the order the transaction made them (appendWrites,
-// store.WriteBatch). Any other pipeline is named by the label of its first statement: the ones a
-// room's batch sends under the document's lock, the one a standing prune checkpoint costs it and
-// the rollback a path that returns before its commit sends before its unlock (appendRoomTx), and
-// the batches a transaction's read phase sends - the owner's lock and the read that lock guards,
-// sent as one (store.LockOwnerAndRead, lockArtifactOwner) - which are no trip of an append and
-// must not read as one. The unlock is no pipeline of its own: it is one statement, sent through
+// store.WriteBatch). A pipeline holding the session-level lock is the append's opening wherever in
+// the batch the lock sits (takesRoomLock), since the opening sends the statements that lift the
+// lock's statement_timeout before it. Any other pipeline is named by the label of its first
+// statement: the one a standing prune checkpoint costs a room's batch and the rollback a path that
+// returns before its commit sends before its unlock (appendRoomTx), and the batches a
+// transaction's read phase sends - the owner's lock and the read that lock guards, sent as one
+// (store.LockOwnerAndRead, lockArtifactOwner) - which are no trip of an append and must not read
+// as one. The unlock is no pipeline of its own: it is one statement, sent through
 // duty.FreeSessionLock, and statementLabel names it.
 func pipelineLabel(trip roundTrip, first string) string {
 	if slices.ContainsFunc(trip.sql, isAppendInsert) {
 		return "the append's writes (one batch)"
 	}
-	switch first {
-	case "pg_advisory_lock":
+	if takesRoomLock(trip) {
 		return "the append's opening (one batch)"
+	}
+	switch first {
 	case "rollback":
 		return "the append's rollback (one batch)"
 	case "the prune checkpoint read":

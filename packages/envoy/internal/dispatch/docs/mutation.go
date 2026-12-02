@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -2907,6 +2908,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 // a document still standing there serves the stored markdown rather than rendering the document
 // again (storedText): the head and the transaction standing at it are read in the insert itself,
 // which the write phase runs after the appends this transaction queued before it.
+//
+// The insert runs under versionInsertStatementTimeout, set by a statement the step queues before
+// it and given back by one it queues after it (store.WriteBatch.QueueStatementTimeout), so the
+// transaction's other statements - a request's write among them, whose lock waits fail it at the
+// role's default - keep the bound they had. Every version write passes here (queueVersionInsert).
 func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
@@ -2917,11 +2923,20 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", RenderStampHead+`
 		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer)
+		restore()
+		return nil
+	}, nil
 }
+
+// versionInsertStatementTimeout is the statement_timeout of a document version's insert
+// (versionInsert), past the role's default.
+const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's
 // writes are queued on (Ledger.NextVersion), which counts the versions it has queued and not yet

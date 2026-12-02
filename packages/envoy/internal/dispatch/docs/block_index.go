@@ -765,11 +765,7 @@ func (owner wholeTextOwner) retire() string {
 // It takes a pool rather than hanging off Service so a test can run the pass itself against a
 // pool of its own.
 func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after string, limit int) (retired int, next string, err error) {
-	rows, err := pool.Query(ctx, owner.owners(), after, limit)
-	if err != nil {
-		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := owner.listOwners(ctx, pool, after, limit)
 	if err != nil {
 		return 0, "", fmt.Errorf("list the owners of the %s windows: %w", owner.windowKind, err)
 	}
@@ -794,6 +790,34 @@ func (owner wholeTextOwner) pass(ctx context.Context, pool *store.Pool, after st
 		return 0, next, fmt.Errorf("retire the whole-text embeddings of the %ss behind their windows: %w", owner.kind, err)
 	}
 	return int(tag.RowsAffected()), next, nil
+}
+
+// listOwners reads at most limit owner keys of this kind's windows past after (owners), in a
+// pipeline of its own (ownersRead).
+func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, after string, limit int) ([]string, error) {
+	var keys []string
+	if err := pool.SendBatch(ctx, owner.ownersRead(after, limit, &keys)).Close(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// ownersStatementTimeout is the statement_timeout of the read of a kind's window owners (owners),
+// past the role's default.
+const ownersStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+
+// ownersRead is the pipeline listOwners sends on the pool: owners past after, at most limit of
+// them, collected into keys, behind the statements that run the read read-only under
+// ownersStatementTimeout in a transaction of its own (store.QueueBoundedRead).
+func (owner wholeTextOwner) ownersRead(after string, limit int, keys *[]string) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, ownersStatementTimeout)
+	batch.Queue(owner.owners(), after, limit).Query(func(rows pgx.Rows) error {
+		var err error
+		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return batch
 }
 
 // retireWholeText walks one slice of each kind's window owners, the kinds in order, and deletes
@@ -1228,9 +1252,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
 // appended. The stamp it feeds still runs after the pass: it fills the source_seq of the rows
 // the pass writes.
+//
+// The read runs under versionEventStatementTimeout, set before it and given back after it in its
+// own round trip (store.QueueStatementTimeout), so the rest of tx keeps the bound it had.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
-	var eventID int64
-	err := tx.QueryRow(ctx, `
+	eventID := graphstore.NoEvent
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
+	batch.Queue(`
 		select id from events
 		where (issue_key = $1 or artifact_id = $2::uuid)
 		  and (type = 'artifact.version' and payload->>'artifact_id' = $3 and payload->'version'->>'number' = $4
@@ -1239,15 +1268,22 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc
 		limit 1
-	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).Scan(&eventID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return graphstore.NoEvent, nil
-	}
-	if err != nil {
+	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&eventID); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil
 }
+
+// versionEventStatementTimeout is the statement_timeout of versionEventID's read, past the role's
+// default.
+const versionEventStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
 
 // stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
 // source_seq of eventID, the event that recorded that version (versionEventID). A version write

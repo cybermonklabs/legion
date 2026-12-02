@@ -846,16 +846,28 @@ type blockState struct {
 // kind, because a generic plan knows nothing of what the parameter holds: the literal list is
 // what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
+//
+// The statement runs under windowsStatementTimeout, set before it and given back after it in its
+// own round trip (store.QueueStatementTimeout), so the transaction's other statements keep the
+// bound they had.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
+	batch.Queue(statement, args...)
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return nil
 }
+
+// windowsStatementTimeout is the statement_timeout of writeWindows' statement, past the role's
+// default.
+const windowsStatementTimeout = 150 * time.Second // twice 70.5 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
 
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of

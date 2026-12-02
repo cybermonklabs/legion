@@ -397,14 +397,32 @@ func recordSources(ctx context.Context, database *store.Store, recorded *int64) 
 	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
 }
 
+// foreignRowsStatementTimeout is the statement_timeout of the read foreignRowsExist makes, past the
+// role's default: a store that holds no row of another identity reads every row of the covered
+// kinds before it answers.
+const foreignRowsStatementTimeout = 280 * time.Second // twice 135.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
 // identity other than identity: a vector another model or place made, or a row dead under one.
+// It reads in a pipeline of its own (foreignRowsRead).
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
-	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, coverageKinds, identity).Scan(&foreign); err != nil {
+	if err := deps.Store.Pool.SendBatch(ctx, foreignRowsRead(identity, &foreign)).Close(); err != nil {
 		return false, fmt.Errorf("coverage pass: find other identities' rows: %w", err)
 	}
 	return foreign, nil
+}
+
+// foreignRowsRead is the pipeline foreignRowsExist sends on the pool: foreignRows for identity,
+// its answer scanned into foreign, behind the statements that run it read-only under
+// foreignRowsStatementTimeout in a transaction of its own (store.QueueBoundedRead).
+func foreignRowsRead(identity string, foreign *bool) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, foreignRowsStatementTimeout)
+	batch.Queue(foreignRows, coverageKinds, identity).QueryRow(func(row pgx.Row) error {
+		return row.Scan(foreign)
+	})
+	return batch
 }
 
 // decideIdentitySteps decides whether this pass runs its identity steps (dropForeignVectors,

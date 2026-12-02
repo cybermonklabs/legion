@@ -305,12 +305,13 @@ const (
 )
 
 // refreshSearchTermStats brings the project's search_term_stats rows and its search_term_totals
-// row up to date in one transaction, and answers what that took. It applies the queued changes
-// where a pass of this build wrote the totals row last, and counts every item of the project
-// again where one did not: a project with no totals row (one created since the last pass), one no
-// pass of this build has counted, and one whose refreshed_at another writer moved.
+// row up to date in one transaction (beginSearchTermRefresh), and answers what that took. It
+// applies the queued changes where a pass of this build wrote the totals row last, and counts
+// every item of the project again where one did not: a project with no totals row (one created
+// since the last pass), one no pass of this build has counted, and one whose refreshed_at another
+// writer moved.
 func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project string) (searchTermRefresh, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := beginSearchTermRefresh(ctx, pool)
 	if err != nil {
 		return searchTermRefresh{}, err
 	}
@@ -340,6 +341,26 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 		return searchTermRefresh{}, err
 	}
 	return searchTermRefresh{Items: items, Mode: searchTermModeFull, Changes: items}, tx.Commit(ctx)
+}
+
+// searchTermRefreshStatementTimeout is the statement_timeout of each statement of a project's
+// refresh (beginSearchTermRefresh), past the role's default: its step, and a full rebuild, read
+// every queued item or every item of the project.
+const searchTermRefreshStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+
+// beginSearchTermRefresh opens the transaction a project's refresh runs in, under
+// searchTermRefreshStatementTimeout, set local so the pooled connection carries it no further. A
+// transaction whose setting failed is rolled back here.
+func beginSearchTermRefresh(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(searchTermRefreshStatementTimeout)); err != nil {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return tx, nil
 }
 
 // RefreshEverySearchTermStats is one pass of RunSearchTermStatsRefresh: every project, each in its

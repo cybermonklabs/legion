@@ -291,10 +291,10 @@ func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int
 	}
 }
 
-// judgeSuggestionPageInTransaction is judgeSuggestionPage in a transaction of its own, committed
-// when the page is judged.
+// judgeSuggestionPageInTransaction is judgeSuggestionPage in a transaction of its own
+// (beginSuggestionPage), committed when the page is judged.
 func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := beginSuggestionPage(ctx, pool)
 	if err != nil {
 		return false, 0, err
 	}
@@ -304,6 +304,26 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 		return false, 0, err
 	}
 	return full, settlesIn, tx.Commit(ctx)
+}
+
+// suggestionPageStatementTimeout is the statement_timeout of each statement of a page's
+// transaction (beginSuggestionPage), past the role's default: the rules a page runs read every
+// suggestion its events can touch.
+const suggestionPageStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+
+// beginSuggestionPage opens the transaction one page of the sweep is judged in, under
+// suggestionPageStatementTimeout, set local so the pooled connection carries it no further. A
+// transaction whose setting failed is rolled back here.
+func beginSuggestionPage(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(suggestionPageStatementTimeout)); err != nil {
+		_ = tx.Rollback(context.Background())
+		return nil, err
+	}
+	return tx, nil
 }
 
 // judgeSuggestionPage runs the three rules over one page, in tx, which holds the cursor row for

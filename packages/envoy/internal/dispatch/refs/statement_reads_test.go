@@ -27,7 +27,10 @@ type recordedStatement struct {
 
 // statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
 // records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan.
+// its rows or its plan. A pipeline's statements are recorded one by one but for the ones that set
+// a statement's statement_timeout and give it back around it (store.QueueStatementTimeout), which
+// are no statement of the function's own to run again; the Queryer it wraps sends the pipeline,
+// as each one a test wraps - a pool, a transaction or a connection - does.
 type statementRecorder struct {
 	Queryer
 	statements []recordedStatement
@@ -41,6 +44,21 @@ func (r *statementRecorder) Query(ctx context.Context, sql string, args ...any) 
 func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, recordedStatement{sql: sql, args: args})
 	return r.Queryer.QueryRow(ctx, sql, args...)
+}
+
+func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		if !boundsAStatement(queued.SQL) {
+			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
+		}
+	}
+	return r.Queryer.(BatchQueryer).SendBatch(ctx, batch)
+}
+
+// boundsAStatement is whether sql is one of the statements store.QueueStatementTimeout queues
+// around the statement it bounds: the save, the set and the restore of its statement_timeout.
+func boundsAStatement(sql string) bool {
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select set_config('statement_timeout', ")
 }
 
 // copyText writes rows into columns of table in one COPY of the text format, on tx's connection,

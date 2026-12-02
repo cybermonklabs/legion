@@ -311,7 +311,7 @@ func blockKindAt(kind string) string {
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
 // is one at a block that is (visibility.go).
-func Edges(ctx context.Context, q Queryer, who model.Actor, query Query) ([]model.GraphEdge, error) {
+func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]model.GraphEdge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -323,7 +323,7 @@ func Edges(ctx context.Context, q Queryer, who model.Actor, query Query) ([]mode
 	return edges, nil
 }
 
-func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -405,7 +405,11 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
 // the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
-func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) ([]edgeRow, error) {
+//
+// The statement runs under edgesStatementTimeout, set before it and given back after it in its own
+// round trip (store.QueueStatementTimeout), so the statements after it - the node loaders of
+// resolveEdges, or a caller's transaction's - keep the bound they had.
+func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
 		// arms answer nothing for it, which is what the read answered while the kind was
@@ -521,24 +525,32 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		sql.WriteString(" and source_seq <= $" + strconv.Itoa(len(args)))
 	}
 	sql.WriteString(" order by created_at desc, kind, other_kind, other_id, at_block")
-	rows, err := q.Query(ctx, sql.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
-	}
-	defer rows.Close()
 	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(sql.String(), args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row edgeRow
+			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
+				return fmt.Errorf("scan graph edge: %w", err)
+			}
+			edges = append(edges, row)
 		}
-		edges = append(edges, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read graph edges: %w", err)
+		}
+		return nil
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
 	}
 	return edges, nil
 }
+
+// edgesStatementTimeout is the statement_timeout of readEdgeRows' statement, the edges a
+// reference read lists, past the role's default.
+const edgesStatementTimeout = 120 * time.Second // twice 59.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&

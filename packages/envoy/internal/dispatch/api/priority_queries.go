@@ -29,8 +29,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // priorityInFlightStatuses are the four statuses work is running in, which is what the first
@@ -461,7 +464,8 @@ func backlogMoveLateral(issue, gate string) string {
 // /api/v2/priorities answers as its total.
 //
 // It is two round trips: prioritystore.List, then the one statement of the form asked for, which
-// takes the live priority ids and reads their relations itself. A summary reads no issue of a
+// takes the live priority ids and reads their relations itself; the full form's is sent in one
+// pipeline behind the settings that bound it (priorityReadBatch). A summary reads no issue of a
 // priority that has no fault under it beyond the walk, and fills no priority's row. A deployment
 // that has written no priority sends an empty list of ids, so the walk starts from no relation and
 // every open issue in flight is work under no priority.
@@ -491,7 +495,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, priorityReadQuery, ids, projects).Scan(answer.targets()...); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(ids, projects, &answer)).Close(); err != nil {
 		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	// Each priority is placed by its index in the answer's own slice rather than by a pointer
@@ -506,6 +510,25 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 	answer.fill(&body, at)
 	return body, len(nodes), nil
+}
+
+// priorityReadStatementTimeout is the statement_timeout of the full read's statement
+// (priorityReadQuery), past the role's default.
+const priorityReadStatementTimeout = 70 * time.Second // twice 32.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+
+// priorityReadBatch is the pipeline of the full read's statement, priorityReadQuery for ids and
+// projects scanned into answer, behind the statements that run it read-only under
+// priorityReadStatementTimeout in a transaction of its own (store.QueueBoundedRead): sent on the
+// pool, the pipeline runs in one implicit transaction, which ends with it, so the bound holds that
+// statement alone, the pooled connection carries neither setting further, and the read costs the
+// round trip it costs alone.
+func priorityReadBatch(ids, projects []string, answer *priorityReadAnswer) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, priorityReadStatementTimeout)
+	batch.Queue(priorityReadQuery, ids, projects).QueryRow(func(row pgx.Row) error {
+		return row.Scan(answer.targets()...)
+	})
+	return batch
 }
 
 // zeroPriorityStatusCounts is a priority's status counts before any row is read: every status of

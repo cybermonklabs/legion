@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // BacklinkCounts is how many edges point at each of ids, in one grouped query: the number a
@@ -31,35 +33,36 @@ import (
 // counts once for that ask. A node with no inbound edge is absent from the result; the caller
 // decides what zero means.
 //
-// It is the sequential half of the one count: QueueBacklinkCounts queues the same statement and
-// reads it with the same scan, for a caller that counts beside its other reads (the issue read's
-// own count, and api.queueAskDetails for every list of asks), so the two paths cannot drift.
+// It is the sequential half of the one count: QueueBacklinkCounts's statements, sent on q as a
+// pipeline of their own, so the statement runs under the same bound (backlinkCountStatementTimeout)
+// and is read with the same scan as for a caller that counts beside its other reads (the issue
+// read's own count, and api.queueAskDetails for every list of asks), and the two paths cannot
+// drift. The pipeline is one round trip, the count's own.
 func BacklinkCounts(
 	ctx context.Context,
-	q Queryer,
+	q BatchQueryer,
 	who model.Actor,
 	toKind string,
 	ids []string,
 	excludeKinds []string,
 ) (map[string]int, error) {
 	counts := make(map[string]int, len(ids))
-	if len(ids) == 0 {
-		return counts, nil
-	}
-	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
-	if err != nil {
+	batch := &pgx.Batch{}
+	if err := QueueBacklinkCounts(ctx, batch, who, toKind, ids, excludeKinds, counts); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("count %s backlinks: %w", toKind, err)
+	if batch.Len() == 0 {
+		return counts, nil
 	}
-	defer rows.Close()
-	if err := scanBacklinkCounts(rows, toKind, counts); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
 	return counts, nil
 }
+
+// backlinkCountStatementTimeout is the statement_timeout of the count's statement, past the role's
+// default: an issue whose backlink count runs past that default could not be read at all.
+const backlinkCountStatementTimeout = 170 * time.Second // twice 83.1 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round
@@ -67,6 +70,10 @@ func BacklinkCounts(
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
+//
+// The statement runs under backlinkCountStatementTimeout, set by a statement queued before it and
+// given back by one queued after it (store.QueueStatementTimeout), so b's other statements keep
+// the bound they have.
 func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toKind string, ids, excludeKinds []string, counts map[string]int) error {
 	if len(ids) == 0 {
 		return nil
@@ -75,9 +82,11 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 	if err != nil {
 		return err
 	}
+	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
 	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
 		return scanBacklinkCounts(rows, toKind, counts)
 	})
+	restore()
 	return nil
 }
 
@@ -137,10 +146,9 @@ func WithCountStatement(ctx context.Context, rewrite CountStatement) context.Con
 }
 
 // scanBacklinkCounts reads the rows the count statement returns into counts, which a node with no
-// inbound edge stays absent from. A batch can hand it rows that already hold an error - one the
-// sequential Query would have returned itself - and that error is wrapped here as BacklinkCounts
-// wraps its Query's; an error that arrives while the rows are read is the last rows.Err(),
-// unwrapped on both paths.
+// inbound edge stays absent from. The batch hands it rows that already hold the statement's own
+// error where it failed, and that error is wrapped here, naming the count; an error that arrives
+// while the rows are read is the last rows.Err(), unwrapped.
 func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("count %s backlinks: %w", toKind, err)

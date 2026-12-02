@@ -3,6 +3,8 @@ package store
 import (
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -30,4 +32,86 @@ func StatementTimeout(d time.Duration) time.Duration {
 // refuses both for statement_timeout (invalid value for parameter "statement_timeout").
 func StatementTimeoutSetting(d time.Duration) string {
 	return "set local statement_timeout = " + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10)
+}
+
+// StatementTimeoutConfig is StatementTimeoutSetting as set_config writes it, transaction-local as
+// `set local` is. It is the form a pipeline sends: a pipeline that opens no transaction block runs
+// its statements in one implicit transaction, where `set local` takes effect but draws Postgres's
+// warning on every run (SET LOCAL can only be used in transaction blocks), and set_config does not.
+func StatementTimeoutConfig(d time.Duration) string {
+	return "select set_config('statement_timeout', '" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "', true)"
+}
+
+// ReadOnlyConfig is the set_config that makes the transaction it runs in read-only,
+// transaction-local as `set transaction read only` is. Postgres takes a move to read-only at any
+// point of a transaction, the implicit one of a pipeline included.
+const ReadOnlyConfig = `select set_config('transaction_read_only', 'on', true)`
+
+// QueueBoundedRead queues on b, ahead of the read the caller queues next, the statements that make
+// the transaction b is sent in read-only (ReadOnlyConfig) and bound its later statements to a
+// statement_timeout of d (StatementTimeoutConfig). Sent on a pool's connection, b runs in one
+// implicit transaction of its own, which ends with it: a read that ran bare on the pool gets a
+// read-only transaction of its own under its bound in the one round trip it cost alone, and the
+// pooled connection carries neither setting further.
+func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
+	b.Queue(ReadOnlyConfig)
+	b.Queue(StatementTimeoutConfig(d))
+}
+
+// NoStatementTimeout is the set_config that lifts the statement_timeout, transaction-local, for a
+// wait no bound may cut: a lock whose holder can rightly hold it longer than any bound, where a
+// cut wait fails what waited.
+const NoStatementTimeout = `select set_config('statement_timeout', '0', true)`
+
+// statementTimeoutBefore is a setting of the transaction's own, a placeholder no server parameter
+// holds, in which SaveStatementTimeout keeps the statement_timeout in force before the statement
+// a bound of its own is set for, and from which RestoreStatementTimeout sets it again.
+const statementTimeoutBefore = "dispatch.statement_timeout_before"
+
+const (
+	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
+	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
+	SaveStatementTimeout = `select set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true)`
+	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
+	// transaction-local.
+	RestoreStatementTimeout = `select set_config('statement_timeout', current_setting('` + statementTimeoutBefore + `'), true)`
+)
+
+// QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
+// statement_timeout of d, and answers restore, which the caller calls once that statement is
+// queued: it queues the statement that gives the statements after it the statement_timeout in
+// force before. Postgres arms a statement's statement_timeout as the statement starts, from the
+// setting then, so the bound is set by a statement of its own before the one it bounds and holds
+// for it alone. The statements run in the transaction b is sent in: the caller's, whose other
+// statements keep the bound they had, or the implicit transaction of a pipeline sent on a pool's
+// connection, which ends at the pipeline's end. Every setting is transaction-local
+// (set_config(…, true)), so no pooled connection carries one out of its transaction, and the one
+// in force before is kept in a setting of the transaction's own (SaveStatementTimeout) and set
+// again from there (RestoreStatementTimeout), since b's statements are sent before any of them
+// answers. In a pipeline the three cost no round trip. They do not nest: nothing queued between
+// a save and its restore queues another save.
+func QueueStatementTimeout(b *pgx.Batch, d time.Duration) (restore func()) {
+	return queueAround(func(sql string) { b.Queue(sql) }, StatementTimeoutConfig(d))
+}
+
+// QueueNoStatementTimeout is QueueStatementTimeout for a statement no bound may cut: it lifts the
+// statement_timeout for that statement alone (NoStatementTimeout).
+func QueueNoStatementTimeout(b *pgx.Batch) (restore func()) {
+	return queueAround(func(sql string) { b.Queue(sql) }, NoStatementTimeout)
+}
+
+// QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the
+// write phase queues next runs under a statement_timeout of d, and the restore gives the
+// statements after it the one in force before.
+func (b *WriteBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
+	queue := func(sql string) { b.Queue("bound a statement's statement_timeout", sql) }
+	return queueAround(queue, StatementTimeoutConfig(d))
+}
+
+// queueAround queues SaveStatementTimeout and set through queue, and answers the function that
+// queues RestoreStatementTimeout.
+func queueAround(queue func(sql string), set string) (restore func()) {
+	queue(SaveStatementTimeout)
+	queue(set)
+	return func() { queue(RestoreStatementTimeout) }
 }

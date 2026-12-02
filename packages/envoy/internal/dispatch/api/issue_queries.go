@@ -1498,7 +1498,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 
 // readIssueParts is the database work of an issue's read, both versions': its two batches, the
 // first queuing the parts that name the issue's key alone, the second what only the first's
-// answers name, each read as who may see it. A key no issue carries answers pgx.ErrNoRows.
+// answers name, each read as who may see it. A key no issue carries answers pgx.ErrNoRows. At a
+// cut the first batch runs under a bound of its own (boundIssueReadAtCut).
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -1506,6 +1507,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
+	boundIssueReadAtCut(ctx, first)
 	first.Queue(issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1590,6 +1592,21 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, err
 	}
 	return read, nil
+}
+
+// issueReadAtCutStatementTimeout is the statement_timeout of each statement of the first batch of
+// an issue's read at a cut (boundIssueReadAtCut), past the role's default: at a cut each statement
+// reads the history the shadows put in front of the tables it names (asof.Bind).
+const issueReadAtCutStatementTimeout = 140 * time.Second // twice 67 s, the top of the band two of its statements' longest fell in (16.8 to 67 s; the third's, 43.5 s), rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-21..2026-12-02)
+
+// boundIssueReadAtCut queues on b, the first batch of an issue's read, a `set local` of
+// issueReadAtCutStatementTimeout ahead of its statements where ctx carries a cut, and nothing
+// otherwise. At a cut the store runs the batch in a read-only transaction of its own
+// (store.Pool.SendBatch), so the bound holds the batch's statements and ends with it.
+func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		b.Queue(store.StatementTimeoutSetting(issueReadAtCutStatementTimeout))
+	}
 }
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
