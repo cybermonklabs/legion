@@ -90,7 +90,7 @@ func StoppedStepRole(issue record.Issue) claim.Role {
 	if !record.HeldFor(issue, record.HoldTaskStopped) {
 		return ""
 	}
-	if role := phase.RoleFor(record.PlacedAt(issue)); role != claim.RoleArchitect {
+	if role := phase.RoleFor(record.StandsAt(issue)); role != claim.RoleArchitect {
 		return role
 	}
 	return ""
@@ -287,7 +287,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return err
 		}
 	}
-	from, first := record.PlacedAt(issue), steps[0]
+	from, first := record.StandsAt(issue), steps[0]
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err

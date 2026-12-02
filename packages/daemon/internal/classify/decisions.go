@@ -1528,9 +1528,9 @@ func ConflictDefersForRound(issue record.Issue) bool {
 
 // MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
 // of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
-// from it: the head sits in GitHub's merge queue, where GitHub answers `unknown`. A single read
-// still gets an answer when GitHub has computed the state. The workflow applies it like any
-// other answer, and `unknown` moves nothing.
+// from it, but not for its children (record.StandsAt): the head sits in GitHub's merge queue,
+// where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
+// state. The workflow applies it like any other answer, and `unknown` moves nothing.
 //
 // A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
 // the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch

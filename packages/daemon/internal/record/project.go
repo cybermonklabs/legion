@@ -176,14 +176,11 @@ func StandsAt(issue Issue) phase.Phase {
 // derives. It answers as StandsAt does for every issue but a parent held for its children, whose
 // task stands at its merge's place on the line of the retro beside the merge.
 //
-// A reader that compares or names the task's own place reads PlacedAt: the check that the issue's
-// phase and its task's place agree (workflow's writeIssueOn), the stop's check whether the task
-// must move before its hold is written (workflow's stopTask), the step the task stands in
-// (workflow's standingStep), and the texts that name what the release of a hold for children
-// starts (workflow's tellRetroHeld and heldParentWait). A write that holds the issue where it
-// stands, or that puts back the phase a hold overlays, reads StandsAt, and moves the task to that
-// phase's place first where the two differ (workflow's stopTask), so the hold, or the phase put
-// back, and the task's place agree. Every other reader reads StandsAt.
+// A reader that compares or names the task's own place reads PlacedAt. A write that holds the
+// issue where it stands, or that puts back the phase a hold overlays, reads StandsAt, and moves
+// the task to that phase's place first where the two differ, so the hold, or the phase put back,
+// and the task's place agree. Every reader that decides from where the issue stands reads
+// StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
 	if issue.Phase == phase.Held && issue.Hold != nil {
 		return issue.Hold.From

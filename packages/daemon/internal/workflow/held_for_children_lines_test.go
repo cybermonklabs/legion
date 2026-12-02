@@ -287,7 +287,6 @@ func comparedRows(queued []heldRow) []string {
 	return compared
 }
 
-// comparedRow is one row of comparedRows.
 func comparedRow(queued heldRow) string {
 	row := fmt.Sprintf("%s %s", queued.issue, queued.payload.OutboxKind())
 	switch p := queued.payload.(type) {
@@ -401,7 +400,6 @@ func heldParentReaders() []heldParentReader {
 	const key = "LEGION-208"
 	roles := []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 	steps := []record.MergeForwardStep{record.MergeForwardAsk, record.MergeForwardHold, record.MergeForwardLanded, record.MergeForwardReview, record.MergeForwardWithdrawn}
-	// noneAndEachAsk is no ask on #42's record, then each kind of ask (heldParentAsks).
 	noneAndEachAsk := []*record.MergeForward{nil}
 	for _, ask := range heldParentAsks {
 		noneAndEachAsk = append(noneAndEachAsk, &ask)
