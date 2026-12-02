@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -155,11 +156,14 @@ const (
 	// IdleHoldPaused: the daemon's project is paused (pods.IdleView.Paused), and a pause starts
 	// no release.
 	IdleHoldPaused
-	// IdleHoldPauseHeld: a pause holds the pod. The pause stopped its roles and kept it, and it
-	// stays until a role of it is ready again or something deletes it (decision 13).
+	// IdleHoldPauseHeld: a pause's hold stands on the pod (pods.IdleView.PauseHeld). The idle
+	// rule takes no held pod; once no claim of it is live, a held pod is the second rule's
+	// (UnownedPodRelease, IdleHoldUnownedPauseHeld).
 	IdleHoldPauseHeld
-	// IdleHoldUnownedPauseHeld: a pause holds the pod no claim can use now. Its roles are the
-	// pause's to bring back in this pod, so the second rule leaves it to them.
+	// IdleHoldUnownedPauseHeld: a pause's hold stands on a pod no claim can use now, and the pod
+	// is still needed: pods.IdleView.PauseUnused is false (the store's unusedPausePod says what
+	// needs it), or a claim of the issue records an open update round, which decides the pod
+	// itself.
 	IdleHoldUnownedPauseHeld
 
 	// IdleHoldUnownedUnpushedWork: the hold of a pod with no live claim whose disk a decline of the
@@ -289,9 +293,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     only where it is the retro's agent or a root's own architect (RetroWakeOf);
 //
 //   - the daemon's project is not paused (IdleHoldPaused), and no pause holds the pod
-//     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release, and a
-//     pod it held stays after the resume until a role of it is ready again (decision 12 of
-//     dispatch://INFRA-3759);
+//     (IdleHoldPauseHeld). A pause keeps every pod of its project and starts no release (decision
+//     12 of dispatch://INFRA-3759); after the resume, a held pod that no claim uses is the second
+//     rule's (UnownedPodRelease);
 //
 //   - the pod is not a root's that waits on an answer a person has not given. A root whose answer
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
@@ -705,14 +709,19 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //   - the runtime holds the issue's Sandbox. Where it does not, the pod this rule would release
 //     is already gone and nothing of it is reserved (IdleHoldUnownedSandboxGone);
 //
-//   - no pause holds the pod (pods.IdleView.PauseHeld). A pause stopped its roles and kept it,
-//     and it stays until a role of it is ready again or something deletes it
-//     (IdleHoldUnownedPauseHeld);
-//
 //   - no claim records a process (pods.IdleClaim.HasProcess). A stopped claim that still records
 //     a locator is one the teardown's own fence refuses (claimMayRun in internal/store/claims.go,
 //     read through issueStopFences), so a release marked for such an issue could never finish:
 //     the mark would stand while the teardown waited for a process nothing is going to stop;
+//
+//   - no pause's hold still needs the pod (IdleHoldUnownedPauseHeld). Where a hold stands
+//     (pods.IdleView.PauseHeld), the store reads it unused (pods.IdleView.PauseUnused, the store's
+//     unusedPausePod), and no claim records an open update round, which decides the pod itself.
+//     This rule reads no disk: where the release reads the disk of a held pod (Read), the daemon
+//     asks the launcher for its all-heads read
+//     (workspace.ReadAllWork, through record.IssueWorkspaceCheck.AllHeads in internal/daemon's
+//     unownedReleaseRows), and a read that finds work, cannot be made, or comes from a launcher
+//     that cannot make it keeps the pod and its hold;
 //
 //   - no claim is under a suspension that holds (pods.IdleClaim.SuspensionHolds): the operator's
 //     or the controller's (supervise's SuspendSource.Holds). Those are the
@@ -785,13 +794,13 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if !sandboxPresent {
 		return IdleDecision{Hold: IdleHoldUnownedSandboxGone}
 	}
-	if view.PauseHeld {
-		return IdleDecision{Hold: IdleHoldUnownedPauseHeld}
-	}
 	for _, c := range view.Claims {
 		if c.HasProcess {
 			return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
 		}
+	}
+	if view.PauseHeld && (!view.PauseUnused || slices.ContainsFunc(view.Claims, func(c pods.IdleClaim) bool { return c.UpdateRound != "" })) {
+		return IdleDecision{Hold: IdleHoldUnownedPauseHeld}
 	}
 	for _, c := range view.Claims {
 		if c.SuspensionHolds() {
