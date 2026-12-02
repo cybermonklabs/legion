@@ -313,7 +313,7 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-forced-order.sh's builds (envoy-go-race's last two steps) compile a hooked copy of nats-server
+forced-order.sh's builds (envoy-go-race's last three steps) compile a hooked copy of nats-server
 under the odatrace tag; this entry gives them the race standard library and the modules below
 nats-server, and they compile the hooked copy and what imports it as before.
 

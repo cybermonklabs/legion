@@ -85,19 +85,17 @@ report's 2460 s. 10500 + 3416 = 13916 s -> 232 min.
 
 ## The envoy-go-race-impossible job's budget
 
-The step's three lines run one after another, each under its own 10-minute -timeout, 30
+The step's four lines run one after another, each under its own 10-minute -timeout, 40
 minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
-timeout-minutes of 3, so 35 (2100 s).
+timeout-minutes of 3, so 45 (2700 s).
 
 Its key is the larger sum of .github/ci-budgets.md#the-budgets-note, and its slowest
 retried step is the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"),
 above install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download`
-at 5 x 180 + 150 = 1050 s. The first sum is 2100 + 2460 = 4560 s. The steps before the report
-are the 2100 s above, derived with no module download step and no gotestsum install, so those
-two steps count at their 1050 s and 1708 s: 4858 s, and with the report's rounded limit of 43
-minutes, 2580 s, the second sum is the larger. 4858 + 2580 = 7438 s -> 124 min.
-It was 3150 + 2580 = 5730 s -> 96 min until the merge of main at b32d942f brought the gotestsum
-install of main's #5988 into this job, ahead of the report.
+at 5 x 180 + 150 = 1050 s. The first sum is 2700 + 2460 = 5160 s. The steps before the report
+are the 2700 s above, derived with no module download step and no gotestsum install, so those
+two steps count at their 1050 s and 1708 s: 5458 s, and with the report's rounded limit of 43
+minutes, 2580 s, the second sum is the larger. 5458 + 2580 = 8038 s -> 134 min.
 
 ## The envoy-go-skips job's budget
 

@@ -27,13 +27,15 @@ DAEMON_FILE = job_file("daemon-go")
 # The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
 # pulls in a step of its own; the reads below cite both.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
+# The forced-order steps of plain leg 2. Each go test cites the step that reads the hooked
+# nats-server trees first (forced-order.sh -download), which starts no go test of its own.
+DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
+    DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE,
+    download=DAEMON_FORCED_ORDER_DOWNLOAD_STEP)
 GATE = gate("daemon_go_tests", "daemon-go", runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
-    # The forced-order go test cites the step that reads the hooked nats-server's tree first
-    # (forced-order.sh -download), which runs the script and starts no go test of its own.
-    forced_order_run(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON, DAEMON_FORCED_ORDER_PKGS, DAEMON_FILE,
-                     download=DAEMON_FORCED_ORDER_DOWNLOAD_STEP),
+    *DAEMON_FORCED_ORDER_RUNS,
     # The race legs size their Postgres for the Dispatch processes internal/daemon's
     # scratch-Dispatch tests start.
     ceiling_run(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
@@ -121,7 +123,7 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
                                                           f"const PoolImage, "
                                                           f"{at(DAEMON_PLAIN_LEGS_JOB, 'Pull the PostgreSQL 16 test container image', DAEMON_FILE)} "
                                                           f"const Postgres16Image"),
-) + forced_order_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_STEP, DAEMON_FILE)
+) + DAEMON_FORCED_ORDER_READS
   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
