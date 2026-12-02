@@ -11,6 +11,12 @@
 // the markdown and stores what it read, which is the fallback this pass does not touch; what the
 // pass adds is that no reader has to be the first to open a text for its tree to exist.
 //
+// Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
+// comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
+// comments a document keeps, and every other kind in pmdoc.DisplayLatest. Only a version's first
+// pass reads every stored text, so a new display mode raises pmdoc.DisplayTreeVersion: that raise
+// is what gives the texts stored before the mode existed their trees in it.
+//
 // A result's observed text is the one kind that joined the pass after a version's pass had run:
 // that pass runs once (fillVersion returns at once for a version openCursor reads as done), so a
 // result recorded before its write stored the tree gets one from this pass only once
@@ -84,7 +90,8 @@ var fillBatch = 1000
 // (api/broadcasts.go), asks - the question, each option's label and description, the text of the
 // answer and the reason of the resolution (api/asks.go, api/ask_transitions.go) - document
 // versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
-// (api/results.go) and component prose (architecture/importer.go).
+// (api/results.go) and component prose (architecture/importer.go). The first three are bodies,
+// whose trees are stored in the body mode (texttrees.ModeOfKind).
 const (
 	kindComment   = "comment"
 	kindMessage   = "message"
@@ -346,8 +353,9 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (through tim
 }
 
 // nextBatch reads back the texts of the newest whole batch of stored texts written before
-// through, the moment to move the cursor to, and whether this is the last batch there is.
-func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []string, cut time.Time, last bool, err error) {
+// through, each with the mode it is stored in, the moment to move the cursor to, and whether this
+// is the last batch there is.
+func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []texttrees.ModeText, cut time.Time, last bool, err error) {
 	head, err := headMoments(ctx, fill, through)
 	if err != nil {
 		return nil, time.Time{}, false, err
@@ -423,21 +431,25 @@ func readCandidates(ctx context.Context, fill *store.Pool, query string, args ..
 }
 
 // textsOf reads back every stored text the candidates name, one query a kind: the batch is chosen
-// by time over every kind at once, and read back by primary key a kind at a time.
-func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]string, error) {
+// by time over every kind at once, and read back by primary key a kind at a time. Each text
+// carries the mode its kind is stored in (texttrees.ModeOfKind).
+func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttrees.ModeText, error) {
 	ids := map[string][]string{}
 	owners := map[string][]string{}
 	for _, one := range found {
 		ids[one.kind] = append(ids[one.kind], one.id)
 		owners[one.kind] = append(owners[one.kind], one.owner)
 	}
-	texts := make([]string, 0, len(found))
+	texts := make([]texttrees.ModeText, 0, len(found))
 	for kind, keys := range ids {
 		read, err := textsOfKind(ctx, fill, kind, owners[kind], keys)
 		if err != nil {
 			return nil, err
 		}
-		texts = append(texts, read...)
+		mode := texttrees.ModeOfKind(kind)
+		for _, text := range read {
+			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
+		}
 	}
 	return texts, nil
 }
@@ -551,22 +563,23 @@ func decodeAskPart(encoded []byte, into any) (bool, error) {
 	return true, json.Unmarshal(encoded, into)
 }
 
-// storeTexts reads the display tree of each of texts and stores it, fillWorkers readings at a
-// time, in chunks of fillChunk. The reading is pmdoc.DisplayTreeToStore, which fills no cache of
+// storeTexts reads the display tree of each of texts in the mode it carries and stores it in that
+// mode, fillWorkers readings at a time, in chunks of fillChunk, so a body's row is the body-mode
+// row a reader of it asks for. The reading is pmdoc.DisplayTreeToStore, which fills no cache of
 // this process's: the display cache holds the trees readers were served, and a pass that put its
-// own 140,000 readings through it would evict every one of them. What that reading does take
-// from the cache is a tree the cache already holds, which costs a reader nothing and saves this
-// pass the parse of a text a reader of this process has been shown.
-func storeTexts(ctx context.Context, table texttrees.Table, texts []string) error {
+// own 140,000 readings through it would evict every one of them. What that reading does take from
+// the cache is a tree the cache already holds, which costs a reader nothing and saves this pass
+// the parse of a text a reader of this process has been shown.
+func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.ModeText) error {
 	if len(texts) == 0 {
 		return nil
 	}
-	chunks := make(chan []string)
+	chunks := make(chan []texttrees.ModeText)
 	group, groupCtx := errgroup.WithContext(ctx)
 	for range fillWorkers {
 		group.Go(func() error {
 			for chunk := range chunks {
-				if err := table.Store(groupCtx, pmdoc.DisplayLatest, chunk...); err != nil {
+				if err := table.StoreModes(groupCtx, chunk); err != nil {
 					return fmt.Errorf("store a batch of display trees: %w", err)
 				}
 			}

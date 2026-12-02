@@ -308,12 +308,12 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // ended: each move it holds is the completion or the move back of the role it leaves, or the
 // daemon's own move on a review it read, which leaves the reviewer that has just made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild,
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
 	if err := e.nameMoveEnd(ctx, w, issue, trigger, to, handoff); err != nil {
 		return err
 	}
-	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason)
+	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended)
 	moved := issue
 	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
 		return err
@@ -557,9 +557,9 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     accepting starts the first step of the issue's walk after the implementer's, which stands
 //     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
 //     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
-//     wait ran on a base that carries the children's merges. That step's worker gets a task of its
-//     own that carries the Handoff line of the implementer's last handoff and names the held start
-//     and its reason (returnTask).
+//     wait ran on a base that carries the children's merges. That step's worker, read on the issue
+//     its task moved there (record.Issue.RoleAt), gets a task of its own that carries the Handoff
+//     line of the implementer's last handoff and names the held start and its reason (returnTask).
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
 //     merged during it, with its pull request (mergedChildren). The task is composed here, and
 //     its start decorates it once, as every start into a phase does (start, enter): a testing
@@ -634,7 +634,8 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.moveTask(ctx, tx, &back, &w, back.Phase, record.TaskRunning); err != nil {
 		return err
 	}
-	role := RoleFor(back.Phase)
+	// The role the return starts is read on the issue moveTask moved (record.Issue.RoleAt).
+	role := back.RoleAt(back.Phase)
 	starts := role != "" && role != claim.RoleArchitect
 	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
 	// agent of the step would get, as a worker's start is given its own (start,
@@ -692,10 +693,10 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // decorates it once (start). rebuilt is a held testing, reviewing or accepting that comes back on
 // an open pull request as the first step of the walk after the implementer's (record.ReturnStep):
 // its task is built as a transition builds one (task) over the implementer's phases row, so it
-// carries the Handoff line of the implementer's last handoff, which the tester or the reviewer
-// reads, with a reason that names the step it starts, the held start and its reason. Every other
-// start goes back on the task it held, which carries the reason its transition wrote. Either task
-// names the children of held that merged during the wait (mergedChildren).
+// carries the Handoff line of the implementer's last handoff, which that step's worker reads, with
+// a reason that names the step it starts, the held start and its reason. Every other start goes
+// back on the task it held, which carries the reason its transition wrote. Either task names the
+// children of held that merged during the wait (mergedChildren).
 // at is the standing of the work in the phase back stands in (standingPart), which a task built
 // here carries as every start's task does.
 func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, at Standing, pr *record.PullRequest,
