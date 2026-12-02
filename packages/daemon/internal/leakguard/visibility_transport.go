@@ -613,8 +613,11 @@ func curlAnswer(status int, stdout, stderr, slug string) (Visibility, error) {
 // runGh) with runGitCredential: it reads the hosts.yml of the bundle's directory for the repository
 // (ghroute.DirFor), which is the directory it runs the guard's REST read with. For a repository of
 // an owner the bundle holds a directory for, it runs no gh and makes no request, so it answers
-// while gh's TLS cannot. The guard's REST read of any other owner's repository is one `legion gh`
-// refuses before gh runs, so that repository never reaches this read (Guard.readUnservedOwner).
+// while gh's TLS cannot. The guard's visibility read of any other owner's repository is one
+// `legion gh` refuses before gh runs, so that read never reaches this one
+// (Guard.readUnservedOwner). The fork lookup (Guard.publicParentURL) does reach it, for every
+// public GitHub destination, an unserved owner's among them: there `legion gh` gives no token,
+// and the lookup fails with one line and refuses nothing (Guard.readParent).
 // A real gh answers from its own
 // configuration, which is what it authenticates the REST read with. A request through `legion gh`
 // writes an `auth git-credential` line to its call log, as every credential request through it
