@@ -3961,6 +3961,13 @@ func designReview(decision DecisionKind) bool {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
+// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
+// into a known base other than the repository's default branch. It closes no issue and moves
+// no phase. The notice tells the architect above a child, or a root's own architect, what the
+// merge means for the issue and its production check. Earlier releases decode outbox payloads
+// strictly and refuse this kind, so the way back of migration 20261130100000 deletes its unsent
+// rows before rollback.
+//
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
@@ -4000,7 +4007,7 @@ func designReview(decision DecisionKind) bool {
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -4012,6 +4019,10 @@ var validNoticeKinds = []NoticeKind{
 	HookPromptUndeliveredNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
+
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// (validNoticeKinds says when it is written).
+const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
