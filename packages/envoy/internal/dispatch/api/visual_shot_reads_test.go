@@ -429,9 +429,10 @@ func shotAuthReads(served *server, cookies identity.CookieIdentity, cookie *http
 }
 
 // liveAnswer reads client's frames until sub's first answer - a delivery view's snapshot, the event
-// feed's start, a backlink_count view's first frame - and fails on a refusal of sub. Each frame is waited for until the test binary's
-// deadline less testwait's margin (socketClient.next), so an answer a loaded machine sends late is
-// still read, and one that never comes fails the test by name.
+// feed's start, a backlink_count view's first frame - and fails on a refusal of sub. Each frame is
+// waited for until the test binary's deadline less testwait's margin (socketClient.next), so an
+// answer a loaded machine sends late is still read, and one that never comes fails the test by
+// name.
 func liveAnswer(t *testing.T, client *socketClient, sub string) {
 	t.Helper()
 	for {

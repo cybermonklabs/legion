@@ -56,8 +56,8 @@ const reviewedBlockSchemaChanged = "\nbegin\n  perform pg_notify('dispatch_block
 // pairs), and insert at most one row into backlink_marks, a table no foreign key reaches from
 // these rows, then notify one channel with no payload. An update's two sides are each read once
 // and hashed against the other (`except all`, both ways), by the columns the count reads, to leave
-// out the rows the update did not change there, and the two passes read the rows that kept. So a
-// bounded write's trigger costs two passes over, or one hashing of, the rows it wrote.
+// out the rows the update did not change there, and the two passes read the rows that hashing
+// kept. So a bounded write's trigger costs two passes over, or one hashing of, the rows it wrote.
 const reviewedBacklinkMarkGraphNodes = `
 begin
   if tg_op = 'INSERT' then

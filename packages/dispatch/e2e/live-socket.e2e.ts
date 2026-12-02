@@ -130,7 +130,7 @@ function trackIssueReads(page: Page, key: string): string[] {
  *  subscription with a frame at once, a resubscription after a reconnect included, and sends one
  *  each time a count of the issue is stored; and the page reads the issue again in its own count
  *  form on each frame (`web/src/features/issue/issue-page-read.ts`). */
-function countFrames(sockets: { readonly received: readonly string[] }, from: number): number {
+function countFrames(sockets: LiveSockets, from: number): number {
   return sockets.received.slice(from).filter((type) => type === "backlink_count").length;
 }
 

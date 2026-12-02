@@ -137,28 +137,17 @@ func sortedColumns(columns ...string) []string {
 // reads them once, as the CTE moved, which both of the mark's lists read.
 func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 	columns := slices.Concat(relation.counted, relation.named)
-	read := func(alias string) string {
-		read := make([]string, len(columns))
-		for i, column := range columns {
-			read[i] = alias + "." + column
-		}
-		return strings.Join(read, ", ")
-	}
 	var moved string
 	if len(relation.named) == 0 {
-		moved = "    with moved as ((select " + read("o") + " from old_rows o\n" +
-			"        except all select " + read("n") + " from new_rows n)\n" +
-			"      union all (select " + read("n") + " from new_rows n\n" +
-			"        except all select " + read("o") + " from old_rows o))\n"
+		moved = "    with moved as ((select " + qualified("o", columns) + " from old_rows o\n" +
+			"        except all select " + qualified("n", columns) + " from new_rows n)\n" +
+			"      union all (select " + qualified("n", columns) + " from new_rows n\n" +
+			"        except all select " + qualified("o", columns) + " from old_rows o))\n"
 	} else {
-		partition := make([]string, len(relation.counted))
-		for i, column := range relation.counted {
-			partition[i] = "w." + column
-		}
-		moved = "    with moved as (select s." + strings.Join(columns, ", s.") + "\n" +
-			"        from (select w.*, pg_catalog.sum(w.side) over (partition by " + strings.Join(partition, ", ") + ") as moved\n" +
-			"              from (select 1 as side, " + read("o") + " from old_rows o\n" +
-			"                    union all select -1 as side, " + read("n") + " from new_rows n) w) s\n" +
+		moved = "    with moved as (select " + qualified("s", columns) + "\n" +
+			"        from (select w.*, pg_catalog.sum(w.side) over (partition by " + qualified("w", relation.counted) + ") as moved\n" +
+			"              from (select 1 as side, " + qualified("o", columns) + " from old_rows o\n" +
+			"                    union all select -1 as side, " + qualified("n", columns) + " from new_rows n) w) s\n" +
 			"        where s.moved <> 0)\n"
 	}
 	var b strings.Builder
@@ -176,6 +165,16 @@ func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 	b.WriteString("  return null;\n")
 	b.WriteString("end ")
 	return b.String()
+}
+
+// qualified is columns, each read off alias, as the comma-separated list a select or a partition
+// names.
+func qualified(alias string, columns []string) string {
+	read := make([]string, len(columns))
+	for i, column := range columns {
+		read[i] = alias + "." + column
+	}
+	return strings.Join(read, ", ")
 }
 
 // backlinkMarkStatement is the insert of one mark of op over rows, the statement's changed rows of
