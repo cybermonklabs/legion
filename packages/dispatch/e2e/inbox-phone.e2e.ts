@@ -66,6 +66,11 @@ function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
   });
 }
 
+/** Where an opened question's content starts: the top of its card's body. */
+async function bodyTop(card: Locator): Promise<number> {
+  return (await edges(card.locator("[data-ask-body]").first())).top;
+}
+
 /**
  * Two numbers of the screen as the reader sees it, read in one pass:
  *
@@ -280,14 +285,14 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
   }
 });
 
-// The phone's opened item: its own words start within 56 px of the screen's top, an urgent
+// The phone's opened item: the card's body starts within 56 px of the screen's top, an urgent
 // question's too, and at most one strip of 44 px holds still, top and foot together. The strip
 // slides away as the item scrolls down, so nothing holds still then, and comes back as it scrolls
 // up. The arrows step through the rows in the list's order, and More holds the item's controls.
 // The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
-test("on a phone an opened item's words start within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
+test("on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   const seed = await seedPhoneInbox();
@@ -298,7 +303,8 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     const view = readingView(page);
 
     await selectRow(page, seed.shortId);
-    const shortWords = view.getByTestId(`ask-${seed.shortId}`).getByText(seed.shortQuestion);
+    const shortCard = view.getByTestId(`ask-${seed.shortId}`);
+    const shortWords = shortCard.getByText(seed.shortQuestion);
     await expect(shortWords).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-question.png") });
     const opened = await screenNumbers(shortWords, ITEM_SCROLLER, PHONE_SCREEN.height);
@@ -324,7 +330,8 @@ test("on a phone an opened item's words start within 56 px of the top, under one
     // it (the owner's finding of 2026-11-30 01:39Z, item 4; dispatch://INFRA-6758 c-fixes
     // row 3), so the strip holds the kind, the title and the item's place alone.
     await selectRow(page, seed.longId);
-    const longWords = view.getByTestId(`ask-${seed.longId}`).getByText(seed.longFirstLine);
+    const longCard = view.getByTestId(`ask-${seed.longId}`);
+    const longWords = longCard.getByText(seed.longFirstLine);
     await expect(longWords).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-urgent-question.png") });
     numbers.urgentQuestionTop = (
@@ -388,8 +395,8 @@ test("on a phone an opened item's words start within 56 px of the top, under one
 });
 
 // The phone's opened item with the keyboard up: at most one strip of 44 px holds still, the
-// question starts within 56 px of the top and stays above the keyboard, and so does the box,
-// which takes what is typed. The numbers are read before the limits are checked.
+// card's body starts within 56 px of the top, and the question and answer box stay above the
+// keyboard. The numbers are read before the limits are checked.
 // SLOW(>=2s): two questions and a thread seeded, then one item opened and typed in.
 test("on a phone with the keyboard up an opened item holds at most 44 px still and keeps its question and box above the keyboard @phone @phone-only", async ({
   browser,
@@ -418,6 +425,7 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
     numbers.visibleHeight = above;
     numbers.heldStill = typing.heldStill;
     numbers.questionTop = typing.wordsTop;
+    numbers.questionBodyTop = await bodyTop(card);
     numbers.questionBottom = (await edges(words)).bottom;
     numbers.boxBottom = (await edges(box)).bottom;
     expect.soft(numbers.heldStill).toBeLessThanOrEqual(FROZEN_AT_MOST);

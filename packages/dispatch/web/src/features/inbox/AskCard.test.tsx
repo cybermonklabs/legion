@@ -34,6 +34,7 @@ import { AskCard } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import {
   answeredAsk,
+  type DrawnCard,
   firstAnswer,
   installAskCardApiMocks,
   renderCard,
@@ -904,6 +905,146 @@ for (const surface of ["inline", "collapsed"] as const) {
     }
   });
 }
+
+// Every thread of one ask shares one reply draft (`reply-drafts.ts`), and one ask is drawn as
+// more than one card at a time: the Inbox reading pane's and the drawer's, a decision block's
+// and the margin sheet's. No card may read a draft another is still writing as a reply whose
+// send failed: only a reply typed under the settled ask, which then opened again, is one. This
+// part's design draws the reading pane's approval request as that same card (`ReadingPane.tsx`),
+// so the pane has no reply box of its own while the ask is open and the rule is read between
+// cards.
+
+/** The card `ask` is drawn as below the pane's width and in the Inbox drawer, its thread drawn
+ *  inline, or `collapsed` behind Write a reply as the Conversation draws it. */
+function plainCard(ask: Ask, surface: "inline" | "collapsed" = "inline"): ReactNode {
+  return (
+    <AskCard
+      ask={ask}
+      getAskThread={async () => thread(ask)}
+      initialThread={thread(ask)}
+      thread={surface}
+    />
+  );
+}
+
+/** `ask` as it now stands, under a card drawn by `draw`: its thread read says so, and the card is
+ *  drawn from it, as the list it is drawn from is. */
+function moveAsk(drawn: DrawnCard, draw: (ask: Ask) => ReactNode, ask: Ask): void {
+  act(() => {
+    drawn.queryClient.setQueryData<AskRead>(["ask-thread", ask.id], thread(ask));
+  });
+  drawn.view.rerender(
+    <MemoryRouter>
+      <QueryClientProvider client={drawn.queryClient}>{draw(ask)}</QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** That `container` draws no reply as unsent: no unsent box, and not its note. */
+function expectNoUnsentReply(container: HTMLElement): void {
+  const scope = within(container);
+  expect(scope.queryByTestId("ask-unsent-reply")).not.toBeInTheDocument();
+  expect(scope.queryByText(/opened again before you sent your reply/)).not.toBeInTheDocument();
+}
+
+test("a reply typed under an open approval is in every card of it and is read as unsent nowhere", async () => {
+  const user = userEvent.setup();
+  const open = approvalAsk();
+  const typed = "A reply I have not sent yet.";
+  const first = renderCard(plainCard(open));
+  const firstScope = within(first.view.container);
+  let second: DrawnCard | undefined;
+  try {
+    // The card answers the request itself, with Approve and Request changes, and keeps a reply
+    // box beside the note those carry: a reader who will decide neither still reaches the
+    // thread.
+    expect(await firstScope.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    await user.click(firstScope.getByRole("textbox", { name: "Reply" }));
+    await user.paste(typed);
+
+    // The same request in another card holds the one draft, and neither card reads a reply the
+    // reader is still writing as one that was not sent.
+    second = renderCard(plainCard(open));
+    const secondScope = within(second.view.container);
+    expect(secondScope.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    expectNoUnsentReply(second.view.container);
+    expectNoUnsentReply(first.view.container);
+  } finally {
+    first.view.unmount();
+    second?.view.unmount();
+  }
+});
+
+test("a reply typed under a settled ask that opens again is not sent, inline and collapsed, and is back in the box once the ask settles again", async () => {
+  const user = userEvent.setup();
+  // A question, not an approval request: an open approval keeps a reply box of its own
+  // (`AskThread`'s `repliesWhileOpen`), and this row reads the ask that has none.
+  const open = answeredAsk({ answer: null, state: "open" });
+  const withdrawn: Ask = {
+    ...open,
+    resolution: resolvedAsk("withdrawn").resolution,
+    state: "resolved",
+  };
+  const typed = "Before this goes back for review: name the lease reading.";
+  const collapsedCard = (ask: Ask) => plainCard(ask, "collapsed");
+  const inline = renderCard(plainCard(withdrawn));
+  const collapsed = renderCard(collapsedCard(withdrawn));
+  const inlineScope = within(inline.view.container);
+  const collapsedScope = within(collapsed.view.container);
+  try {
+    await user.click(await inlineScope.findByRole("textbox", { name: "Reply" }));
+    await user.paste(typed);
+
+    // The issue reopens, and the request with it: no box is left for the reply.
+    moveAsk(inline, plainCard, open);
+    moveAsk(collapsed, collapsedCard, open);
+    for (const scope of [inlineScope, collapsedScope]) {
+      const unsent = await scope.findByTestId("ask-unsent-reply");
+      expect(unsent).toHaveTextContent(typed);
+      expect(unsent).toHaveTextContent(/opened again before you sent your reply/);
+      expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
+    }
+
+    // The issue closes again and the request is withdrawn with it: the box is back, with the draft.
+    moveAsk(inline, plainCard, withdrawn);
+    moveAsk(collapsed, collapsedCard, withdrawn);
+    expect(await inlineScope.findByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    await user.click(await collapsedScope.findByRole("button", { name: "Write a reply" }));
+    expect(collapsedScope.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    expectNoUnsentReply(inline.view.container);
+    expectNoUnsentReply(collapsed.view.container);
+  } finally {
+    inline.view.unmount();
+    collapsed.view.unmount();
+  }
+});
+
+test("a reply typed under an open approval is in the box once the ask settles, and is unsent nowhere", async () => {
+  const user = userEvent.setup();
+  const open = approvalAsk();
+  const approved: Ask = {
+    ...open,
+    answer: { at: "2026-10-08T03:00:00Z", selected: ["Approve"], text: null, user: "bob" },
+    state: "answered",
+  };
+  const typed = "A reply I have not sent yet.";
+  const card = renderCard(plainCard(open));
+  const cardScope = within(card.view.container);
+  try {
+    await user.click(await cardScope.findByRole("textbox", { name: "Reply" }));
+    await user.paste(typed);
+    expect(cardScope.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expectNoUnsentReply(card.view.container);
+
+    // Somebody else approves the request: the record stands where the note box was, and the
+    // thread's reply box holds what the reader was writing.
+    moveAsk(card, plainCard, approved);
+    expect(await cardScope.findByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    expectNoUnsentReply(card.view.container);
+  } finally {
+    card.view.unmount();
+  }
+});
 
 // Handing a question to somebody else is a move on a question still waiting for an answer, so
 // the control is part of an open card and of no record: an answered, a resolved or a withdrawn

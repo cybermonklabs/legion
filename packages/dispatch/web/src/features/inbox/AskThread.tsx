@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useCallback, useId, useState } from "react";
+import { type ReactNode, useCallback, useId, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
@@ -15,13 +15,12 @@ import type {
 } from "../../api/types";
 import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../hooks/useSending";
-import { enabledCardHoverBorder, textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
+import { textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
 import {
   borderDefault,
-  borderStrong,
   linkHoverText,
   linkText,
   pageInkText,
@@ -29,15 +28,16 @@ import {
   pageQuietText,
   textMutedOnSurface,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
+import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
+import { type DocumentOwner, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -45,8 +45,10 @@ import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout } from "../threads/thread-layout";
 import { THREAD_ORDER_LABELS, type ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { AskAnswerArea } from "./AskAnswerArea";
+import { postAskComment } from "./ask-comment";
+import { emptyDraftRefusal } from "./draft-store";
 import type { AskPress } from "./outstanding-answers";
-import { askArtifactId } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -65,18 +67,23 @@ function AskReply({
   comment,
   current = false,
   markRef,
+  owner,
   threadOn,
   unread = false,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
+  /** The project document that owns a reply with no issue, so the reply can name its own
+   *  `dispatch://` reference (`itemRoute`). */
+  owner?: DocumentOwner;
   /** What the thread is on, which this reply's head names after its author (`ThreadOn`). */
   threadOn?: OpenAskOwner | null;
   /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
    *  design's Part 2, 9.2 row 8; CR-4). */
   unread?: boolean;
 }): ReactNode {
+  const reference = itemRoute("comment", comment, owner);
   return (
     // No fill and no indent around a reply: the thread is a run of bylines on the card's own
     // ground, each reply under the one before it in time order (CR-4).
@@ -100,13 +107,20 @@ function AskReply({
             role="img"
           />
         ) : null}
-        <span className="min-w-0">
+        <span className="min-w-0" data-reply-byline="">
           <AgentName actor={comment.author} inline />
           <ThreadOn owner={threadOn} />
           <span className="whitespace-nowrap"> · </span>
           <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
+        {/* A reply is a node like any other, so it carries the one copy control for its own
+            reference (`dispatch://<KEY>/comment/<id>`), as a margin thread's comments do, at the
+            design language's one control height and at the end of the byline's line, away from
+            the thread head's own controls, so no finger's target covers another's. */}
+        {reference === undefined ? null : (
+          <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
+        )}
       </p>
       <div className={`mt-1 ${textPrimaryOnSurface}`}>
         <PostBody
@@ -122,7 +136,8 @@ function AskReply({
 }
 
 /** One press of a reply: the ask it is of (`AskPress`), the text it posts, and its question as
- *  the label names it (`questionWords`). */
+ *  the label names it (`questionWords`). The text is frozen with the press, a mention the
+ *  reader picked in it included. */
 interface ReplyPress extends AskPress {
   readonly questionWords: string;
   readonly text: string;
@@ -131,6 +146,35 @@ interface ReplyPress extends AskPress {
 /** AskCard owns the `["ask-thread", ask.id]` query, initializing it from an Inbox row when
  *  available; every card renders the shared thread without a duplicate read. */
 export type AskThreadQuery = UseQueryResult<AskRead, Error>;
+
+/** The draft a file pasted or dropped into a reply joins: the ask's (`reply-drafts.ts`), with
+ *  whether the ask took a reply as a settled ask at the paste, which the text it adds records
+ *  (`writtenSettled`). */
+interface ReplyUploadDraft {
+  readonly askId: string;
+  readonly settled: boolean;
+}
+
+/** The project of the document an ask was asked on: `documentOwner`, the host's, else the
+ *  document the ask is anchored to. */
+export function askDocumentProject(
+  ask: Pick<Ask, "anchor_artifact">,
+  documentOwner: DocumentOwner | undefined
+): string | undefined {
+  return (documentOwner ?? ask.anchor_artifact)?.project;
+}
+
+/** Where a file pasted or dropped into an ask's answer, or into a reply under it, goes: the ask's
+ *  issue, else the project of the document it was asked on (`documentOwner`, the host's, where
+ *  the ask read carries none), else nowhere, and the box takes a paste as text. */
+export function askUploadOwner(
+  ask: Pick<Ask, "anchor_artifact" | "issue_key">,
+  documentOwner: DocumentOwner | undefined
+): ArtifactOwner | undefined {
+  if (ask.issue_key !== null) return { issue: ask.issue_key };
+  const project = askDocumentProject(ask, documentOwner);
+  return project === undefined ? undefined : { project };
+}
 
 /**
  * Whether an ask's thread takes a reply through the reply composer: every ask that is no longer
@@ -150,10 +194,15 @@ export function takesReply(ask: Pick<Ask, "state">): boolean {
  * where the composer stood (`UnsentReply`), as the card draws an answer whose question closed
  * under it (`unsentAnswer` in `useAskAnswerForm.ts`). The draft stays the ask's, so the composer
  * picks it up again if the ask is settled once more.
+ *
+ * Only a draft the reader last wrote while the ask was settled is one (`writtenSettled`): a
+ * draft written under an open ask is a reply in progress in a host that replies while the ask is
+ * open, not a send that failed.
  */
 export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
-  const [draft] = useReplyDraft(ask.id);
-  return takesReply(ask) || draft.trim() === "" ? "" : draft;
+  const settled = takesReply(ask);
+  const [draft] = useReplyDraft(ask.id, settled);
+  return settled || !draft.writtenSettled || draft.text.trim() === "" ? "" : draft.text;
 }
 
 /** What the unsent reply's box says, on today's pages and inside `NoTooltips` alike. */
@@ -218,12 +267,17 @@ export function UnsentReply({ className, text }: { className?: string; text: str
 }
 
 /**
- * The reply form under an ask that is no longer open (`takesReply`). It posts to the ask's issue,
- * or to its document for a project-document ask, then invalidates the shared thread so the reply
- * shows first. Its draft is the ask's (`reply-drafts.ts`), and its send is the ask's too: while
- * any composer's reply to this ask is out, every composer for it, including one mounted since,
- * shows the draft disabled. A file pasted or dropped into the field uploads to `uploadOwner` and
- * its text joins the draft.
+ * The reply box under an ask that is no longer open (`takesReply`), which is the same answer
+ * area as the open card's (`AskAnswerArea.tsx`): the Conversation tab's field and `@` picker,
+ * with Reply as the one button it sends by, which says why it refuses an empty draft. It posts
+ * to the ask's issue, or to its document for a project-document ask, then invalidates the shared
+ * thread so the reply shows first. A picked session's reference is in the comment body, which
+ * the server reads for delivery. Its draft is the ask's (`reply-drafts.ts`), and each edit
+ * records whether the ask was settled when the reader wrote it, so a thread with no composer
+ * shows an unsent reply only where the reader typed it under a settled ask (`useUnsentReply`).
+ * Its send is the ask's too: while any composer's reply to this ask is out, every composer for
+ * it, including one mounted since, shows the draft disabled. A file pasted or dropped into the
+ * field uploads to `uploadOwner` and its text joins the draft.
  */
 export function AskReplyComposer({
   ask,
@@ -242,17 +296,23 @@ export function AskReplyComposer({
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const tooltips = useTooltips();
   // The form's own id, which its send names wherever the thread stands it.
   const formId = useId();
-  const [body, setBody] = useReplyDraft(ask.id);
+  const settled = takesReply(ask);
+  const [draft, setDraft] = useReplyDraft(ask.id, settled);
   // Keyed by the ask, so the send outlives the composer that started it and any composer for the
   // ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
   const { sending } = useSending(mutationKey);
   // A file's text joins the draft of the ask it was pasted or dropped under, which its press
   // carries (`useDraftUpload`): a host may draw this composer for another ask before it lands.
-  const upload = useDraftUpload((text: string, askId: string) =>
-    setReplyDraft(askId, (current) => appendToDraft(current, text))
+  const upload = useDraftUpload(
+    (text: string, { askId, settled: pastedSettled }: ReplyUploadDraft) =>
+      setReplyDraft(askId, (current) => ({
+        text: appendToDraft(current.text, text),
+        writtenSettled: pastedSettled,
+      }))
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
@@ -262,16 +322,7 @@ export function AskReplyComposer({
   // host draws this composer for by then.
   const submit = useKeyedWrite({
     method: "POST",
-    write: (press: ReplyPress, bounds) => {
-      if (press.ask.issue_key === null) {
-        return api.createArtifactComment(
-          askArtifactId(press.ask),
-          { ask_id: press.ask.id, body: press.text },
-          bounds
-        );
-      }
-      return reply(press.ask.issue_key, { ask_id: press.ask.id, body: press.text }, bounds);
-    },
+    write: (press: ReplyPress, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     inline: true,
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
@@ -284,32 +335,36 @@ export function AskReplyComposer({
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
   });
+  /** Why Reply refuses the draft as it stands: it posts what the box holds. */
+  const refusal = emptyDraftRefusal(draft.text);
 
-  const submitReply = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const text = body.trim();
-    // A reply sent while a picture is still uploading would go without it.
-    if (text === "" || sending || uploading) {
-      return;
-    }
-    submit.mutate({ ask, questionWords: question.line(), text });
+  // The field's own Ctrl/Cmd+Enter stands down while a picture is still uploading
+  // (`AskAnswerArea`), and Reply says the upload is what holds it, so neither way in sends a
+  // reply the picture would miss.
+  const sendReply = () => {
+    if (refusal !== null || sending || uploading) return;
+    submit.mutate({ ask, questionWords: question.line(), text: draft.text.trim() });
   };
 
   // The send, which stands under the box or, where the thread places it, under the whole thread:
   // it names the form it sends, so a press reaches this form from either place.
-  const send = (
+  const send = (reasonId: string | undefined, refusedPress: () => void) => (
     <>
       {/* Where the thread stands the send (`sendInto`), it keeps the right end of the box's one
           line, with what the reply reaches at its left; where it stands under the box, it stays
           at the line's start as it always did (CR-8). */}
-      <button
-        className={`ds-control inline-flex h-7 items-center rounded-md border px-3 text-sm font-medium max-md:h-9 ${sendInto === undefined ? "self-start" : "ml-auto"} ${borderStrong} ${textSecondaryOnSurface} ${enabledCardHoverBorder} disabled:cursor-not-allowed disabled:opacity-50`}
-        disabled={body.trim() === "" || sending || uploading}
+      <RefusableButton
+        busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
+        className={sendInto === undefined ? "self-start" : "ml-auto"}
+        look="card-secondary"
+        onRefusedPress={refusedPress}
+        refusal={refusal}
+        refusalShownBy={reasonId}
         form={formId}
         type="submit"
       >
-        {sending ? "Replying…" : "Reply"}
-      </button>
+        Reply
+      </RefusableButton>
       {submit.isError ? (
         <div className="basis-full">
           <QueryError
@@ -322,31 +377,45 @@ export function AskReplyComposer({
     </>
   );
   return (
-    <form className="flex flex-col gap-2" id={formId} onSubmit={submitReply}>
+    <form
+      className="flex flex-col gap-2"
+      id={formId}
+      // Ctrl/Cmd+Enter submits the form without passing through the button that would have
+      // swallowed a refused press, so the form owes the same refusal (`RefusableButton`).
+      onSubmit={(event) => {
+        event.preventDefault();
+        sendReply();
+      }}
+    >
       {question.reads}
-      <MentionField
-        body={body}
-        disabled={sending}
-        issueKey={ask.issue_key ?? undefined}
-        label="Reply"
-        // The label is the field's name alone: a line of words over the box would stand between
-        // it and the newest reply it is drawn next to (c-fixes row 12).
-        labelClassName={`block text-sm font-medium ${textSecondaryOnCanvas}`}
-        labelHidden
-        onChange={(change) => setBody(change.body)}
-        onDrop={
-          uploadOwner === undefined ? undefined : (event) => upload.drop(event, uploadOwner, ask.id)
-        }
-        onKeyDown={(event) => submitOnModifiedEnter(event, { disabled: uploading })}
-        onPaste={
-          uploadOwner === undefined
-            ? undefined
-            : (event) => upload.paste(event, uploadOwner, ask.id)
-        }
-        writing={dispatchWritingBox("ask-thread-reply", "comment")}
+      <AskAnswerArea
+        actions={({ reasonId, refusedPress }) => {
+          const node = send(reasonId.reply, refusedPress.reply);
+          return sendInto === undefined || sendInto === null ? node : createPortal(node, sendInto);
+        }}
+        draft={draft.text}
+        field={(props) => (
+          <MentionField
+            {...props}
+            disabled={sending}
+            issueKey={ask.issue_key ?? undefined}
+            label="Reply"
+            // The label is the field's name alone: a line of words over the box would stand
+            // between it and the newest reply it is drawn next to (c-fixes row 12).
+            labelClassName={
+              tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
+            }
+            labelHidden
+            writing={dispatchWritingBox("ask-thread-reply", "comment")}
+          />
+        )}
+        keySends="reply"
+        onDraftChange={setDraft}
+        refusals={{ reply: refusal }}
+        upload={upload}
+        uploadDraft={{ askId: ask.id, settled }}
+        uploadOwner={uploadOwner}
       />
-      <DraftUploadStatus upload={upload} />
-      {sendInto === undefined || sendInto === null ? send : createPortal(send, sendInto)}
     </form>
   );
 }
@@ -382,6 +451,9 @@ export interface AskThreadProps {
   /** The reply a deep link named, which only the Conversation passes: that reply carries
    *  `aria-current`, and the fold over the older replies opens when it is one of them. */
   currentReplyId?: string;
+  /** The project document that owns an ask with no issue, so each reply can name its own
+   *  `dispatch://` reference (`AskReply`, `itemRoute`). */
+  owner?: DocumentOwner;
   /** Whether the card's host pins what answers the ask at the foot of its column, in view while
    *  the document the card holds scrolls above it (the design's Part 4, 9.6 row 4): with no
    *  reply the box and the controls stand there, and with replies the jump to them does, until
@@ -398,6 +470,12 @@ export interface AskThreadProps {
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
+  /** Whether the reply box stands under an open ask too, where the host answers the ask with
+   *  controls of its own and the box beside them is no way into the thread: the card's approval
+   *  request, whose box is the note Approve carries (`inbox/AskCard.tsx`). A reply typed here
+   *  while the ask is open is one the reader is still writing, which no other thread for the
+   *  ask reads as unsent (`useUnsentReply`). */
+  repliesWhileOpen?: boolean;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
 }
@@ -410,7 +488,9 @@ export interface AskThreadProps {
  * An answered or resolved ask keeps a plain reply composer, next to the newest message
  * (`composerFirst`), and `takesReply` says which asks do; an open ask reserves its single
  * composer for answering or asking back, and draws a reply the reader had not sent before it
- * opened again read-only in the composer's place (`useUnsentReply`).
+ * opened again read-only in the composer's place (`useUnsentReply`) - unless its host answers
+ * it with controls of its own and the box is no way into the thread (`repliesWhileOpen`), which
+ * keeps a reply box here beside that box.
  */
 export function AskThread({
   ask,
@@ -424,10 +504,12 @@ export function AskThread({
   uploadOwner,
   markNewest,
   currentReplyId,
+  owner,
   pinAnswer = false,
   order,
   onOrderChange,
   unread,
+  repliesWhileOpen = false,
   threadOn,
 }: AskThreadProps): ReactNode {
   const replies = thread.data?.replies ?? [];
@@ -453,6 +535,7 @@ export function AskThread({
             current={comment.id === currentReplyId}
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
+            owner={owner}
             threadOn={threadOn}
             unread={unread?.has(comment.id) ?? false}
           />
@@ -473,6 +556,7 @@ export function AskThread({
               comment={comment}
               current={comment.id === currentReplyId}
               key={comment.id}
+              owner={owner}
               threadOn={threadOn}
               unread={unread?.has(comment.id) ?? false}
             />
@@ -504,32 +588,44 @@ export function AskThread({
     return () => watching.disconnect();
   }, []);
   // The box in the slot the order gives the newest message: the card's answer box where the
-  // card hands one (an open question), else the thread's own reply composer, which a settled
-  // ask takes. A reply the reader had not sent when the ask opened again stands read-only
-  // beside it, on the far side of the box from the replies, so the box keeps its place next to
-  // the newest one (`useUnsentReply`; c-fixes row 12).
+  // card hands one (an open question), else the thread's own reply box, which a settled ask
+  // takes. A reply the reader had not sent when the ask opened again stands read-only beside
+  // it, on the far side of the box from the replies, so the box keeps its place next to the
+  // newest one (`useUnsentReply`; c-fixes row 12).
   const unsent = unsentReply === "" ? null : <UnsentReply text={unsentReply} />;
+  // The thread's own reply box, one mount wherever it stands: under a settled ask
+  // (`takesReply`), and under an open one whose host answers it with controls of its own and
+  // whose box is no way into the thread (`repliesWhileOpen`: the card's approval request, whose
+  // box is the note Approve carries). Where the host hands an answer box, this one stands
+  // beside it, next to the newest reply, and sends under itself; alone, it sends in the foot
+  // under the whole thread (`sendInto`).
+  const replyBox = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
+    <AskReplyComposer
+      ask={ask}
+      createReply={reply}
+      sendInto={answerBox === undefined ? sendFoot : undefined}
+      uploadOwner={uploadOwner}
+    />
+  ) : null;
+  // Where that box stands, a draft is a reply the reader is still writing rather than one no
+  // form will send, so no unsent note stands beside it (`useUnsentReply`).
+  const unsentBeside = replyBox === null ? unsent : null;
+  // The box the host hands keeps the slot next to the newest reply (c-fixes row 12); where the
+  // thread draws a reply box beside it, that one stands on the far side of it.
   const composer =
     answerBox === undefined ? (
-      !showComposer ? null : takesReply(ask) ? (
-        <AskReplyComposer
-          ask={ask}
-          createReply={reply}
-          sendInto={sendFoot}
-          uploadOwner={uploadOwner}
-        />
-      ) : (
-        unsent
-      )
+      (replyBox ?? unsentBeside)
     ) : composerFirst ? (
       <>
-        {unsent}
+        {unsentBeside}
+        {replyBox}
         {answerBox}
       </>
     ) : (
       <>
         {answerBox}
-        {unsent}
+        {replyBox}
+        {unsentBeside}
       </>
     );
   // What the host pins at the foot of its column (`pinAnswer`): with no reply the box and the

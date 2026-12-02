@@ -50,18 +50,18 @@ import { type Item, type TreeKind, type Walked, walkUp } from "./walk";
  *
  * A composer's mounts are followed up to the routes. The two ask fields' are followed up to the
  * component that holds each and not past it: the answer field's to the ask body (`ASK_BODY`),
- * the reply composer's to the ask card (`ASK_CARD`), whose thread holds it. Every host draws an
- * ask in one card, which draws one body, and their drafts are the ask's, by its id, in stores
- * that outlive every body and card (`answer-drafts.ts`, `reply-drafts.ts`). So a place above the
- * body or the card that hides, ends or keys it, or draws it for another ask, does to its field
- * what the body's or the card's own conditionals do to it, and the body or the card drawn for
- * that ask again holds the ask's drafts. A field drawn outside them is followed up to the
- * routes.
+ * and the reply composer's to the ask card (`ASK_CARD`), whose thread holds it. Every host draws
+ * an ask in one card, which draws one body, or its thread in that one box, and their drafts are
+ * the ask's, by its id, in stores that outlive every body, card and box (`answer-drafts.ts`,
+ * `reply-drafts.ts`). So a place above the body, the card or the box that hides, ends or keys
+ * it, or draws it for another ask, does to its field what its own conditionals do to it, and
+ * the body, the card or the box drawn for that ask again holds the ask's drafts. A field drawn
+ * outside them is followed up to the routes.
  */
 interface FieldBase {
   readonly homes: ReadonlySet<string>;
-  /** The component the census follows the field's mounts up to and not past. */
-  readonly upTo?: string;
+  /** The components the census follows the field's mounts up to and not past. */
+  readonly upTo?: ReadonlySet<string>;
 }
 
 type DraftField =
@@ -93,14 +93,14 @@ const DRAFT_FIELDS: readonly DraftField[] = [
   {
     component: "features/inbox/AskThread.tsx#AskReplyComposer",
     homes: new Set(["useReplyDraft"]),
-    upTo: ASK_CARD,
+    upTo: new Set([ASK_CARD]),
   },
   {
     formProp: "form",
     handle: "askAnswer",
     homes: new Set(["useAnswerDraft"]),
     hook: "features/inbox/useAskAnswerForm.ts#useAskAnswerForm",
-    upTo: ASK_BODY,
+    upTo: new Set([ASK_BODY]),
   },
 ];
 
@@ -116,8 +116,8 @@ export interface Mount {
   readonly name: string;
   /** The lines that say where its draft lives as its host draws it. */
   readonly address: readonly Item[];
-  /** The component its field is followed up to and not past (`DraftField.upTo`). */
-  readonly upTo: string | undefined;
+  /** The components its field is followed up to and not past (`DraftField.upTo`). */
+  readonly upTo: ReadonlySet<string> | undefined;
   /** The walk up from it in its host, which the trees and the forms both read. */
   readonly walked: Walked;
 }
@@ -367,11 +367,11 @@ export function readTrees(program: Program): Trees {
     startId: string,
     props: ReadonlySet<string>,
     host: string,
-    upTo: string | undefined
+    upTo: ReadonlySet<string> | undefined
   ) => {
     const queue: { id: string; props: Set<string> }[] = [{ id: startId, props: new Set(props) }];
     for (let step = queue.shift(); step !== undefined; step = queue.shift()) {
-      if (step.id === upTo) continue;
+      if (upTo?.has(step.id) === true) continue;
       const labels = hostsOf.get(step.id) ?? new Set<string>();
       const newHost = !labels.has(host);
       labels.add(host);

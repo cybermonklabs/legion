@@ -1,23 +1,22 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
-import type { ArtifactOwner, DeclineAskInput, WriteBounds } from "../../api/client";
+import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask, AskOptionWithTrees } from "../../api/types";
+import { dsControlBox } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   cardHoverBorder,
-  focusBorder,
   growingField,
   inlineWarningText,
-  pageHairBorder,
   pageKindBullet,
   pageKindTag,
-  pagePaperBg,
   pageStateText,
   primaryButtonDisabled,
   textPrimaryOnSurface,
@@ -36,10 +35,10 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { UnsentBox } from "../inbox/AskThread";
+import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
+import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
@@ -47,6 +46,7 @@ import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
+import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -80,10 +80,10 @@ import { EarlierApproval } from "./EarlierApproval";
  * Each colour the body's own elements draw inside `NoTooltips`, the new issue page's, by the
  * role `main`'s colour has: the question is the ink, what a reader acts on the muted grey, what
  * qualifies it the quiet grey, a link the ink, and a question that changed under the reader the
- * page's warning, its waiting orange; the answer box is the page's field, which keeps `main`'s
- * focus rule, the application's one focus indicator; Answer and Ask back instead are filled with
- * the ink, as the page's one filled control is, and the other actions are its header control's
- * rule and muted words. What the body's children draw is theirs: the options, the earlier
+ * page's warning, its waiting orange; Ask back instead is filled with the ink, as the page's one
+ * filled control is, and Cancel is its header control's rule and muted words. What the body's
+ * children draw is theirs: the answer box and the sends that refuse with a reason
+ * (`inbox/AskAnswerArea.tsx`, `MentionField`, `RefusableButton`), the options, the earlier
  * approval, the anchor, Decline to answer and the record in the palette the host hands them
  * (`AskBodyProps.palette`), the unsent answer's box (`UnsentBox`) in its own, and the card's
  * frame is the card's own (`inbox/AskCard.tsx`).
@@ -96,7 +96,6 @@ import { EarlierApproval } from "./EarlierApproval";
  */
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
-  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   ink: pageInkText,
   link: pageInkText,
@@ -106,37 +105,15 @@ const ON_PAGE = {
 } as const;
 
 /** The shape of Answer, Ask back, Save answer and Cancel: the design language's one control
- *  height, 28 px from 768 px up and 36 px on a phone, with a finger's 44 px target around it
- *  (`ds-control`, styles.css; dispatch://INFRA-6758; the design's Part 5, 21.2 rule 3). Each
- *  caller adds its weight and its look: Answer filled, the one beside it outlined. */
-const ANSWER_CONTROL = "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+ *  height (`dsControlBox`). Each caller adds its weight and its look: Answer filled, the one
+ *  beside it outlined. The sends that say why they refuse take the same box from
+ *  `RefusableButton`'s `card` and `card-secondary` looks. */
+const ANSWER_CONTROL = dsControlBox;
 
-/** The project of the document an ask was asked on: the Inbox row's `document`, else the
- *  caller's `owner`, else the document the ask is anchored to. */
-function askDocumentProject(
-  ask: OwnedAsk,
-  displayedAsk: Ask,
-  owner: { project: string; slug: string } | undefined
-): string | undefined {
-  return (ask.document ?? owner ?? displayedAsk.anchor_artifact)?.project;
-}
-
-/** Where a file pasted or dropped into the answer, or into a reply under the ask, goes: the
- *  ask's issue, or the project of the document it was asked on (`askDocumentProject`).
- *  `document` is the Inbox row's: the ask read carries no owner, so the fresher `displayedAsk`
- *  cannot name it. */
-export function askUploadOwner(
-  ask: OwnedAsk,
-  displayedAsk: Ask,
-  owner: { project: string; slug: string } | undefined
-): ArtifactOwner | undefined {
-  const documentProject = askDocumentProject(ask, displayedAsk, owner);
-  return displayedAsk.issue_key !== null
-    ? { issue: displayedAsk.issue_key }
-    : documentProject === undefined
-      ? undefined
-      : { project: documentProject };
-}
+/** The names the body's sends know their refusals by, which the answer area is typed over: a
+ *  misspelling is then a type error rather than a button whose on-screen reason goes missing
+ *  (`inbox/AskAnswerArea.tsx`). */
+type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
 export interface AskBodyProps {
   /** How the body names agents (`ask-agent.tsx`): `live` on today's surfaces and in the Inbox. */
@@ -179,7 +156,7 @@ export interface AskBodyProps {
   onAnswered?: (id: string) => void;
   /** The project document that owns an ask whose read lacks `document`
    *  (`AskCardProps.owner`), where a file pasted into the answer goes. */
-  owner?: { project: string; slug: string };
+  owner?: DocumentOwner;
   /** The palette the body's children and its settled record draw in (`AskPalette`): the
    *  options, the earlier approval, the anchor's link and quote, Decline to answer and its
    *  dialog, and the record. The body's own elements take the page's colours inside
@@ -312,16 +289,17 @@ export function AskBody({
     answerFailure,
     answerFieldId,
     answerPlaceholder,
+    answerRefusal,
     answers,
     answerText,
     answerWith,
     askChanged,
-    cannotAnswer,
     canChangeAnswer,
     cancelChanging,
     changing,
     choiceShown,
     clarification,
+    clarificationRefusal,
     clearSelection,
     completed,
     disabledWhileOut,
@@ -330,7 +308,6 @@ export function AskBody({
     formRefusal,
     isApproval,
     mutation,
-    nothingToAskBack,
     otherSelected,
     reasonFieldShownBefore,
     reasonRequired,
@@ -345,7 +322,6 @@ export function AskBody({
     setQuestionChoice,
     startChanging,
     submit,
-    submitHint,
     takeChangeFocus,
     takeFormRefusalFocus,
     toggleOther,
@@ -358,7 +334,9 @@ export function AskBody({
   // Where a `#id` in the ask's own text resolves: the document the server scopes this ask to -
   // the one its block is on, the one it is anchored to, else its issue's spec (`refs.ScopeOf`).
   const source = textSourceOf("ask", displayedAsk.id, displayedAsk.issue_key);
-  const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
+  // The document the ask was asked on: the Inbox row's `document`, else the caller's `owner`.
+  const askOwner = ask.document ?? owner;
+  const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
   const answerFieldRef = useRef<MentionFieldHandle | null>(null);
   // Picking Request changes moves the person straight to the field the server insists on. The
@@ -396,30 +374,33 @@ export function AskBody({
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
+  // Ask back instead takes the focus as it is drawn, once: its callback is stable across
+  // renders, as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take
+  // the focus back from Answer with it anyway while its answer is out, or from another card of
+  // the same ask whose box edits the shared draft. Inside `NoTooltips` the choice leaves the
+  // page, and the button with it, once the ask is read again after the clarification; a focus
+  // the button still holds then goes where the form's own hand-off puts it, not to the body.
   const holdsFocus = !tooltips;
-  // Ask back instead takes the focus as it is drawn. Outside `NoTooltips` its callback is a new
-  // one at each render, which focuses it again at each render, as on `main`. Inside it is this
-  // one callback, stable across renders as the form's callback ref (`useAnswerFormFocus`) is,
-  // which focuses it once: a focus taken at each render would move the reader's focus while a
-  // write is out - from Answer with it anyway, say, whose answer is out. The choice leaves the
-  // page, and the button with it, as the clarification lands outside `NoTooltips`, and inside
-  // once the ask is read again after it; a focus the button still holds then goes where the
-  // form's own hand-off puts it, not to the body.
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
       button.focus();
+      if (!holdsFocus) return undefined;
       return () => {
         const form = formRef.current;
         if (form !== null && document.activeElement === button) handOffFocus(form);
       };
     },
-    [formRef]
+    [formRef, holdsFocus]
   );
-  const submitHintId = `${answerFieldId}-hint`;
   // The form the options belong to where the card draws them outside its element (`optionList`),
   // so Enter in an option still answers the ask.
   const answerFormId = `${answerFieldId}-form`;
+  // The right end of the box's own line of controls, where the sends stand: the card stands
+  // that line under the whole thread, away from the box (`answerControls`, c-fixes row 12),
+  // and the sends are drawn inside the answer area, which holds the refusal each one says
+  // (`AskAnswerArea`), so the area draws them into this element.
+  const [sendsInto, setSendsInto] = useState<HTMLDivElement | null>(null);
   const agentText = useAgentText();
   // The card's word for a session with no title, in place of its short id (`AgentName`).
   const unnamedAs = framed ? ASK_CARD_WORDS.unnamed_agent : undefined;
@@ -503,165 +484,123 @@ export function AskBody({
   const secondaryLook = tooltips
     ? `${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`
     : ON_PAGE.action;
-  const answerField = (
-    <>
-      {/* Inside `NoTooltips` the box is the page's (`ON_PAGE.field`), with its label in the page's
-          words, and while the body refuses it is `readOnly` rather than
-          `disabled`, and takes no Ctrl+Enter, paste or drop (`refusing`). Outside it is
-          `disabled` while the write is out, as on `main`. The Inbox's Enter puts the caret in the
-          box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
-          `data-ask-option` (`Inbox.tsx`). It grows with its text up to half the window
-          (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and
-          Answer stays on the screen. */}
-      <MentionField
-        askAnswer={true}
-        body={answerText}
-        className={`font-normal ${growingField}`}
-        disabled={disabledWhileOut}
-        fieldClassName={tooltips ? undefined : ON_PAGE.field}
-        fieldRef={answerFieldRef}
-        issueKey={displayedAsk.issue_key ?? undefined}
-        label={
-          reasonRequired
-            ? ASK_FORM_WORDS.reason_required
-            : isApproval
-              ? ASK_FORM_WORDS.reason_label
-              : ASK_FORM_WORDS.your_answer
-        }
-        labelClassName={tooltips ? undefined : `block text-sm font-medium ${ON_PAGE.muted}`}
-        labelHidden={!reasonRequired}
-        onChange={(change) => {
-          setAnswerText(change.body);
-          setQuestionChoice(false);
-        }}
-        onDrop={
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!refusing) upload.drop(event, uploadOwner, ask.id);
-              }
-        }
-        onKeyDown={(event) => submitOnModifiedEnter(event, { disabled: uploading || refusing })}
-        onPaste={
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!refusing) upload.paste(event, uploadOwner, ask.id);
-              }
-        }
-        pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-        placeholder={answerPlaceholder}
-        project={askDocumentProject(ask, displayedAsk, owner)}
-        readOnly={holdsFocus && refusing}
-        rows={2}
-        writing={dispatchWritingBox("ask-answer", "ask-answer")}
-      />
-      <DraftUploadStatus upload={upload} />
-    </>
-  );
-  const submitButton = (
-    <button
-      // While nothing can be sent it is `disabled` alone, on both sides of `NoTooltips`; while the
-      // body refuses, that is read from the form as the refusal found it (`held`).
-      aria-disabled={cannotAnswer || uploading ? undefined : refusedWhileOut}
-      aria-describedby={submitHint === undefined ? undefined : submitHintId}
-      className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
-      disabled={cannotAnswer || disabledWhileOut || uploading}
-      // In the card the controls stand under the whole thread, outside the form the box is in
-      // (`threadWithBox`), so each submit names the form it sends (c-fixes row 12).
-      form={answerFormId}
-      title={tooltips ? submitHint : undefined}
-      type="submit"
-      {...marks?.pageChrome}
-    >
-      {mutation.isPending
-        ? changing
-          ? ASK_FORM_WORDS.saving
-          : ASK_FORM_WORDS.answering
-        : changing
-          ? ASK_FORM_WORDS.save_answer
-          : ASK_FORM_WORDS.answer}
-    </button>
-  );
-  const submitHintNode =
-    submitHint === undefined ? null : (
-      <p
-        className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        id={submitHintId}
-        {...marks?.pageChrome}
-      >
-        {submitHint}
-      </p>
-    );
+  const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
+  /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
+   *  on, which keeps the label while the picture lands. */
+  const answerBusy = mutation.isPending
+    ? changing
+      ? ASK_FORM_WORDS.saving
+      : ASK_FORM_WORDS.answering
+    : uploading
+      ? answerLabel
+      : undefined;
   // What sends what the box holds, at the right end of the box's one line of controls: Ask
   // back, then Answer, the one filled control, at the far right (CR-8; critic v7's fault 2).
-  const answerActions = choiceShown ? (
-    <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
-      <button
-        aria-disabled={refusedWhileOut}
-        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-        disabled={disabledWhileOut}
-        form={answerFormId}
-        onClick={() => {
-          if (!refusing) sendAnswer(answerText);
-        }}
-        type="button"
-        {...marks?.pageChrome}
-      >
-        {ASK_FORM_WORDS.answer_anyway}
-      </button>
-      <button
-        aria-disabled={refusedWhileOut}
-        className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
-        disabled={disabledWhileOut}
-        form={answerFormId}
-        onClick={() => {
-          if (!refusing) sendClarification();
-        }}
-        ref={tooltips ? (node) => node?.focus() : focusAskBackInstead}
-        type="button"
-        {...marks?.pageChrome}
-      >
-        {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
-      </button>
-    </fieldset>
-  ) : (
-    <div className="flex items-center gap-2">
-      {changing ? (
-        <button
-          aria-disabled={refusedWhileOut}
-          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-          disabled={disabledWhileOut}
+  // Each `RefusableButton` refuses the draft as it stands with its reason, as its accessible
+  // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box.
+  // Every one of them is held while the form refuses (`held={refusing}`), and its own send in
+  // flight and an upload the draft is waiting on hold it by `busy`. Each names the form it
+  // sends, since the card stands them under the whole thread, outside the form the box is in
+  // (`threadWithBox`, c-fixes row 12). Ask back instead is the exception its own comment names.
+  const questionSends = ({
+    reasonId,
+    refusedPress,
+  }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
+    choiceShown ? (
+      // The pair a question-shaped answer offers is two more sends of this body. Answer with it
+      // anyway is held as its siblings are: while its own send is out it says "Answering…"
+      // (`busy`), and a write of another send of the form, or a picture the draft is still
+      // taking, keeps its label standing and takes the press away. Ask back instead is the
+      // body's own button, which a picture still uploading disables, and outside `NoTooltips` a
+      // write of the form too, as on `main`; inside it a write of the form holds it with the
+      // focus kept.
+      <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex items-center gap-2">
+        <RefusableButton
+          busy={
+            mutation.isPending
+              ? ASK_FORM_WORDS.answering
+              : uploading
+                ? ASK_FORM_WORDS.answer_anyway
+                : undefined
+          }
           form={answerFormId}
-          onClick={() => {
-            if (!refusing) cancelChanging();
-          }}
-          type="button"
-          {...marks?.pageChrome}
+          held={refusing}
+          look="card-secondary"
+          onPress={() => sendAnswer(answerText)}
+          onRefusedPress={refusedPress.anyway}
+          refusal={answerRefusal}
+          refusalShownBy={reasonId.anyway}
+          wordsMark={marks?.pageChrome}
         >
-          {ASK_FORM_WORDS.cancel}
-        </button>
-      ) : (
+          {ASK_FORM_WORDS.answer_anyway}
+        </RefusableButton>
         <button
-          // While it has no text to send it is `disabled` alone, on both sides of `NoTooltips`;
-          // while the body refuses, that is read from the form as the refusal found it (`held`),
-          // so the text the landing clears leaves it refused and not `disabled`.
-          aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
-          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-          disabled={nothingToAskBack || disabledWhileOut || uploading}
+          aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
+          className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+          disabled={disabledWhileOut || uploading}
           form={answerFormId}
           onClick={() => {
             if (!refusing) sendClarification();
           }}
+          ref={focusAskBackInstead}
           type="button"
           {...marks?.pageChrome}
         >
-          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back}
+          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
-      )}
-      {submitButton}
-    </div>
-  );
+      </fieldset>
+    ) : (
+      <div className="flex items-center gap-2">
+        {changing ? (
+          <button
+            aria-disabled={refusedWhileOut}
+            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+            disabled={disabledWhileOut}
+            form={answerFormId}
+            onClick={() => {
+              if (!refusing) cancelChanging();
+            }}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {ASK_FORM_WORDS.cancel}
+          </button>
+        ) : (
+          <RefusableButton
+            busy={
+              clarification.isPending
+                ? ASK_FORM_WORDS.sending
+                : uploading
+                  ? ASK_FORM_WORDS.ask_back
+                  : undefined
+            }
+            form={answerFormId}
+            held={refusing}
+            look="card-secondary"
+            onPress={sendClarification}
+            onRefusedPress={refusedPress.askBack}
+            refusal={clarificationRefusal}
+            refusalShownBy={reasonId.askBack}
+            wordsMark={marks?.pageChrome}
+          >
+            {ASK_FORM_WORDS.ask_back}
+          </RefusableButton>
+        )}
+        <RefusableButton
+          busy={answerBusy}
+          form={answerFormId}
+          held={refusing}
+          look="card"
+          onRefusedPress={refusedPress.answer}
+          refusal={answerRefusal}
+          refusalShownBy={reasonId.answer}
+          type="submit"
+          wordsMark={marks?.pageChrome}
+        >
+          {answerLabel}
+        </RefusableButton>
+      </div>
+    );
 
   /** One option's words, drawn through the caller's renderer on the reading list's option row
    *  (R17), as an option row draws them (`AskOptionRow`'s `OptionText`): an option's label is a
@@ -680,85 +619,91 @@ export function AskBody({
   // with it, and Request changes turns the box into the reason the request carries, with Send
   // request for changes and Cancel in their place. Each is the ask's own option, so a request
   // whose options Dispatch words differently draws those words.
-  const approvalActions = reasonRequired ? (
-    <div className="flex items-center gap-2">
-      <button
-        aria-disabled={refusedWhileOut}
-        className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-        disabled={disabledWhileOut}
-        form={answerFormId}
-        onClick={() => {
-          if (!refusing) clearSelection();
-        }}
-        type="button"
-        {...marks?.pageChrome}
-      >
-        {ASK_FORM_WORDS.cancel}
-      </button>
-      {/* The form's own submit, as Answer is on a question: the refusal of a press gives the
-          focus back to it (`useAnswerFormFocus`), Ctrl/⌘+Enter in the reason sends it, and
-          while it is dead it says why, in its tooltip and in the line under it
-          (`submitHint`). */}
-      <button
-        aria-disabled={cannotAnswer ? undefined : refusedWhileOut}
-        aria-describedby={submitHint === undefined ? undefined : submitHintId}
-        className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
-        disabled={cannotAnswer || disabledWhileOut}
-        form={answerFormId}
-        title={tooltips ? submitHint : undefined}
-        type="submit"
-        {...marks?.pageChrome}
-      >
-        {mutation.isPending ? ASK_FORM_WORDS.sending : ASK_APPROVAL_WORDS.send_changes}
-      </button>
-    </div>
-  ) : (
-    <div className="flex flex-wrap gap-2">
-      {/* An approval's control is the ask's own option, a stored text, so its words are drawn
-          through the caller's renderer on the option row of the reading list, as an option row
-          draws them (`AskOptionRow`'s `OptionText`). */}
-      {(displayedAsk.options ?? []).map((option) =>
-        requiresReason(option.label) ? (
-          <button
-            aria-disabled={refusedWhileOut}
-            className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
-            disabled={disabledWhileOut}
-            // Each control sends this form's answer, so it names the form wherever the card
-            // stands it: the focus a refused press owes comes back through it
-            // (`useAnswerFormFocus`, c-fixes row 12).
-            form={answerFormId}
-            key={option.label}
-            onClick={() => {
-              if (refusing) return;
-              // The card's own control picks the option, so it records the move to the reason
-              // the pick asks for, as an option row does (`focusReasonOnShow`).
-              focusReasonOnShow.current = true;
-              selectRealOption(option.label);
-            }}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {optionWords(option)}
-          </button>
-        ) : (
-          <button
-            aria-disabled={refusedWhileOut}
-            className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
-            disabled={disabledWhileOut}
-            form={answerFormId}
-            key={option.label}
-            onClick={() => {
-              if (!refusing) answerWith([option.label], answerText);
-            }}
-            type="button"
-            {...marks?.pageChrome}
-          >
-            {mutation.isPending ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
-          </button>
-        )
-      )}
-    </div>
-  );
+  const approvalActions = ({
+    reasonId,
+    refusedPress,
+  }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
+    reasonRequired ? (
+      <div className="flex items-center gap-2">
+        <button
+          aria-disabled={refusedWhileOut}
+          className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+          disabled={disabledWhileOut}
+          form={answerFormId}
+          onClick={() => {
+            if (!refusing) clearSelection();
+          }}
+          type="button"
+          {...marks?.pageChrome}
+        >
+          {ASK_FORM_WORDS.cancel}
+        </button>
+        {/* The form's own submit, as Answer is on a question: the refusal of a press gives the
+            focus back to it (`useAnswerFormFocus`), Ctrl/⌘+Enter in the reason sends it, and
+            while it refuses the reason it stands and says why, as its description and on the
+            line under the box, which the pick that asks for the reason shows at once
+            (`shownAtOnce`). */}
+        <RefusableButton
+          busy={mutation.isPending ? ASK_FORM_WORDS.sending : undefined}
+          form={answerFormId}
+          held={refusing}
+          look="card"
+          onRefusedPress={refusedPress.answer}
+          refusal={answerRefusal}
+          refusalShownBy={reasonId.answer}
+          type="submit"
+          wordsMark={marks?.pageChrome}
+        >
+          {ASK_APPROVAL_WORDS.send_changes}
+        </RefusableButton>
+      </div>
+    ) : (
+      <div className="flex flex-wrap gap-2">
+        {/* An approval's control is the ask's own option, a stored text, so its words are drawn
+            through the caller's renderer on the option row of the reading list, as an option row
+            draws them (`AskOptionRow`'s `OptionText`). */}
+        {(displayedAsk.options ?? []).map((option) =>
+          requiresReason(option.label) ? (
+            <button
+              aria-disabled={refusedWhileOut}
+              className={`${ANSWER_CONTROL} border font-medium ${secondaryLook}`}
+              disabled={disabledWhileOut}
+              // Each control sends this form's answer, so it names the form wherever the card
+              // stands it: the focus a refused press owes comes back through it
+              // (`useAnswerFormFocus`, c-fixes row 12).
+              form={answerFormId}
+              key={option.label}
+              onClick={() => {
+                if (refusing) return;
+                // The card's own control picks the option, so it records the move to the reason
+                // the pick asks for, as an option row does (`focusReasonOnShow`).
+                focusReasonOnShow.current = true;
+                selectRealOption(option.label);
+              }}
+              type="button"
+              {...marks?.pageChrome}
+            >
+              {optionWords(option)}
+            </button>
+          ) : (
+            <button
+              aria-disabled={refusedWhileOut}
+              className={`${ANSWER_CONTROL} font-semibold ${filledLook}`}
+              disabled={disabledWhileOut}
+              form={answerFormId}
+              key={option.label}
+              onClick={() => {
+                if (!refusing) answerWith([option.label], answerText);
+              }}
+              type="button"
+              {...marks?.pageChrome}
+            >
+              {mutation.isPending ? ASK_APPROVAL_WORDS.approving : optionWords(option)}
+            </button>
+          )
+        )}
+      </div>
+    );
 
   // The ask card's source line, a byline (the design's Part 2, 9.2 row 4; CR-4): the asker's
   // avatar at the card's content edge, their name with its live state, then "· asked ‹age›", on
@@ -1030,10 +975,7 @@ export function AskBody({
             palette={palette}
           />
         ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          {framed && isApproval ? (approvalAwaits ? approvalActions : null) : answerActions}
-        </div>
-        {submitHintNode === null ? null : <div className="basis-full">{submitHintNode}</div>}
+        <div className="ml-auto flex items-center gap-2" ref={setSendsInto} />
       </div>
       {answerFailure === null ? null : (
         <QueryError
@@ -1059,10 +1001,83 @@ export function AskBody({
       ) : null}
     </>
   );
+  /** The body's half of the ask's one answer area (`inbox/AskAnswerArea.tsx`, which the reply
+   *  box under an answered ask mounts too): the draft and the field's paste, drop and keys are
+   *  the area's, and the box and these sends are the body's, because Answer, Save answer and
+   *  Ask back all post through `useAskAnswerForm` rather than as a comment of the box's own,
+   *  and the box is the ask's one row of the writing list. Inside `NoTooltips`, while the body
+   *  refuses, the box is `readOnly` in place of `disabled`, and takes no paste, drop or
+   *  Ctrl+Enter; outside it is `disabled` while the write is out, as on `main`. The Inbox's
+   *  Enter puts the caret in the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find
+   *  an option by `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the
+   *  window (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole.
+   *  The sends stand at the right end of the box's own line of controls, which the card stands
+   *  under the whole thread (`answerControls`), so the area draws them into that line
+   *  (`sendsInto`), as the reply box stands its Reply there (`AskThread`'s `sendInto`). */
+  const answerArea = (
+    <AskAnswerArea<AnswerRefusalName, string>
+      actions={(state) => {
+        const sends =
+          framed && isApproval
+            ? approvalAwaits
+              ? approvalActions(state)
+              : null
+            : questionSends(state);
+        return sendsInto === null ? sends : createPortal(sends, sendsInto);
+      }}
+      draft={answerText}
+      field={(props) => (
+        <MentionField
+          {...props}
+          askAnswer={true}
+          className={`font-normal ${growingField}`}
+          disabled={disabledWhileOut}
+          fieldRef={answerFieldRef}
+          issueKey={displayedAsk.issue_key ?? undefined}
+          label={
+            reasonRequired
+              ? ASK_FORM_WORDS.reason_required
+              : isApproval
+                ? ASK_FORM_WORDS.reason_label
+                : ASK_FORM_WORDS.your_answer
+          }
+          labelHidden={!reasonRequired}
+          pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+          placeholder={answerPlaceholder}
+          project={askDocumentProject(displayedAsk, askOwner)}
+          writing={dispatchWritingBox("ask-answer", "ask-answer")}
+        />
+      )}
+      // Ctrl/Cmd+Enter submits the form, which is Answer's (Save answer's) send.
+      keySends="answer"
+      onDraftChange={(text) => {
+        setAnswerText(text);
+        setQuestionChoice(false);
+      }}
+      readOnly={refusedWhileOut === true}
+      reasonMark={marks?.pageChrome}
+      // Every name the body's sends know, whichever pair is drawn: a reason that is null shows
+      // no line, so the ones the other pair uses cost the body nothing. An approval in the card
+      // asks back nowhere: Approve and the request for changes are its sends.
+      refusals={
+        choiceShown
+          ? { answer: null, anyway: answerRefusal, askBack: null }
+          : {
+              answer: answerRefusal,
+              anyway: null,
+              askBack: changing || (framed && isApproval) ? null : clarificationRefusal,
+            }
+      }
+      // An approval's reason, which its pick asked for, stands under the box while it holds.
+      shownAtOnce={reasonRequired ? ["answer"] : []}
+      upload={upload}
+      uploadDraft={ask.id}
+      uploadOwner={uploadOwner}
+    />
+  );
   // The box the reader answers in: in a thread it is the box alone, which the thread stands next
   // to its newest reply (`threadWithBox`), and everywhere else the box with its controls under
-  // it. Each control names the form (`form={answerFormId}`), so a press sends it from either
-  // place.
+  // it. Each send names the form (`form={answerFormId}`), so a press sends it from either place.
   const answerBox = (
     <form
       // In the thread the box stands next to the newest reply, with the thread's own step
@@ -1079,7 +1094,7 @@ export function AskBody({
       {...marks?.authorText}
     >
       {framed ? null : optionList}
-      {answerField}
+      {answerArea}
       {threadWithBox === undefined ? answerControls : null}
     </form>
   );

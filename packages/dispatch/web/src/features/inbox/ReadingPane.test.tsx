@@ -773,6 +773,94 @@ test("an approval draws the request's own question above the document, inside th
   }
 });
 
+/** A reply on the approval request's own ask, as the Inbox row's thread carries it. */
+function approvalReply(id: string, author: InboxRow["author"], body: string, at: string) {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: "ask-a",
+    author,
+    body,
+    created_at: at,
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+}
+
+const PERSON_REPLY = "Does the canary hold the old flag for a day?";
+const AGENT_REPLY = "It does: the flag stays on until the canary has run a full day.";
+
+test("an approval draws the replies on its ask from the row's own thread, with its reply box and no read of its own", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  // The row carries the ask's thread, as the Inbox's one list read hydrates every row's: the
+  // column draws it from there, and a read of the ask's thread is a request it never makes.
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("the column read the thread"));
+  const row = approvalAsk();
+  const { view } = renderPane({
+    ask: {
+      ...row,
+      thread: {
+        ...row.thread,
+        replies: [
+          approvalReply(
+            "reply-person",
+            { id: "bob", kind: "user" },
+            PERSON_REPLY,
+            "2026-09-11T01:00:00Z"
+          ),
+          approvalReply(
+            "reply-agent",
+            { id: "session-1", kind: "session" },
+            AGENT_REPLY,
+            "2026-09-11T02:00:00Z"
+          ),
+        ],
+      },
+    },
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({ approval: { latest_version: 4, state: "awaiting" }, versions: [version(4)] }),
+        { 4: latest }
+      ),
+  });
+
+  try {
+    const question = await screen.findByTestId("pane-approval-question");
+    const thread = await screen.findByTestId("thread-ask-a");
+    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
+    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
+    // The box a reply is written in, with the button that sends it, under the replies.
+    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBeDefined();
+    expect(within(thread).getByRole("button", { name: "Reply" })).toBeDefined();
+    // Under the question, and under the version the request asks about: this part's card holds
+    // the document between the question and the thread (the design's Part 2, 9.6 row 3), where
+    // the column drew the thread above it. All three stand in the one scroller.
+    expect(
+      question.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    const drawn = await screen.findByLabelText("Document version 4");
+    expect(
+      drawn.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeGreaterThan(0);
+    expect(screen.getByTestId("inbox-pane-scroller").contains(thread)).toBe(true);
+    // The question is the column's own block, and the card's parts draw it nowhere else.
+    expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
+    expect(getAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
 test("an approval that falls back to the card draws the question once, as the card's own", async () => {
   // The question is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
   await warmMarkdownRenderer();
@@ -965,7 +1053,7 @@ test("an approval whose document read fails and then lands holds the box it then
   // `getArtifact` is refused by default, so the column first falls back to the card and draws no
   // box under the question; the box mounts only when the document lands on a later read. The
   // card draws it inside its frame, under the question and the request's state
-  // (`data-testid="approval-floor"`).
+  // (`data-approval-held`).
   const resizing = installResizeObserver();
   let client: QueryClient | undefined;
   const { view } = renderPane({
@@ -986,7 +1074,16 @@ test("an approval whose document read fails and then lands holds the box it then
         { 4: "# Plan\n\nThe plan ships behind a canary today.\n" }
       )
     );
-    const box = await screen.findByTestId("approval-floor");
+    const box = await waitFor(() => {
+      const held = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
+    // The card holds the box inside its frame, under the question and the request's state, so
+    // it is no longer the question's next element.
+    expect(screen.getByTestId("pane-approval-question").nextElementSibling).not.toBe(box);
     await waitFor(() =>
       expect(resizing.observed().some((watched) => box.contains(watched))).toBe(true)
     );
@@ -1025,7 +1122,13 @@ test("an approval's floor rises inside its observer's notification and comes dow
   });
 
   try {
-    const box = await screen.findByTestId("approval-floor");
+    const box = await waitFor(() => {
+      const held = screen
+        .getByTestId("inbox-pane")
+        .querySelector<HTMLElement>("[data-approval-held]");
+      if (held === null) throw new Error("the question has no box under it");
+      return held;
+    });
     const drawn = box.firstElementChild;
     if (drawn === null) throw new Error("the box holds no block");
     await waitFor(() => expect(resizing.observed()).toContain(drawn));

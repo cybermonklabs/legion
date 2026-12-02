@@ -200,7 +200,8 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
  * then the document, and each is shorter than another on some document: a reader at the foot of
  * a long question was pulled up at every step. The card holds the box between the question and
  * the thread (`AskCard`'s `documentPanel`), which is where this part's design draws the request's
- * document (the design's Part 2, 9.6 row 3).
+ * document (the design's Part 2, 9.6 row 3). Its `data-approval-held` attribute names it: the
+ * unit and browser rows find it by that.
  *
  * The box holds one block, what it draws. The observer watches that block, whose height is what
  * the box draws without its floor, so no floor is cleared to be measured. A floor raised to what
@@ -265,9 +266,9 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
   );
   return (
     // The box carries its own name: this part's card draws it inside the frame, under the
-    // question and the request's state, so the rows that hold its floor find it by this mark
-    // rather than as the question's next element (INFRA-5200's own rows).
-    <div className="min-w-0" data-testid="approval-floor" ref={hold}>
+    // question, the request's state and its replies, so the rows that hold its floor find it by
+    // this mark rather than as the question's next element (INFRA-5200's own rows).
+    <div className="min-w-0" data-approval-held="" ref={hold}>
       <div>{children}</div>
     </div>
   );

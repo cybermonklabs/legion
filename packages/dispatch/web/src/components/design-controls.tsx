@@ -11,6 +11,13 @@ import { focusVisibleRing } from "../theme/shell-classes";
  */
 export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
+/** The box of the card's filled and outlined sends - Answer, Ask back, Approve, Reply - at the
+ *  same one height, with the room its words need around them. Each look adds its weight and its
+ *  colours (`components/RefusableButton.tsx`'s `LOOKS`), so a send that says why it refuses and
+ *  one that cannot refuse draw the same box. */
+export const dsControlBox =
+  "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
+
 /** The box of a control whose press lands on a native select laid over it (`dsOverlaySelect`):
  *  the same look as `dsGhostControl`, with the focus ring drawn for the select inside it. */
 export const dsGhostSelectBox = `relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;

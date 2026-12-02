@@ -12,18 +12,18 @@ import type {
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
-import { AskBody, askUploadOwner } from "../ask-body/AskBody";
+import { AskBody } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
-import { buildDispatchReference, itemRoute } from "../refs/routes";
+import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
-import { AskThread } from "./AskThread";
+import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -37,7 +37,7 @@ export interface AskCardProps {
   ask: OwnedAsk;
   /** The project document that owns an ask whose read lacks `document` (only Inbox rows carry
    *  it), so the card can still name the ask's `dispatch://` reference. */
-  owner?: { project: string; slug: string };
+  owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   /** `compact` (the margin, a decision block and the Conversation) takes tighter padding.
    *  Nothing else depends on the variant: the answer box stands in place in both. */
@@ -184,10 +184,14 @@ export function AskCard({
   // panel each control names is this instance's.
   const referencesPanelId = useId();
   const inBlock = frame === "block";
-  // `document` is the Inbox row's: the ask read carries no owner, so the fresher `displayedAsk`
-  // cannot name it and this card's own row is where it is read.
-  const reference = itemRoute("ask", displayedAsk, ask.document ?? owner);
-  const uploadOwner = askUploadOwner(ask, displayedAsk, owner);
+  /** The project document this ask belongs to: the one it was asked on, else the one the host
+   *  is showing it under. It names the ask's own reference, the replies' references, and where
+   *  a file dropped into the box goes. `document` is the Inbox row's: the ask read carries no
+   *  owner, so the fresher `displayedAsk` cannot name it and this card's own row is where it
+   *  is read. */
+  const askOwner = ask.document ?? owner;
+  const reference = itemRoute("ask", displayedAsk, askOwner);
+  const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const urgency = askUrgency(displayedAsk.urgency);
   // In a phone's reading view the strip above the card carries the item's title, and Open page
   // and the copy handles stand in its More panel, so the card takes the tighter padding of that
@@ -281,6 +285,7 @@ export function AskCard({
           markNewest={answerIsNewest ? undefined : markNewest}
           onOrderChange={setThreadOrder}
           order={threadOrder}
+          owner={askOwner}
           thread={threadQuery}
           unread={unreadReplies}
           uploadOwner={uploadOwner}
@@ -297,11 +302,17 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         onOrderChange={setThreadOrder}
         order={threadOrder}
+        owner={askOwner}
         // The card that holds a document pins what answers it at the foot of its column, so a
         // reader at the top of a long document reaches it without scrolling (the design's Part
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
+        // An open approval request is answered by Approve and Request changes, and its box is
+        // the note they carry, so the thread keeps a reply box too: a reader who will decide
+        // neither still has a way into the discussion (INFRA-6239's reading pane, whose
+        // exchange this card carries).
+        repliesWhileOpen={displayedAsk.kind === "approval"}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
@@ -326,7 +337,7 @@ export function AskCard({
       framed
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
-      owner={owner}
+      owner={askOwner}
       palette={palette}
       questionTestId={questionTestId}
       recipients={recipients}

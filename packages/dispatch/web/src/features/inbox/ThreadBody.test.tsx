@@ -542,7 +542,7 @@ function askWithReply() {
  *  stand in one span after the author's avatar and the unread mark. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head = container.querySelector<HTMLElement>("[data-reply] > p > span:last-of-type");
+    const head = container.querySelector<HTMLElement>("[data-reply] [data-reply-byline]");
     if (head === null) throw new Error("the thread drew no reply");
     return head;
   });

@@ -113,10 +113,10 @@ async function framesDrawn(page: Page, count: number): Promise<void> {
   }, count);
 }
 
-/** The box under the request's question, which holds the skeleton and then the document. This
- *  part's card draws it inside its frame, under the question and the request's state, so it is
- *  read by its own mark rather than as the question's next element. */
-const BOX = '[data-testid="approval-floor"]';
+/** The box under the request's question, its state and its replies, which holds the skeleton and
+ *  then the document. This part's card draws it inside its frame, so it is read by its own mark
+ *  rather than as the question's next element. */
+const BOX = "[data-approval-held]";
 
 /** The box's height once ten frames have laid out and observed each change of its width, in two
  *  steps: `window`, at the open width and after the reader resizes the window to each of

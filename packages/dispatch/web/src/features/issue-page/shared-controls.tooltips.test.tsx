@@ -1416,7 +1416,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Approved at version 3; the latest version is 5"],
+    // The dialog's Request changes is a `RefusableButton`, which carries
+    // its refusal of an empty reason as its `title` outside `NoTooltips`.
+    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),
@@ -1450,6 +1452,11 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       // (`ask-body/DeclineControl.tsx`): below 768 px it is its mark alone, so its words are
       // its tooltip here.
       "Decline to answer",
+      // Ask back and Answer are `RefusableButton`s, which carry a refusal as their `title`
+      // outside `NoTooltips`. They stand at the right end of the box's one line of controls,
+      // which the card draws under the whole thread, after Decline to answer (CR-8).
+      "Write something first.",
+      "Pick an option or write an answer.",
     ],
   ],
   [
@@ -1462,6 +1469,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Copy tmux target legion:3",
       RUNNING_READING,
       localTime("2026-10-08T00:00:00Z"),
+      // The card's box and its sends stand in place, and the reply box beside them refuses an
+      // empty draft with its reason.
+      "Write something first.",
     ],
   ],
   [
@@ -1472,6 +1482,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
       localTime("2026-10-08T00:00:00Z"),
+      // Reply's refusal of an empty box, its `RefusableButton`'s `title`: the card keeps a reply
+      // box on an open approval request, in the thread (`AskThread`'s `repliesWhileOpen`), above
+      // the line of controls that sends the note.
+      "Write something first.",
       "Add a reason to send the request for changes",
     ],
   ],
@@ -2144,7 +2158,10 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
 const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "features/ask-body/AskBody.tsx",
+  "features/ask-body/AskHeader.tsx",
+  "features/conversation/MentionField.tsx",
   "features/doc/ApprovalChip.tsx",
+  "features/inbox/AskAnswerArea.tsx",
   "features/inbox/AskThread.tsx",
   "features/issue/RepoControl.tsx",
 ] as const;

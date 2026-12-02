@@ -410,7 +410,8 @@ export function DecisionCard({
               <>
                 {dot}
                 {/* In a narrow card the author's name wraps onto a second line before it is
-                    cut, as the ask body's asker does (`askerName` in `ask-body/AskBody.tsx`). */}
+                    cut, as the ask body's asker does where it stands on a line of its own under
+                    the kind (`askerName` in `ask-body/AskHeader.tsx`). */}
                 <span
                   className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
                   {...authorMark}
