@@ -322,6 +322,10 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		return nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
+	// An early read of the mark, before the append takes a connection and the document's lock: an
+	// update of an instance that has dropped one the gate refused is dropped here as the gate
+	// would drop it (appendRoomTx), and an append that meets the mark taken after this read is
+	// dropped by the gate all the same.
 	if class.cursor.droppedRefusal() {
 		return nil
 	}
@@ -935,6 +939,8 @@ func (s *Service) storeParked(room string) {
 		next := state.parked[0]
 		state.parked = slices.Delete(state.parked, 0, 1)
 		s.unlockState(room, state)
+		// The early read of the mark: the append below drops the bytes of a marked instance in
+		// the gate (AppendParkedUpdate), and this skips its connection and lock.
 		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
 			continue
 		}

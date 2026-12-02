@@ -45,6 +45,10 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 // which stores what the room took in time and leaves the refused rest queued, unstored and
 // unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
 // issue.
+//
+// A run of an instance that has dropped an update the gate refused is refused whole
+// (errRoomDroppedRefusal, roomCursor.refusalDropped), and so is every other append of that
+// instance in the transaction, the update a write derived and a repair included.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
 	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
 }
@@ -100,11 +104,11 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, room, flush)
+	cursor := appendingCursor(ctx, room, flush)
 	head, admitted := read.latest, len(updates)
-	if gated {
+	if cursor != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, cursor, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}

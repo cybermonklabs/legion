@@ -21,14 +21,22 @@ import (
 
 // An update the append gate refused is never stored by any path: the refusal and the mark it
 // leaves on the room instance (roomCursor.refusalDropped) are taken under the document's advisory
-// lock, before the room's append gives that lock back, and every writer that stores an update of
-// the room reads the mark under the same lock. The rows of this file race each of those writers
-// against the refusal in the one window a late mark leaves: the room's persistence worker has
-// given back everything its refused append held (PgVersioned.afterAppendRelease) and has not
-// returned, so the refused update is still in the room's queue and the worker's own caller has
+// lock, before the room's append gives that lock back, and the gate reads the mark under the
+// same lock for every run of that instance it judges (gateAppend), whichever writer stores it.
+// The rows of this file race each of those writers against the refusal in the one window a late
+// mark leaves: the room's persistence worker has given back everything its refused append held
+// (PgVersioned.afterAppendRelease) and has not returned, so the refused update is still in the
+// room's queue and the worker's own caller has
 // not yet acted on the refusal. A writer that takes the document's lock then, once the refusal
 // is lifted (the restore, the reopen), must find the mark; one that finds none stores the refused
 // update, which the lifted gate admits.
+//
+// A writer that renders from the room reads the mark first, to choose what it renders from
+// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate), and the rows of those
+// writers hold while that read does as well as the gate's; without it the gate refuses the
+// writer's appends (errRoomDroppedRefusal) and stores nothing of the room all the same. The
+// block-id backfill and the bytes a commit parked have no such read: they reach the gate alone,
+// and their rows fail when the gate's read is taken out.
 //
 // The writers are the ones the row names: a live write (a restore's ask states, an edit), a
 // version's capture, a settlement, the block-id backfill, and the bytes a commit parked. The
@@ -184,8 +192,8 @@ func sendTreeEdit(t *testing.T, peer *docstest.Peer, edit func(*pmdoc.Node) *pmd
 // what it was at the delete.
 //
 // The row reaches the live write's own read of the mark (readFork, coldFork); that read sends the
-// write to the store, so Ledger.flushThrough, which reads it again in flushRun, finds no room
-// point to flush. A mark taken late fails the row at the first.
+// write to the store, so Ledger.flushThrough finds no room point to flush and the gate has no
+// instance to judge. A mark taken late fails the row at the first.
 func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
 	t.Parallel()
 	held := holdRefusal(t, deletedDocumentRefusal, heldRefusalOptions{asks: true})
@@ -352,9 +360,10 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 // What a peer's update could not integrate is stored on its own, as the bytes a commit parked
 // (storeParked, AppendParkedUpdate): they wait for an edit the room has not received, and they can
 // as well build on an update the gate refused. storeParked reads the instance's mark before it
-// appends them, and the append reads it again once it holds the document's lock
-// (appendRoomTx), which is the read that decides: the refusal that marks the instance takes the
-// mark under that lock. Here bob's update parks bytes of another client and its store is held
+// appends them, and the gate reads it again once the append holds the document's lock
+// (gateAppend, appendRoomTx), which is the read that decides: the refusal that marks the
+// instance takes the mark under that lock. Here bob's update parks bytes of another client and
+// its store is held
 // after the first read, with the mark clear (beforeParkedAppend); then the delete commits, alice's
 // keystroke is refused and its worker is held after its append gave back the lock, the restore
 // commits, and the parked bytes are let go: nothing of that other client is stored. A mark read

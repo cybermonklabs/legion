@@ -529,10 +529,13 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 // So is the write to a room whose instance has dropped an update the gate refused
 // (roomCursor.refusalDropped), for the document's delete or its closed issue: the room holds that
 // update and the store never will, and it closes over the refusal. A warm fork would render the
-// write from that update and store the room's later updates ahead of it, which may build on it;
-// the restore's own write of the document's ask blocks meets such a room on the process that held
-// it open across the delete (WriteDocumentAskStates). The write reads the store, stores nothing
-// of the room, and its update reaches the room at its publish as the comment's anchor does.
+// write from that update, and the gate refuses every append of that instance
+// (errRoomDroppedRefusal), so the write would fail where the store can serve it; the restore's
+// own write of the document's ask blocks meets such a room on the process that held it open
+// across the delete (WriteDocumentAskStates). The write reads the store, stores nothing of the
+// room, and its update reaches the room at its publish as the comment's anchor does. This read
+// chooses what the write is rendered from; what is stored is the gate's to judge, whatever this
+// reads.
 func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	tx, _ := txFromContext(ctx)
 	// What the room's Apply checks before it serves an injection: the document is not shutting
@@ -660,7 +663,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 // comment's anchor on a closed issue keeps the store's copy whatever room it finds
 // (closedIssueCommentMark), as readFork sent it here for: a warm fork would make it store the
 // room's own updates, which the gate refuses on a closed issue. So does a write to a room whose
-// instance dropped a refused update (roomCursor.refusalDropped), which stores nothing of it.
+// instance dropped a refused update (roomCursor.refusalDropped), whose appends the gate refuses.
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
@@ -763,6 +766,13 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 // all for a cold write (coldFork).
 func (w *liveWrite) heldThrough() int64 {
 	return w.withOwnAppends(w.point.cursor.heldThrough())
+}
+
+// droppedRefusal is the mark of the room instance this write's fork was read from
+// (roomCursor.refusalDropped), which the gate reads for each of its appends. A cold write has no
+// instance and is not gated.
+func (w *liveWrite) droppedRefusal() bool {
+	return w.point.cursor.droppedRefusal()
 }
 
 // withOwnAppends folds into base, the version the document a write is made on stands at, the
