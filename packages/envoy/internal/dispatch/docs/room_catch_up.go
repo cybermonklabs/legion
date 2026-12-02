@@ -253,8 +253,6 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	return storedHistoryReplaced(through, low, high), nil
 }
 
-// storedHistoryReplaced is historyReplaced for a room held through through, against the stored
-// history's bounds: low, its lowest version, and high, its head, each 0 for an empty history.
 func storedHistoryReplaced(through, low, high int64) bool {
 	return historyReplaced(through, high, low != 0 && low <= through)
 }
@@ -272,8 +270,6 @@ const (
 	catchUpRetryBackoffMax = time.Minute
 )
 
-// catchUpRetryBackoff is the wait before the attempt-th try in a row (from 1) of a room whose
-// catch-ups reach no verdict.
 func catchUpRetryBackoff(attempt int) time.Duration {
 	wait := catchUpRetryInterval
 	for n := 1; n < attempt && wait < catchUpRetryBackoffMax; n++ {
@@ -326,8 +322,6 @@ type roomCatchUps struct {
 	// pending holds each room whose catch-up is queued on the lane and has not started: a request
 	// for it meanwhile adds nothing.
 	pending map[string]bool
-	// loading holds, for each room whose instance scheduled a catch-up while still loading, that
-	// instance and how long to wait for ygo to publish it.
 	loading map[string]loadingRoom
 	// deferred is when each room waiting to be tried again may be, and attempts how many tries in
 	// a row reached no verdict for it; a verdict takes the room out of both (settled).
@@ -335,7 +329,6 @@ type roomCatchUps struct {
 	attempts map[string]int
 }
 
-// loadingRoom is a room instance that scheduled its own catch-up while ygo was still loading it.
 type loadingRoom struct {
 	instance weak.Pointer[crdt.Doc]
 	until    time.Time
@@ -352,7 +345,6 @@ func newRoomCatchUps(service *Service) *roomCatchUps {
 	}
 }
 
-// attach makes lane the one that runs the catch-ups.
 func (c *roomCatchUps) attach(lane *roomSyncLane) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -460,9 +452,6 @@ func (c *roomCatchUps) sweep(ctx context.Context) {
 	})
 }
 
-// woke is the lane's wake (roomSyncHandler.woke, asked of wakeIn): each room whose retry is due -
-// after a try that reached no verdict, or a look again for a room still loading - caught up again.
-// The catch-up takes on the causes the try it retries carried on (catchUpFor).
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
@@ -476,9 +465,6 @@ func (c *roomCatchUps) woke(ctx context.Context) {
 type catchUpCause uint8
 
 const (
-	// catchUpAsked, the empty set, is a catch-up this process asked for itself: a room
-	// instance's start (schedule), and a retry or a look again (woke), which takes on the causes
-	// the try it retries carried on.
 	catchUpAsked catchUpCause = 0
 	// catchUpNotified is one another process's notification asked for (headNotified, changed).
 	catchUpNotified catchUpCause = 1 << 0
@@ -486,8 +472,6 @@ const (
 	catchUpSwept catchUpCause = 1 << 1
 )
 
-// catchUp is catchUpFor a catch-up this process asked for itself (catchUpAsked). The lane calls
-// catchUpFor; this form goes with its last caller.
 func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
 	c.catchUpFor(ctx, room, catchUpAsked)
 }
@@ -538,11 +522,6 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 	}
 }
 
-// takeLoading reports whether the catch-up of room that cause asked for should run now, live
-// being the instance the room holds (nil for none): a room whose instance scheduled this catch-up
-// while loading and is not published yet is looked for again in catchUpLoadingWait, which carries
-// cause on (testHooks.carryCatchUpCause), until that instance is collected or
-// catchUpLoadingTimeout passes.
 func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCause) bool {
 	now := c.now()
 	c.mu.Lock()
@@ -619,7 +598,6 @@ func (c *roomCatchUps) wakeIn() time.Duration {
 	return max(earliest.Sub(now), time.Nanosecond)
 }
 
-// dueRooms takes the rooms whose retry is due out of the deferred set, for the wake to catch up.
 func (c *roomCatchUps) dueRooms() []string {
 	now := c.now()
 	c.mu.Lock()
@@ -646,8 +624,6 @@ func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	c.service.hooks.carryCatchUpCause(room, cause)
 }
 
-// settled ends room's run of tries that reached no verdict, and any retry still waiting for it:
-// the try that got here answered for the room.
 func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
