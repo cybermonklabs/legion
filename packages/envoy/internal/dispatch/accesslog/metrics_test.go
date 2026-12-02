@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// observedSeries is what RequestDurationMetric holds for one label set: its count and its sum.
+// observedSeries is what a histogram holds for one label set: its count and its sum.
 type observedSeries struct {
 	count int64
 	sum   float64
@@ -26,22 +26,27 @@ type observedSeries struct {
 // registry's exposition text, and whether the text holds it at all.
 func requestSeries(t *testing.T, registry *metrics.Registry, method, route, code string) (observedSeries, bool) {
 	t.Helper()
-	labels := `{method="` + method + `",route="` + route + `",code="` + code + `"}`
+	return readObservedSeries(t, registry, RequestDurationMetric, `{method="`+method+`",route="`+route+`",code="`+code+`"}`)
+}
+
+// readObservedSeries reads one label set's count and sum from the histogram's exposition text.
+func readObservedSeries(t *testing.T, registry *metrics.Registry, metric, labels string) (observedSeries, bool) {
+	t.Helper()
 	var series observedSeries
 	found := false
-	for line := range strings.SplitSeq(string(registry.Text(RequestDurationMetric)), "\n") {
+	for line := range strings.SplitSeq(string(registry.Text(metric)), "\n") {
 		name, value, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
 		}
 		switch name {
-		case RequestDurationMetric + "_count" + labels:
+		case metric + "_count" + labels:
 			count, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
 				t.Fatalf("the count line %q: %v", line, err)
 			}
 			series.count, found = count, true
-		case RequestDurationMetric + "_sum" + labels:
+		case metric + "_sum" + labels:
 			sum, err := strconv.ParseFloat(value, 64)
 			if err != nil {
 				t.Fatalf("the sum line %q: %v", line, err)
@@ -106,6 +111,29 @@ func newObservedRig() observedRig {
 // serve serves request through route's line, observed, on w.
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
 	Observed(rig.observer, HandlerOn(route, handler, rig.clock)).ServeHTTP(w, request)
+}
+
+// TestAPrioritiesReadThatFailsIsTimedUnderItsForm holds that a failure still uses the form
+// the handler chose and the status class and time in the route's own series.
+func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
+	rig := newObservedRig()
+	const route = "/api/v2/priorities"
+	w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+	rig.serve(w, httptest.NewRequest(http.MethodGet, route+"?limit=0", nil), route, func(w http.ResponseWriter, r *http.Request) {
+		NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesSummary)
+		rig.clock.Advance(20 * time.Millisecond)
+		http.Error(w, "could not read priorities", http.StatusServiceUnavailable)
+		rig.clock.Advance(time.Second)
+	})
+
+	requireObserved(t, rig.registry, http.MethodGet, route, "5xx", 0.03)
+	const labels = `{api="v2",form="summary",code="5xx"}`
+	form, found := readObservedSeries(t, rig.registry, PrioritiesRequestDurationMetric, labels)
+	request, _ := requestSeries(t, rig.registry, http.MethodGet, route, "5xx")
+	if !found || form != request {
+		t.Fatalf("priorities %s: found %t with count %d and sum %g s, want %d and %g s",
+			labels, found, form.count, form.sum, request.count, request.sum)
+	}
 }
 
 // The state table of the request series (envoy_dispatch_http_request_duration_seconds): each

@@ -95,23 +95,24 @@ const (
 // The ids of the measures whose id names no family, route or probe line. Each id is stable: a
 // sibling's check reads a measure by it.
 const (
-	measureErrorsAll5xx    = "errors.all.5xx_rate"
-	measureLiveSocketP99   = "live.socket.p99"
-	measureLiveBusP99      = "live.bus.p99"
-	measureLiveUnstamped   = "live.unstamped"
-	measureDBCPUP95        = "db.cpu.p95_1m"
-	measureDBCPUMax        = "db.cpu.max_1m"
-	measurePodsRestarts    = "pods.restarts"
-	measureEffectsLost     = "effects.lost"
-	measureEffectsDoubled  = "effects.doubled"
-	measureEffectsGaps     = "effects.number_gaps"
-	measureEffectsCycles   = "effects.cross_project_cycles"
-	measureEffectsOrder    = "effects.out_of_order"
-	measureEffectsMissed   = "effects.missed_frames"
-	measureFamilyIDFormat  = "family.%s.%s.%s" // family, kind, statistic: family.issue-read.read.p95
-	measureRouteIDFormat   = "route.%s %s.%s"  // method, pattern, statistic: route.GET /api/v1/issues/{key}.p99
-	measureProbeIDFormat   = "probe.%s.leaks"  // family: probe.events.leaks
-	measureAgreementFormat = "series.agreement.%s.p95"
+	measureErrorsAll5xx       = "errors.all.5xx_rate"
+	measureLiveSocketP99      = "live.socket.p99"
+	measureLiveBusP99         = "live.bus.p99"
+	measureLiveUnstamped      = "live.unstamped"
+	measureDBCPUP95           = "db.cpu.p95_1m"
+	measureDBCPUMax           = "db.cpu.max_1m"
+	measurePodsRestarts       = "pods.restarts"
+	measureEffectsLost        = "effects.lost"
+	measureEffectsDoubled     = "effects.doubled"
+	measureEffectsGaps        = "effects.number_gaps"
+	measureEffectsCycles      = "effects.cross_project_cycles"
+	measureEffectsOrder       = "effects.out_of_order"
+	measureEffectsMissed      = "effects.missed_frames"
+	measureFamilyIDFormat     = "family.%s.%s.%s"     // family, kind, statistic: family.issue-read.read.p95
+	measureRouteIDFormat      = "route.%s %s.%s"      // method, pattern, statistic: route.GET /api/v1/issues/{key}.p99
+	measurePrioritiesIDFormat = "priorities.%s.%s.%s" // API, form, statistic: priorities.v1.summary.p95
+	measureProbeIDFormat      = "probe.%s.leaks"      // family: probe.events.leaks
+	measureAgreementFormat    = "series.agreement.%s.p95"
 )
 
 // measure is one named measure of the run.

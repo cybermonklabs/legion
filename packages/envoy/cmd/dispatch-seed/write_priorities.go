@@ -59,12 +59,10 @@ func sqlStatusList(statuses []string) string {
 
 // priorityMemberTerms are the issues that advance each priority, as the route resolves them: the
 // relations stated now, and every issue below one of those, since a child inherits the priorities
-// of the issues above it. It is api/priority_queries.go's priorityMemberTerms over the whole
-// database rather than over the relations one request read, and the descent is bounded by
-// parentChainCap, the deepest chain this command writes, rather than by the server's
-// parentDepthCap: a descendant below that bound is one the seeded corpus does not hold.
+// of the issues above it. The report walks the base tables rather than reading the route's
+// projection. It descends no more than parentChainCap, the deepest chain this command writes.
 //
-// `stated` is the route's own reading of the log (members_seed of priorityMemberTerms): the
+// `stated` uses the same rule as the projection:
 // newest tuple of each (issue, priority) pair, read by prioritystore.AdvancesTupleRead, kept when
 // it asserts the relation and its priority is live. Taking every asserted tuple instead would
 // count a relation a later tuple retracted, and a relation to a deleted priority, both of which

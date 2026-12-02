@@ -124,7 +124,7 @@ type recorder struct {
 	closedByClient bool
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
-	// observer times the request into RequestDurationMetric (Observed), nil when nothing does,
+	// observer times the request into the request histograms (Observed), nil when nothing does,
 	// and clock, start, route and method are what it reads, set only beside it. committed is set
 	// once the response's status and headers are fixed, by a WriteHeader of a final status or by
 	// its first byte, and streaming then says whether the response streams (streams). lastWrite
@@ -140,6 +140,8 @@ type recorder struct {
 	streaming bool
 	lastWrite time.Time
 	observed  bool
+	// priorities holds the form the handler chose, if it chose one (NotePrioritiesForm).
+	priorities prioritiesLabels
 }
 
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
@@ -302,7 +304,7 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, cmp.Or(rec.status, http.StatusOK), rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.route, cmp.Or(rec.status, http.StatusOK), rec.clock.Now().Sub(rec.start), rec.priorities)
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
@@ -467,6 +469,15 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// NotePrioritiesForm records the form the handler chose before running the read, so a failed
+// read is timed under the form it tried. Call it on the handler's goroutine before any write.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+	}
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -552,7 +563,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		if aborted {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, route, observed, end.Sub(rec.start))
+		rec.observer.observe(rec.method, route, observed, end.Sub(rec.start), rec.priorities)
 	}
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent

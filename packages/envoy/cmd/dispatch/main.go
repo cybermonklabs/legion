@@ -193,7 +193,7 @@ type bootConfig struct {
 	// TestRouteHooks are the load test's route hooks, DISPATCH_TEST_ROUTE_DELAY and
 	// DISPATCH_TEST_PLANT_ITEM, each only under the test hooks (testRouteHooks); zero sets none.
 	TestRouteHooks api.TestRouteHooks
-	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the four load-test
+	// FinalMetricsLog is DISPATCH_FINAL_METRICS_LOG=1: the shutdown ends with the five load-test
 	// series written to the log (writeFinalMetrics).
 	FinalMetricsLog bool
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
@@ -841,7 +841,7 @@ func main() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
-	// The load test's four series (README, "/metrics"): every pool's waits for a connection, and
+	// The load test's five series (README, "/metrics"): every pool's waits for a connection, and
 	// every live delivery timed from its commit, which the broker stamps once each write commits
 	// and this process sends to every other on dispatch_event_commits, in one statement after each
 	// committing write. The stamp listener and the sender run on a context of their own, past the

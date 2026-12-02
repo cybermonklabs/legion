@@ -11,9 +11,11 @@
 -- Every moment of an issue, a priority and an advances tuple is a fixed time before the moment
 -- the corpus is written, so a close in the last 7 days reads as one whenever the run is.
 --
--- One setting names the projects the caller wrote before this file runs:
+-- The caller sets the projects and may set a multiplier before this file runs:
 --   priorities_read_corpus.projects  the keys of the 23 projects that hold issues, the largest
 --                                    first, comma-separated.
+--   priorities_read_corpus.multiple  copies of the issues (default 1), each with its own numbers,
+--                                    parents, relations, events and asks under the same priorities.
 -- Each stands with its first issue, <key>-1: open, in triage, under no priority, with the one
 -- event of its creation and its newest-event pair unwritten, which is the one thing
 -- 20261125144002's fill then writes (fillNewestEventPairs). Issue number n + 1 of a project is
@@ -24,8 +26,7 @@
 --
 --   * 15,771 issues over 23 projects that hold one, in production's spread: 6,796 in the largest,
 --     then 2,634, 2,082, 1,909, 1,043, 987, 96, 49, 38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2,
---     1 and 1. The largest holds 43% of them, as production's does, which is what the generic
---     plan's estimate for member_issue runs through (`project_key = any($2)`).
+--     1 and 1. The largest holds 43% of them, as production's does.
 --   * 14 live priorities and 6 gone ones. 874 issues state an `advances` relation of their own,
 --     one live priority each: those are the walk's seeds. The walk down the parent links from
 --     them is 10 levels deep (11 steps) and holds 874, 4,174, 3,601, 1,950, 430, 151, 56, 38, 38,
@@ -100,7 +101,8 @@
 create temp table corpus_counts as
 select now() as written_at, 14 as priorities, 6 as gone,
        531 as claimed, 72 as asks, 1840 as closed_recently, 1476 as closed_recently_unadvanced,
-       164 as on_gone, 154 as gone_retracted;
+       164 as on_gone, 154 as gone_retracted,
+       coalesce(nullif(current_setting('priorities_read_corpus.multiple', true), '')::int, 1) as multiple;
 
 -- The projects, in the order the caller wrote them, with the issues production holds in each.
 -- Each project's first issue is the caller's, so this file writes one fewer, and `start` is where
@@ -354,7 +356,8 @@ select l.id, l.part, l.project, l.number, l.key, l.parent_key, l.status, l.claim
        coalesce(l.closed_at, l.opened_at + interval '2 hours') as updated_at,
        l.closed_at,
        drawn.events,
-       case when l.status in ('backlog', 'icebox') then 2 + floor(l.move_place * (drawn.events - 1))::int end as moved_at
+       case when l.status in ('backlog', 'icebox') then 2 + floor(l.move_place * (drawn.events - 1))::int end as moved_at,
+       l.key as base_key, 0 as copy
 from lived l
 -- The quantile at the place: log-linear through 1 at 0, production's p50 of 15, and 120 at 0.9,
 -- 300 at 0.99 and 500 at the top, which are production's p90, p99 and most cut to what the build
@@ -367,6 +370,41 @@ cross join lateral (
     when l.events_place < 0.99 then 120 * power(300 / 120.0, (l.events_place - 0.9) / 0.09)
     else 300 * power(500 / 300.0, (l.events_place - 0.99) / 0.01) end)::int) as events
 ) drawn;
+
+-- Each copy occupies the next block of numbers in its project. A parent gets the offset
+-- of its own project, even when its child is in another one.
+insert into corpus_issues
+select i.id, i.part, i.project, offset_issue.number, i.project || '-' || offset_issue.number,
+       parent.project || '-' || (parent.number + copies.n * (parent_project.written + 1)),
+       i.status, i.claimed, i.asked, i.vector, i.title, i.created_at, i.updated_at, i.closed_at, i.events,
+       i.moved_at, i.base_key, copies.n
+from corpus_issues i
+join corpus_projects project on project.key = i.project
+left join corpus_issues parent on parent.key = i.parent_key
+left join corpus_projects parent_project on parent_project.key = parent.project
+cross join corpus_counts c
+cross join lateral generate_series(1, c.multiple - 1) copies(n)
+cross join lateral (select i.number + copies.n * (project.written + 1) as number) offset_issue;
+
+-- Copy the issues the caller wrote too, with their one creation event. At multiple 1
+-- these inserts have no rows, leaving the original first issues for the event-pair fill.
+create temp table corpus_first_issue_copies as
+select p.key as project, p.key || '-1' as source_key, 1 + copies.n * (p.written + 1) as number,
+       p.key || '-' || (1 + copies.n * (p.written + 1)) as key
+from corpus_projects p
+cross join corpus_counts c
+cross join lateral generate_series(1, c.multiple - 1) copies(n);
+
+insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at, last_seq)
+select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
+       lpad(copy.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || copy.key),
+       i.created_at, i.updated_at, i.last_seq
+from corpus_first_issue_copies copy join issues i on i.key = copy.source_key;
+
+insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
+select copy.key, e.seq, e.type, e.actor, e.payload || jsonb_build_object('key', copy.key, 'number', copy.number),
+       e.notify, e.published_at, e.created_at, array['notifications.dispatch.issue.' || copy.key || '.' || e.type]
+from corpus_first_issue_copies copy join events e on e.issue_key = copy.source_key and e.seq = 1;
 
 create index corpus_issues_key on corpus_issues (key);
 
@@ -466,7 +504,7 @@ where n.kind = 'priority' and n.id = written.from_id;
 -- that has gone, so that those counts are production's and no draw is random.
 create temp table corpus_relations as
 select i.key, t.stated as priority, i.created_at,
-       row_number() over (order by md5('priorities-read-corpus relation/' || i.key)) as own
+       row_number() over (partition by i.copy order by md5('priorities-read-corpus relation/' || i.base_key)) as own
 from corpus_issues i
 join corpus_tree t on t.id = i.id
 where t.stated is not null;
@@ -657,5 +695,5 @@ where i.key = c.key;
 
 drop table corpus_counts, corpus_projects, corpus_levels, corpus_blocks, corpus_gen, corpus_seeds,
   corpus_block_nodes, corpus_tree, corpus_shares, corpus_roles, corpus_broods,
-  corpus_unadvanced_parent, corpus_placed, corpus_issues, corpus_relations, corpus_issue_terms,
+  corpus_unadvanced_parent, corpus_placed, corpus_issues, corpus_first_issue_copies, corpus_relations, corpus_issue_terms,
   corpus_vectors;

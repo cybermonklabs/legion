@@ -386,8 +386,8 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // `advances` groups the two back onto the subject. The ids are the asserted relations to live
 // priorities alone: a relation whose last word is a retraction is no relation now, and a priority
 // whose state is `gone` is no priority, so the join to priority_nodes leaves it out of both
-// lists, as issueAdvancesFilterTerms' join leaves it out of the filter and priorityMemberTerms
-// out of the priorities read. Without it the issue read and every listing row would name a
+// lists, as issueAdvancesFilterTerms' join leaves it out of the filter and the priorities read
+// restricts the projection to live ids. Without it the issue read and every listing row would name a
 // priority that `advances=none` and the first fault already count as none. Depth 0 answers the
 // issue's own ids and the revision, and every greater depth answers what it inherits.
 //
@@ -584,8 +584,7 @@ func issueAdvancesFilterTermsJoining(live string) string {
 // issues to read. An issue carries every priority it or an issue above it states, so a relation
 // is carried from above exactly when an issue on the stating issue's parent chain states the same
 // priority. The listing's `?own=true` (issueAdvancesFilterTerms) reads it; the second fault of the
-// priorities read writes the same rule over its own seed, shaped for its plans
-// (priorityBacklogTerms).
+// priorities read takes the same rule from the own and carried flags in priority_members.
 //
 // `advances_above` climbs from each key to every issue above it, bounded by parentDepthCap like
 // every walk of the chain, so a raced reparent that ever committed a cycle still terminates.

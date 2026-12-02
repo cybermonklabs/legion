@@ -40,9 +40,8 @@ const backlogMoveProject = "BACK"
 
 // The two priorities of the corpus: one stated on a root whose children stand in backlog or
 // icebox, so that work advances it by inheritance, and one stated on each issue in backlog or
-// icebox of its own. The second fault lists an issue that states a priority no issue above it
-// carries (priorityBacklogTerms), so of the root's children in backlog or icebox it lists only the
-// one that states the second priority as well; the listing reads the move of every one of them.
+// icebox of its own. The fault reads the projected origins, so it lists only the child that
+// states the second priority as well. The listing reads the move of every parked child.
 const (
 	backlogMoveFleetPriority = "backlog-the-fleet"
 	backlogMoveOwnPriority   = "backlog-on-its-own"
@@ -386,10 +385,35 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 	corpus := seedBacklogMoveCorpus(t)
 	settleSpeedCorpus(t, corpus.database)
 	checkedPlan := func(t testing.TB, plan json.RawMessage, part, subject string) json.RawMessage {
+		t.Helper()
 		if part == "" {
 			return plan
 		}
-		return planSubplan(t, plan, part, subject)
+		var found json.RawMessage
+		var visit func(json.RawMessage)
+		visit = func(raw json.RawMessage) {
+			var node struct {
+				Name  string            `json:"Subplan Name"`
+				Plans []json.RawMessage `json:"Plans"`
+			}
+			if err := json.Unmarshal(raw, &node); err != nil {
+				t.Fatalf("decode the plan of %s: %v", subject, err)
+			}
+			if node.Name == part {
+				if found != nil {
+					t.Fatalf("%s has more than one plan for %s:\n%s", subject, part, plan)
+				}
+				found = raw
+			}
+			for _, child := range node.Plans {
+				visit(child)
+			}
+		}
+		visit(plan)
+		if found == nil {
+			t.Fatalf("%s has no plan for %s:\n%s", subject, part, plan)
+		}
+		return found
 	}
 	ctx := context.Background()
 	keys := explaintest.NewIndexKeys(corpus.database.Pool)

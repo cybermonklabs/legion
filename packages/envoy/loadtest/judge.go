@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,19 +21,22 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// loadgen judge reads a run's four series from each Dispatch process (metrics.go's sampler), the
+// loadgen judge reads a run's five series from each Dispatch process (metrics.go's sampler), the
 // clone's CPU (cloudsqlcpu.go) and its statements (pgstats.go), and writes the report of named
 // measures (K5, report.go): a verdict per family and kind, per route of more than 1,000 requests a
-// day, the global error rate, live delivery, the database's CPU and the pod restarts, each gated,
-// and the probe lines of Part E. It exits 0 when every gated measure passes, 1 naming each that
-// fails, 2 naming each that is unmeasured and none fails (reportExit).
+// day, per priorities form the replay offered, the global error rate, live delivery, the
+// database's CPU and the pod restarts, each gated, and the probe lines of Part E. It exits 0 when
+// every gated measure passes, 1 naming each that fails, 2 naming each that is unmeasured and none
+// fails (reportExit).
 
-// httpDurationMetric, poolAcquireMetric and liveDeliveryMetric are the three histograms the judge
-// reads, and oldestUnsentMetric the gauge; the server's own names (internal/dispatch).
+// httpDurationMetric, prioritiesDurationMetric, poolAcquireMetric and liveDeliveryMetric are the
+// four histograms the judge reads, and oldestUnsentMetric the gauge; the server's own names
+// (internal/dispatch).
 const (
-	httpDurationMetric = accesslog.RequestDurationMetric
-	poolAcquireMetric  = store.PoolAcquireMetric
-	liveDeliveryMetric = events.LiveDeliveryMetric
+	httpDurationMetric       = accesslog.RequestDurationMetric
+	prioritiesDurationMetric = accesslog.PrioritiesRequestDurationMetric
+	poolAcquireMetric        = store.PoolAcquireMetric
+	liveDeliveryMetric       = events.LiveDeliveryMetric
 )
 
 // routeDailyJudged is the requests a day a route needs in the mix's source day to be judged on its
@@ -65,6 +70,7 @@ const cpuMinuteCompleteness = 0.90
 // diagnostics R3 asks for beside the gated verdicts, the window's top statements, the maximum
 // outbox oldest-unsent gauge, the lock waits, Cloud SQL's disk operations, the replay's per-entry
 // offered/sent/answered/dropped counts, and the exact p95 of the copy's request lines per family.
+// The replay's entries also name the priorities forms it offered, each judged on its own.
 type judgeInput struct {
 	Window             windowSeries
 	Families           []routeClass
@@ -136,7 +142,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 			measures = append(measures, unmeasured(id, unitRatio, errorShareLimitFamily))
 			continue
 		}
-		measures = append(measures, errorShareMeasure(id, in.Window.Delta, keepFamily(family), errorShareLimitFamily))
+		measures = append(measures, errorShareMeasure(id, in.Window.Delta, httpDurationMetric, keepFamily(family), errorShareLimitFamily))
 	}
 
 	// Per route of more than 1,000 a day in the mix's source day.
@@ -159,11 +165,40 @@ func runJudgeMeasures(in judgeInput) []measure {
 			percentileMeasure(id99, h, 0.99, p99Limit))
 	}
 
+	// Per priorities form the replay offered, even if no request reached the server.
+	seenForms := make(map[[2]string]bool, 4)
+	for _, entry := range in.Entries {
+		if entry.Offered <= 0 {
+			continue
+		}
+		api, form := prioritiesEntryForm(entry.Entry)
+		key := [2]string{api, form}
+		if api == "" || seenForms[key] {
+			continue
+		}
+		seenForms[key] = true
+		// A priorities read is a read of the other family (families.go), held to the read limits.
+		p95Limit, p99Limit := percentileLimitsFor(familyOther, kindRead)
+		const errorLimit, metric = errorShareLimitFamily, prioritiesDurationMetric
+		id95 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p95")
+		id99 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p99")
+		id5xx := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "5xx_rate")
+		if in.Window.Unmeasured {
+			measures = append(measures, unmeasured(id95, unitSeconds, p95Limit),
+				unmeasured(id99, unitSeconds, p99Limit), unmeasured(id5xx, unitRatio, errorLimit))
+			continue
+		}
+		keep := func(labels map[string]string) bool { return labels["api"] == api && labels["form"] == form }
+		h := aggregateHistogram(in.Window.Delta, metric, keep)
+		measures = append(measures, percentileMeasure(id95, h, 0.95, p95Limit),
+			percentileMeasure(id99, h, 0.99, p99Limit), errorShareMeasure(id5xx, in.Window.Delta, metric, keep, errorLimit))
+	}
+
 	// The global 5xx rate.
 	if in.Window.Unmeasured {
 		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal))
 	} else {
-		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, func(map[string]string) bool { return true }, errorShareLimitGlobal))
+		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, httpDurationMetric, func(map[string]string) bool { return true }, errorShareLimitGlobal))
 	}
 
 	// Live delivery, socket and bus.
@@ -389,6 +424,32 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 	}
 }
 
+// prioritiesEntryForm reads the API version and form from a replay entry's name, with the same
+// form rules as the two priorities handlers, as the labels the server's series carries
+// (accesslog's Label). A non-priorities entry returns neither label.
+func prioritiesEntryForm(entry string) (api, form string) {
+	route, rawQuery, _ := strings.Cut(entry, "?")
+	switch route {
+	case "GET /api/v1/priorities":
+		query, _ := url.ParseQuery(rawQuery)
+		summary := query.Get("summary") == "true"
+		return accesslog.PrioritiesV1.Label(), accesslog.PrioritiesForm(summary).Label()
+	case "GET /api/v2/priorities":
+		query, _ := url.ParseQuery(rawQuery)
+		if limit, err := strconv.Atoi(query.Get("limit")); len(query["limit"]) != 1 || err != nil || limit != 0 {
+			return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
+		}
+		for _, value := range query["include"] {
+			if slices.Contains(strings.Split(value, ","), "fault_issues") {
+				return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
+			}
+		}
+		return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesSummary.Label()
+	default:
+		return "", ""
+	}
+}
+
 // distinctFamilies are the families of classes, in the order they first appear.
 func distinctFamilies(classes []routeClass) []routeFamily {
 	var out []routeFamily
@@ -421,10 +482,11 @@ func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure
 	}
 }
 
-// errorShareMeasure is the 5xx share of the series keep accepts over their total, held at limit.
-func errorShareMeasure(id string, delta map[string]float64, keep func(map[string]string) bool, limit float64) measure {
-	total := aggregateHistogram(delta, httpDurationMetric, keep).Count
-	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
+// errorShareMeasure is the 5xx share of metric's series keep accepts over their total, held at
+// limit.
+func errorShareMeasure(id string, delta map[string]float64, metric string, keep func(map[string]string) bool, limit float64) measure {
+	total := aggregateHistogram(delta, metric, keep).Count
+	fives := aggregateHistogram(delta, metric, func(labels map[string]string) bool {
 		return keep(labels) && labels["code"] == "5xx"
 	}).Count
 	l := limit
@@ -506,7 +568,7 @@ func runJudge(args []string) error {
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
-		fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
+		fmt.Fprintln(fs.Output(), "Reads the run's five series, the clone's CPU and the probe report from the step and writes")
 		fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured.")
 		fs.PrintDefaults()
 	}

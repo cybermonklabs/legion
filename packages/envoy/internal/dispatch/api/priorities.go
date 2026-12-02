@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -171,7 +172,9 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 			projects = append(projects, named)
 		}
 	}
-	body, _, err := s.readPriorities(r.Context(), projects, query.Get("summary") == "true")
+	summary := query.Get("summary") == "true"
+	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
+	body, _, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

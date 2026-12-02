@@ -19,10 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The four series a load test judges this server by (cmd/dispatch/README.md, "/metrics"), in the
+// The five series a load test judges this server by (cmd/dispatch/README.md, "/metrics"), in the
 // order its final lines write them.
 var loadTestSeries = []string{
 	accesslog.RequestDurationMetric,
+	accesslog.PrioritiesRequestDurationMetric,
 	store.PoolAcquireMetric,
 	outbox.OldestUnsentMetric,
 	events.LiveDeliveryMetric,
@@ -113,7 +114,7 @@ func mountedMethods() []string {
 // publishes still need, before each one still waiting is observed in the top bucket.
 const finalStampWait = 2 * time.Second
 
-// finalMetricsMessage is the prefix of each final line: one line of the four series' exposition
+// finalMetricsMessage is the prefix of each final line: one line of the five series' exposition
 // text follows it. finalMetricsEnd is the line after the last.
 const (
 	finalMetricsMessage = "dispatch: final metrics "
@@ -129,7 +130,7 @@ func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.
 	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete) }
 }
 
-// writeFinalMetrics writes the four series to logger once the shutdown is over, so a process that
+// writeFinalMetrics writes the five series to logger once the shutdown is over, so a process that
 // ends inside a load test's measured window still counts to its end: it waits up to
 // finalStampWait for the stamps its waiting deliveries need, observes each one still waiting in
 // the top bucket (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per

@@ -145,9 +145,20 @@ Both fields are always written, null where there is none, because the Legion dae
 The Inbox's order and its Mark all read, the replies' rows, the open asks' order, the Legion board and the architecture tree read the resolved priority. On the delivery timeline, a pull request's priority label and facet read it through `refs.IssuePriorityTerms` (`deliveryIssueFacts`). The unowned P0 list and the live marks read the open P0 issues through `dispatch-delivery`'s descent from the issues whose own priority is 0 (`delivery.ListUnownedP0`, `delivery.OpenP0Keys`).
 A write of an issue's own priority or of its parent that moves what the issue passes down appends one quiet `issue.updated` on each issue under it that takes its priority from it, in the write's transaction and with the writer as its actor (`queueInheritedPriorityEvents`, `issue_patch.go`).
 Its `changed` names `resolved_priority`, `priority_from` or both, and nothing else, which is what `events.Quiet` reads.
-Every `PATCH` that names a priority or a parent, each step of a status change that unlinks a child, and every create under a parent take the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite`), so two such writes run one after the other.
-Under that lock the write reads the issues under it that take their priority from it (`refs.IssueInheritingDescendantRows`), and it takes their owner locks in its one lock call, so the transaction holds the owner of every event it appends before its first append.
-A write that moves nothing the issue passes down reads and locks none of them: under that lock it reads what it moves once (`readPriorityMove`, `p0_scope.go`), and the descendants it reads, the `changed` of their events and the check of its move or clear all follow from that one read. A close from a credential without `p0` that names priority 0, clears the own priority or names a parent also reads the move once before that lock, on the pool (`refuseP0BeforeSettlement`).
+Every `PATCH` that names a priority, a parent or `advances`, each step of a status change that unlinks a child, and every create under a parent or with `advances` entries take the deployment's dependency lock before any owner lock (`lockIssueDependencyWrite`), so two such writes run one after the other.
+The trigger that refreshes `priority_members` takes the same lock, which this build's `advances` write already holds when the trigger runs (`dispatch-store`).
+When a parent or numeric priority write changes the resolved priority or its source that the issue passes down, the write reads the descendants that inherit it under the dependency lock (`refs.IssueInheritingDescendantRows`).
+It takes their owner locks in its one lock call, so the transaction holds the owner of every event it appends before its first append.
+When neither value changes, that event step reads no descendants and takes none of their owner locks.
+It decides from one read under the dependency lock (`readPriorityMove`, `p0_scope.go`), which also gives the events their `changed` fields and the move or clear its `p0` check.
+A close from a credential without `p0` that names priority 0, clears the own priority or names a parent also reads the move once before that lock, on the pool (`refuseP0BeforeSettlement`).
+
+`GET /api/v1/priorities` and `GET /api/v2/priorities` read the live priorities in one round trip (`prioritystore.List`) and the work and faults in another (`readPriorities`, `priority_queries.go`).
+The second statement reads `priority_members` and the partial index `issues_open_in_flight` to count work and find the faults without walking any parent link for membership.
+Neither statement names any of the owner-run functions that keep the projection.
+The full form still climbs the parents of the parked issues it lists, only to fill their own and inherited `advances` entries as an issue read does (`issueAdvancesTerms`).
+The summary (`summary=true` in v1, `limit=0` without `include=fault_issues` in v2) counts only the two faults and walks no parent link (`prioritySummaryQuery`).
+Before it reads, each of the two handlers notes its API version and form on its request (`accesslog.NotePrioritiesForm`), and the access log's observer times the request into `envoy_dispatch_priorities_request_duration_seconds{api, form, code}` with the time it gives the request series.
 
 The OAuth scope `p0` opens no route: it lets a write make work P0.
 A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0, from none or from another value.

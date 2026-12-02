@@ -1004,6 +1004,119 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	}
 }
 
+// TestAnAdvancesWriteTakesTheDeploymentDependencyLock holds the deployment lock while
+// an advances PATCH and create try to write. A title-only PATCH on the same issue
+// must finish before the lock is released.
+func TestAnAdvancesWriteTakesTheDeploymentDependencyLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	key := createListedIssues(t, handler, "CORE", 1)[0]
+	createTestProject(t, handler, "SIDE")
+	priority := createTestPriority(t, handler, map[string]any{
+		"id": "dependency-lock", "title": "Dependency lock", "description": "# Why\n\nOrder the writes.",
+	}, "alice").ID
+
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if err := lockDeploymentIssueDependencies(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each request has one backend of its own, so its wait cannot be mistaken for another's.
+	type write struct {
+		name     string
+		pid      uint32
+		answered chan *httptest.ResponseRecorder
+		response *httptest.ResponseRecorder
+		status   int
+	}
+	start := func(name, method, target string, body map[string]any, status int) write {
+		callHandler, pid := oneConnectionHandler(t, deps)
+		request := newDispatchRequest(t, method, target, body, "alice").WithContext(ctx)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			callHandler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		return write{name: name, pid: pid, answered: answered, status: status}
+	}
+	writes := []write{
+		start("PATCH with advances", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"advances": []string{priority}}, http.StatusOK),
+		start("create with advances", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "SIDE", "title": "A new issue advances the priority", "advances": []string{priority}, "force": true,
+		}, http.StatusCreated),
+	}
+	for i := range writes {
+		call := &writes[i]
+		response, early := storetest.WaitForQueuedBehind(t, gate, call.pid, call.answered)
+		if early {
+			call.response = response
+			t.Errorf("%s answered %d without waiting on the deployment dependency lock", call.name, response.Code)
+			continue
+		}
+		blockers, onDeployment, err := readDeploymentDependencyWait(ctx, database, call.pid)
+		if err != nil {
+			t.Fatalf("read %s's deployment dependency wait: %v", call.name, err)
+		}
+		if !onDeployment || !slices.Contains(blockers, int32(gate.Conn().PgConn().PID())) {
+			t.Errorf("%s is not directly waiting on the deployment dependency lock", call.name)
+		}
+	}
+
+	const title = "The title changes without the dependency lock"
+	titleOnly := start("title-only PATCH", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": title}, http.StatusOK)
+	titleResponse, titleEarly := storetest.WaitForQueuedBehind(t, gate, titleOnly.pid, titleOnly.answered)
+	if !titleEarly {
+		t.Error("title-only PATCH waited on the deployment dependency lock")
+	} else if titleResponse.Code != titleOnly.status || decodeBody[model.Issue](t, titleResponse).Title != title {
+		t.Errorf("title-only PATCH under the deployment dependency lock: %d %s", titleResponse.Code, titleResponse.Body.String())
+	} else {
+		t.Log("title-only PATCH finished while the deployment dependency lock was held")
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !titleEarly {
+		awaitResponse(t, titleOnly.answered)
+	}
+	for _, call := range writes {
+		response := call.response
+		if response == nil {
+			response = awaitResponse(t, call.answered)
+		}
+		if response.Code != call.status {
+			t.Errorf("%s: status=%d body=%s, want %d", call.name, response.Code, response.Body.String(), call.status)
+			continue
+		}
+		key := decodeBody[model.Issue](t, response).Key
+		if got := readTestIssue(t, handler, key).Advances; !slices.Equal(got, []model.IssueAdvance{{ID: priority}}) {
+			t.Errorf("%s stored advances %v, want its own %q", call.name, got, priority)
+		}
+	}
+}
+
+// readDeploymentDependencyWait reads the backend's direct blockers and whether its queued
+// request is for the advisory lock taken by lockDeploymentIssueDependencies.
+func readDeploymentDependencyWait(ctx context.Context, database *store.Store, pid uint32) ([]int32, bool, error) {
+	var blockers []int32
+	var onDeployment bool
+	err := database.Pool.QueryRow(ctx, `
+		select pg_blocking_pids(a.pid), exists (
+			select from pg_locks
+			where database = (select oid from pg_database where datname = current_database())
+				and pid = a.pid and locktype = 'advisory' and not granted
+				and classid = hashtext('dispatch-issue-dependencies-deployment')::oid and objid = 0 and objsubid = 2
+		)
+		from pg_stat_activity a where a.datname = current_database() and a.pid = $1
+	`, int32(pid)).Scan(&blockers, &onDeployment)
+	return blockers, onDeployment, err
+}
+
 // requireOwnerLockOrder fails the test unless the issues keys name are in the order
 // store.LockOwners takes their locks, the order of the hashtext of `issue:<key>`: a scenario that
 // gates the first lock a write takes, or the lock it holds while it waits for another, rests on it.

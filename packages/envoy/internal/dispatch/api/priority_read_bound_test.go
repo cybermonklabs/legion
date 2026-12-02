@@ -41,10 +41,9 @@ const (
 //	c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms>
 //
 // where db is the database's time a read, executing and planning, summed over the read's
-// statements, and beside it each statement's database time, its EXPLAIN time and shared buffers,
-// the walk's share of both (prioritiesStatementPlan.walk), each part's time and shared buffers
-// (prioritiesStatementPlan.partsRead), and its plan. It fails on a wrong answer, on JIT not off,
-// on a database time it cannot read and on a read under another plan.
+// statements, and beside it each statement's database time, its EXPLAIN time, its plan and
+// shared buffers for the whole plan and each of its parts. It fails on a wrong answer, on JIT
+// not off, on a database time it cannot read and on a read under another plan.
 //
 // It also holds the shape of each read, and prints it for each form and plan, as c-both-forms'
 // step reads it:
@@ -53,9 +52,9 @@ const (
 //
 // statements and round_trips are what the server sent for the counted read, as the trace of
 // TestPrioritiesReadSpeed counts them (speedTrace), and event_probes the runs of every scan of
-// events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). The seed ran
-// the fill, so this is the steady state: the test fails where a form sends other than 2
-// statements in 2 round trips, and where it probes an event.
+// events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). The newest
+// event must come from the projection alone, including when the source row's cached pair is
+// stale. Each form must send exactly 2 statements in 2 round trips and probe no newest event.
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the
@@ -126,7 +125,7 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, statements, roundTrips := served.warm(t, target)
-	if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary); len(faults) > 0 {
+	if faults := readCorpusAnswerFaults(decodeBody[model.Priorities](t, answer), form.summary, 1); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
 	}
 
@@ -163,23 +162,22 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 		plans[index] = served.explain(t, statement)
 	}
 
-	sorted := slices.Clone(reads)
-	slices.Sort(sorted)
-	p50, p90 := nearestRank(sorted, 0.5), nearestRank(sorted, prioritiesReadQuantile)
+	slices.Sort(reads)
+	p50, p90 := nearestRank(reads, 0.5), nearestRank(reads, prioritiesReadQuantile)
 	perRead := (executing + planned) / prioritiesReadReads
 	fmt.Printf("c-both-forms: reading: form=%s plan=%s p50=%.1f p90=%.1f db=%.1f\n",
 		form.name, served.plan.name, readMilliseconds(p50), readMilliseconds(p90), perRead)
 	t.Logf("%s: %d reads of %s through the server on one connection after %d warm ones: p50 %.1f ms, p90 %.1f ms, fastest %.1f ms, slowest %.1f ms; the database's time %.1f ms a read, %.1f executing and %.1f planning (pg_stat_statements, %d statements a read)",
 		described, len(reads), target, prioritiesReadWarmReads, readMilliseconds(p50), readMilliseconds(p90),
-		readMilliseconds(sorted[0]), readMilliseconds(sorted[len(sorted)-1]), perRead,
+		readMilliseconds(reads[0]), readMilliseconds(reads[len(reads)-1]), perRead,
 		executing/prioritiesReadReads, planned/prioritiesReadReads, len(statements))
 	for index, statement := range statements {
 		plan := plans[index]
 		counted := database[index]
-		t.Logf("c-both-forms: statement: form=%s plan=%s %s: the database's time %.2f ms a read (%.2f executing, %.2f planning, %d calls); EXPLAIN (ANALYZE, BUFFERS) %.1f ms executing and %.1f planning, %.0f shared buffers (hit %.0f, read %.0f); %s\n%s",
+		t.Logf("c-both-forms: statement: form=%s plan=%s %s: the database's time %.2f ms a read (%.2f executing, %.2f planning, %d calls); EXPLAIN (ANALYZE, BUFFERS) %.1f ms executing and %.1f planning, %.0f shared buffers (hit %.0f, read %.0f)\n%s",
 			form.name, served.plan.name, statement.name,
 			(counted.executing+counted.planned)/float64(counted.calls), counted.executing/float64(counted.calls), counted.planned/float64(counted.calls), counted.calls,
-			plan.milliseconds, plan.planning, plan.buffers(), plan.hit, plan.read, plan.walk(), indentPlan(plan.text))
+			plan.milliseconds, plan.planning, plan.buffers(), plan.hit, plan.read, indentPlan(plan.text))
 		t.Logf("c-both-forms: parts: form=%s plan=%s %s: %s", form.name, served.plan.name, statement.name, plan.partsRead())
 	}
 
@@ -197,7 +195,7 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 		t.Errorf("%s sends %d statements in %d round trips, want %d in %d", form.called, len(statements), roundTrips, wantStatements, priorityReadRoundTrips)
 	}
 	if probes != 0 {
-		t.Errorf("%s under %s probes %s %.0f times, want 0 in steady state", form.called, served.plan.called, newestEventIndex, probes)
+		t.Errorf("%s under %s probes %s %.0f times, want 0 reads of the event of last_seq", form.called, served.plan.called, newestEventIndex, probes)
 	}
 	return prioritiesReadFormBuffers(t, form, statements, plans)
 }
