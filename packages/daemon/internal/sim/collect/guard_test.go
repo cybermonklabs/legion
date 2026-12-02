@@ -16,7 +16,7 @@ func TestTheGuardKillsACommandPastTheMemoryCap(t *testing.T) {
 	t.Parallel()
 	const held = 2 << 20
 	guard := &gitGuard{limit: 1 << 20, rss: func(int) int64 { return held }}
-	run := guard.run(context.Background(), exec.Command("sleep", "60"), time.Minute, nil)
+	run := guard.run(context.Background(), exec.Command("sleep", "60"), time.Minute, nil, false)
 	if run.killed != raw.GitMemoryCap {
 		t.Errorf("the guard killed the command for %q, want %q", run.killed, raw.GitMemoryCap)
 	}
@@ -34,7 +34,7 @@ func TestTheGuardKillsACommandPastTheMemoryCap(t *testing.T) {
 func TestTheGuardKillsACommandPastItsTime(t *testing.T) {
 	t.Parallel()
 	guard := &gitGuard{limit: DefaultMemoryCap}
-	run := guard.run(context.Background(), exec.Command("sleep", "60"), 50*time.Millisecond, nil)
+	run := guard.run(context.Background(), exec.Command("sleep", "60"), 50*time.Millisecond, nil, false)
 	if run.killed != raw.GitTimeout {
 		t.Errorf("the guard killed the command for %q, want %q", run.killed, raw.GitTimeout)
 	}

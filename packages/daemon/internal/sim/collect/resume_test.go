@@ -1,0 +1,414 @@
+package collect
+
+import (
+	"bytes"
+	"context"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+// A collection the deployment's broker cut off part way is run again with Resume: it reuses every
+// file the run before it wrote whole, sends neither Dispatch nor GitHub a request whose answer
+// one of those files holds, and leaves the raw directory an uninterrupted collection of the same
+// window writes, byte for byte.
+func TestAResumedCollectionLeavesTheDirectoryAnUninterruptedOneLeaves(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, resumed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "resumed")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+
+	// The same window into another directory, with the fake GitHub refusing every read past the
+	// sixth, as the broker refused the reads of a collection whose grant had ended.
+	cfg := fixture.cfg
+	cfg.Out = resumed
+	fixture.refuseAfter(6)
+	if _, err := Collect(context.Background(), cfg); err == nil {
+		t.Fatal("the collection the fake GitHub refused ended with no error")
+	}
+	fixture.refuseAfter(0)
+	left := rawFiles(t, resumed)
+	for _, name := range []string{raw.RawLogFile, "events/ACME-1.jsonl", "pulls/acme__repo-1/10.json",
+		"timelines/acme__repo-1/10.jsonl", "runs/acme__repo-1/merge_group.jsonl"} {
+		if _, held := left[name]; !held {
+			t.Fatalf("the collection that stopped left %v; this test means nothing without %s among them",
+				slices.Sorted(maps.Keys(left)), name)
+		}
+	}
+	if _, held := left[raw.RawManifestFile]; held {
+		t.Fatalf("the collection that stopped wrote %s, and it did not finish", raw.RawManifestFile)
+	}
+
+	mark := fixture.mark()
+	cfg.Resume = true
+	collected, err := Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	for _, sent := range fixture.since(mark) {
+		name := answeredFile(sent)
+		if name == "" {
+			continue
+		}
+		if _, held := left[name]; held {
+			t.Errorf("the resumed collection read %s?%s again, whose answer the collection before it had written as %s",
+				sent.path, sent.query, name)
+		}
+	}
+	if collected.Reused == 0 {
+		t.Error("the resumed collection reused no file of the collection before it")
+	}
+	sameRawDirectories(t, whole, resumed)
+}
+
+// A collection's git phase merges each head with the base commits it meets and each pair of
+// pull requests whose stretches and paths meet, which is the longest part of a collection of a
+// busy repository. A resume whose directory holds a repository's git file and its pair verdicts
+// runs no git command of it at all: the readings and the verdicts it holds are git's own.
+func TestAResumeMergesARepositoryItHasAlreadyReadNoMore(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	before := rawFiles(t, out)
+	if len(fixture.gitCommands()) == 0 {
+		t.Fatal("the collection ran no git command, so this test means nothing")
+	}
+	// The manifest away: the collection it was written by reads as one that did not finish.
+	if err := os.Remove(filepath.Join(out, raw.RawManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, raw.RawManifestFile)
+
+	mark := len(fixture.gitCommands())
+	cfg := fixture.cfg
+	cfg.Resume = true
+	collected, err := Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	if ran := fixture.gitCommands()[mark:]; len(ran) > 0 {
+		t.Errorf("the resumed collection ran %d git commands of a repository whose git file it holds: %v", len(ran), ran)
+	}
+	if collected.Verdicts == 0 || collected.Pairs == 0 {
+		t.Errorf("the resumed collection counted %d verdicts and %d pairs merged, want the counts of the readings "+
+			"its directory holds", collected.Verdicts, collected.Pairs)
+	}
+	after := rawFiles(t, out)
+	delete(after, raw.RawManifestFile)
+	for name, content := range before {
+		if !bytes.Equal(after[name], content) {
+			t.Errorf("the resumed collection changed %s, which the collection before it had written whole", name)
+		}
+	}
+}
+
+// A raw directory an older collector left holds no marker of its own and no manifest, and the
+// stop that left it could have cut its last file in the middle of a line, which no reader parses,
+// or at a line boundary, which parses whole and is short all the same. A resume of it takes every
+// file whose lines parse that was written more than a minute before the directory's newest file,
+// reads the other two again, says on its standard error that it holds the directory for an
+// unfinished collection of an older collector, and leaves what an uninterrupted collection writes.
+func TestAResumeOfAnOlderDirectoryReadsAgainWhatAStopCouldHaveCut(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, older := filepath.Join(dirs, "whole"), filepath.Join(dirs, "older")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	cfg := fixture.cfg
+	cfg.Out = older
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the collection of the older directory: %v", err)
+	}
+
+	// An older collector wrote neither the marker nor the manifest of a collection that did not
+	// finish. One file is cut in the middle of its last line and one at a line boundary.
+	for _, name := range []string{raw.RawManifestFile, CollectMarkerFile} {
+		if err := os.Remove(filepath.Join(older, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutMidLine := filepath.Join(older, "events", "ACME-1.jsonl")
+	cutWhole := filepath.Join(older, raw.RawLogFile)
+	cutFile(t, cutMidLine, 1, 20)
+	cutFile(t, cutWhole, 2, 0)
+	// The directory's newest file is the one the stop was writing: every other file was closed
+	// before it, and the one cut at a line boundary is taken for such a file by its time alone.
+	newest := time.Now()
+	for name := range rawFiles(t, older) {
+		touch(t, filepath.Join(older, name), newest.Add(-10*time.Minute))
+	}
+	touch(t, cutWhole, newest)
+
+	mark := fixture.mark()
+	cfg.Resume = true
+	var stderr bytes.Buffer
+	cfg.Stderr = &stderr
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	read := map[string]bool{}
+	for _, sent := range fixture.since(mark) {
+		if name := answeredFile(sent); name != "" {
+			read[name] = true
+		}
+	}
+	if !read["events/ACME-1.jsonl"] {
+		t.Error("the resumed collection did not read the events of ACME-1 again, whose file was cut in the middle of a line")
+	}
+	for name := range read {
+		if name != "events/ACME-1.jsonl" {
+			t.Errorf("the resumed collection read %s again, which was whole and older than the directory's newest file", name)
+		}
+	}
+	if !strings.Contains(stderr.String(), CollectMarkerFile) {
+		t.Errorf("the resumed collection said %q; want it to name the %s it did not find", stderr.String(), CollectMarkerFile)
+	}
+	sameRawDirectories(t, whole, older)
+}
+
+// A resume is refused where the directory is not the same collection's: one that finished, whose
+// manifest is there, and one whose marker names another window, by each field that differs.
+func TestAResumeRefusesAFinishedDirectoryAndAMarkerThatDiffers(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	finished := fixture.cfg
+	finished.Resume = true
+	_, err := Collect(context.Background(), finished)
+	if err == nil || !strings.Contains(err.Error(), raw.RawManifestFile) {
+		t.Errorf("a resume of a collection that finished gave %v, want a refusal naming %s", err, raw.RawManifestFile)
+	}
+	// The same directory with no marker of its own: an older collector's, which the manifest
+	// says finished all the same.
+	held, err := os.ReadFile(filepath.Join(out, CollectMarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(out, CollectMarkerFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Collect(context.Background(), finished)
+	if err == nil || !strings.Contains(err.Error(), raw.RawManifestFile) {
+		t.Errorf("a resume of a directory with no marker that holds a manifest gave %v, want a refusal naming %s",
+			err, raw.RawManifestFile)
+	}
+	// The marker back and the manifest away: a collection of this window that did not finish,
+	// which a resume of another window is refused for.
+	if err := os.WriteFile(filepath.Join(out, CollectMarkerFile), held, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(out, raw.RawManifestFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, row := range []struct {
+		name   string
+		change func(cfg *Config)
+		says   string
+	}{
+		{
+			name:   "another project",
+			change: func(cfg *Config) { cfg.Project = "OTHERA" },
+			says:   "project",
+		},
+		{
+			name:   "another end of the window",
+			change: func(cfg *Config) { cfg.To = cfg.To.Add(time.Hour) },
+			says:   "to",
+		},
+		{
+			name:   "another run-out",
+			change: func(cfg *Config) { cfg.After = cfg.After + time.Hour },
+			says:   "after",
+		},
+		{
+			name:   "a repository skipped",
+			change: func(cfg *Config) { cfg.SkipRepositories = []string{"acme/repo-2"} },
+			says:   "skipRepositories",
+		},
+		{
+			name:   "another file of the daemon's lines",
+			change: func(cfg *Config) { cfg.Logs = []string{filepath.Join(t.TempDir(), "other.jsonl")} },
+			says:   "logs",
+		},
+		{
+			name:   "a clone of another repository",
+			change: func(cfg *Config) { cfg.GitDirs = map[string]string{"acme/repo-2": fixture.clone} },
+			says:   "clones",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// The directory the rows read is written once, and a refused resume writes nothing.
+			cfg := fixture.cfg
+			cfg.Resume = true
+			row.change(&cfg)
+			_, err := Collect(context.Background(), cfg)
+			if err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("the resume of a directory of another collection gave %v, want a refusal naming the field %s",
+					err, row.says)
+			}
+		})
+	}
+}
+
+// A collection writes the marker of its own configuration at its start, so a resume of a
+// directory it leaves is held to the window it was collecting, and the marker carries no token.
+func TestACollectionWritesAMarkerOfItsConfigurationAndNoToken(t *testing.T) {
+	t.Parallel()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(out, CollectMarkerFile))
+	if err != nil {
+		t.Fatalf("read the collection's marker: %v", err)
+	}
+	marker := string(content)
+	for _, want := range []string{`"project": "ACME"`, fixtureFrom, fixtureTo, "acme/repo-1"} {
+		if !strings.Contains(marker, want) {
+			t.Errorf("the marker is\n%s\nwant %s in it", marker, want)
+		}
+	}
+	for _, secret := range []string{fixtureDispatchToken, fixtureGitHubToken} {
+		if strings.Contains(marker, secret) {
+			t.Errorf("the marker holds a token:\n%s", marker)
+		}
+	}
+}
+
+// answeredFile is the file of the raw directory one request's answer is written as, and "" for a
+// request whose answer is no file of its own, such as an issue's detail or a repository's name: a
+// resumed collection sends no request of the first kind for a file the collection before it
+// wrote.
+func answeredFile(sent request) string {
+	if key, held := strings.CutPrefix(sent.path, "/api/v1/issues/"); held {
+		if key, events := strings.CutSuffix(key, "/events"); events {
+			return rawPath(raw.RawEventsDir, key+".jsonl")
+		}
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(sent.path, "/"), "/")
+	if len(parts) < 4 || parts[0] != "repos" {
+		return ""
+	}
+	dir, rest := parts[1]+"__"+parts[2], parts[3:]
+	switch {
+	case len(rest) == 2 && rest[0] == "pulls":
+		return rawPath(raw.RawPullsDir, dir, rest[1]+".json")
+	case len(rest) == 3 && rest[0] == "issues" && rest[2] == "timeline":
+		return rawPath(raw.RawTimelinesDir, dir, rest[1]+".jsonl")
+	case len(rest) == 2 && rest[0] == "actions" && rest[1] == "runs":
+		query, err := url.ParseQuery(sent.query)
+		if err != nil || query.Get("event") == "" {
+			return ""
+		}
+		return rawPath(raw.RawRunsDir, dir, query.Get("event")+".jsonl")
+	}
+	return ""
+}
+
+// rawFiles is every file under dir, by its slash-separated name from dir, with its bytes.
+func rawFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	files := map[string][]byte{}
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(name)] = content
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the raw directory %s: %v", dir, err)
+	}
+	return files
+}
+
+// sameRawDirectories fails for each file one directory holds that the other does not, and each
+// whose bytes differ.
+func sameRawDirectories(t *testing.T, want, got string) {
+	t.Helper()
+	left, right := rawFiles(t, want), rawFiles(t, got)
+	for _, name := range slices.Sorted(maps.Keys(left)) {
+		held, there := right[name]
+		switch {
+		case !there:
+			t.Errorf("%s holds no %s, which the uninterrupted collection wrote", got, name)
+		case !bytes.Equal(left[name], held):
+			t.Errorf("%s's %s is not the uninterrupted collection's:\n got %s\nwant %s", got, name,
+				excerpt(held), excerpt(left[name]))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(right)) {
+		if _, there := left[name]; !there {
+			t.Errorf("%s holds %s, which the uninterrupted collection did not write", got, name)
+		}
+	}
+}
+
+// excerpt is the start of a file's bytes, for a failure that names what differs.
+func excerpt(content []byte) string {
+	if len(content) > 300 {
+		return string(content[:300]) + "..."
+	}
+	return string(content)
+}
+
+// cutFile cuts the file after line lines and bytes bytes of the line that follows, as a stop
+// leaves a file a collector was writing.
+func cutFile(t *testing.T, path string, lines, bytes int) {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := 0
+	for range lines {
+		end := strings.IndexByte(string(content[at:]), '\n')
+		if end < 0 {
+			t.Fatalf("%s holds fewer than %d lines", path, lines)
+		}
+		at += end + 1
+	}
+	if at+bytes > len(content) {
+		t.Fatalf("%s is shorter than the %d lines and %d bytes the cut asks for", path, lines, bytes)
+	}
+	if err := os.WriteFile(path, content[:at+bytes], 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// touch sets the file's time, which an older directory's completeness is read by.
+func touch(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}

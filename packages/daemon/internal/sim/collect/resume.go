@@ -1,0 +1,428 @@
+package collect
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// CollectMarkerFile is the file a collection writes at the start of its output directory: the
+// configuration it reads the window under, which a resume of that directory is held to. It
+// carries no token and no secret, and the window's reader does not read it: it is the
+// collector's own record of what the directory is a collection of.
+const CollectMarkerFile = "collect.json"
+
+// partSuffix ends the name a file of the raw directory is written under until it is whole, in
+// the directory it belongs to; it is renamed to its own name as it is closed. So a file under
+// its own name is a whole file, and a resumed collection reuses it; a file under a part name is
+// one a stop cut, and the resume removes it.
+const partSuffix = ".part"
+
+// resumeCutWindow is how far back from the newest file of a raw directory an older collector
+// left, one with no marker of its own, a file is read again rather than taken as whole. Such a
+// collector wrote each file under its own name as it read it, so a stop could leave the file it
+// was writing short, and short at a line boundary, which parses whole. The bound holds because
+// one file's write is a loop over bytes the collection already holds, with no request and no
+// wait in it: a write still open at the moment the collection stopped — the moment of the newest
+// file's last write — began well inside the minute before it, and a file whose last write is
+// older than that was closed before the stop.
+const resumeCutWindow = time.Minute
+
+// marker is what a collection records of its configuration at its start (CollectMarkerFile), and
+// what a resume holds the directory to: what decides which inputs the collection reads and what
+// the window is of, and no token.
+type marker struct {
+	Project          string          `json:"project"`
+	From             time.Time       `json:"from"`
+	To               time.Time       `json:"to"`
+	Before           window.Duration `json:"before"`
+	After            window.Duration `json:"after"`
+	Parts            []raw.RawPart   `json:"parts"`
+	Collector        string          `json:"collector"`
+	SkipRepositories []string        `json:"skipRepositories"`
+	// Clones is each repository a clone was given for, by name alone: the paths are the
+	// operator's to move, and a collection reads the same window under either.
+	Clones       []string `json:"clones"`
+	Logs         []string `json:"logs"`
+	LauncherLogs []string `json:"launcherLogs"`
+	Provider     string   `json:"provider"`
+	Manifests    []string `json:"manifests"`
+}
+
+// markerOf is the marker of the configuration cfg.
+func markerOf(cfg Config) marker {
+	return marker{
+		Project:          cfg.Project,
+		From:             cfg.From.UTC(),
+		To:               cfg.To.UTC(),
+		Before:           window.Duration(cfg.Before),
+		After:            window.Duration(cfg.After),
+		Parts:            slices.Clone(cfg.Parts),
+		Collector:        cfg.Collector,
+		SkipRepositories: slices.Sorted(slices.Values(cfg.SkipRepositories)),
+		Clones:           slices.Sorted(maps.Keys(cfg.GitDirs)),
+		Logs:             slices.Clone(cfg.Logs),
+		LauncherLogs:     slices.Clone(cfg.LauncherLogs),
+		Provider:         cfg.Provider,
+		Manifests:        slices.Clone(cfg.Manifests),
+	}
+}
+
+// differences is each field of the marker the directory holds that is not this collection's,
+// with both values, so a resume of a directory of another window names what it refuses it by.
+func (m marker) differences(held marker) []string {
+	var differ []string
+	named := func(field string, a, b any) {
+		if fmt.Sprint(a) != fmt.Sprint(b) {
+			differ = append(differ, fmt.Sprintf("%s (%v in the directory, %v now)", field, a, b))
+		}
+	}
+	named("project", held.Project, m.Project)
+	named("from", stamp(held.From), stamp(m.From))
+	named("to", stamp(held.To), stamp(m.To))
+	named("before", time.Duration(held.Before), time.Duration(m.Before))
+	named("after", time.Duration(held.After), time.Duration(m.After))
+	named("parts", held.Parts, m.Parts)
+	named("collector", held.Collector, m.Collector)
+	named("skipRepositories", held.SkipRepositories, m.SkipRepositories)
+	named("clones", held.Clones, m.Clones)
+	named("logs", held.Logs, m.Logs)
+	named("launcherLogs", held.LauncherLogs, m.LauncherLogs)
+	named("provider", held.Provider, m.Provider)
+	named("manifests", held.Manifests, m.Manifests)
+	return differ
+}
+
+// earlier is what a collection before this one left in the output directory: every input file it
+// holds, and those of them this collection reuses rather than reads again.
+type earlier struct {
+	present map[string]bool
+	takes   map[string]bool
+}
+
+// openOut makes the output directory ready to be written into: a resume reads what the
+// collection before it left, and every collection writes the marker of its own configuration.
+func (c *collection) openOut() error {
+	if c.out == "" {
+		return nil
+	}
+	if err := os.MkdirAll(c.out, 0o755); err != nil {
+		return fmt.Errorf("collect: make %s: %w", c.out, err)
+	}
+	if c.cfg.Resume {
+		if err := c.readEarlier(); err != nil {
+			return err
+		}
+	}
+	content, err := json.MarshalIndent(markerOf(c.cfg), "", "  ")
+	if err != nil {
+		return fmt.Errorf("collect: encode %s: %w", CollectMarkerFile, err)
+	}
+	if err := os.WriteFile(filepath.Join(c.out, CollectMarkerFile), append(content, '\n'), 0o644); err != nil {
+		return fmt.Errorf("collect: write %s: %w", CollectMarkerFile, err)
+	}
+	return nil
+}
+
+// readEarlier is what the collection before this one left in the output directory, which this
+// one resumes: it refuses a directory of a collection that finished, and one whose marker is
+// another collection's, naming each field that differs. A directory with no marker at all is an
+// unfinished collection of an older collector, which is said on standard error, and its files
+// are judged whole by their lines and their times (scanEarlier).
+func (c *collection) readEarlier() error {
+	switch _, err := os.Stat(filepath.Join(c.out, raw.RawManifestFile)); {
+	case err == nil:
+		return fmt.Errorf("collect: the output directory %s holds %s: that collection finished, and a resume has "+
+			"nothing to carry on; name another directory", c.out, raw.RawManifestFile)
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("collect: read the output directory: %w", err)
+	}
+	held, marked, err := readMarker(c.out)
+	if err != nil {
+		return err
+	}
+	if marked {
+		if differ := markerOf(c.cfg).differences(held); len(differ) > 0 {
+			return fmt.Errorf("collect: the output directory %s holds the collection of another window, by its %s: %s. "+
+				"Resume the directory of this window, or collect it into an empty one",
+				c.out, CollectMarkerFile, strings.Join(differ, "; "))
+		}
+	}
+	left, err := scanEarlier(c.out, marked)
+	if err != nil {
+		return err
+	}
+	c.earlier = left
+	if marked {
+		fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s: %d of its files are whole, and this collection "+
+			"sends no request for one of them\n", c.out, len(left.takes))
+		return nil
+	}
+	fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s, which holds no %s and so is the unfinished "+
+		"collection of an older collector: %d of its %d files are taken as whole, each line of them parsing as what its "+
+		"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
+		"a line boundary\n",
+		c.out, CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes), resumeCutWindow)
+	return nil
+}
+
+// readMarker is the marker the directory holds, and whether it holds one at all.
+func readMarker(dir string) (marker, bool, error) {
+	content, err := os.ReadFile(filepath.Join(dir, CollectMarkerFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return marker{}, false, nil
+	}
+	if err != nil {
+		return marker{}, false, fmt.Errorf("collect: read %s: %w", CollectMarkerFile, err)
+	}
+	var held marker
+	if err := json.Unmarshal(content, &held); err != nil {
+		return marker{}, false, fmt.Errorf("collect: read %s: %w", CollectMarkerFile, err)
+	}
+	return held, true, nil
+}
+
+// scanEarlier is every input file the directory holds and those of them a resume takes as whole.
+// A collection of this collector wrote each file under a name of its own and renamed it once it
+// was whole (putLines), so under a marker every file present is whole, and a part name a stop
+// left is removed. A directory of an older collector, which has no marker, has each file read:
+// one is whole where every line of it parses as the JSON its kind holds and it was written more
+// than resumeCutWindow before the directory's newest file. A file the layout names nowhere is
+// refused: the collection would leave a directory holding a file its manifest does not name.
+func scanEarlier(dir string, marked bool) (*earlier, error) {
+	left := &earlier{present: map[string]bool{}, takes: map[string]bool{}}
+	times := map[string]time.Time{}
+	var newest time.Time
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name := filepath.ToSlash(strings.TrimPrefix(path, dir+string(filepath.Separator)))
+		if name == CollectMarkerFile {
+			return nil
+		}
+		if strings.HasSuffix(name, partSuffix) {
+			// A file a stop cut before it was whole: it is no input of the directory.
+			return os.Remove(path)
+		}
+		if _, known := kindOf(name); !known {
+			return fmt.Errorf("collect: the output directory holds %s, which no input of a raw directory is; "+
+				"resume a directory a collection wrote, or collect into an empty one", name)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		left.present[name] = true
+		times[name] = info.ModTime()
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if marked {
+		left.takes = maps.Clone(left.present)
+		return left, nil
+	}
+	cut := newest.Add(-resumeCutWindow)
+	for _, name := range sortedKeys(left.present) {
+		if times[name].After(cut) {
+			continue
+		}
+		whole, err := wholeFile(filepath.Join(dir, filepath.FromSlash(name)), name)
+		if err != nil {
+			return nil, err
+		}
+		if whole {
+			left.takes[name] = true
+		}
+	}
+	return left, nil
+}
+
+// wholeFile says whether the file is one a collection wrote whole: every line of a file of one
+// JSON value a line parses as what its kind holds and the file ends at a line's end, and the
+// whole content of any other file parses as what its kind holds.
+func wholeFile(path, name string) (bool, error) {
+	kind, known := kindOf(name)
+	if !known {
+		return false, nil
+	}
+	handle, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	defer handle.Close()
+	info, err := handle.Stat()
+	if err != nil {
+		return false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	if !kind.lines {
+		content, err := io.ReadAll(handle)
+		if err != nil {
+			return false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+		}
+		return kind.parse(content) == nil, nil
+	}
+	if info.Size() == 0 {
+		return true, nil
+	}
+	// A file of lines ends at a line's end: one that does not was cut in the middle of its last
+	// line, however that line parses.
+	tail := make([]byte, 1)
+	if _, err := handle.ReadAt(tail, info.Size()-1); err != nil {
+		return false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	if tail[0] != '\n' {
+		return false, nil
+	}
+	lines := bufio.NewScanner(handle)
+	lines.Buffer(make([]byte, 0, 64<<10), rawLineLimit)
+	for lines.Scan() {
+		if line := lines.Bytes(); len(line) > 0 && kind.parse(line) != nil {
+			return false, nil
+		}
+	}
+	return lines.Err() == nil, nil
+}
+
+// rawLineLimit bounds one line of a file of the raw directory as a resume reads it: a page of a
+// GitHub listing of a hundred items, the largest line any input holds, is far below it.
+const rawLineLimit = 64 << 20
+
+// rawKind is how one input file of the raw directory is read: whether it holds one JSON value a
+// line, and what each of those values, or the file whole, must parse as.
+type rawKind struct {
+	lines bool
+	parse func(content []byte) error
+}
+
+// kindOf is how the file of the raw directory named name is read, and whether the layout names
+// such a file at all.
+func kindOf(name string) (rawKind, bool) {
+	ofLines := func(parse func([]byte) error) (rawKind, bool) { return rawKind{lines: true, parse: parse}, true }
+	switch name {
+	case raw.RawLogFile:
+		return ofLines(func(line []byte) error { _, err := raw.ParseLogLine(line); return err })
+	case raw.RawLauncherFile:
+		return ofLines(func(line []byte) error { _, err := raw.ParseLauncherEntry(line); return err })
+	case raw.RawProviderFile:
+		return ofLines(func(line []byte) error { _, err := raw.ParseProviderMinute(line); return err })
+	case raw.RawSettingsFile:
+		return ofLines(func(line []byte) error { _, err := raw.ParseSettingsEvent(line); return err })
+	}
+	switch dir, _, found := strings.Cut(name, "/"); {
+	case !found:
+		return rawKind{}, false
+	case dir == raw.RawEventsDir:
+		return ofLines(func(line []byte) error { _, err := raw.ParseDispatchEvent(line); return err })
+	case dir == raw.RawTimelinesDir:
+		return ofLines(func(page []byte) error { _, err := raw.ParseTimeline(page); return err })
+	case dir == raw.RawRunsDir:
+		return ofLines(func(page []byte) error { _, _, err := raw.ParseRuns(page); return err })
+	case dir == raw.RawMergesDir:
+		return ofLines(func(line []byte) error { return json.Unmarshal(line, &raw.RawMerge{}) })
+	case dir == raw.RawGitDir:
+		return ofLines(func(line []byte) error { _, err := raw.ParseGitLine(line); return err })
+	case dir == raw.RawGitPairsDir:
+		return ofLines(func(line []byte) error { _, err := raw.ParsePairLine(line); return err })
+	case dir == raw.RawPullsDir:
+		return rawKind{parse: func(body []byte) error { _, err := raw.ParsePullRequest(body); return err }}, true
+	case dir == raw.RawRulesetsDir:
+		return rawKind{parse: func(body []byte) error { return json.Unmarshal(body, &raw.RawRuleset{}) }}, true
+	}
+	return rawKind{}, false
+}
+
+// takes says whether this collection reuses the file the collection before it wrote, rather than
+// reading what it holds again.
+func (c *collection) takes(name string) bool {
+	return c.earlier != nil && c.earlier.takes[name]
+}
+
+// reuse is the content of the file the collection before this one wrote whole, where it holds
+// one: the answer this collection would otherwise read, which it derives everything from exactly
+// as from the answer, and whose sha256 it records as the file's own. The file stays as it is:
+// writing it again would write the same bytes.
+func (c *collection) reuse(name string) ([]byte, bool, error) {
+	if !c.takes(name) {
+		return nil, false, nil
+	}
+	content, err := os.ReadFile(filepath.Join(c.out, filepath.FromSlash(name)))
+	if err != nil {
+		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	if err := c.claim(name); err != nil {
+		return nil, false, err
+	}
+	digest := sha256.Sum256(content)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.files[name] = hex.EncodeToString(digest[:])
+	c.counts.Reused++
+	return content, true, nil
+}
+
+// reuseLines is reuse of a file of one JSON value a line: its values, as putLines wrote them.
+func (c *collection) reuseLines(name string) ([]json.RawMessage, bool, error) {
+	content, held, err := c.reuse(name)
+	if err != nil || !held {
+		return nil, held, err
+	}
+	return linesOf(content), true, nil
+}
+
+// linesOf is the JSON values of a file of one a line: no value holds a line break of its own, so
+// the file's lines are its values.
+func linesOf(content []byte) []json.RawMessage {
+	var values []json.RawMessage
+	for _, line := range bytes.Split(content, []byte("\n")) {
+		if len(line) > 0 {
+			values = append(values, json.RawMessage(line))
+		}
+	}
+	return values
+}
+
+// leftBehind is each file the collection before this one left that this one neither wrote nor
+// reused: an input of no read this collection made, which an uninterrupted collection would not
+// have written and whose name its manifest would not hold.
+func (c *collection) leftBehind() []string {
+	if c.earlier == nil {
+		return nil
+	}
+	var stale []string
+	for _, name := range sortedKeys(c.earlier.present) {
+		if _, held := c.files[name]; !held {
+			stale = append(stale, name)
+		}
+	}
+	return stale
+}
+
+// stderr is where the collection tells what it does beside reading, os.Stderr where its caller
+// named none.
+func (c *collection) stderr() io.Writer {
+	if c.cfg.Stderr != nil {
+		return c.cfg.Stderr
+	}
+	return os.Stderr
+}

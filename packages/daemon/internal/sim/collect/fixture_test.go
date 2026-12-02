@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +49,13 @@ var (
 // The repository's ruleset, whose history GitHub refuses as it refuses the real one.
 const fixtureRuleset = 4242
 
+// fixtureSharedBranch is the second base branch a fixture that shares commits holds, and
+// fixtureSharedPull the pull request based on it, which the daemon's lines name.
+const (
+	fixtureSharedBranch = "release"
+	fixtureSharedPull   = 40
+)
+
 // request is one request a fixture's server served, with the bearer it carried.
 type request struct {
 	method, path, query, bearer string
@@ -75,6 +83,21 @@ func (s *served) all() []request {
 	return slices.Clone(s.list)
 }
 
+// count is how many requests the server has served, which a test marks to read the requests of
+// one collection apart from those of the collection before it.
+func (s *served) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.list)
+}
+
+// since is every request served after the count mark.
+func (s *served) since(mark int) []request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.list[min(mark, len(s.list)):])
+}
+
 // fixture is one window to collect: a real git repository the collector reads, fake Dispatch and
 // GitHub servers that answer the window's reads, and the record of what each served.
 type fixture struct {
@@ -91,6 +114,13 @@ type fixture struct {
 	// renamed is the name GitHub renamed acme/repo-1 from, which the daemon's older lines name
 	// it by, "" for a window whose inputs name it by the name it has now.
 	renamed string
+	// sharedBranch, where set, is a second base branch of acme/repo-1, which the pull request
+	// fixtureSharedPull is based on: its commits are the first two of the main branch's, so the
+	// walks of the two branches share them.
+	sharedBranch string
+	// refuseAt, where above zero, is the request of the fake GitHub past which it refuses every
+	// read, as a deployment's broker refuses the reads of a collection whose grant has ended.
+	refuseAt int
 	// gitArgv is every git command line the collector ran, which its seam records.
 	gitArgv [][]string
 	mu      sync.Mutex
@@ -112,18 +142,35 @@ func newFixtureOf(t *testing.T, out string, others ...string) *fixture {
 	return newFixtureNamed(t, out, "", others...)
 }
 
+// newFixtureSharing is newFixture whose acme/repo-1 holds a second base branch, which the pull
+// request fixtureSharedPull is based on: the walks of the two branches share the base commits the
+// main branch's oldest two are, so a commit two walks meet is one a collection reads once.
+func newFixtureSharing(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{sharedBranch: fixtureSharedBranch}
+	return f.build(t, out)
+}
+
 // newFixtureNamed is newFixtureOf whose daemon lines name acme/repo-1 by renamed, a name GitHub
 // renamed it from, where one is given: the fake GitHub answers a read of that name with the
 // repository's canonical name, as GitHub answers a read of a name it has renamed once the
 // redirect is followed, and any other read of that name fails the test.
 func newFixtureNamed(t *testing.T, out, renamed string, others ...string) *fixture {
 	t.Helper()
-	f := &fixture{dispatch: &served{}, github: &served{}, others: others, renamed: renamed,
-		tokens: map[string]string{"acme": fixtureGitHubToken}}
-	if renamed != "" {
-		f.tokens[ownerOf(renamed)] = fixtureGitHubToken
+	f := &fixture{others: others, renamed: renamed}
+	return f.build(t, out)
+}
+
+// build stands the fixture up: the repository, the two servers, the local log, launcher and
+// provider files, and the Config that collects the window into out.
+func (f *fixture) build(t *testing.T, out string) *fixture {
+	t.Helper()
+	f.dispatch, f.github = &served{}, &served{}
+	f.tokens = map[string]string{"acme": fixtureGitHubToken}
+	if f.renamed != "" {
+		f.tokens[ownerOf(f.renamed)] = fixtureGitHubToken
 	}
-	for _, repo := range others {
+	for _, repo := range f.others {
 		owner, _, _ := strings.Cut(repo, "/")
 		f.tokens[owner] = "github-token-of-" + owner
 	}
@@ -175,6 +222,9 @@ func newFixtureNamed(t *testing.T, out, renamed string, others ...string) *fixtu
 		Out:       out,
 		Wait:      func(context.Context, time.Duration) error { return nil },
 		OnGit:     f.recordGit,
+		// Two collections of one window record the settings they read as read at one moment, so
+		// the directory a resumed collection leaves is the one an uninterrupted collection leaves.
+		Now: func() time.Time { return at(t, fixtureTo).Add(fixtureAfter) },
 	}
 	return f
 }
@@ -191,6 +241,40 @@ func (f *fixture) gitCommands() [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.gitArgv)
+}
+
+// refuseAfter has the fake GitHub answer the next n requests and refuse every one that follows,
+// as a deployment's broker refuses the reads of a collection whose grant has ended; 0 lifts the
+// refusal.
+func (f *fixture) refuseAfter(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n == 0 {
+		f.refuseAt = 0
+		return
+	}
+	f.refuseAt = f.github.count() + n
+}
+
+// refuses says whether the fake GitHub refuses the request it is serving.
+func (f *fixture) refuses() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refuseAt > 0 && f.github.count() > f.refuseAt
+}
+
+// marks is how many requests each fake has served, which since reads the requests after.
+type marks struct{ dispatch, github int }
+
+// mark is the two servers' counts now, so that a test reads the requests of the collection it is
+// about to run apart from those of the collections before it.
+func (f *fixture) mark() marks {
+	return marks{dispatch: f.dispatch.count(), github: f.github.count()}
+}
+
+// since is every request either fake served after the mark.
+func (f *fixture) since(m marks) []request {
+	return append(f.dispatch.since(m.dispatch), f.github.since(m.github)...)
 }
 
 // at is s as a time, which a fixture's hand-written stamps are.
@@ -261,6 +345,11 @@ func (f *fixture) daemonLog() string {
 			`"head":%q,"recordedHead":%q,"base":"main","baseSha":%q,"mergeable":"MERGEABLE","mergeState":"clean",`+
 			`"readAt":"2001-03-05T12:36:00Z"}`, otherIssue(i), repo, fixtureOtherPull, fixtureOtherHead, fixtureOtherHead,
 			fixtureOtherBase))
+	}
+	if f.sharedBranch != "" {
+		lines = append(lines, fmt.Sprintf(`{"time":"2001-03-05T11:45:00Z","level":"INFO","msg":"workflow: a pull request in `+
+			`merging left the merge queue; the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":%d,"head":%q}`,
+			fixtureSharedPull, f.head20))
 	}
 	lines = append(lines,
 		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`)
@@ -429,6 +518,10 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 		return
 	}
+	if f.refuses() {
+		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
+		return
+	}
 	if f.serveOther(w, path) {
 		return
 	}
@@ -448,7 +541,17 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		fmt.Fprint(w, f.timeline20())
 	case path == repo+"/issues/77/timeline":
 		fmt.Fprint(w, f.timeline77())
+	case path == repo+"/pulls/"+strconv.Itoa(fixtureSharedPull) && f.sharedBranch != "":
+		fmt.Fprint(w, f.sharedPull())
+	case path == repo+fmt.Sprintf("/issues/%d/timeline", fixtureSharedPull) && f.sharedBranch != "":
+		fmt.Fprint(w, `[]`)
+	case path == repo+"/rules/branches/"+f.sharedBranch && f.sharedBranch != "":
+		fmt.Fprint(w, `[]`)
 	case path == repo+"/commits":
+		if r.URL.Query().Get("sha") == f.sharedBranch && f.sharedBranch != "" {
+			fmt.Fprint(w, f.sharedCommits())
+			return
+		}
 		fmt.Fprint(w, cmpOr(f.commitsJSON, f.commits()))
 	case path == repo+"/commits/"+f.base3+"/pulls":
 		fmt.Fprintf(w, `[%s]`, f.pull10())
@@ -463,6 +566,9 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 			`"rules":[{"type":"merge_queue","parameters":%s}]}`, fixtureRuleset, queueParameters)
 	case path == fmt.Sprintf("%s/rulesets/%d/history", repo, fixtureRuleset):
 		w.Header().Set("X-Accepted-GitHub-Permissions", "administration=write")
+		// The refusal is written into the raw directory whole, headers and all, so the fake dates
+		// it by the window's own clock: two collections of one window write the same bytes.
+		w.Header().Set("Date", "Mon, 05 Mar 2001 13:30:00 GMT")
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"Resource not accessible by integration",`+
 			`"documentation_url":"https://docs.github.com/rest","status":"403"}`)
@@ -529,6 +635,25 @@ func (f *fixture) pull77() string {
 		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:50:00Z","merged_at":null,`+
 		`"merge_commit_sha":null}`, strings.Repeat("c", 40), f.base1)
+}
+
+// sharedPull is the pull request based on the second base branch, which the daemon's lines name
+// where the fixture holds that branch: the branch is the one the window reads the commits of
+// beside the main branch's.
+func (f *fixture) sharedPull() string {
+	return fmt.Sprintf(`{"number":%d,"state":"open","draft":false,"user":{"login":"person-1"},`+
+		`"head":{"ref":"legion/ACME-1-four","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"created_at":"2001-03-05T11:40:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
+		fixtureSharedPull, f.head20, f.sharedBranch, f.base1)
+}
+
+// sharedCommits is GitHub's listing of the second base branch's commits, newest first: the first
+// two commits of the main branch, which the walks of the two branches share.
+func (f *fixture) sharedCommits() string {
+	return fmt.Sprintf(`[`+
+		`{"sha":%q,"commit":{"message":"base two","committer":{"date":"2001-03-05T11:40:00Z"}},"parents":[{"sha":%q}]},`+
+		`{"sha":%q,"commit":{"message":"base one","committer":{"date":"2001-03-05T08:00:00Z"}},"parents":[]}`+
+		`]`, f.base2, f.base1, f.base1)
 }
 
 // timeline10 is the timeline of #10: its head, its approval, its stay in the merge queue, the

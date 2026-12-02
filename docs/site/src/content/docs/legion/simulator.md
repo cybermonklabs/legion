@@ -222,6 +222,28 @@ What each flag of the window means:
 The collection prints what it read and wrote: the files, the lines, the issues, the repositories, the pull requests, the heads, the verdicts, the pairs it merged, every input the window lacks, and the reads it sent each system.
 It takes hours on a window of several days, mostly waiting on GitHub's quota.
 
+#### Resume a collection that stopped
+
+A collection of several days takes hours, and a run that long meets things that end it: a read token whose grant ends, a pod that goes away, a machine that reboots.
+Run the same command again with `--resume` added, and the same `--out`:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for the simulator' collect \
+  --resume --out raw/w1 \
+  ... every other flag of the run that stopped, unchanged ...
+```
+
+The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
+It reads the rest as it would have: the issues' own detail, the project's event log, each base branch's commits and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
+Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
+
+Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
+A directory an older collector left has no `collect.json`, and a resume of it takes a file as whole when every line of it parses as the JSON its kind holds and it was written more than a minute before the directory's newest file; the files of that last minute are read again, since a stop can cut a file at a line boundary, where every line parses and the file is short all the same.
+
+`collect.json`, which a collection writes at its start, holds the configuration it reads the window under and no token: the span, the reach and the run-out, the parts, the project, the collector's commit, the repositories skipped, the repositories a clone was given for, and the paths of the gathered lines.
+A resume whose own configuration differs is refused, naming each field that differs, so a window is never collected half under one configuration and half under another.
+A directory whose collection finished, which holds `raw.json`, is refused too, with `--resume` as without it.
+
 ### 7. Build the window file
 
 ```sh

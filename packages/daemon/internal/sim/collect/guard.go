@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -59,13 +60,23 @@ type gitRun struct {
 // ok says whether the command exited 0 by itself.
 func (r gitRun) ok() bool { return r.err == nil && r.killed == "" && r.code == 0 }
 
-// run runs cmd under the guard, with stdin where it is not nil, and answers what it did. It takes
-// the guard's lock for the whole run, so a collection's git commands run one at a time.
-func (g *gitGuard) run(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, stdin []byte) gitRun {
+// run runs cmd under the guard, with stdin where it is not nil, and answers what it did. Its
+// time timeout is counted from its start, or, where sinceOutput, from the last moment it wrote
+// on its standard output, so a command that goes on writing a record a merge is killed only
+// once it has written nothing for that time. It takes the guard's lock for the whole run, so a
+// collection's git commands run one at a time.
+func (g *gitGuard) run(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, stdin []byte, sinceOutput bool) gitRun {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	// Each write on standard output is noted on wrote and moves the deadline; a nil wrote is
+	// never ready, so a command whose time runs from its start waits on nothing.
+	var wrote chan struct{}
+	if sinceOutput {
+		wrote = make(chan struct{}, 1)
+		cmd.Stdout = notedWriter{writer: &stdout, wrote: wrote}
+	}
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -110,6 +121,8 @@ func (g *gitGuard) run(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 			exited = true
 		case <-tick.C:
 			measure()
+		case <-wrote:
+			deadline.Reset(timeout)
 		case <-deadline.C:
 			kill(raw.GitTimeout)
 		case <-ctx.Done():
@@ -127,6 +140,22 @@ func (g *gitGuard) run(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 		run.err = waited
 	}
 	return run
+}
+
+// notedWriter writes into writer and notes each write on wrote, where the note before has been
+// taken: the guard needs to know only that a write came, and a write never waits on it.
+type notedWriter struct {
+	writer io.Writer
+	wrote  chan<- struct{}
+}
+
+func (n notedWriter) Write(p []byte) (int, error) {
+	written, err := n.writer.Write(p)
+	select {
+	case n.wrote <- struct{}{}:
+	default:
+	}
+	return written, err
 }
 
 // mostMemory is the most memory any command the guard ran held.

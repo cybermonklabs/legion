@@ -1,0 +1,147 @@
+package collect
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// A collection merges the heads it reads with the base commits of their branch in batches, one
+// `git merge-tree` reading as many merges from its standard input: a repository of many heads
+// and many base commits is one process a merge otherwise, each holding the memory a merge takes.
+// The verdict of each merge is the one a merge of its own gives, which this test reads from git
+// itself.
+func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
+	t.Parallel()
+	dir, base1, base2, base3, head10, head20 := buildRepository(t)
+	ran := &gitCommands{}
+	clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
+	pairs := []commitPair{{one: base2, two: head10}, {one: base3, two: head10}, {one: base1, two: head20}}
+
+	c := &collection{verdicts: map[commitPair]mergeVerdict{}}
+	if refused := c.mergePairs(context.Background(), clone, pairs, false); len(refused) > 0 {
+		t.Fatalf("git gave no verdict for %+v", refused)
+	}
+	if merges := ran.merges(); len(merges) != 1 || !slices.Contains(merges[0], "--stdin") {
+		t.Errorf("the collection ran %d merge-tree commands for %d merges, want the one that reads them from its "+
+			"standard input: %v", len(merges), len(pairs), merges)
+	}
+	for _, pair := range pairs {
+		run := clone.merge(context.Background(), nil, "--write-tree", "--no-messages", "--name-only", "-z",
+			pair.one, pair.two)
+		alone, gave := gitVerdict(run, pair.one)
+		if !gave {
+			t.Fatalf("a merge of %s with %s of its own gave no verdict: %s", pair.one, pair.two, run.stderr)
+		}
+		batched, held := c.verdicts[pair]
+		if !held {
+			t.Errorf("the batch gave no verdict of %s with %s", pair.one, pair.two)
+			continue
+		}
+		if batched.conflict != alone.Conflict || batched.paths != alone.PathCount {
+			t.Errorf("the batch's verdict of %s with %s is a conflict %v in %d paths, and a merge of its own gives "+
+				"a conflict %v in %d paths", pair.one, pair.two, batched.conflict, batched.paths, alone.Conflict,
+				alone.PathCount)
+		}
+	}
+}
+
+// A batch git cuts short — a merge it cannot make ends the records it writes — leaves the merges
+// after it unread, and each of them is merged by a command of its own: so a verdict a batch does
+// not reach is still read, and the merge git refuses is named as the one a command of its own
+// would name. A head's verdicts end at the first base git gives none for, and a pair of pull
+// requests stands alone, so each of them reads the fallback its own way.
+func TestABatchGitCutsShortIsMergedOneCommandEach(t *testing.T) {
+	t.Parallel()
+	dir, _, base2, base3, head10, _ := buildRepository(t)
+	lacking := strings.Repeat("f", 40)
+	pairs := []commitPair{{one: base2, two: head10}, {one: lacking, two: head10}, {one: base3, two: head10}}
+
+	for _, row := range []struct {
+		name  string
+		ends  bool
+		after bool
+	}{
+		{name: "a pair of pull requests, each standing alone", ends: false, after: true},
+		{name: "a head's chain of base commits, which ends where git stops", ends: true, after: false},
+	} {
+		// The rows share one clone, and a merge removes the directory it writes its trees and
+		// blobs into as it ends, so they run in turn, as a collection's merges do.
+		t.Run(row.name, func(t *testing.T) {
+			ran := &gitCommands{}
+			clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
+			c := &collection{verdicts: map[commitPair]mergeVerdict{}}
+			refused := c.mergePairs(context.Background(), clone, pairs, row.ends)
+			if _, named := refused[pairs[1]]; !named {
+				t.Errorf("git gave no verdict of the commit it does not hold, and the collection named %+v", refused)
+			}
+			if _, held := c.verdicts[pairs[0]]; !held {
+				t.Error("the collection kept no verdict of the merge before the one git could not make")
+			}
+			if _, held := c.verdicts[pairs[2]]; held != row.after {
+				t.Errorf("the collection holds a verdict of the merge after the one git could not make: %v, want %v",
+					held, row.after)
+			}
+			merges := ran.merges()
+			if len(merges) < 2 || !slices.Contains(merges[0], "--stdin") {
+				t.Fatalf("the collection ran %v, want the batch first and then the merges of its own it fell back to",
+					merges)
+			}
+			for _, merge := range merges[1:] {
+				if slices.Contains(merge, "--stdin") {
+					t.Errorf("the collection ran a second batch after the first was cut short: %v", merge)
+				}
+			}
+		})
+	}
+}
+
+// A pair of commits is merged once, however many readings ask for it: two pull requests whose
+// stretches rest on one head meet the same base commits, and each merge holds the trees and
+// blobs it writes until the command ends.
+func TestAPairAskedTwiceIsMergedOnce(t *testing.T) {
+	t.Parallel()
+	dir, _, base2, _, head10, _ := buildRepository(t)
+	ran := &gitCommands{}
+	clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
+	pair := commitPair{one: base2, two: head10}
+
+	c := &collection{verdicts: map[commitPair]mergeVerdict{}}
+	c.mergePairs(context.Background(), clone, []commitPair{pair, pair}, false)
+	c.mergePairs(context.Background(), clone, []commitPair{pair}, false)
+	if _, held := c.verdicts[pair]; !held {
+		t.Fatal("the collection kept no verdict of the pair")
+	}
+	if merges := ran.merges(); len(merges) != 1 {
+		t.Errorf("the collection ran %d merge-tree commands for the one pair it was asked for three times: %v",
+			len(merges), merges)
+	}
+}
+
+// gitCommands is every git command line a clone ran, which its seam records.
+type gitCommands struct {
+	mu   sync.Mutex
+	argv [][]string
+}
+
+// record keeps one command line (gitClone.onGit).
+func (g *gitCommands) record(argv []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.argv = append(g.argv, slices.Clone(argv))
+}
+
+// merges is every merge-tree command line it ran, in order.
+func (g *gitCommands) merges() [][]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var merges [][]string
+	for _, argv := range g.argv {
+		if gitSubcommand(argv) == "merge-tree" {
+			merges = append(merges, argv)
+		}
+	}
+	return merges
+}

@@ -287,8 +287,21 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 	}
 	facts.related = append(facts.related, issue.BlockedBy...)
 
-	var events []json.RawMessage
-	for after := int64(0); ; {
+	// A resume whose directory holds the issue's events takes them for the answers they are: the
+	// file holds each event the collection kept, in the order Dispatch served them, so what they
+	// name is the collection's to read on from as it would be from Dispatch itself.
+	events, reused, err := c.reuseLines(rawPath(raw.RawEventsDir, key+".jsonl"))
+	if err != nil {
+		return err
+	}
+	for _, element := range events {
+		event, err := raw.ParseDispatchEvent(element)
+		if err != nil {
+			return fmt.Errorf("collect: an event of %s: %w", key, err)
+		}
+		facts.keep(event, element)
+	}
+	for after := int64(0); !reused; {
 		query := url.Values{"limit": {strconv.Itoa(eventsPage)}, "after": {strconv.FormatInt(after, 10)}}
 		var page []json.RawMessage
 		err := c.dispatch.get(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), &page)
@@ -318,7 +331,7 @@ func (c *collection) readIssue(ctx context.Context, key string) error {
 			break
 		}
 	}
-	if len(events) > 0 {
+	if len(events) > 0 && !reused {
 		if err := c.putLines(rawPath(raw.RawEventsDir, key+".jsonl"), events, true); err != nil {
 			return err
 		}

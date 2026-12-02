@@ -47,7 +47,8 @@ type collectFlags struct {
 	parts           []string
 	collector       string
 
-	out string
+	out    string
+	resume bool
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -86,7 +87,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringArrayVar(&f.parts, "part", nil,
 		"a part of the window, as <start>,<release>,<commit>,<rule> (repeatable)")
 	set.StringVar(&f.collector, "collector", "", "the commit of the repository the collection runs from")
-	set.StringVar(&f.out, "out", "", "the raw directory to write, which must be missing or empty")
+	set.StringVar(&f.out, "out", "", "the raw directory to write, which must be missing or empty unless --resume")
+	set.BoolVar(&f.resume, "resume", false,
+		"carry on the collection --out holds, which did not finish: every file of it that is whole is reused, and "+
+			"no request is sent for what one of them holds")
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
@@ -100,7 +104,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out,
+		Collector: f.collector, Out: f.out, Resume: f.resume,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -268,6 +272,9 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"the repository, the commit, and the pull request whose head it is. It writes nothing and takes no --out.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if flags.resume {
+				return usageError{errors.New("--resume is no flag of git-wants, which writes no raw directory")}
+			}
 			cfg, err := flags.config(false)
 			if err != nil {
 				return err
@@ -293,7 +300,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 // printCollected tells what a collection read and wrote, in the raw directory out.
 func printCollected(stdout io.Writer, out string, collected collect.Collected) {
 	fmt.Fprintf(stdout, "raw directory: %s\n", out)
-	fmt.Fprintf(stdout, "files: %d\n", len(collected.Files))
+	fmt.Fprintf(stdout, "files: %d, of which reused from the collection before this one: %d\n",
+		len(collected.Files), collected.Reused)
 	fmt.Fprintf(stdout, "daemon lines: %d; launcher lines: %d; provider minutes: %d\n",
 		collected.LogLines, collected.LauncherLines, collected.ProviderMinutes)
 	fmt.Fprintf(stdout, "issues: %d; Dispatch has no %d of them\n", collected.Issues, len(collected.Missing))

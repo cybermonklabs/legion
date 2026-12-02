@@ -60,7 +60,7 @@ func (c *gitClone) command(args ...string) *exec.Cmd {
 
 // read runs one of the clone's reads.
 func (c *gitClone) read(ctx context.Context, stdin []byte, args ...string) gitRun {
-	return c.guard.run(ctx, c.command(args...), gitReadTime, stdin)
+	return c.guard.run(ctx, c.command(args...), gitReadTime, stdin, false)
 }
 
 // where reads the clone's git directory and its object directory once: a clone with a working
@@ -90,12 +90,14 @@ func (c *gitClone) where(ctx context.Context) error {
 	return nil
 }
 
-// merge runs git merge-tree of two commits and leaves nothing of it in the clone:
-// GIT_OBJECT_DIRECTORY names a directory of the merge's own, which git writes the merged trees
-// and blobs into, and GIT_ALTERNATE_OBJECT_DIRECTORIES the clone's own objects, which it reads
-// the commits from. That directory sits under the clone's git directory, never its working
-// tree, and is removed once the command ends, however it ended.
-func (c *gitClone) merge(ctx context.Context, one, two string) gitRun {
+// merge runs git merge-tree args in the clone, with stdin where it is not nil, and leaves
+// nothing of it in the clone: GIT_OBJECT_DIRECTORY names a directory of the merge's own, which
+// git writes the merged trees and blobs into, and GIT_ALTERNATE_OBJECT_DIRECTORIES the clone's
+// own objects, which it reads the commits from. That directory sits under the clone's git
+// directory, never its working tree, and is removed once the command ends, however it ended.
+// The guard's time is that of one merge: a merge-tree reading its merges from stdin writes the
+// record of each as it makes it, so its time runs from the last record it wrote.
+func (c *gitClone) merge(ctx context.Context, stdin []byte, args ...string) gitRun {
 	if err := c.where(ctx); err != nil {
 		return gitRun{code: -1, err: err}
 	}
@@ -108,9 +110,9 @@ func (c *gitClone) merge(ctx context.Context, one, two string) gitRun {
 	if err != nil {
 		return gitRun{code: -1, err: err}
 	}
-	cmd := c.command("merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", one, two)
+	cmd := c.command(append([]string{"merge-tree"}, args...)...)
 	cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+gitAlternate(c.objects))
-	return c.guard.run(ctx, cmd, gitMergeTime, nil)
+	return c.guard.run(ctx, cmd, gitMergeTime, stdin, stdin != nil)
 }
 
 // gitAlternate is dir as the one entry of GIT_ALTERNATE_OBJECT_DIRECTORIES, which git splits on
@@ -188,6 +190,66 @@ func gitVerdict(run gitRun, base string) (raw.GitVerdict, bool) {
 	}
 	slices.Sort(paths)
 	return raw.GitVerdict{Base: base, Conflict: run.code == 1, PathCount: len(slices.Compact(paths))}, true
+}
+
+// commitPair is two commits a collection merges, in the order it names them to git, and
+// mergeVerdict what git made of that merge: a conflict or not, and in how many paths. A
+// collection merges each pair once, however many readings of a head or pairs of pull requests
+// ask for it (collection.verdicts).
+type (
+	commitPair struct {
+		one, two string
+	}
+	mergeVerdict struct {
+		conflict bool
+		paths    int
+	}
+)
+
+// verdictOf is the verdict as a line of the git file holds it, at the base commit base.
+func (v mergeVerdict) verdictOf(base string) raw.GitVerdict {
+	return raw.GitVerdict{Base: base, Conflict: v.conflict, PathCount: v.paths}
+}
+
+// gitMergeBatch is how many merges one git merge-tree reading them from stdin makes: few, since
+// the command keeps the trees and blobs of every merge it makes in its object directory until it
+// ends (gitClone.merge).
+const gitMergeBatch = 25
+
+// mergeLines is a batch of pairs as the stdin of a merge-tree reading its merges from stdin: a
+// line of the two commits of each.
+func mergeLines(pairs []commitPair) []byte {
+	var stdin []byte
+	for _, pair := range pairs {
+		stdin = fmt.Appendf(stdin, "%s %s\n", pair.one, pair.two)
+	}
+	return stdin
+}
+
+// gitVerdicts is git's verdict of each of the first pairs that stdout, what a merge-tree reading
+// as many merges from stdin wrote, gives whole, however the command ended: a record of each
+// merge, its status, 1 a clean merge and 0 a conflict, its merged tree and the paths of its
+// conflict, each ended by a NUL, and the record by one more; each conflict counts its distinct
+// paths. The first record that is not whole or not so, a clean one that names a path and a
+// conflict that names none among them, as where git stopped at a merge it could not make or the
+// guard killed it, ends them, and the pairs from it are merged one command each (mergePairs).
+func gitVerdicts(stdout []byte, pairs []commitPair) []mergeVerdict {
+	// Each field is ended by a NUL: what follows the last NUL is no whole field.
+	fields := strings.Split(string(stdout), "\x00")
+	fields = fields[:len(fields)-1]
+	var verdicts []mergeVerdict
+	for range pairs {
+		end := slices.Index(fields, "")
+		if end < 2 || (fields[0] != "0" && fields[0] != "1") || !commitSHA.MatchString(fields[1]) ||
+			(fields[0] == "1") != (end == 2) {
+			break
+		}
+		paths := slices.Clone(fields[2:end])
+		slices.Sort(paths)
+		verdicts = append(verdicts, mergeVerdict{conflict: fields[0] == "0", paths: len(slices.Compact(paths))})
+		fields = fields[end+1:]
+	}
+	return verdicts
 }
 
 // The lines of the collector's git file, one type of each kind. Every member a line of its kind

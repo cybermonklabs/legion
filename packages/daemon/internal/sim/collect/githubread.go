@@ -115,7 +115,7 @@ func newGitHubReader(cfg Config, reads *int, mu *sync.Mutex) (*githubReader, err
 	}
 	return &githubReader{
 		api: api, tokens: maps.Clone(cfg.GitHubTokens), client: &http.Client{Timeout: time.Minute}, wait: cfg.Wait,
-		stderr: stderr, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
+		stderr: stderr, now: cfg.Now, reserve: cfg.Reserve, rate: cfg.Rate, share: &githubShare{}, reads: reads, mu: mu,
 	}, nil
 }
 
@@ -388,17 +388,28 @@ const ReasonNoToken = "no-token"
 // repoReads is what a collection read of one repository: its name and its owner, whose token
 // each read of it carries, the pull requests it read with their timelines, the base branches of
 // those, the first-parent commits of each branch, the window's Actions runs, and the reads of a
-// merge state the window's log holds of it.
+// merge state the window's log holds of it. unread is each pull request GitHub gave it none of,
+// and commitPulls GitHub's listing of the pull requests of each commit it has read: both are
+// read once however many walks ask for them.
 type repoReads struct {
-	name      string
-	owner     string
-	numbers   []int
-	pulls     map[int]raw.PullRequest
-	timelines map[int][]raw.TimelineEvent
-	branches  []string
-	merges    []raw.RawMerge
-	runs      []raw.Run
-	reads     []mergeStateRead
+	name        string
+	owner       string
+	numbers     []int
+	pulls       map[int]raw.PullRequest
+	unread      map[int]bool
+	timelines   map[int][]raw.TimelineEvent
+	commitPulls map[string]commitPullsRead
+	branches    []string
+	merges      []raw.RawMerge
+	runs        []raw.Run
+	reads       []mergeStateRead
+}
+
+// commitPullsRead is GitHub's listing of the pull requests of one commit as a collection read
+// it: its pages, or that GitHub lists none of the commit at all.
+type commitPullsRead struct {
+	pages    []json.RawMessage
+	notFound bool
 }
 
 // ownerOf is the owner of the repository owner/name, whose token its reads carry.
@@ -467,7 +478,8 @@ func (c *collection) chooseRepositories(ctx context.Context) error {
 		reads, held := byName[canonical]
 		if !held {
 			reads = &repoReads{name: canonical, owner: ownerOf(canonical), pulls: map[int]raw.PullRequest{},
-				timelines: map[int][]raw.TimelineEvent{}}
+				unread: map[int]bool{}, timelines: map[int][]raw.TimelineEvent{},
+				commitPulls: map[string]commitPullsRead{}}
 			byName[canonical] = reads
 			c.repos = append(c.repos, reads)
 		}
@@ -542,17 +554,33 @@ func (c *collection) readGitHub(ctx context.Context) error {
 
 // readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull
 // requests, and writes each page as it was served. A range GitHub's listing would cut at
-// runsBound runs is read as two halves, so no run of the window is left unread.
+// runsBound runs is read as two halves, so no run of the window is left unread. A resume whose
+// directory holds the file of an event takes its pages for the answers they are and sends no
+// request for them.
 func (c *collection) readRuns(ctx context.Context, r *repoReads) error {
 	for _, event := range []string{"merge_group", "pull_request"} {
-		var pages []json.RawMessage
+		name := rawPath(raw.RawRunsDir, repoDir(r.name), event+".jsonl")
+		pages, reused, err := c.reuseLines(name)
+		if err != nil {
+			return err
+		}
+		if reused {
+			for _, page := range pages {
+				_, runs, err := raw.ParseRuns(page)
+				if err != nil {
+					return fmt.Errorf("collect: the %s runs of %s: %w", event, r.name, err)
+				}
+				r.runs = append(r.runs, runs...)
+			}
+			continue
+		}
 		if err := c.readRunRange(ctx, r, event, c.reach, c.end, &pages); err != nil {
 			return err
 		}
 		if len(pages) == 0 {
 			continue
 		}
-		if err := c.putLines(rawPath(raw.RawRunsDir, repoDir(r.name), event+".jsonl"), pages, true); err != nil {
+		if err := c.putLines(name, pages, true); err != nil {
 			return err
 		}
 	}
@@ -651,30 +679,42 @@ func (c *collection) readPullRequests(ctx context.Context, r *repoReads) error {
 	}
 	r.numbers = slices.Sorted(maps.Keys(numbers))
 	for _, number := range r.numbers {
-		body, err := c.readPull(ctx, r, number)
+		body, held, err := c.readPull(ctx, r, number)
 		if err != nil {
 			return err
 		}
-		if body == nil {
+		if !held {
 			continue
 		}
-		if err := c.put(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
+		if body != nil {
+			if err := c.put(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json"), body); err != nil {
+				return err
+			}
+		}
+		timeline := rawPath(raw.RawTimelinesDir, repoDir(r.name), strconv.Itoa(number)+".jsonl")
+		pages, reused, err := c.reuseLines(timeline)
+		if err != nil {
 			return err
 		}
-		pages, err := c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
-		if errors.Is(err, errNotFound) {
-			c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+		if !reused {
+			pages, err = c.github.pages(ctx, r.owner, c.timelineURL(r.name, number))
+			if errors.Is(err, errNotFound) {
+				c.cannotRead("timeline", fmt.Sprintf("%s#%d", r.name, number), "http-404", "GitHub has no timeline of it")
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
+			}
 		}
 		events, err := raw.ParseTimeline(bytesOf(pages)...)
 		if err != nil {
 			return fmt.Errorf("collect: the timeline of %s#%d: %w", r.name, number, err)
 		}
 		r.timelines[number] = events
-		if err := c.putLines(rawPath(raw.RawTimelinesDir, repoDir(r.name), strconv.Itoa(number)+".jsonl"), pages, true); err != nil {
+		if reused {
+			continue
+		}
+		if err := c.putLines(timeline, pages, true); err != nil {
 			return err
 		}
 	}
@@ -689,32 +729,51 @@ func (c *collection) timelineURL(repo string, number int) *url.URL {
 	return first
 }
 
-// readPull reads one pull request whole and keeps it; its body is nil where GitHub has none, or
-// still refuses to read it after the reader's tries because it cannot compute its diff, each of
-// which is an input the window lacks.
-func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (json.RawMessage, error) {
+// readPull reads one pull request whole and keeps it. held is false where GitHub has none of it,
+// or still refuses to read it after the reader's tries because it cannot compute its diff, each
+// of which is an input the window lacks, kept so that a second read of that pull request sends
+// no request of its own. The body is the caller's to write, and is nil where the pull request is
+// one this collection has already (a resume's directory holds its file, or another read of the
+// repository read it).
+func (c *collection) readPull(ctx context.Context, r *repoReads, number int) (json.RawMessage, bool, error) {
 	if _, held := r.pulls[number]; held {
-		return nil, nil
+		return nil, true, nil
+	}
+	if r.unread[number] {
+		return nil, false, nil
+	}
+	subject := fmt.Sprintf("%s#%d", r.name, number)
+	kept := func(body []byte) (json.RawMessage, bool, error) {
+		pull, err := raw.ParsePullRequest(body)
+		if err != nil {
+			return nil, false, fmt.Errorf("collect: the pull request %s: %w", subject, err)
+		}
+		r.pulls[number] = pull
+		return body, true, nil
+	}
+	if body, reused, err := c.reuse(rawPath(raw.RawPullsDir, repoDir(r.name), strconv.Itoa(number)+".json")); err != nil {
+		return nil, false, err
+	} else if reused {
+		if _, _, err := kept(body); err != nil {
+			return nil, false, err
+		}
+		return nil, true, nil
 	}
 	body, _, err := c.github.read(ctx, r.owner, c.repository(r.name).JoinPath("pulls", strconv.Itoa(number)))
-	subject := fmt.Sprintf("%s#%d", r.name, number)
 	var refusal *serverRefusal
 	switch {
 	case errors.Is(err, errNotFound):
 		c.cannotRead("pull-request", subject, "http-404", "GitHub has no such pull request")
-		return nil, nil
+		r.unread[number] = true
+		return nil, false, nil
 	case errors.As(err, &refusal) && tooManyFiles(refusal):
 		c.cannotRead("pull-request", subject, fmt.Sprintf("http-%d", refusal.status), githubTooManyFiles)
-		return nil, nil
+		r.unread[number] = true
+		return nil, false, nil
 	case err != nil:
-		return nil, fmt.Errorf("collect: the pull request %s: %w", subject, err)
+		return nil, false, fmt.Errorf("collect: the pull request %s: %w", subject, err)
 	}
-	pull, err := raw.ParsePullRequest(body)
-	if err != nil {
-		return nil, fmt.Errorf("collect: the pull request %s: %w", subject, err)
-	}
-	r.pulls[number] = pull
-	return body, nil
+	return kept(body)
 }
 
 // readMerges reads the first-parent commits of each base branch the repository's pull requests
@@ -806,7 +865,9 @@ func (c *collection) readBranch(ctx context.Context, r *repoReads, branch string
 // pull request whose merge_commit_sha is the commit, whose base is the branch and which merged.
 // The pull request the commit's squash suffix names is a hint, read first and taken where it
 // matches; else the pull requests GitHub lists of the commit are read and the one that matches is
-// taken. A commit GitHub records no such merge of keeps its committer's time, an estimate.
+// taken. A commit GitHub records no such merge of keeps its committer's time, an estimate. The
+// listing of a commit, and GitHub's having none of it, are kept, so a commit the walks of two
+// branches share is read once.
 func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string, commit raw.Merge) (raw.RawMerge, error) {
 	estimate := raw.RawMerge{SHA: commit.SHA, At: commit.At.UTC(), Committed: commit.At.UTC(), Branch: branch}
 	landed := func(pull raw.PullRequest) raw.RawMerge {
@@ -817,33 +878,42 @@ func (c *collection) mergeEvent(ctx context.Context, r *repoReads, branch string
 		return pull.MergeCommit == commit.SHA && pull.BaseRef == branch && !pull.Merged.IsZero()
 	}
 	if commit.PR != 0 {
-		if _, err := c.readPull(ctx, r, commit.PR); err != nil {
+		if _, _, err := c.readPull(ctx, r, commit.PR); err != nil {
 			return raw.RawMerge{}, err
 		}
 		if pull, held := r.pulls[commit.PR]; held && matches(pull) {
 			return landed(pull), nil
 		}
 	}
-	listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
-	listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
-	pages, err := c.github.pages(ctx, r.owner, listing)
-	if errors.Is(err, errNotFound) {
-		c.cannotRead("commit-pulls", r.name+":"+commit.SHA, "http-404", "GitHub lists no pull request of the commit")
+	listed, read := r.commitPulls[commit.SHA]
+	if !read {
+		listing := c.repository(r.name).JoinPath("commits", commit.SHA, "pulls")
+		listing.RawQuery = url.Values{"per_page": {strconv.Itoa(pageSize)}}.Encode()
+		pages, err := c.github.pages(ctx, r.owner, listing)
+		switch {
+		case errors.Is(err, errNotFound):
+			listed = commitPullsRead{notFound: true}
+			c.cannotRead("commit-pulls", r.name+":"+commit.SHA, "http-404", "GitHub lists no pull request of the commit")
+		case err != nil:
+			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
+		default:
+			listed = commitPullsRead{pages: pages}
+		}
+		r.commitPulls[commit.SHA] = listed
+	}
+	if listed.notFound {
 		return estimate, nil
 	}
-	if err != nil {
-		return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
-	}
 	var matched []raw.PullRequest
-	for _, page := range pages {
-		listed, err := raw.ParsePulls(page)
+	for _, page := range listed.pages {
+		listing, err := raw.ParsePulls(page)
 		if err != nil {
 			return raw.RawMerge{}, fmt.Errorf("collect: the pull requests of the commit %s of %s: %w", commit.SHA, r.name, err)
 		}
-		for _, pull := range listed {
+		for _, pull := range listing {
 			if pull.MergeCommit == "" && pull.BaseRef == branch && !pull.Merged.IsZero() {
 				// The listing may leave the merge commit out, so the pull request is read whole.
-				if _, err := c.readPull(ctx, r, pull.Number); err != nil {
+				if _, _, err := c.readPull(ctx, r, pull.Number); err != nil {
 					return raw.RawMerge{}, err
 				}
 				if whole, held := r.pulls[pull.Number]; held {

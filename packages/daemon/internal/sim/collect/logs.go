@@ -53,13 +53,51 @@ type lineFacts struct {
 
 // readLogs reads the daemon's lines, the launcher's lines and the provider's minutes of the
 // inputs' reach from the files an operator gathered, writes each as an input of the raw
-// directory, and keeps what the daemon's lines name (lineFacts).
+// directory, and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
+// one of the three files reads it rather than the gathered files it was made from: the file
+// holds the lines the collection kept, which name what they named when they were gathered.
 func (c *collection) readLogs() error {
-	digests, err := readManifests(c.cfg.Manifests)
-	if err != nil {
+	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	var digests gatheredDigests
+	// The manifests say what each gathered file must hash to, so they are read for the files
+	// this collection still has to gather and for no others.
+	gathers := !c.takes(raw.RawLogFile) ||
+		(len(c.cfg.LauncherLogs) > 0 && !c.takes(raw.RawLauncherFile)) ||
+		(c.cfg.Provider != "" && !c.takes(raw.RawProviderFile))
+	if gathers {
+		held, err := readManifests(c.cfg.Manifests)
+		if err != nil {
+			return err
+		}
+		digests = held
+	}
+	if err := c.readDaemonLogs(digests); err != nil {
 		return err
 	}
-	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
+	if err := c.readLauncherLogs(digests); err != nil {
+		return err
+	}
+	return c.readProvider(digests)
+}
+
+// readDaemonLogs writes the daemon's lines of the inputs' reach, in time order, each once, and
+// keeps what they name.
+func (c *collection) readDaemonLogs(digests gatheredDigests) error {
+	if lines, reused, err := c.reuseLines(raw.RawLogFile); err != nil {
+		return err
+	} else if reused {
+		c.counts.LogLines = len(lines)
+		for at, line := range lines {
+			parsed, err := raw.ParseLogLine(line)
+			if err != nil {
+				return fmt.Errorf("collect: %s line %d of the collection before this one: %w", raw.RawLogFile, at+1, err)
+			}
+			if parsed != nil {
+				c.lines.keep(parsed)
+			}
+		}
+		return nil
+	}
 	files, err := filesOf(c.cfg.Logs, nil)
 	if err != nil {
 		return err
@@ -112,13 +150,7 @@ func (c *collection) readLogs() error {
 		content = append(content, line.raw)
 	}
 	c.counts.LogLines = len(content)
-	if err := c.putLines(raw.RawLogFile, content, true); err != nil {
-		return err
-	}
-	if err := c.readLauncherLogs(digests); err != nil {
-		return err
-	}
-	return c.readProvider(digests)
+	return c.putLines(raw.RawLogFile, content, true)
 }
 
 // keep adds what one daemon line names to the facts the lines give.
@@ -241,9 +273,15 @@ type launcherLine struct {
 }
 
 // readLauncherLogs writes the launcher's lines of the project's issue pods in the inputs' reach,
-// in time order, each once.
+// in time order, each once; a resume whose directory holds the file keeps it as it stands.
 func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 	if len(c.cfg.LauncherLogs) == 0 {
+		return nil
+	}
+	if lines, reused, err := c.reuseLines(raw.RawLauncherFile); err != nil {
+		return err
+	} else if reused {
+		c.counts.LauncherLines = len(lines)
 		return nil
 	}
 	files, err := filesOf(c.cfg.LauncherLogs, signalInputFile)
@@ -286,9 +324,16 @@ func (c *collection) readLauncherLogs(digests gatheredDigests) error {
 }
 
 // readProvider writes the deployment's record of the model provider over the inputs' reach, in
-// time order. It refuses a minute the record holds twice, which no reading could tell apart.
+// time order. It refuses a minute the record holds twice, which no reading could tell apart. A
+// resume whose directory holds the file keeps it as it stands.
 func (c *collection) readProvider(digests gatheredDigests) error {
 	if c.cfg.Provider == "" {
+		return nil
+	}
+	if minutes, reused, err := c.reuseLines(raw.RawProviderFile); err != nil {
+		return err
+	} else if reused {
+		c.counts.ProviderMinutes = len(minutes)
 		return nil
 	}
 	if err := checkDigest(c.cfg.Provider, digests); err != nil {

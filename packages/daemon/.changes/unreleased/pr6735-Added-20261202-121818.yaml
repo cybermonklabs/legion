@@ -5,7 +5,8 @@ body: |-
     record before it runs live. It is a development tool of its own under `cmd/legion-sim`, not a
     command of the `legion` CLI. All of its state is in memory: a run starts no agent, runs no daemon,
     opens no database and changes nothing live. `legion-sim collect` reads a window from Dispatch,
-    GitHub, the gathered logs and local clones, and sends GET requests alone. `build` writes the
+    GitHub, the gathered logs and local clones, and sends GET requests alone; with `--resume` it
+    carries on a collection that stopped and sends no request again for a file it already wrote. `build` writes the
     window file, and `score` reads each measure from the record with no simulation. `run` runs the
     window under rules named as `main+cap=150+p0bound=20`, and `rules` lists every rule with the
     parameters it takes. `fit` and `forecast` hold one window out and forecast it from models fitted

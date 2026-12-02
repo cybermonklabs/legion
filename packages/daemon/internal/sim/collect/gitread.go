@@ -171,11 +171,16 @@ func stretchOf(pull raw.PullRequest, timeline []raw.TimelineEvent, heads []raw.G
 
 // readRepositoryGit writes the repository's git file and its pairs file: the paths of each base
 // commit, each pull request's heads with git's reading of them, and the verdict of each pair of
-// pull requests whose stretches and paths meet.
+// pull requests whose stretches and paths meet. A resume whose directory holds the repository's
+// git file merges nothing of it again: the file holds every reading the pairs rest on.
 func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error {
 	pulls, commits := c.gitNeeds(r)
 	if len(pulls) == 0 && len(commits) == 0 {
 		return nil
+	}
+	reused, err := c.reuseGit(ctx, r, pulls)
+	if err != nil || reused {
+		return err
 	}
 	dir, holdsClone := c.gitDir(r.name)
 	var clone *gitClone
@@ -205,6 +210,9 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 		lines = append(lines, line)
 		return nil
 	}
+	// The paths of a commit the walks of two branches share are read once: the file holds the
+	// commit under each branch all the same, from that one reading.
+	read := map[string]gitRun{}
 	for _, merge := range r.merges {
 		switch {
 		case !held[merge.SHA]:
@@ -216,7 +224,11 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 				return err
 			}
 		default:
-			run := clone.read(ctx, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", merge.SHA)
+			run, done := read[merge.SHA]
+			if !done {
+				run = clone.read(ctx, nil, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", "--root", merge.SHA)
+				read[merge.SHA] = run
+			}
 			changed, gave := gitPaths(run)
 			if !gave {
 				if err := add(missingLine(0, "", merge.SHA, raw.GitError, run, "git diff-tree of the base commit")); err != nil {
@@ -305,6 +317,64 @@ func (c *collection) readRepositoryGit(ctx context.Context, r *repoReads) error 
 	return c.readPairs(ctx, r, clone, pulls, headPaths)
 }
 
+// reuseGit takes the repository's git file where a resume's directory holds it: the readings it
+// holds are the ones git gave, so the heads, the verdicts and the conflicts it counts are those
+// readings', and the paths of each head are what the pair verdicts are chosen by. The pairs file
+// is taken with it where the directory holds that too; a directory that holds the git file alone
+// stopped between the two, and the pairs are merged. It says whether it took the git file.
+func (c *collection) reuseGit(ctx context.Context, r *repoReads, pulls []prGit) (bool, error) {
+	lines, reused, err := c.reuseLines(rawPath(raw.RawGitDir, repoDir(r.name)+".jsonl"))
+	if err != nil || !reused {
+		return false, err
+	}
+	headPaths := map[string][]string{}
+	for at, line := range lines {
+		read, err := raw.ParseGitLine(line)
+		if err != nil {
+			return false, fmt.Errorf("collect: the git line %d of %s of the collection before this one: %w",
+				at+1, r.name, err)
+		}
+		switch read.Kind {
+		case raw.GitPullLine:
+			c.counts.Heads += read.Heads
+		case raw.GitReadingLine:
+			headPaths[read.Head.SHA] = read.Head.Paths
+			c.counts.Verdicts += len(read.Head.Verdicts)
+			for _, verdict := range read.Head.Verdicts {
+				if verdict.Conflict {
+					c.counts.Conflicts++
+				}
+			}
+		}
+	}
+	pairs, held, err := c.reuseLines(rawPath(raw.RawGitPairsDir, repoDir(r.name)+".jsonl"))
+	if err != nil {
+		return false, err
+	}
+	if held {
+		for at, line := range pairs {
+			pair, err := raw.ParsePairLine(line)
+			if err != nil {
+				return false, fmt.Errorf("collect: the pair verdict %d of %s of the collection before this one: %w",
+					at+1, r.name, err)
+			}
+			if pair.Kind != raw.GitPairKind {
+				continue
+			}
+			c.counts.Pairs++
+			if pair.Conflict {
+				c.counts.PairConflicts++
+			}
+		}
+		return true, nil
+	}
+	dir, holdsClone := c.gitDir(r.name)
+	if !holdsClone {
+		return true, nil
+	}
+	return true, c.readPairs(ctx, r, c.clone(dir), pulls, headPaths)
+}
+
 // readTip reads the tip a merged pull request's heads are read against, its merge's first
 // parent; one that did not merge is read against the branch's last commit of the window, which
 // gitNeeds gave it.
@@ -349,22 +419,78 @@ func (c *collection) readHead(ctx context.Context, clone *gitClone, pull *prGit,
 		return failed(run, pull.tip, "git rev-list of the tip's first parents since the head")
 	}
 	read := raw.GitHead{SHA: head.SHA, At: head.At, From: head.From, Tip: pull.tip, MergeBase: mergeBase, Paths: changed}
-	var missing []gitMissingLine
+	var bases []string
 	for _, base := range chain {
-		touched, known := paths[base]
-		if !known || !sharePath(touched, changed) {
-			continue
+		if touched, known := paths[base]; known && sharePath(touched, changed) {
+			bases = append(bases, base)
 		}
-		run := clone.merge(ctx, base, head.SHA)
-		verdict, gave := gitVerdict(run, base)
-		if !gave {
-			missing = append(missing, missingLine(pull.number, head.SHA, base, raw.GitError, run,
+	}
+	pairs := make([]commitPair, 0, len(bases))
+	for _, base := range bases {
+		pairs = append(pairs, commitPair{one: base, two: head.SHA})
+	}
+	refused := c.mergePairs(ctx, clone, pairs, true)
+	var missing []gitMissingLine
+	for _, base := range bases {
+		pair := commitPair{one: base, two: head.SHA}
+		verdict, given := c.verdicts[pair]
+		if !given {
+			missing = append(missing, missingLine(pull.number, head.SHA, base, raw.GitError, refused[pair],
 				"git merge-tree of the head with the base commit"))
 			break
 		}
-		read.Verdicts = append(read.Verdicts, verdict)
+		read.Verdicts = append(read.Verdicts, verdict.verdictOf(base))
 	}
 	return &read, missing
+}
+
+// mergePairs has git's verdict of each pair of commits of pairs, in order, kept (verdicts): up
+// to gitMergeBatch of them from one merge-tree reading its merges from stdin, and each pair a
+// batch gave no verdict for merged by a command of its own, so a kill or a refusal names the
+// merge it would name were every merge a command of its own. A pair this collection has merged
+// already is merged no more. It answers the run of each pair git gave no verdict for, by that
+// pair; where endAtFirstRefusal, it stops at the first of them, so that a head's verdicts end
+// where git's reading of its chain ended rather than carrying on past it.
+func (c *collection) mergePairs(ctx context.Context, clone *gitClone, pairs []commitPair,
+	endAtFirstRefusal bool,
+) map[commitPair]gitRun {
+	refused := map[commitPair]gitRun{}
+	seen := map[commitPair]bool{}
+	var left []commitPair
+	for _, pair := range pairs {
+		if _, held := c.verdicts[pair]; held || seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		left = append(left, pair)
+	}
+	for len(left) > 0 {
+		batch := left[:min(gitMergeBatch, len(left))]
+		var given []mergeVerdict
+		if len(batch) > 1 {
+			run := clone.merge(ctx, mergeLines(batch), "--stdin", "--write-tree", "--no-messages", "--name-only", "-z")
+			given = gitVerdicts(run.stdout, batch)
+			for at, verdict := range given {
+				c.verdicts[batch[at]] = verdict
+			}
+		}
+		// The pairs of the batch git gave no verdict for are merged one command each, from the
+		// first of them.
+		for _, pair := range batch[len(given):] {
+			run := clone.merge(ctx, nil, "--write-tree", "--no-messages", "--name-only", "-z", pair.one, pair.two)
+			verdict, gave := gitVerdict(run, pair.one)
+			if !gave {
+				refused[pair] = run
+				if endAtFirstRefusal {
+					return refused
+				}
+				continue
+			}
+			c.verdicts[pair] = mergeVerdict{conflict: verdict.Conflict, paths: verdict.PathCount}
+		}
+		left = left[len(batch):]
+	}
+	return refused
 }
 
 // sharePath says whether the sorted lists a and b hold a path in common.
@@ -386,21 +512,22 @@ func sharePath(a, b []string) bool {
 // of one repository whose stretches from their first approval to their merge or close overlap
 // and whose paths share one. A repository of more than pairBound such pairs has each pair past
 // that bound as a missing input with the reason pair-bound, so no collection merges for ever.
+// The merges are made in batches, a pair of heads merged once however many pairs of pull
+// requests rest on it (mergePairs), and the lines are written in the pairs' own order.
 func (c *collection) readPairs(ctx context.Context, r *repoReads, clone *gitClone, pulls []prGit,
 	headPaths map[string][]string,
 ) error {
 	if clone == nil {
 		return nil
 	}
-	lines := []json.RawMessage{}
-	add := func(line raw.PairVerdictLine) error {
-		element, err := json.Marshal(line)
-		if err != nil {
-			return fmt.Errorf("collect: encode a pair verdict of %s: %w", r.name, err)
-		}
-		lines = append(lines, element)
-		return nil
+	// Each pair of pull requests whose verdict the file holds, in its order: those past the
+	// bound, which no merge is made for, and the pair of heads each of the others is merged as.
+	type pairRead struct {
+		one, two prGit
+		heads    commitPair
+		past     bool
 	}
+	var asked []pairRead
 	read := 0
 	for i := range pulls {
 		for j := i + 1; j < len(pulls); j++ {
@@ -412,34 +539,59 @@ func (c *collection) readPairs(ctx context.Context, r *repoReads, clone *gitClon
 			if first == nil || second == nil || !sharePath(first, second) {
 				continue
 			}
-			if read >= pairBound {
-				if err := add(raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: one.number, Head1: one.stretchHead,
-					PR2: two.number, Head2: two.stretchHead, Reason: raw.GitPairBoundReason,
-					Detail: fmt.Sprintf("the repository has more than the %d pairs a collection merges", pairBound)}); err != nil {
-					return err
-				}
-				continue
+			pair := pairRead{one: one, two: two, heads: commitPair{one: one.stretchHead, two: two.stretchHead},
+				past: read >= pairBound}
+			if !pair.past {
+				read++
 			}
-			read++
-			run := clone.merge(ctx, one.stretchHead, two.stretchHead)
-			verdict, gave := gitVerdict(run, one.stretchHead)
-			if !gave {
-				if err := add(raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: one.number, Head1: one.stretchHead,
-					PR2: two.number, Head2: two.stretchHead, Reason: cmpOr(run.killed, raw.GitError),
-					Detail: strings.TrimSpace(fmt.Sprintf("git merge-tree of the two heads exited %d: %s",
-						run.code, stderrSummary(run.stderr)))}); err != nil {
-					return err
-				}
-				continue
-			}
-			c.counts.Pairs++
-			if verdict.Conflict {
-				c.counts.PairConflicts++
-			}
-			if err := add(raw.PairVerdictLine{Kind: raw.GitPairKind, PR1: one.number, Head1: one.stretchHead,
-				PR2: two.number, Head2: two.stretchHead, Conflict: verdict.Conflict, PathCount: verdict.PathCount}); err != nil {
+			asked = append(asked, pair)
+		}
+	}
+	merged := make([]commitPair, 0, len(asked))
+	for _, pair := range asked {
+		if !pair.past {
+			merged = append(merged, pair.heads)
+		}
+	}
+	refused := c.mergePairs(ctx, clone, merged, false)
+
+	lines := []json.RawMessage{}
+	add := func(line raw.PairVerdictLine) error {
+		element, err := json.Marshal(line)
+		if err != nil {
+			return fmt.Errorf("collect: encode a pair verdict of %s: %w", r.name, err)
+		}
+		lines = append(lines, element)
+		return nil
+	}
+	for _, pair := range asked {
+		one, two := pair.one, pair.two
+		if pair.past {
+			if err := add(raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: one.number, Head1: one.stretchHead,
+				PR2: two.number, Head2: two.stretchHead, Reason: raw.GitPairBoundReason,
+				Detail: fmt.Sprintf("the repository has more than the %d pairs a collection merges", pairBound)}); err != nil {
 				return err
 			}
+			continue
+		}
+		verdict, given := c.verdicts[pair.heads]
+		if !given {
+			run := refused[pair.heads]
+			if err := add(raw.PairVerdictLine{Kind: raw.GitPairMissingKind, PR1: one.number, Head1: one.stretchHead,
+				PR2: two.number, Head2: two.stretchHead, Reason: cmpOr(run.killed, raw.GitError),
+				Detail: strings.TrimSpace(fmt.Sprintf("git merge-tree of the two heads exited %d: %s",
+					run.code, stderrSummary(run.stderr)))}); err != nil {
+				return err
+			}
+			continue
+		}
+		c.counts.Pairs++
+		if verdict.conflict {
+			c.counts.PairConflicts++
+		}
+		if err := add(raw.PairVerdictLine{Kind: raw.GitPairKind, PR1: one.number, Head1: one.stretchHead,
+			PR2: two.number, Head2: two.stretchHead, Conflict: verdict.conflict, PathCount: verdict.paths}); err != nil {
+			return err
 		}
 	}
 	if len(lines) == 0 {

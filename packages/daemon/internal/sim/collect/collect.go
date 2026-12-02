@@ -103,15 +103,24 @@ type Config struct {
 	// Collector is the commit of the repository the collection runs from.
 	Collector string
 
-	// Out is the raw directory the collection is written to, which must be missing or empty.
+	// Out is the raw directory the collection is written to, which must be missing or empty
+	// unless Resume is set.
 	Out string
+	// Resume carries on the collection the output directory holds, which did not finish: every
+	// file of it that is whole is reused, and no request is sent for what one of them holds
+	// (resume.go). A directory whose marker is another collection's, and one that finished, are
+	// refused.
+	Resume bool
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
 	// timer. OnGit, where set, is told the command line of each git command before it runs.
-	// Stderr is where the collection tells its waits, os.Stderr where nil.
+	// Stderr is where the collection tells its waits, os.Stderr where nil. Now is the
+	// collection's clock, which the settings it reads are recorded as read at; time.Now where
+	// nil.
 	Wait   func(ctx context.Context, d time.Duration) error
 	OnGit  func(argv []string)
 	Stderr io.Writer
+	Now    func() time.Time
 }
 
 // Collected is what a collection read and wrote.
@@ -126,7 +135,9 @@ type Collected struct {
 	// Repositories is each repository read, sorted, PullRequests how many pull requests of them
 	// the window holds, and Heads, Verdicts, Conflicts and Pairs what git read of them. Skipped
 	// is each repository the collection read nothing of, Unread each other input it could not
-	// read, Files the sha256 of each file it wrote, and PeakMemory the most memory git held.
+	// read, Files the sha256 of each file it wrote, Reused how many of those files it took from
+	// the collection before it rather than reading them again, and PeakMemory the most memory
+	// git held.
 	Repositories               []string
 	PullRequests               int
 	Heads, Verdicts, Conflicts int
@@ -134,6 +145,7 @@ type Collected struct {
 	Skipped                    []raw.RawSkipped
 	Unread                     []window.UnreadableInput
 	Files                      map[string]string
+	Reused                     int
 	PeakMemory                 int64
 	DispatchReads, GitHubReads int
 }
@@ -223,9 +235,15 @@ type collection struct {
 	// the window gives it, and renamed is each of those renames as the manifest records it.
 	renames map[string]string
 	renamed []raw.RawRenamed
-	counts  Collected
-	mu      sync.Mutex
-	files   map[string]string
+	// earlier is what the collection before this one left in the output directory, which a
+	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
+	// has merged, so a merge two readings share is made once (gitread.go). The git phase runs
+	// one command at a time, so neither map is read under the lock.
+	earlier  *earlier
+	verdicts map[commitPair]mergeVerdict
+	counts   Collected
+	mu       sync.Mutex
+	files    map[string]string
 }
 
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
@@ -235,14 +253,18 @@ func newCollection(cfg Config) (*collection, error) {
 		return nil, err
 	}
 	c := &collection{
-		cfg:     cfg,
-		reach:   cfg.From.Add(-cfg.Before).UTC(),
-		end:     cfg.To.Add(cfg.After).UTC(),
-		out:     cfg.Out,
-		guard:   &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
-		issues:  map[string]*issueFacts{},
-		renames: map[string]string{},
-		files:   map[string]string{},
+		cfg:      cfg,
+		reach:    cfg.From.Add(-cfg.Before).UTC(),
+		end:      cfg.To.Add(cfg.After).UTC(),
+		out:      cfg.Out,
+		guard:    &gitGuard{limit: cmpOr(cfg.MemoryCap, DefaultMemoryCap)},
+		issues:   map[string]*issueFacts{},
+		renames:  map[string]string{},
+		verdicts: map[commitPair]mergeVerdict{},
+		files:    map[string]string{},
+	}
+	if err := c.openOut(); err != nil {
+		return nil, err
 	}
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
 	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
@@ -269,7 +291,7 @@ func (c *collection) read(ctx context.Context) error {
 // empty span, a negative reach or run-out, a memory cap below zero, no log, no Dispatch or
 // GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
 // names no rule, a clone named for no repository, and an output directory that holds files
-// already.
+// already, which only a resume carries on (readEarlier).
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -322,9 +344,9 @@ func (cfg Config) check() error {
 		return nil
 	case err != nil:
 		return fmt.Errorf("collect: read the output directory: %w", err)
-	case len(entries) > 0:
-		return fmt.Errorf("collect: the output directory %s holds %s already; name a missing or empty one",
-			cfg.Out, entries[0].Name())
+	case len(entries) > 0 && !cfg.Resume:
+		return fmt.Errorf("collect: the output directory %s holds %s already; name a missing or empty one, "+
+			"or pass --resume to carry on the collection it holds", cfg.Out, entries[0].Name())
 	}
 	return nil
 }
@@ -341,19 +363,26 @@ func (c *collection) put(name string, content []byte) error {
 }
 
 // putLines writes one input file of the raw directory from its lines, each on a line of its own
-// where lines says so, hashing as it writes, and records its sha256 in the manifest.
+// where lines says so, hashing as it writes, and records its sha256 in the manifest. It writes
+// the file under a name of its own in the same directory and renames it once it is whole, so a
+// file under its own name in a raw directory is a whole file, which a resumed collection reuses
+// (resume.go).
 func (c *collection) putLines(name string, elements []json.RawMessage, lines bool) error {
 	if c.out == "" {
 		return nil
+	}
+	if err := c.claim(name); err != nil {
+		return err
 	}
 	file := filepath.Join(c.out, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
 	}
-	handle, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	handle, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partSuffix)
 	if err != nil {
 		return fmt.Errorf("collect: write %s: %w", name, err)
 	}
+	part := handle.Name()
 	digest := sha256.New()
 	write := func(p []byte) error {
 		if _, err := handle.Write(p); err != nil {
@@ -372,16 +401,44 @@ func (c *collection) putLines(name string, elements []json.RawMessage, lines boo
 			}
 		}
 	}
+	if err == nil {
+		// The file a collection writes is read by its owner and by anyone the directory is read
+		// by, as every other input of the raw directory is; os.CreateTemp makes it readable by
+		// its owner alone.
+		err = handle.Chmod(0o644)
+	}
 	if closed := handle.Close(); err == nil {
 		err = closed
 	}
+	if err == nil {
+		err = os.Rename(part, file)
+	}
 	if err != nil {
+		_ = os.Remove(part)
 		return fmt.Errorf("collect: write %s: %w", name, err)
 	}
+	c.recordFile(name, hex.EncodeToString(digest.Sum(nil)))
+	return nil
+}
+
+// claim reserves the name of one file of the raw directory for the write that follows, so a
+// collection that would write one name twice fails rather than leaving the second write's bytes
+// under a digest of the first.
+func (c *collection) claim(name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.files[name] = hex.EncodeToString(digest.Sum(nil))
+	if _, taken := c.files[name]; taken {
+		return fmt.Errorf("collect: %s is written twice in one collection", name)
+	}
+	c.files[name] = ""
 	return nil
+}
+
+// recordFile keeps the sha256 of one file of the raw directory, which the manifest names it by.
+func (c *collection) recordFile(name, digest string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.files[name] = digest
 }
 
 // cannotRead keeps an input the collection could not read, which the window lists among the
@@ -395,10 +452,17 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 // writeManifest writes raw.json, the raw directory's manifest: the window's span and reach, the
 // settings and parts the caller gave, the issues whose ancestors Dispatch does not have, the
 // repositories the collection read nothing of, each repository whose rename it followed, the
-// other inputs it could not read, and the sha256 of every file it wrote.
+// other inputs it could not read, and the sha256 of every file it wrote. A resume that left a
+// file of the collection before it unread writes no manifest: the directory would hold an input
+// the manifest does not name, which no window reads.
 func (c *collection) writeManifest() error {
 	if c.out == "" {
 		return nil
+	}
+	if stale := c.leftBehind(); len(stale) > 0 {
+		return fmt.Errorf("collect: the collection resumed in %s wrote %d of its files and read none of %s, which it "+
+			"holds: the window's inputs name them no more. Remove them and resume again, or collect the window into an "+
+			"empty directory", c.out, len(c.files), strings.Join(stale, ", "))
 	}
 	manifest := raw.RawManifest{
 		Format:           raw.RawFormat,
