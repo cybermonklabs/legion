@@ -701,7 +701,7 @@
 # available` on each, and every closure unknown (1,243 reported problems on an agent pod whose
 # go was go1.27.1 against this repository's go1.27.3). CI never sees it, since setup-go installs
 # the pinned version. The engine therefore resolves the toolchain first, once per module
-# directory and under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
+# directory and GOWORK, under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
 #
 # A formal model's test module outside the root workspace needs a temporary go.work. The
@@ -730,8 +730,9 @@
 # remedy: it writes each PUSH_WORKFLOWS workflow's on.push.paths. `generate <path>` computes every
 # filter and writes them to <path>, running only what they are computed from - the table, the go
 # commands, the //ci: lines and the listed blocks, which need Bun and the workspace's node_modules
-# - and fails, writing nothing, on any problem of that work, since the filters would then be
-# unknown; ci-filters-generate.sh turns that failure into a file that selects every job.
+# - and fails, writing nothing, on any error of that work, since the filters would then be
+# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A warning
+# does not stop it: it writes the filters past one.
 #
 # If a formal model's Go workspace cannot be prepared, generate warns which module could
 # not be read and selects every path for the formal-models job alone. The other filters are

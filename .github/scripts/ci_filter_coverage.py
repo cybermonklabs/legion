@@ -4230,7 +4230,7 @@ def check() -> int:
     # rule 8's refusal replaced by its remedy, writing each PUSH_WORKFLOWS workflow's on.push.paths;
     # or `generate`, which computes the filters and writes them to CI_FILTERS_OUT, the changes job's
     # step: it runs only what the filters are computed from, and fails, writing nothing, on any
-    # problem of that work, since the filters would then be unknown.
+    # error of that work, since the filters would then be unknown; it writes them past a warning.
     mode = os.environ.get("CI_FILTERS_MODE", "check")
     problems: list[Annotation] = []
     # ci.yaml and every workflow its jobs call: a job that calls one keeps its gate, its id and
@@ -4303,7 +4303,7 @@ def check() -> int:
             print_annotation(problem)
         errors = sum(problem.severity == "error" for problem in problems)
         if errors or not out:
-            print_annotation(error(None, f"{errors} problem(s): no filters written"
+            print_annotation(error(None, f"{errors} error(s): no filters written"
                                          if errors else "generate takes the path to write the filters to"))
             return 1
         Path(out).write_text(render_filters(computed))
