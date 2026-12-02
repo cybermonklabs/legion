@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `DISPATCH_EVENT_TYPES` and `isEventType` move from `dispatch-api-constants` to
+  `dispatch-api-limits`, beside the other closed lists `scripts/gen-go.ts` writes into Go, so that
+  no module of the Dispatch API contract is longer than its bound of 1,000 lines. The
+  `dispatch-api` entry and the package index still export both; a reader of the
+  `@legion/contracts/dispatch-api-constants` subpath reads them from
+  `@legion/contracts/dispatch-api-limits` now.
+time: 2026-12-02T22:47:50Z
+custom:
+    Issue: INFRA-6170

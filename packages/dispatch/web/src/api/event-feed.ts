@@ -1,4 +1,4 @@
-import { isEventType } from "@legion/contracts/dispatch-api-constants";
+import { isEventType } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
