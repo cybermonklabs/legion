@@ -11,6 +11,7 @@ name: CI job envoy-go-build
 # that need no database: the half of the old envoy-go-checks job a pull request runs. Its script
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# The pmdoc differential uses the same base as the edited-migrations check.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -28,9 +29,9 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the base the
-          edited-migrations check compares the run's tree with. A dispatch on main must name it;
-          a dispatch on another branch that names none compares with the branch's merge base
-          with main.
+          edited-migrations check and the pmdoc differential compare the run's tree with. A
+          dispatch on main must name it; a dispatch on another branch that names none compares
+          with the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -61,7 +62,8 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15.
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
+    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -239,6 +241,20 @@ jobs:
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
           "$RUNNER_TEMP/edited-migrations" --base "$base"
         working-directory: packages/envoy
+      # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
+      # browser editor's, the base against the head, and the head's display reads against the
+      # editor's read-only engine. A GATE count above 0 fails the step. It runs in this job because
+      # Bun is installed here, the step above has fetched the base, which it takes from the same
+      # script and input, and the steps before have compiled pmdoc. It took 48 s on two CPUs;
+      # 3 minutes leaves room for the base's fetch and a cold compile.
+      - name: Compare pmdoc's reading with the browser editor's
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../../../../.github/scripts/edited-migrations-base.sh)
+          bash gen/differential.sh --base "$base" --out "$RUNNER_TEMP/pmdoc-differential"
+        working-directory: packages/envoy/internal/dispatch/pmdoc
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no
       # build constraint that uses a symbol only a `//go:build linux` file defines compiles on this

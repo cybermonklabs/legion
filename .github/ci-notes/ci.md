@@ -769,6 +769,9 @@ The three jobs whose tag steps lean on this job's untagged run of ./cmd/dispatch
 and ./cmd/cipherd: each runs only what its tag adds, so a change that starts one
 must start this job too (check-ci-filters.sh's rule 15).
 
+No job of envoy-go installs Bun. pmdoc's Go tests, the only ones of its packages that ran the
+browser editor, read its answers from testdata/engine-answers.json, which envoy-go-build checks.
+
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
 
 envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build): the
@@ -783,6 +786,14 @@ through the composite action .github/actions/spec-check. gofmt -l . walks every 
 file under packages/envoy, and
 `go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
 module alone, as the two actions' builds of their commands do.
+
+The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
+fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
+reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
+and head with Go and the editor, and compares the head's display reads with the editor's
+read-only engine. It uses the base from the edited-migrations check and fails the job if any
+`GATE` count is above zero. The filter includes the differential script, generator, Go test
+closure, corpus, editor and contracts sources, and Bun install inputs.
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
@@ -3411,12 +3422,12 @@ does in dispatch-browser-nightly.yaml's call, which declares these same two.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-two generated-code checks, the vet of the module as darwin compiles it, the check that no
-migration a database may have run is edited, and the build and pack of the envoy commands. It
-also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
-one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
-repository's own .dispatch/architecture through the composite action
+generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+compiles it, the check that no migration a database may have run is edited, and the build and pack
+of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
+cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
+check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -3686,13 +3697,10 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun: pmdoc's tests, which shell out to the generated TypeScript
-fixtures under internal/dispatch/pmdoc/gen and refuse to run without bun in CI
-(render_readback_test.go), were the only ones here that needed it, and they run in envoy-go's
-unit step now, while the "Check pmdoc fixtures are up to date" step that keeps those fixtures
-current is envoy-go-build's. delivery's, the bus's, natscred's and the auth service's NATS
-runs in the test process (internal/testnats), so no job here needs a container runtime of its
-own.
+No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
+fixture check and the differential that uses the browser editor run in envoy-go-build.
+The delivery, bus, natscred and auth service tests run NATS in the test process
+(internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
