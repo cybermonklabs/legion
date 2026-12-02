@@ -98,20 +98,16 @@ func (a *Answer) Close() error {
 }
 
 // Call is one dispatch call the model makes in an answer: its seq among the answer's calls of
-// every tool, from 1, which its record is kept under and its mark names; its ID, Oh My Pi's id of
-// the tool call (host_tool_call's toolCallId), and RunStarted, the name of the answer's run that
-// made it (store.AnswerToolCall.RunStarted), which its record carries; its number among the
+// every tool, from 1, which its record is kept under and its mark names; its number among the
 // answer's dispatch calls alone, from 1, an earlier run's counted, which the gh_calls bound is
 // read against, so the answer's gh calls spend none of it; its arguments as the model gave them
 // (a JSON array of strings, dispatch's arguments without `dispatch`; no shell reads them); and its
 // standard input, the one input a `--<field>-file -` reads.
 type Call struct {
-	Seq        int
-	ID         string
-	RunStarted time.Time
-	N          int
-	Args       string
-	Stdin      string
+	Seq   int
+	N     int
+	Args  string
+	Stdin string
 }
 
 // Result is what the model reads of a call, as a gh call's (ghtool.Result): dispatch's output,
@@ -136,30 +132,30 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	started := a.host.Now()
 	argv, err := ghtool.DecodeArgs(call.Args, "dispatch")
 	if err != nil {
-		return a.refuse(ctx, call, []string{call.Args}, started, err.Error())
+		return a.refuse(ctx, call.Seq, []string{call.Args}, started, err.Error())
 	}
 	bounds := a.host.Bounds
 	switch {
 	case call.Seq < 1 || call.N < 1:
-		return a.refuse(ctx, call, argv, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
+		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
 	case bounds.GHCall <= 0 || bounds.GHOutputChars <= 0:
-		return a.refuse(ctx, call, argv, started, "the dispatch tool has no time or output bound (answers.bounds), so it runs nothing")
+		return a.refuse(ctx, call.Seq, argv, started, "the dispatch tool has no time or output bound (answers.bounds), so it runs nothing")
 	case call.N > bounds.GHCalls:
-		return a.refuse(ctx, call, argv, started, fmt.Sprintf("this answer has made its %d dispatch calls (answers.bounds.gh_calls, counted apart from its gh calls); answer with what the calls so far found", bounds.GHCalls))
+		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf("this answer has made its %d dispatch calls (answers.bounds.gh_calls, counted apart from its gh calls); answer with what the calls so far found", bounds.GHCalls))
 	}
 	if why := refusal(argv); why != "" {
-		return a.refuse(ctx, call, argv, started, why)
+		return a.refuse(ctx, call.Seq, argv, started, why)
 	}
 	if why := aimRefusal(argv, call.Stdin, a.place); why != "" {
-		return a.refuse(ctx, call, argv, started, why)
+		return a.refuse(ctx, call.Seq, argv, started, why)
 	}
 	mark := Mark(a.question, call.Seq)
 	run, stdin, longest := withMark(argv, call.Stdin, mark)
 	if longest > EventBodyMax {
 		markUnits := Units16(mark)
-		return a.refuse(ctx, call, argv, started, fmt.Sprintf(eventRefusal, longest-markUnits, EventBodyMax, EventBodyMax-markUnits))
+		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf(eventRefusal, longest-markUnits, EventBodyMax, EventBodyMax-markUnits))
 	}
-	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call, run, started)); err != nil {
+	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, result)
 		return result
@@ -212,18 +208,18 @@ func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) R
 	return ghtool.RunCapped(ctx, cmd, "dispatch", a.host.Bounds)
 }
 
-// refuse records and logs call, refused with argv before dispatch ran it, and answers its refusal,
-// cut at the host's gh_output_chars (ghtool.RecordRefusal).
-func (a *Answer) refuse(ctx context.Context, call Call, argv []string, started time.Time, why string) Result {
-	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call, argv, started), why, a.host.Bounds.GHOutputChars), Exit: -1}
-	a.log(call.Seq, argv, result)
+// refuse records and logs a call refused before dispatch ran it, and answers its refusal, cut at
+// the host's gh_output_chars (ghtool.RecordRefusal).
+func (a *Answer) refuse(ctx context.Context, seq int, argv []string, started time.Time, why string) Result {
+	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, argv, started), why, a.host.Bounds.GHOutputChars), Exit: -1}
+	a.log(seq, argv, result)
 	return result
 }
 
-// record is the row call starts with: the dispatch tool's, run as no GitHub App and with no
+// record is the row a call starts with: the dispatch tool's, run as no GitHub App and with no
 // owner's gh directory.
-func (a *Answer) record(call Call, argv []string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, RunStarted: call.RunStarted, Tool: store.ToolDispatch, Args: argv, StartedAt: started}
+func (a *Answer) record(seq int, argv []string, started time.Time) store.AnswerToolCall {
+	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolDispatch, Args: argv, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the session it ran as, its command and its

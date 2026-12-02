@@ -251,7 +251,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // kinds from any rewrite fails Migrate (SQLSTATE 23514). The removal and the lists above it leave
 // out merge_holds_changed, which the upgraded outbox refuses. Putting it into the last list makes
 // the outbox accept it. No answer-loop migration except 20261202074000 rewrites the outbox check;
-// the eight earlier answer migrations and the later 20261202200309 do not change the rows seeded here.
+// the eight earlier answer migrations do not change the rows seeded here.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -697,8 +697,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // admitted by 20261202072600, including task_branch, the three close-wait kinds,
 // project_controller_publish, retro_bound and the three state kinds. It also holds a claim whose retry forgot the session
 // OpenAI refused for cyber policy, which the claim still names as its abandoned session.
-// The upgrade applies the ten missing migrations, each above main's newest: 20261202073000
-// through 20261202073007, then 20261202074000 and 20261202200309. 20261202073006 backfills
+// The upgrade applies the nine missing migrations, each above main's newest: 20261202073000
+// through 20261202073007, then 20261202074000. 20261202073006 backfills
 // claims.cyber_policy_sessions and 20261202074000 rewrites the check over the queued rows.
 // After the upgrade every seeded row stands, the outbox takes agent_message, and the claim
 // records the refused session among its cyber-policy sessions.

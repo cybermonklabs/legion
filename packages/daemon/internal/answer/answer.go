@@ -27,8 +27,8 @@
 // (Engine.Close, or the end of the context it gave Answer); such an answer posts nothing (Ended).
 // A question an earlier run began and did not finish is answered again from what the session
 // holds of it (restart.go): its reply when the earlier run's model made one, with no model call;
-// else the turn it was in, finished, with the results the daemon recorded for the gh and dispatch
-// calls whose results the session lacks.
+// else the turn it was in, finished, with every gh, dispatch and web_search call the daemon
+// recorded of the earlier runs and what it recorded of each (recordedCallsText).
 //
 // The engine also checks the daemon's host (host.go): an Oh My Pi to run, of the agents' release.
 package answer
@@ -147,17 +147,13 @@ type GH interface {
 }
 
 // GHCall is one gh call the model makes in an answer: its seq among the answer's calls of every
-// tool, from 1, which its record is kept under; its ID, Oh My Pi's id of the tool call
-// (host_tool_call's toolCallId), and RunStarted, the name of the run that made it
-// (store.AnswerToolCall.RunStarted), which its record carries; its number among the answer's gh
-// calls alone, from 1, an earlier run's counted; and its arguments, a JSON array of strings, gh's
-// arguments without `gh`.
+// tool, from 1, which its record is kept under; its number among the answer's gh calls alone, from
+// 1, an earlier run's counted; and its arguments, a JSON array of strings, gh's arguments without
+// `gh`.
 type GHCall struct {
-	Seq        int
-	ID         string
-	RunStarted time.Time
-	N          int
-	Args       string
+	Seq  int
+	N    int
+	Args string
 }
 
 // GHTool is the gh tool as the daemon gives it: ghtool.Run, on the answer's gh environment
@@ -169,7 +165,7 @@ type GHTool struct {
 
 // Run runs call with ghtool.Run.
 func (t GHTool) Run(ctx context.Context, call GHCall) ghtool.Result {
-	return ghtool.Run(ctx, ghtool.Call{Answer: t.Answer, Seq: call.Seq, ID: call.ID, RunStarted: call.RunStarted, N: call.N, Args: call.Args, Bounds: t.Bounds})
+	return ghtool.Run(ctx, ghtool.Call{Answer: t.Answer, Seq: call.Seq, N: call.N, Args: call.Args, Bounds: t.Bounds})
 }
 
 // Dispatch runs one dispatch call the model makes (dispatchtool.Call). The daemon's is the
@@ -242,8 +238,8 @@ type Request struct {
 	Again bool
 	// Earlier are the tool calls the earlier runs of this question already made (Again), in seq
 	// order, each with its tool and its result as the daemon recorded them. New calls are numbered
-	// after them, and each tool's bound counts its own among them; the restart read gives the model
-	// the result of each gh and dispatch call among them whose result the session lacks.
+	// after them, and each tool's bound counts its own among them; the next prompt gives the model
+	// every one of them, with what the daemon recorded of it (recordedCallsText).
 	Earlier []store.AnswerToolCall
 	// GH runs the gh tool's calls.
 	GH GH

@@ -280,22 +280,6 @@ func (m Message) Text() string {
 	return strings.Join(texts, "\n")
 }
 
-// hostDisconnected is the error Oh My Pi gives every host tool call still pending as its RPC
-// client goes away, its stdin at its end (runRpcMode's end, rpc-mode.ts at the pin).
-const hostDisconnected = "RPC client disconnected before host tool execution completed"
-
-// Withdrawn says whether the message is a tool result Oh My Pi wrote itself for a host tool call
-// it withdrew before the host answered it, which holds nothing the host's tool answered: an error
-// result `Host tool "<name>" was aborted`, at an abort (RpcHostToolBridge's requestExecution,
-// modes/rpc/host-tools.ts at the pin), or hostDisconnected.
-func (m Message) Withdrawn() bool {
-	if m.Role != RoleToolResult || !m.IsError {
-		return false
-	}
-	text := strings.TrimSpace(m.Text())
-	return text == `Host tool "`+m.ToolName+`" was aborted` || text == hostDisconnected
-}
-
 // Notice is a notice frame: a level, a message and the part of Oh My Pi it came from.
 type Notice struct {
 	Level   string `json:"level"`

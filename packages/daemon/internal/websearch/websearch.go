@@ -86,17 +86,13 @@ func Open(host Host, question string) (*Answer, error) {
 }
 
 // Call is one web_search call the model makes in an answer: its seq among the answer's calls of
-// every tool, from 1, which its record is kept under; its ID, Oh My Pi's id of the tool call
-// (host_tool_call's toolCallId), and RunStarted, the name of the answer's run that made it
-// (store.AnswerToolCall.RunStarted), which its record carries; its number among the answer's
-// web_search calls alone, from 1, an earlier run's counted, which MaxSearches is read against; and
-// its input as the model gave it, `{"query": "<text>"}`.
+// every tool, from 1, which its record is kept under; its number among the answer's web_search
+// calls alone, from 1, an earlier run's counted, which MaxSearches is read against; and its input
+// as the model gave it, `{"query": "<text>"}`.
 type Call struct {
-	Seq        int
-	ID         string
-	RunStarted time.Time
-	N          int
-	Input      string
+	Seq   int
+	N     int
+	Input string
 }
 
 // Result is what the model reads of a call, whether that is an error result, and what the call
@@ -122,16 +118,16 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 		Query *string `json:"query"`
 	}
 	if err := json.Unmarshal([]byte(call.Input), &input); err != nil || input.Query == nil || strings.TrimSpace(*input.Query) == "" {
-		return a.refuse(ctx, call, call.Input, started, fmt.Sprintf(`the web_search tool takes {"query": "<text>"}, a query that is not empty (%q is none)`, call.Input))
+		return a.refuse(ctx, call.Seq, call.Input, started, fmt.Sprintf(`the web_search tool takes {"query": "<text>"}, a query that is not empty (%q is none)`, call.Input))
 	}
 	query := *input.Query
 	switch {
 	case call.Seq < 1 || call.N < 1:
-		return a.refuse(ctx, call, query, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
+		return a.refuse(ctx, call.Seq, query, started, fmt.Sprintf("call %d is no call of the answer: calls are numbered from 1", call.Seq))
 	case call.N > MaxSearches:
-		return a.refuse(ctx, call, query, started, fmt.Sprintf("this answer has made its %d web searches, the most one answer makes; answer with what they found", MaxSearches))
+		return a.refuse(ctx, call.Seq, query, started, fmt.Sprintf("this answer has made its %d web searches, the most one answer makes; answer with what they found", MaxSearches))
 	}
-	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call, query, started)); err != nil {
+	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, query, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe search could not be recorded, so it did not run: %v", store.RefusedPrefix, err), IsError: true}
 		a.log(call.Seq, query, result)
 		return result
@@ -387,19 +383,19 @@ func (a *Answer) read(reply messageReply) Result {
 // server tool's max_uses, which the Messages API answers in place of that search's results.
 const maxUsesExceeded = "max_uses_exceeded"
 
-// refuse records and logs call, refused before any request was made, its argument arg, and
+// refuse records and logs a call refused before any request was made, its argument arg, and
 // answers its refusal, cut at gh_output_chars as an answered search's result is
 // (ghtool.RecordRefusal).
-func (a *Answer) refuse(ctx context.Context, call Call, arg string, started time.Time, why string) Result {
-	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call, arg, started), why, a.host.Bounds.GHOutputChars), IsError: true}
-	a.log(call.Seq, arg, result)
+func (a *Answer) refuse(ctx context.Context, seq int, arg string, started time.Time, why string) Result {
+	result := Result{Output: ghtool.RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(seq, arg, started), why, a.host.Bounds.GHOutputChars), IsError: true}
+	a.log(seq, arg, result)
 	return result
 }
 
-// record is the row call starts with: the web_search tool's, its query its one argument, run as
+// record is the row a call starts with: the web_search tool's, its query its one argument, run as
 // no GitHub App and with no owner's gh directory.
-func (a *Answer) record(call Call, query string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: call.Seq, CallID: call.ID, RunStarted: call.RunStarted, Tool: store.ToolWebSearch, Args: []string{query}, StartedAt: started}
+func (a *Answer) record(seq int, query string, started time.Time) store.AnswerToolCall {
+	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolWebSearch, Args: []string{query}, StartedAt: started}
 }
 
 // log is the call's one line: the question and seq, the query, the searches it made and what it

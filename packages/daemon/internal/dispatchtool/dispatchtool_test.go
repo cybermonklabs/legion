@@ -149,20 +149,12 @@ func args(argv ...string) string {
 }
 
 // run makes the call seq of the answer, its seq also its number among the answer's dispatch calls,
-// its id toolCallID(seq) and its run testRun, with argv and stdin, the stand-in's record cleared
-// first.
+// with argv and stdin, the stand-in's record cleared first.
 func (f *fixture) run(seq int, stdin string, argv ...string) Result {
 	f.t.Helper()
 	f.clear()
-	return f.answer.Run(context.Background(), Call{Seq: seq, ID: toolCallID(seq), RunStarted: testRun, N: seq, Args: args(argv...), Stdin: stdin})
+	return f.answer.Run(context.Background(), Call{Seq: seq, N: seq, Args: args(argv...), Stdin: stdin})
 }
-
-// toolCallID is the id Oh My Pi gives the call seq in these tests, which its record carries.
-func toolCallID(seq int) string { return fmt.Sprintf("toolu_%d", seq) }
-
-// testRun is the run that makes the calls of these tests (store.AnswerToolCall.RunStarted), which
-// each record carries.
-var testRun = time.Date(2026, 12, 2, 22, 10, 5, 123456000, time.UTC)
 
 func (f *fixture) clear() {
 	f.t.Helper()
@@ -292,8 +284,8 @@ func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
 			t.Errorf("dispatch %q ran the command", argv)
 		}
 		row, ok := f.calls.row(seq)
-		if !ok || row.CallID != toolCallID(seq) || !row.RunStarted.Equal(testRun) || row.Tool != store.ToolDispatch || row.Result == nil || *row.Result != got.Output || row.Exit != nil {
-			t.Errorf("dispatch %q is recorded as %+v (%t); want its id %s, its run %s, its refusal, no exit", argv, row, ok, toolCallID(seq), testRun)
+		if !ok || row.Tool != store.ToolDispatch || row.Result == nil || *row.Result != got.Output || row.Exit != nil {
+			t.Errorf("dispatch %q is recorded as %+v (%t); want its refusal, no exit", argv, row, ok)
 		}
 		if lines := f.logLines("answers: dispatch"); len(lines) != seq || lines[seq-1]["refused"] != got.Output {
 			t.Errorf("dispatch %q logged %v; want one line naming its refusal", argv, lines)
@@ -492,10 +484,10 @@ func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
 	}
 }
 
-// Each call is recorded as the dispatch tool's, with its id, no App and no owner, before dispatch
-// starts, with its arguments as run, and finished after with what the model read and dispatch's
-// exit. Its one `answers: dispatch` line names the question, the seq, the session it ran as, the
-// command and the exit.
+// Each call is recorded as the dispatch tool's, with no App and no owner, before dispatch starts,
+// with its arguments as run, and finished after with what the model read and dispatch's exit.
+// Its one `answers: dispatch` line names the question, the seq, the session it ran as, the command
+// and the exit.
 func TestEachCallIsRecordedBeforeItRunsAndFinishedAfterAndLogged(t *testing.T) {
 	f := newFixture(t, "exit 3")
 	var ranAtStart []bool
@@ -508,9 +500,9 @@ func TestEachCallIsRecordedBeforeItRunsAndFinishedAfterAndLogged(t *testing.T) {
 		t.Errorf("dispatch had run when the call's start was recorded (%v); want it recorded first", ranAtStart)
 	}
 	row, ok := f.calls.row(1)
-	if !ok || row.CallID != toolCallID(1) || !row.RunStarted.Equal(testRun) || row.Tool != store.ToolDispatch || row.App != "" || row.Owner != "" || !slices.Equal(row.Args, f.argv()) ||
+	if !ok || row.Tool != store.ToolDispatch || row.App != "" || row.Owner != "" || !slices.Equal(row.Args, f.argv()) ||
 		row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 3 || row.FinishedAt == nil {
-		t.Errorf("the call is recorded as %+v; want the dispatch tool's with its id %s and its run %s, no App or owner, its arguments as run, finished with exit 3", row, toolCallID(1), testRun)
+		t.Errorf("the call is recorded as %+v; want the dispatch tool's, no App or owner, its arguments as run, finished with exit 3", row)
 	}
 	lines := f.logLines("answers: dispatch")
 	if len(lines) != 1 {

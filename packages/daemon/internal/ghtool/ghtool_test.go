@@ -317,18 +317,10 @@ func args(argv ...string) string {
 	return string(data)
 }
 
-// run makes the call seq of the answer, its seq also its number among the answer's gh calls, its
-// id toolCallID(seq) and its run testRun.
+// run makes the call seq of the answer, its seq also its number among the answer's gh calls.
 func (f *fixture) run(seq int, argv ...string) Result {
-	return Run(context.Background(), Call{Answer: f.answer, Seq: seq, ID: toolCallID(seq), RunStarted: testRun, N: seq, Args: args(argv...), Bounds: bounds})
+	return Run(context.Background(), Call{Answer: f.answer, Seq: seq, N: seq, Args: args(argv...), Bounds: bounds})
 }
-
-// toolCallID is the id Oh My Pi gives the call seq in these tests, which its record carries.
-func toolCallID(seq int) string { return fmt.Sprintf("toolu_%d", seq) }
-
-// testRun is the run that makes the calls of these tests (store.AnswerToolCall.RunStarted), which
-// each record carries.
-var testRun = time.Date(2026, 12, 2, 22, 10, 5, 123456000, time.UTC)
 
 // invocations are the calls the stand-in gh was run for so far: helps says whether to include
 // its help reads. The leak guard's own visibility read is in neither (guardReads): it is a child
@@ -650,7 +642,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // certain, or that names an owner the role's App is not installed on, is refused once gh's help
 // is read, the command itself never run: all but a read naming only such owners, which runs with
 // the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
-// refuses, is what the model reads, and is recorded with the call's id and no exit.
+// refuses, is what the model reads, and is recorded with no exit.
 func TestRefusedFormsNeverRun(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "ran"})
 	for i, tc := range []struct {
@@ -716,7 +708,7 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 		if raw == "" {
 			raw = args(tc.argv...)
 		}
-		got := Run(context.Background(), Call{Answer: f.answer, Seq: seq, ID: toolCallID(seq), RunStarted: testRun, N: seq, Args: raw, Bounds: bounds})
+		got := Run(context.Background(), Call{Answer: f.answer, Seq: seq, N: seq, Args: raw, Bounds: bounds})
 		ok := slices.ContainsFunc(strings.Split(tc.want, "||"), func(want string) bool { return strings.Contains(got.Output, want) })
 		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !ok {
 			t.Errorf("gh %s = %+v; want a refusal containing %q, gh never run", raw, got, tc.want)
@@ -728,8 +720,8 @@ func TestRefusedFormsNeverRun(t *testing.T) {
 			t.Errorf("gh %s started gh to read its help (%+v); a command the tool refuses by its words starts nothing", raw, helps)
 		}
 		row, recorded := f.calls.row(question, seq)
-		if !recorded || row.CallID != toolCallID(seq) || !row.RunStarted.Equal(testRun) || row.Result == nil || *row.Result != got.Output || row.Exit != nil || row.FinishedAt == nil {
-			t.Errorf("gh %s is recorded as %+v (%t); want its id %s, its run %s, its refusal and no exit", raw, row, recorded, toolCallID(seq), testRun)
+		if !recorded || row.Result == nil || *row.Result != got.Output || row.Exit != nil || row.FinishedAt == nil {
+			t.Errorf("gh %s is recorded as %+v (%t); want its refusal and no exit", raw, row, recorded)
 		}
 	}
 }
@@ -838,9 +830,8 @@ func TestACallNamingNoCommandOrNoRepositoryIsToldHowToCallTheTool(t *testing.T) 
 
 // Every allowed form runs once, with exactly its arguments, the gh directory of the owner it
 // names (the issue owner's for a command naming none), exactly the scrubbed environment, and the
-// answer's empty working directory, HOME and XDG directories. Its record carries the call's id,
-// starts before gh runs and finishes after, with gh's output and exit, and one log line names its
-// App and owner.
+// answer's empty working directory, HOME and XDG directories. Its record starts before gh runs
+// and finishes after, with gh's output and exit, and one log line names its App and owner.
 func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T) {
 	f := newFixture(t, implementer, behaviour{Stdout: "gh's answer\n"})
 	ranAtStart := map[int]int{}
@@ -904,8 +895,8 @@ func TestAllowedFormsRunWithTheRoutedOwnerAndTheScrubbedEnvironment(t *testing.T
 			t.Errorf("gh %q: gh had run %d times when its record started and %d when it finished; want 0 and 1", tc.argv, ranAtStart[seq], ranAtFinish[seq])
 		}
 		row, _ := f.calls.row(question, seq)
-		if row.CallID != toolCallID(seq) || !row.RunStarted.Equal(testRun) || row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 || row.Owner != tc.owner || row.App != "implement" || !slices.Equal(row.Args, tc.argv) {
-			t.Errorf("gh %q is recorded as %+v; want its id %s, its run %s, its output, exit 0, App implement and owner %s", tc.argv, row, toolCallID(seq), testRun, tc.owner)
+		if row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 || row.Owner != tc.owner || row.App != "implement" || !slices.Equal(row.Args, tc.argv) {
+			t.Errorf("gh %q is recorded as %+v; want its output, exit 0, App implement and owner %s", tc.argv, row, tc.owner)
 		}
 	}
 	var logged bool
