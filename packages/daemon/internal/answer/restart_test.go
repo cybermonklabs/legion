@@ -321,6 +321,114 @@ func TestEarlierReaderReadsTheQuestionsPartOfTheSession(t *testing.T) {
 	}
 }
 
+// TestEarlierReaderListsTheRecordedCallsTheSessionDoesNotShow reads sessions whose question's part
+// shows fewer calls than the daemon recorded (Request.Earlier), as a process ended right after Oh
+// My Pi handed a call over can leave them: a session holding the question's prompt and no call,
+// and one showing gh call 1 with no result. Each gh and dispatch call recorded under a seq above
+// the last the part shows lacks its result, and is listed from its record after the calls the part
+// shows, with no id, its record's arguments as their JSON array and the record itself, so the
+// continuation prompt (continuationText) gives what the daemon recorded of it; a recorded call the
+// part shows is matched with its record as the part numbers it. A session showing calls 1 and 2
+// with their results lists neither, whatever the daemon recorded of them, and a web_search call
+// recorded above them is not listed either, though the seq counts on to its record's.
+func TestEarlierReaderListsTheRecordedCallsTheSessionDoesNotShow(t *testing.T) {
+	viewed, commented, searched := "PR #7 is open.", "the dispatch comment was posted", "found"
+	ran := 0
+	view := store.AnswerToolCall{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7", "--repo", "acme/widgets"}, Result: &viewed, Exit: &ran}
+	comment := store.AnswerToolCall{Seq: 2, Tool: store.ToolDispatch, Args: []string{"comment", "INFRA-9", "--body", "Done."}, Result: &commented}
+	search := store.AnswerToolCall{Seq: 3, Tool: store.ToolWebSearch, Args: []string{"release"}, Result: &searched, Exit: &ran}
+	asked := message(omprpc.RoleUser, textOf(questionMark("q-1")+"\nThe question."))
+	viewCall := [3]string{"a", "gh", `{"args":["pr","view","7","--repo","acme/widgets"]}`}
+	commentCall := [3]string{"d", "dispatch", `{"args":["comment","INFRA-9","--body","Done."]}`}
+	answered := []omprpc.Message{
+		asked, message(omprpc.RoleAssistant, callsOf(viewCall, commentCall)),
+		message(omprpc.RoleToolResult, textOf(viewed), "a", "gh", "ok"),
+		message(omprpc.RoleToolResult, textOf(commented), "d", "dispatch", "ok"),
+	}
+	viewArgs, commentArgs := `["pr","view","7","--repo","acme/widgets"]`, `["comment","INFRA-9","--body","Done."]`
+	viewLine := "Call 1, `gh` with the arguments " + viewArgs + ": it ran, with this output:\n<result>\n" + viewed + "\n</result>"
+	commentLine := "Call 2, `dispatch` with the arguments " + commentArgs + ": it may have run. Legion recorded this of it:\n<result>\n" + commented + "\n</result>"
+	// lack is a lacking call as the test compares it: its id, seq, tool and arguments, then its
+	// record's seq, tool and result, each zero where it has no record.
+	type lack struct {
+		id                       string
+		seq                      int
+		tool, args               string
+		recordSeq                int
+		recordTool, recordResult string
+	}
+	for _, tc := range []struct {
+		name    string
+		session []omprpc.Message
+		earlier []store.AnswerToolCall
+		want    []lack
+		seq     int
+		prompt  []string
+	}{
+		{
+			name:    "no call shown",
+			session: []omprpc.Message{asked},
+			earlier: []store.AnswerToolCall{view, comment},
+			want: []lack{
+				{"", 1, store.ToolGH, viewArgs, 1, store.ToolGH, viewed},
+				{"", 2, store.ToolDispatch, commentArgs, 2, store.ToolDispatch, commented},
+			},
+			seq:    2,
+			prompt: []string{viewLine, commentLine},
+		},
+		{
+			name:    "call 1 shown without its result",
+			session: []omprpc.Message{asked, message(omprpc.RoleAssistant, callsOf(viewCall))},
+			earlier: []store.AnswerToolCall{view, comment},
+			want: []lack{
+				{"a", 1, store.ToolGH, viewArgs, 1, store.ToolGH, viewed},
+				{"", 2, store.ToolDispatch, commentArgs, 2, store.ToolDispatch, commented},
+			},
+			seq:    2,
+			prompt: []string{viewLine, commentLine},
+		},
+		{name: "calls 1 and 2 shown with their results", session: answered, earlier: []store.AnswerToolCall{view, comment}, seq: 2},
+		{name: "a web_search call recorded and not shown", session: answered, earlier: []store.AnswerToolCall{view, comment, search}, seq: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Question: Question{ID: "q-1"}, Again: true, Earlier: tc.earlier, Dispatch: fakeDispatch{}, WebSearch: fakeSearch{}}
+			reader := newEarlierReader(req)
+			for _, m := range tc.session {
+				if err := reader.take(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			found := reader.result()
+			if !found.asked || found.reply != nil || found.seq != tc.seq {
+				t.Errorf("found asked %v, reply %+v, seq %d; want the question asked, no reply, and seq %d", found.asked, found.reply, found.seq, tc.seq)
+			}
+			var got []lack
+			for _, call := range found.lacking {
+				l := lack{id: call.id, seq: call.seq, tool: call.tool, args: call.args}
+				if call.record != nil {
+					l.recordSeq, l.recordTool = call.record.Seq, call.record.Tool
+					if call.record.Result != nil {
+						l.recordResult = *call.record.Result
+					}
+				}
+				got = append(got, l)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("lacking = %+v\nwant %+v", got, tc.want)
+			}
+			text := continuationText(req, found.lacking)
+			for _, want := range tc.prompt {
+				if !strings.Contains(text, want) {
+					t.Errorf("the prompt does not hold %q:\n%s", want, text)
+				}
+			}
+			if len(tc.prompt) == 0 && strings.Contains(text, "lacks the results") {
+				t.Errorf("the prompt lists a call although the session holds every result:\n%s", text)
+			}
+		})
+	}
+}
+
 // TestEarlierReaderTakesTheQuestionsFirstReplyInForm reads a session whose question's part holds a
 // reply out of form, then two in form: the first in form is the reply, and an older question's
 // reply before the question's prompt is none of its; a session that never holds the question's
