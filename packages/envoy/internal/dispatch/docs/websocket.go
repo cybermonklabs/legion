@@ -285,10 +285,23 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 //
 // Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
 // leaves its instance's unstored updates.
+//
+// It is StoreUpdateStored's call: it returns that call's error and leaves out its report.
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
+	_, err := a.StoreUpdateStored(ctx, room, update)
+	return err
+}
+
+// The adapter reports to ygo's answer after storage whether each update is stored.
+var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
+
+// StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
+// transaction holds update once the call returns (websocket.PersistenceAdapterStored), which ygo's
+// answer after storage reads (Server.AnswerOnceStored).
+func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
 		a.dropUpdate(room, update)
-		return nil
+		return false, nil
 	}
 	class, counted, found := a.service.consumeUpdateClass(room, update)
 	if found {
@@ -306,9 +319,18 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	// repair deleted leaves the repair's bytes - which takes that repair's slot while its own class
 	// is not stored, and is stored all the same; the repair's own update then finds its class
 	// stored.
-	suppressed := a.service.consumeSuppressedPersistence(room, update)
-	if class.stored.Load() || (suppressed && !found) || a.service.roomFailed(room) {
-		return nil
+	taken, discarded := a.service.consumeSuppressedPersistence(room, update)
+	// A repair's class is queued stored as the room takes its update, before the repair's
+	// transaction commits (classifyDrained), so its stored mark is read only once neither of these
+	// says that no transaction holds the update: a slot its writer discarded, having stored
+	// nothing, and a failed room. A room's failure marks the room failed before it purges the
+	// room's slots (failRoomLocked, purgeSuppressedPersistence), so an update whose repair's slot
+	// the failure let go finds no slot and finds the room failed.
+	if discarded || a.service.roomFailed(room) {
+		return false, nil
+	}
+	if class.stored.Load() || (taken && !found) {
+		return true, nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
 	if !found {
@@ -321,9 +343,9 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 			Observed:       class.observed,
 		}}
 		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
-			return a.service.appendFailed(room, class.instance, err)
+			return false, a.service.appendFailed(room, class.instance, err)
 		}
-		return nil
+		return true, nil
 	}
 	// The call's own update must read back into a fresh copy before its batch is stored, as an
 	// append of updates the store is handed checks (AppendUpdatesWithCredit): one the room took
@@ -334,7 +356,7 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	// finds its class stored and decodes nothing.
 	if err := crdt.ApplyUpdateV1(newDocumentCopy(), update, nil); err != nil {
 		a.service.failRoom(room, err)
-		return err
+		return false, err
 	}
 	through, wake, wait := a.service.roomBatchThrough(room, class, true)
 	if wake != nil {
@@ -344,17 +366,21 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		case <-timer.C:
 		}
 		timer.Stop()
-		// Another writer may have stored the update while it lingered (a settlement, a live
-		// write, a peer's batch): there is nothing left for this call to store, and its batch
-		// must not meet the gate for it, which refuses a room behind the head.
-		if a.service.roomFailed(room) || class.stored.Load() {
-			return nil
-		}
 		through, _, _ = a.service.roomBatchThrough(room, class, false)
+	}
+	// The room may have failed, or another writer stored the update (a settlement, a live write,
+	// a peer's batch), while the call lingered or was held, or as it read its batch's position:
+	// there is nothing left for this call to store, and its batch must not meet the gate for it,
+	// which refuses a room behind the head.
+	if a.service.roomFailed(room) {
+		return false, nil
+	}
+	if class.stored.Load() {
+		return true, nil
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
-		return a.service.appendFailed(room, class.instance, err)
+		return false, a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -364,8 +390,10 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 	}
 	if slices.Contains(flush.cut, class) {
 		a.service.refuseClosedIssueAppend(room, class.instance)
+		return false, nil
 	}
-	return nil
+	// A run that held nothing of the update's class (flushRun) left its mark false.
+	return class.stored.Load(), nil
 }
 
 // appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
