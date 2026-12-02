@@ -758,3 +758,93 @@ export async function expectFallbackLine(
   await expect(view, `${what} draws the view beside the line`).toHaveCount(0);
   return heading;
 }
+
+declare global {
+  interface Window {
+    theScrolls?: string[];
+  }
+}
+
+/**
+ * Records from now on every move of the page's scroll, for a failure to say which code made one
+ * and why: each call of `window.scrollBy`, `scrollTo` and `scroll`, of an element's
+ * `scrollIntoView`, `scrollBy` and `scrollTo`, and each write of the document's own `scrollTop`,
+ * with the first lines of the stack that made it; and each `scroll` event of the window with the
+ * page's scroll then, the view row's height and the document's height, so a move no call made -
+ * the browser's own scroll anchoring, for a change of height above what the screen shows - is
+ * read beside what changed. At most 80 entries are kept.
+ */
+export function recordScrolls(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const entries: string[] = [];
+    window.theScrolls = entries;
+    const start = performance.now();
+    const note = (what: string): void => {
+      if (entries.length < 80) entries.push(`${Math.round(performance.now() - start)}ms ${what}`);
+    };
+    const stack = (): string =>
+      (new Error().stack ?? "")
+        .split("\n")
+        .slice(2, 7)
+        .map((line) => line.trim())
+        .join(" < ");
+    const wrap = <T extends object>(owner: T, name: keyof T & string): void => {
+      const original = owner[name];
+      if (typeof original !== "function") return;
+      Object.defineProperty(owner, name, {
+        configurable: true,
+        value(this: unknown, ...args: unknown[]) {
+          note(`${name}(${JSON.stringify(args)}) at ${window.scrollY} by ${stack()}`);
+          return original.apply(this, args);
+        },
+        writable: true,
+      });
+    };
+    wrap(window, "scrollBy");
+    wrap(window, "scrollTo");
+    wrap(window, "scroll");
+    wrap(Element.prototype, "scrollIntoView");
+    wrap(Element.prototype, "scrollBy");
+    wrap(Element.prototype, "scrollTo");
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (top?.set !== undefined && top.get !== undefined) {
+      const { get, set } = top;
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        configurable: true,
+        get(this: Element) {
+          return get.call(this);
+        },
+        set(this: Element, value: number) {
+          if (this === document.documentElement || this === document.body) {
+            note(`scrollTop = ${value} at ${window.scrollY} by ${stack()}`);
+          }
+          set.call(this, value);
+        },
+      });
+    }
+    const heights = (): string => {
+      const tall = (selector: string): string =>
+        String(document.querySelector(selector)?.getBoundingClientRect().height ?? "none");
+      return (
+        `at ${window.scrollY}, header ${tall("[data-issue-page] [data-issue-header]")} px, ` +
+        `view row ${tall("[data-issue-page] [data-filter-row]")} px, ` +
+        `document ${document.documentElement.scrollHeight} px`
+      );
+    };
+    note(`start ${heights()}`);
+    window.addEventListener("scroll", () => note(`scroll ${heights()}`));
+  });
+}
+
+/** What `recordScrolls` recorded, as one line, with the heights as they stand now. */
+export function theScrolls(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const tall = (selector: string): string =>
+      String(document.querySelector(selector)?.getBoundingClientRect().height ?? "none");
+    const now =
+      `now at ${window.scrollY}, header ${tall("[data-issue-page] [data-issue-header]")} px, ` +
+      `view row ${tall("[data-issue-page] [data-filter-row]")} px, ` +
+      `document ${document.documentElement.scrollHeight} px`;
+    return [...(window.theScrolls ?? []), now].join("; ");
+  });
+}

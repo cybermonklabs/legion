@@ -111,6 +111,7 @@ import {
   pickPreset,
   pinnedBodies,
   placeInStage,
+  recordScrolls,
   rowGaps,
   rowReference,
   rowTags,
@@ -119,6 +120,7 @@ import {
   standInControlBelow,
   standInFootBox,
   tabStopRow,
+  theScrolls,
   tooltipTexts,
   treeActiveDescendant,
   treeText,
@@ -4610,7 +4612,10 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     });
     // Where the page stands once the row holds the focus, before the event.
     await nextFrames(page);
+    // One instant's scroll is the place the row holds the page to: the frames above let it settle.
     const scrolled = await page.evaluate(() => window.scrollY);
+    // Every move of the page's scroll from here on, for the failure to name what made one.
+    await recordScrolls(page);
     await resolveComment(other);
     await expect(
       nodeRow(page, gone),
@@ -4623,9 +4628,12 @@ test("a read that drops the focused row with no act of the reader's leaves the f
       await page.evaluate(() => document.activeElement === document.body),
       "a read that dropped the focused row, with no act of the reader's, took the focus off the page's body"
     ).toBe(true);
+    // One instant's scroll is what the row means to read: the frames above let every move come.
+    const now = await page.evaluate(() => window.scrollY);
+    const moves = now === scrolled ? "" : `: ${await theScrolls(page)}`;
     expect(
-      await page.evaluate(() => window.scrollY),
-      "a read that dropped the focused row, with no act of the reader's, scrolled the page"
+      now,
+      `a read that dropped the focused row, with no act of the reader's, scrolled the page${moves}`
     ).toBe(scrolled);
   });
 });

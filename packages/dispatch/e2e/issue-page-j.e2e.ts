@@ -109,11 +109,13 @@ import {
   focusBranchControl,
   openSpecStatement,
   ownWords,
+  recordTheDrag,
   rowAuthor,
   seedChildWithSpec,
   seedStatement,
   seedTallSpec,
   statementBlock,
+  theDrag,
   threeThings,
   wheelPastTop,
 } from "./issue-page-j";
@@ -2280,6 +2282,10 @@ test("a drag over a Spec statement's words keeps the selection on screen and the
       ).toBe(true);
     }
     const draggedAt = await settledScrollTop(page);
+    // What the press does, recorded for the failure to say where the selection went: each
+    // mousedown, mouseup, click, selectstart and focus move with whether its default was
+    // prevented, each change of the selection, and each change inside the statement's words.
+    await recordTheDrag(long);
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 8 });
@@ -2305,13 +2311,16 @@ test("a drag over a Spec statement's words keeps the selection on screen and the
         top: rect?.top ?? 0,
       };
     });
-    expect(selection.editing, "the drag over the long statement's words opened its editor").toBe(
-      false
-    );
-    expect(selection.collapsed, "the drag over the long statement's words kept no selection").toBe(
-      false
-    );
-    expect(selection.text, "the drag selected no words of the long statement").toMatch(
+    const drag = `: ${await theDrag(page)}`;
+    expect(
+      selection.editing,
+      `the drag over the long statement's words opened its editor${drag}`
+    ).toBe(false);
+    expect(
+      selection.collapsed,
+      `the drag over the long statement's words kept no selection${drag}`
+    ).toBe(false);
+    expect(selection.text, `the drag selected no words of the long statement${drag}`).toMatch(
       /long\d+\s+long\d+/
     );
     expect(

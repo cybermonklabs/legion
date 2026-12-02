@@ -415,3 +415,72 @@ export async function wheelPastTop(
   );
   return { box, stuckBottom };
 }
+
+/** The page's record of a press, which `recordTheDrag` writes on the window and `theDrag` reads. */
+interface DragRecord {
+  readonly entries: string[];
+}
+
+declare global {
+  interface Window {
+    theDrag?: DragRecord;
+  }
+}
+
+/**
+ * Records from now on, for a failure to say what a press over `statement`'s words did: each
+ * mousedown, mouseup, click, selectstart, focusin and focusout, heard on the window after the page
+ * has answered it, with its target and whether its default was prevented; each change of the
+ * selection; each scroll of the page; and each change inside the statement (nodes added or
+ * removed, text written, an attribute of the editor's set). Each entry says whether the
+ * selection is collapsed then, whether its anchor is in the statement and still in the page, what
+ * holds the focus, the page's scroll and the view row's height. At most 120 entries are kept.
+ */
+export function recordTheDrag(statement: Locator): Promise<void> {
+  return statement.evaluate((row) => {
+    const record: DragRecord = { entries: [] };
+    window.theDrag = record;
+    const start = performance.now();
+    const named = (node: EventTarget | Node | null): string => {
+      if (!(node instanceof Element)) return node instanceof Node ? node.nodeName : "none";
+      const id = node.getAttribute("data-node-id") ?? node.getAttribute("data-testid");
+      return `${node.tagName.toLowerCase()}${id === null ? "" : `[${id}]`}`;
+    };
+    const note = (what: string): void => {
+      if (record.entries.length >= 120) return;
+      const selection = document.getSelection();
+      const anchor = selection?.anchorNode ?? null;
+      const viewRow = document.querySelector("[data-issue-page] [data-filter-row]");
+      record.entries.push(
+        `${Math.round(performance.now() - start)}ms ${what} collapsed=${selection?.isCollapsed ?? "none"} ` +
+          `anchorIn=${anchor !== null && row.contains(anchor)} anchorLive=${anchor?.isConnected ?? "none"} ` +
+          `focus=${named(document.activeElement)} scroll=${window.scrollY} ` +
+          `viewRow=${viewRow?.getBoundingClientRect().height ?? "none"}`
+      );
+    };
+    for (const type of ["mousedown", "mouseup", "click", "selectstart", "focusin", "focusout"]) {
+      window.addEventListener(type, (event) =>
+        note(`${type} on ${named(event.target)} prevented=${event.defaultPrevented}`)
+      );
+    }
+    document.addEventListener("selectionchange", () => note("selectionchange"));
+    window.addEventListener("scroll", () => note("scroll"));
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        note(
+          `${change.type} in ${named(change.target)} +${change.addedNodes.length} -${change.removedNodes.length}${change.attributeName === null ? "" : ` ${change.attributeName}`}`
+        );
+      }
+    }).observe(row, {
+      attributeFilter: ["contenteditable", "style"],
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+  });
+}
+
+/** What `recordTheDrag` recorded, as one line. */
+export function theDrag(page: Page): Promise<string> {
+  return page.evaluate(() => (window.theDrag?.entries ?? []).join("; "));
+}

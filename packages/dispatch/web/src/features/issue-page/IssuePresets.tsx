@@ -479,15 +479,18 @@ export function IssuePresets({
                   takes no focus, so its mousedown would move the focus to the body and out of
                   the outline; and its own activation focuses the button before pressing it. So
                   the label holds the mousedown, and its click presses the view itself in place
-                  of that activation. A label with no words in it - no signal, or a signal's room
-                  before its counts are read - has no baseline of its own, and a box's baseline
-                  then falls at its foot, which would stand it above the name by the height of
-                  the name's line under its baseline and the tab taller than its 28 or 36 px
-                  (design part 4): so it is centred beside the name instead. */}
+                  of that activation. The label is centred beside the name, the control's height,
+                  and takes no part in the tab's baseline, so the tab is as tall with a signal as
+                  without one, its room still empty, or none at all: a label baseline-aligned
+                  with nothing in it stood above the name by the name's line under its baseline,
+                  and a room empty until the counts came stood under it, so the row grew and
+                  shrank as the counts and the threads' count came and went and moved the whole
+                  page under it (design part 4's 28 and 36 px). The signal stands on one line of
+                  the name's own type, the tab's, so it shares the name's baseline all the same. */}
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
                   keyboard's way in; the label takes no focus, so no key reaches it. */}
               <label
-                className={`inline-flex cursor-pointer items-center pr-3 pl-1.5 ${signal === undefined ? "self-center" : ""} ${pageControlHeight}`}
+                className={`inline-flex cursor-pointer items-center self-center pr-3 pl-1.5 ${pageControlHeight}`}
                 htmlFor={toggleId(preset)}
                 onClick={(event) => {
                   event.preventDefault();
@@ -496,7 +499,9 @@ export function IssuePresets({
                 onMouseDown={(event) => event.preventDefault()}
               >
                 {drawn === undefined ? null : (
-                  <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
+                  <span>
+                    <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
+                  </span>
                 )}
               </label>
             </span>
