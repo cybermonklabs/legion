@@ -24,20 +24,16 @@ var (
 	literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
 )
 
-func fuzzApplies(test manifest.GoTest, duration string) bool {
-	return duration != "" && test.Fuzz != ""
-}
-
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	for _, test := range m.GoTests {
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
-		if fuzz && !fuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
+		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		row, err := s.checkGo(ctx, m, test, exe, depth, fuzz)
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if err != nil {
@@ -87,13 +83,27 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 	if found := goVersion.FindSubmatch(module); found != nil {
 		row.Backend = "Go " + string(found[1])
 	}
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Verdict, row.Seed = noResult(detail), ""
+		return row, nil
+	}
+	if test.Postgres && s.env["LEGION_TEST_PG_DSN"] == "" && s.env["DISPATCH_TEST_DATABASE_URL"] == "" {
+		row.Verdict = noResult("PostgreSQL test requires LEGION_TEST_PG_DSN")
+		return row, nil
+	}
 	if m.Kind == "lean" && exe == "" {
 		row.Verdict = noResult("Lean build did not pass")
 		return row, nil
 	}
 	tree, err := s.tree(ctx, m, treeOptions{test: &test})
 	if err != nil {
-		row.Verdict = noResult(manifest.OneLine(err.Error()))
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
+		}
+		if limitDetail(ctx, "") != "" {
+			row.Seed = ""
+		}
+		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
 		return row, nil
 	}
 	defer os.RemoveAll(tree)
@@ -126,15 +136,15 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	}
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
-		if ctx.Err() != nil {
-			return checker.Output{Code: -1, Problem: "interrupted"}
-		}
-		out := s.Capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
+		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
 		outputs = append(outputs, out)
 		return out
 	}
-	noresult := func(out checker.Output, detail string) (report.Row, error) {
+	noresult := func(out checker.Output, detail string, testStarted bool) (report.Row, error) {
 		row.Verdict, row.Elapsed = verdict.Unavailable(out, detail), checker.Elapsed(outputs...)
+		if !testStarted && out.Problem != "" && out.Problem == limitDetail(ctx, "") {
+			row.Seed = ""
+		}
 		return row, nil
 	}
 	goArgs := func(subcommand string, args ...string) []string {
@@ -143,7 +153,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, false)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
-		return noresult(imported, "go list did not report the package import path")
+		return noresult(imported, "go list did not report the package import path", false)
 	}
 	var expected []string
 	if match := literalRun.FindStringSubmatch(pattern); match != nil {
@@ -151,7 +161,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	} else {
 		listing := capture(goArgs("test", "-list", pattern, pkg), 0, false)
 		if listing.Incomplete() || listing.Code != 0 {
-			return noresult(listing, "Go could not list selected tests")
+			return noresult(listing, "Go could not list selected tests", false)
 		}
 		for line := range manifest.Lines(listing.Text) {
 			if manifest.IsIdent(line) {
@@ -167,7 +177,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
 		dir := strings.TrimSpace(cache.Text)
 		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
-			return noresult(cache, "go env did not report GOCACHE")
+			return noresult(cache, "go env did not report GOCACHE", false)
 		}
 		cacheCorpus := filepath.Join(dir, "fuzz", importPath, test.Fuzz)
 		count, size, err := corpusSize(cacheCorpus)
@@ -187,8 +197,11 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	out := capture(append(argv, pkg), timeout, true)
-	if err := ctx.Err(); err != nil {
+	if err := interruptErr(ctx); err != nil {
 		return report.Row{}, err
+	}
+	if out.Incomplete() && limitDetail(ctx, "") != "" {
+		return noresult(out, "", out.Elapsed != nil)
 	}
 	keepEvents := s.options.Report != "" && row.Fault == ""
 	v, events := verdict.Go(out, expected, importPath, fuzz != "", keepEvents)

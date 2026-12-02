@@ -20,18 +20,8 @@ import (
 // NeedsRunNumber reports whether the selected run checks any generated families.
 func NeedsRunNumber(models []selection.Model, depth string) bool {
 	return slices.ContainsFunc(models, func(m selection.Model) bool {
-		return runsFamilies(m.Model, depth, m.Stages, m.Properties)
+		return m.RunsFamilies(depth)
 	})
-}
-
-func runsFamilies(model manifest.Model, depth string, stages []string, properties []manifest.Property) bool {
-	return model.Kind == "quint" && depth == "deep" && slices.Contains(stages, "exhaustive") &&
-		slices.ContainsFunc(model.Inputs, func(in manifest.Input) bool { return in.Family != "" }) &&
-		slices.ContainsFunc(properties, familyHold)
-}
-
-func familyHold(p manifest.Property) bool {
-	return p.GoTest == "" && searchKind(p) == "hold"
 }
 
 func ParseRunNumber(explicit bool, value string) (uint64, error) {
@@ -49,10 +39,10 @@ func ParseRunNumber(explicit bool, value string) (uint64, error) {
 }
 
 func (s *session) families(ctx context.Context, m selection.Model, q *search) error {
-	if err := ctx.Err(); err != nil {
+	if err := interruptErr(ctx); err != nil {
 		return err
 	}
-	if !runsFamilies(m.Model, s.options.Depth, m.Stages, m.Properties) {
+	if !m.RunsFamilies(s.options.Depth) {
 		return nil
 	}
 	if q == nil {
@@ -64,17 +54,20 @@ func (s *session) families(ctx context.Context, m selection.Model, q *search) er
 	}
 	var holds []manifest.Property
 	for _, p := range m.Properties {
-		if familyHold(p) {
+		if selection.FamilyHold(p) {
 			holds = append(holds, p)
 		}
 	}
 	for _, in := range m.Inputs {
-		if err := ctx.Err(); err != nil {
+		if err := interruptErr(ctx); err != nil {
 			return err
 		}
 		if in.Family != "" {
-			row := q.family(ctx, in, holds)
-			if err := ctx.Err(); err != nil {
+			row, err := q.family(ctx, in, holds)
+			if err != nil {
+				return err
+			}
+			if err := interruptErr(ctx); err != nil {
 				return err
 			}
 			s.record(row)
@@ -83,25 +76,29 @@ func (s *session) families(ctx context.Context, m selection.Model, q *search) er
 	return nil
 }
 
-func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest.Property) (row report.Row) {
+func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest.Property) (row report.Row, err error) {
 	shard := int(q.options.RunNumber % uint64(in.Shards))
 	shardText := strconv.Itoa(shard)
 	path := filepath.Clean(strings.Replace(in.Path, manifest.ShardToken, shardText, 1))
 	module := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	row = report.Row{Model: q.model.ID, Stage: q.stage, Family: in.Family, Shard: shard, Shards: in.Shards, Backend: q.backend,
 		Bounds: q.limits + " timeout=" + in.Timeout + " main=" + path + " module=" + module}
+	if detail := limitDetail(ctx, ""); detail != "" {
+		row.Verdict = noResult(detail)
+		return row, nil
+	}
 	if q.unavailable() {
-		row.Verdict = verdict.Verdict{Status: verdict.NotRun, Detail: javaRequired}
-		return row
+		row.Verdict = familyJavaRequired()
+		return row, nil
 	}
 	var generate checker.Output
 	defer func() {
 		row.Elapsed = checker.Elapsed(generate, checker.Output{Elapsed: row.Elapsed})
 		q.results.Time(q.model.ID, fmt.Sprintf("exhaustive family %s shard %d/%d", in.Family, shard, in.Shards), row.Bounds, row.Elapsed)
 	}()
-	fail := func(err error) report.Row {
-		row.Verdict = noResult(manifest.OneLine(err.Error()))
-		return row
+	fail := func(err error) (report.Row, error) {
+		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
+		return row, nil
 	}
 	paths := []string{path}
 	args := slices.Clone(in.Generate)
@@ -117,6 +114,9 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	}
 	tree, err := q.tree(ctx, q.model, treeOptions{extra: paths})
 	if err != nil {
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return row, interrupted
+		}
 		return fail(err)
 	}
 	defer os.RemoveAll(tree)
@@ -129,7 +129,9 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	defer func() {
-		if ctx.Err() == context.DeadlineExceeded {
+		if detail := limitDetail(ctx, ""); detail != "" {
+			row.Verdict = noResult(detail)
+		} else if ctx.Err() == context.DeadlineExceeded {
 			row.Verdict = noResult("family timed out after " + in.Timeout)
 		}
 	}()
@@ -143,13 +145,13 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		if repoProgram {
 			args[0] = filepath.Join(tree, args[0])
 		}
-		generate = q.Capture(ctx, checker.Command{Args: args, Dir: tree, Env: q.env, Timeout: limit})
+		generate = q.session.capture(ctx, checker.Command{Args: args, Dir: tree, Env: q.env, Timeout: limit})
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
 		if generate.Incomplete() || generate.Code != 0 {
 			row.Verdict = verdict.Unavailable(generate, fmt.Sprintf("generator failed (exit %d)", generate.Code))
-			return row
+			return row, nil
 		}
 	}
 	info, err := root.Stat(path)
@@ -167,5 +169,9 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 	// An omitted --main makes Quint use the shard file's module name.
 	out, _ := q.capture(ctx, tree, main, "", flags, in.Timeout)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
-	return row
+	return row, nil
+}
+
+func familyJavaRequired() verdict.Verdict {
+	return verdict.Verdict{Status: verdict.NotRun, Detail: "families run with MODELS_JAVA=1 in " + selection.FamilyCIRoute}
 }

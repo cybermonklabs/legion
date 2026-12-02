@@ -60,6 +60,7 @@ type updateIssueInput struct {
 	AdvancesRevision *int64          `json:"advances_revision"`
 	Components       json.RawMessage `json:"components"`
 	Repo             json.RawMessage `json:"repo"`
+	DueDate          json.RawMessage `json:"due_date"`
 	Actor            *model.Actor    `json:"actor"`
 	// RefuseOpenForeignChildren asks, beside a status of retro or done, that the write be refused
 	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
@@ -322,6 +323,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	dueDate, dueDateProvided, err := parseIssueDueDate(input.DueDate)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 
 	key := call.key
 	parentKey := ""
@@ -565,7 +570,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -719,6 +724,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	if repoProvided {
 		set("repo", repo)
+	}
+	if dueDateProvided {
+		set("due_date", dueDate)
 	}
 	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
@@ -1106,7 +1114,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		s.leaveRelinkedHeadsUnread(call.outliving, before.ExternalLinks, after.ExternalLinks)
 	}
 	if call.comment != nil {
-		s.storeDisplayTrees(ctx, key, commentBody)
+		// The call's comment is a comment like any other, whose body is read in the body mode.
+		s.storeBodyDisplayTrees(ctx, key, commentBody)
 	}
 	if closing && (step == nil || !step.sweepsLater) {
 		// The commit's notification closes the issue's rooms on every process; the sweep catches

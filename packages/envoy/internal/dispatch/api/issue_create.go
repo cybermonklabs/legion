@@ -70,6 +70,7 @@ type createIssueInput struct {
 	Assignee   json.RawMessage `json:"assignee"`
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
+	DueDate    json.RawMessage `json:"due_date"`
 	Actor      *model.Actor    `json:"actor"`
 }
 
@@ -257,6 +258,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	repo, _, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	dueDate, _, err := parseIssueDueDate(input.DueDate)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -566,9 +572,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo)
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
