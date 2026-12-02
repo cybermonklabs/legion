@@ -646,10 +646,14 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			// restart for a start or a claim that waited, over a pod whose drift only drains and that
 			// no start waits on: the pod's roles keep working under that drift, so the round ends with
 			// no replacement (dispatch://INFRA-4754 R1). A claim's wait is in its machine's memory only
-			// (supervise.Claim.AwaitsPod), so a round only that wait opened ends here when this reading
-			// comes before the claim's next try records the pod again (launchUnfinished, its minute's
-			// retry); the sweep after that try reads the wait and opens the round again, as the two
-			// other boot places do (podlessBootReading, bootReadingAtLaunch).
+			// (supervise.Claim.AwaitsPod), and this reading, by claim, reads the pod only through a
+			// claim's process or the pod its launch waits on (groupDrift, podLocator), so a round only
+			// that wait opened ends here when this reading comes before the claim's next try records
+			// the pod again (launchUnfinished, its minute's retry); the sweep after that try reads the
+			// wait and opens the round again. The readings by issue (podlessBootReading,
+			// bootReadingAtLaunch) read the pod for the role of every claim of the issue that has not
+			// retired (bootIssuePodDrift, groupRoles), so they keep such a round going while any claim
+			// of a role the pod lacks remains, even where its machine lost its wait at the restart.
 			s.endRoundOverDrainingDrift(issue, group, open, pod, drift.reasons)
 			s.takeBootRound(open)
 			return nil
@@ -802,9 +806,11 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 // (controllerAskedRound), which no drift opened, and reasons that open on runtime.BreakingDrift
 // (runtime.Breaks), which a daemon recorded over drift that breaks the pod: every round this
 // release opens over such drift, and an older daemon's round over a drift it marked (R7 of #5285).
-// A round this release opened only for a start that waits on the pod (waitingStartDrift) records
-// no mark, so the first reading after a restart decides it: it goes on while a start still waits
-// on the pod, and ends with no replacement once none does (reconcileIssuePodUpdate).
+// A round this release opened only for a start or a claim that waits on the pod records no
+// mark (waitingStartDrift, rolesDrift), so the first reading after a restart decides it: it goes
+// on while a start still waits on the pod or a claim of a role the pod lacks remains, and ends
+// with no replacement once neither does (reconcileIssuePodUpdate). The reading by claim reads
+// such a claim only once its next try records its wait again (supervise.Claim.AwaitsPod).
 func keepsItsTermsAtBoot(reasons string) bool {
 	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
 }

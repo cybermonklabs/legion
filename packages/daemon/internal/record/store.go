@@ -4452,9 +4452,10 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 // that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
 // try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
 // began; a row's created_at is not, since a start may begin to wait long after its row was queued.
-// It is the daemon's walk's one read of the starts that wait: the roles open a round over the pod,
-// and the dates are read against the moment of a decline of it (internal/daemon's
-// startsWaitingForPod).
+// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
+// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
+// over the pod, or keep one found open at the boot going, and the walk reads the dates against
+// the moment of a decline of it.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
