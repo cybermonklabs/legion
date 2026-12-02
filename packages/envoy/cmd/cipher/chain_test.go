@@ -1291,39 +1291,48 @@ func pemThumbprint(t *testing.T, data []byte) string {
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process ((*chainRig).withMetadata, gcptest.StartMetadataServer, t.Setenv).
 	binary := chainBinary(t)
+	type sourceLine struct {
+		name   string
+		fields []string
+	}
+	// The canned helper has no version response, so the command reports its process binary.
+	helperBinary := fmt.Sprintf("/proc/%d/exe", os.Getpid())
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) []string // prefixes of the source lines
+		setup func(t *testing.T, r *chainRig) []sourceLine
 		exit  int
 	}{
-		{name: "key dir", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "key dir", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSessionFiles(t, r.keyDir(), "launcher-enrollment")
-			return []string{"key-dir: "}
+			return []sourceLine{{"key-dir:", []string{"$XDG_RUNTIME_DIR/agent-secrets"}}}
 		}},
-		{name: "sign-in", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "sign-in", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSignInFixture(t, r, "ada@example.com")
-			return []string{"sign-in: ada@example.com"}
+			return []sourceLine{{"sign-in:", []string{"ada@example.com"}}}
 		}},
-		{name: "helper session", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "helper session", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return []string{"helper: " + sock}
+			return []sourceLine{{"helper:", []string{sock, helperBinary}}}
 		}},
-		{name: "metadata", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "metadata", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			r.withMetadata()
-			return []string{"machine: "}
+			return []sourceLine{{"machine:", []string{"GCE_METADATA_HOST"}}}
 		}},
-		{name: "machine cache", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "machine cache", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			r.writeMachineCacheFixture("cached-enrollment")
-			return []string{"machine: "}
+			return []sourceLine{{"machine:", []string{"${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine"}}}
 		}},
-		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) []string {
+		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSignInFixture(t, r, "ada@example.com")
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return []string{"sign-in: ada@example.com", "helper: " + sock}
+			return []sourceLine{
+				{"sign-in:", []string{"ada@example.com"}},
+				{"helper:", []string{sock, helperBinary}},
+			}
 		}},
-		{name: "none", setup: func(*testing.T, *chainRig) []string { return nil }, exit: 1},
+		{name: "none", setup: func(*testing.T, *chainRig) []sourceLine { return nil }, exit: 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1339,11 +1348,19 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 				lines = strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 			}
 			if len(lines) != len(want) {
-				t.Fatalf("stdout %q; want one line per source %q", stdout, want)
+				t.Fatalf("stdout %q; want one line per source %v", stdout, want)
 			}
-			for i, prefix := range want {
-				if !strings.HasPrefix(lines[i], prefix) {
-					t.Errorf("source line %d = %q; want prefix %q", i+1, lines[i], prefix)
+			for i, source := range want {
+				if !strings.HasPrefix(lines[i], source.name+" ") {
+					t.Errorf("source line %d = %q; want source %q", i+1, lines[i], source.name)
+				}
+				words := strings.Fields(lines[i])
+				for _, value := range source.fields {
+					if !slices.ContainsFunc(words, func(word string) bool {
+						return strings.Trim(word, "()") == value
+					}) {
+						t.Errorf("source line %d = %q; missing %q", i+1, lines[i], value)
+					}
 				}
 			}
 			if row.exit == 1 {
