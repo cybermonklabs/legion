@@ -41,6 +41,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                          "rule 7 holds to ci.yaml's if:s"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
+    (".github/scripts/go_legs.py", "ci_job_reads.py and testcontainers_links.py read the base-tag table "
+                                   "(BASE_TAGS) from it"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
     (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "

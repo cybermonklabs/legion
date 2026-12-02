@@ -169,6 +169,82 @@ check "exits 1" "$(is "$status" 1)"
 check "names the file, the line and the constraint it cannot read" \
   "$(contains "$out" "^::error::compound: compound/internal/client/memory_test.go:10 starts the test binary, and the default build leaves the file out under the constraint 'memory && !race', which is not one tag alone")"
 
+# A module with a base tag. go_legs.py's BASE_TAGS gives packages/envoy the base tag testhooks,
+# by its directory under the repository the script sits in, so each case here is a repository of
+# its own under $work: a copy of the script and of the two modules it imports, which read that
+# repository, and the shapes module at packages/envoy, the stand-in beside it.
+# base_repo <name>: that repository at $work/<name>.
+base_repo() {
+  local repo="$work/$1" name
+  mkdir -p "$repo/.github/scripts"
+  for name in testcontainers_links.py go_build_tags.py go_legs.py; do
+    cp "$script_dir/$name" "$repo/.github/scripts/$name"
+  done
+  testcontainers "$repo/packages"
+  shapes "$repo/packages" envoy
+}
+# run_base <name>: the copy's check over <name>/packages/envoy, from $work, as run_check runs it.
+run_base() {
+  set +e
+  out=$(cd "$work" && env GOFLAGS= GOPROXY=off GOWORK=off GOTOOLCHAIN=local \
+    "$work/$1/.github/scripts/testcontainers_links.py" "$1/packages/envoy" 2>&1)
+  status=$?
+  set -e
+}
+# self_start <path> <constraint> <package>: a test file of that package under that constraint whose
+# test starts its own binary and reaches the stand-in through the rig.
+self_start() {
+  gofile "$1" "//go:build $2" '' "package $3" '' \
+    'import (' '	"os"' '	"os/exec"' '	"testing"' ')' '' \
+    'func TestHarness(t *testing.T) { _ = exec.Command(os.Args[0]).Run(); _ = Start() }'
+}
+
+for order in 'memory && testhooks' 'testhooks && memory'; do
+  echo "case: a test file under '$order' in a module whose base tag is testhooks is read under memory"
+  name="base-${order%% *}"
+  base_repo "$name"
+  self_start "$work/$name/packages/envoy/internal/rig/memory_hooks_test.go" "$order" rig
+  run_base "$name"
+  check "exits 1" "$(is "$status" 1)"
+  check "names the build, its own tag joined with the base tag" \
+    "$(contains "$out" "^::error::$name/packages/envoy: the test binary of example.com/envoy/internal/rig built with -tags memory,testhooks links testcontainers-go, and it starts itself ($name/packages/envoy/internal/rig/memory_hooks_test.go:11)")"
+done
+
+echo "case: a test file under the base tag alone is in the module's default build"
+base_repo base-bare
+self_start "$work/base-bare/packages/envoy/internal/rig/hooks_test.go" testhooks rig
+run_base base-bare
+check "exits 1" "$(is "$status" 1)"
+check "lists it as a test binary of the build the base tag compiles" \
+  "$(contains "$out" '^  example.com/envoy/internal/rig (built with -tags testhooks): base-bare/packages/envoy/internal/rig/hooks_test.go:11$')"
+
+echo "case: a command whose every file carries the base tag is a command of the module"
+base_repo base-command
+gofile "$work/base-command/packages/envoy/cmd/hooked/main.go" '//go:build testhooks' '' 'package main' '' \
+  'import "example.com/envoy/internal/rig"' '' 'func main() { println(rig.Start()) }'
+run_base base-command
+check "exits 1" "$(is "$status" 1)"
+check "names the command, which go list lists only under the base tag" \
+  "$(contains "$out" '^::error::base-command/packages/envoy: the command example.com/envoy/cmd/hooked links testcontainers-go')"
+
+echo "case: a line that joins the base tag in any other shape is refused"
+# The shape is one the build under the base tag leaves out: `memory || testhooks` that build
+# compiles, as its default build.
+base_repo base-refused
+self_start "$work/base-refused/packages/envoy/internal/rig/memory_test.go" 'memory && testhooks && linux' rig
+run_base base-refused
+check "exits 1" "$(is "$status" 1)"
+check "names the file, the line and the constraint it cannot read" \
+  "$(contains "$out" "^::error::base-refused/packages/envoy: base-refused/packages/envoy/internal/rig/memory_test.go:11 starts the test binary, and the default build leaves the file out under the constraint 'memory && testhooks && linux', which is not one tag alone, nor one tag joined with the base tag testhooks")"
+
+echo "case: a module without a base tag reads a compound line as a compound line (control)"
+shapes "$work" nobase
+self_start "$work/nobase/internal/rig/memory_hooks_test.go" 'memory && testhooks' rig
+run_check nobase
+check "exits 1" "$(is "$status" 1)"
+check "refuses it as before" \
+  "$(contains "$out" "^::error::nobase: nobase/internal/rig/memory_hooks_test.go:11 starts the test binary, and the default build leaves the file out under the constraint 'memory && testhooks', which is not one tag alone, so")"
+
 echo "case: a main package in a testdata directory is a command too"
 shapes "$work" standins
 gofile "$work/standins/internal/rig/testdata/standin/standin.go" 'package main' '' \
