@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch's server logs the size of every table of its database once each UTC day, so an
+  operator can read each table's size, and its growth from one day to the next, in Cloud Logging.
+  One process a day logs a `dispatch_table_size` line for each table of every schema, with its
+  total, heap, index and TOAST bytes and its live and dead rows, and then one
+  `dispatch_database_size` line with the database's total. Each line names the UTC `day` it
+  serves. A pass whose list of tables or whose total read fails logs
+  `dispatch_table_census_failed`, and the next hourly tick of the same day makes the pass again.
+  This filter reads one day's lines: `resource.type="k8s_container" AND
+  resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"
+  AND jsonPayload.msg=("dispatch_table_size" OR "dispatch_database_size") AND
+  jsonPayload.day="<YYYY-MM-DD>"`. The census takes one more lease connection
+  (`store.LeasePoolSize` 31), so a server opens up to 122 connections to Postgres rather than
+  121. envoy-infra's `dispatchConnectionsPerPod` is 122 to match, and the worker image's test
+  Postgres allows 999 connections rather than 991.
+time: 2026-12-02T11:56:20Z
+custom:
+    Issue: INFRA-7320

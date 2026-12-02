@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/tablecensus"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -803,7 +804,7 @@ func main() {
 	// whose loops would each run everywhere, so it ends here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the seven timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
@@ -846,11 +847,15 @@ func main() {
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
-	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
-	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
-	//     first pass of a display parser version runs until every stored text has a tree at it),
-	//     each recording its passes in duty_passes like the timers above; each tick sends its
-	//     statements whether or not anything is owed.
+	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS),
+	//     the display tree fill (texttreefill.Run, every hour from a tick at start, whose
+	//     first pass of a display parser version runs until every stored text has a tree at it)
+	//     and the table census (tablecensus.Run, every hour from a tick at start, which hands duty
+	//     a period of exactly one UTC day, so it makes one pass a day across the processes; its
+	//     pass records the day only once its total line is written, duty.ExclusiveServing, so a
+	//     pass that failed is made again at the next tick of that day), each recording its passes
+	//     in duty_passes like the timers above; each tick sends its statements whether or not
+	//     anything is owed.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync
@@ -957,6 +962,9 @@ func main() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
+	// The daily table census (tablecensus.Run): a leased loop like the rest, reserved here so
+	// that this process's count is the same in every configuration.
+	tableCensusLeases := reserve("table census")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
 	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
 	// process's count is the same with the setting off.
@@ -1244,6 +1252,11 @@ func main() {
 	// reader to open it; the same pass drops the trees of every version before the two newest,
 	// which is what lets a rolling deploy and a rollback read each other's rows.
 	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Once each UTC day, one process logs the size of every table of the database and then the
+	// database's total (tablecensus.Run), whether or not NATS is configured. Its lines go through a
+	// JSON logger of its own, as the GitHub rate reading's do: the server's default logger writes
+	// text, and Cloud Logging reads a line's fields as jsonPayload only when the line is JSON.
+	go tablecensus.Run(ctx, database.Pool, tableCensusLeases, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
