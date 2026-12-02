@@ -2031,7 +2031,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		switch r.URL.Query().Get("view") {
 		case sessionRegistrationView:
-			ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return
@@ -2045,7 +2045,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		if includes(r, string(session.Unresponsive)) {
 			accept = notGone
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, roleHolderReadTimeout, accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
@@ -2127,7 +2127,9 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 }
 
 // adminInterestsHandler lists, reads and removes persisted interests. Each row a GET answers
-// carries its session's last heartbeat (interestRowFor). GET /v1/interests/<session_id>
+// carries its session's last heartbeat (interestRowFor). GET /v1/interests/ with a `subject`
+// lists only the rows whose topics match that subject in either name form, stopped rows included
+// (store.Registry.ListMatching), and refuses as the whole list does. GET /v1/interests/<session_id>
 // reads within sendRequestBudget of the request's own context: a cache miss is read through to the
 // bucket, the bucket's word that the key is absent is a 404, a record this build cannot decode is
 // the 500 writeInterestRecordUnreadable writes, and a read that did not answer is the
@@ -2140,10 +2142,10 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
 // token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
-// narrowed: reading another session's record is what those are for. The edge listener is the
-// exception (edgeInterestReadRefusal): a session there reads its own record alone, with the topics
-// of its token's projects alone (edgeShownTopics, through repositories, the edge's repository
-// reader, nil on every other listener).
+// narrowed by the token: reading another session's record is what those are for. The edge listener
+// is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
+// the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
+// repository reader, nil on every other listener).
 func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
@@ -2157,7 +2159,7 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 				writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 				return
 			}
-			items, err := registry.List()
+			items, err := registry.ListMatching(r.URL.Query().Get("subject"))
 			if errors.Is(err, kvwatch.ErrRefilling) {
 				writeListRefilling(w)
 				return
@@ -2483,7 +2485,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -2933,7 +2935,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		role, _ := d.registry.ReadRole(name, roles.Valid)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
 		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
@@ -3507,7 +3509,7 @@ func (d *listenerDeps) registerPass(
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics)
+	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -3963,7 +3965,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
 		}
-		warningCtx, cancelWarnings := context.WithTimeout(ctx, unwiredRepositoryWarningTimeout)
+		warningCtx, cancelWarnings := clock.WithShownTimeout(d.clk(), ctx, unwiredRepositoryWarningTimeout)
 		defer cancelWarnings()
 		warnedRepositories := make(map[string]struct{})
 		for _, topic := range body.Topics {

@@ -78,9 +78,6 @@ type intakeDelivery struct {
 	// the rule has let it through (publishHandBack). It is nil outside tests: a test sets it to take
 	// nats.go's connection lock in that moment, or to hold the hand-back there while a stop seals.
 	beforeHandBackPublish atomic.Pointer[func()]
-	// afterHandBackAdmitted, when set, runs once a hand-back is admitted and its connection marked
-	// (admitHandBack), before its publish. It is nil outside tests: a test sets it to hold an admitted
-	// hand-back there while the intake stops.
 	afterHandBackAdmitted atomic.Pointer[func()]
 	// tuning is the intake's own (heldDurable.tuning): its stop's waits, its calls' wait and the
 	// steps a test hooks.
@@ -106,10 +103,12 @@ type intakeMessage struct {
 // (subscribeDurable), for a caller that creates the durable with it right after (takeOver). The
 // subscription's callback only routes each message (receive); its handler runs on the goroutine of
 // the message's key (keyedRunner) and acknowledges it there. StopDelivering stops the subscription
-// this made last, so a caller subscribing again stops the one before first. A subscribe that fails
-// gives up its handling and the registration the client kept of it (bus.Client.ReleaseFailed): a
-// reconnect would bind that registration otherwise, and its callback, its handling given up, would
-// hand back every message until the intake's next subscribe replaced it.
+// this made last, so a caller subscribing again stops the one before first. The owner's callback
+// for a new subscription (subscribing) runs before the subscription is sent, so before the server
+// can deliver it any message. A subscribe that fails gives up its handling and the registration
+// the client kept of it (bus.Client.ReleaseFailed): a reconnect would bind that registration
+// otherwise, and its callback, its handling given up, would hand back every message until the
+// intake's next subscribe replaced it.
 func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
 	handling, abandon := context.WithCancel(context.Background())
 	delivery := &intakeDelivery{
@@ -124,6 +123,9 @@ func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, er
 		d.handle(delivery, message)
 	})
 	wanted := d.config(d.tuning)
+	if d.subscribing != nil {
+		d.subscribing()
+	}
 	sub, err := subscribeDurable(d.nats, wanted, deliverSubject, delivery.receive)
 	if err != nil {
 		abandon()
@@ -153,7 +155,6 @@ func (d *intakeDelivery) markSettled() {
 	d.settled.Store(true)
 }
 
-// settledBeforeRelease reports whether markSettled has run for a delivery made under this one's hold.
 func (d *intakeDelivery) settledBeforeRelease() bool {
 	return d.settled != nil && d.settled.Load()
 }
@@ -529,8 +530,6 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 	return true
 }
 
-// handBackSealed is the line of a hand-back withheld because its delivery was sealed before the
-// hand-back was admitted (admitHandBack).
 const handBackSealed = "dispatch delivery: the intake has stopped or lost its hold, so the hand-back is withheld and the message is left with the durable for the next holder's take-over"
 
 // admitHandBack counts a hand-back about to be published (publishing), marks the client's
@@ -587,14 +586,12 @@ func (d *intakeDelivery) handBacksLanded() <-chan struct{} {
 	return d.published
 }
 
-// closedLanded is a channel that is already closed: no hand-back is waiting.
 func closedLanded() <-chan struct{} {
 	landed := make(chan struct{})
 	close(landed)
 	return landed
 }
 
-// handedBack reports whether this delivery has published any hand-back (publishHandBack).
 func (d *intakeDelivery) handedBack() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

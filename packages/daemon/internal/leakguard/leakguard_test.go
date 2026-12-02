@@ -552,8 +552,8 @@ func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
 			says: "the destination invented-org/" + long[:47] + "…" + long[:140] + " is no repository GitHub serves",
 		},
 		{
-			// A deployment that names its checker (CheckerVar) refuses a write where no check
-			// resolves: a deployment that names none would run the write with no shared check.
+			// A guard under a deployment that names its checker (CheckerVar) refuses a write where
+			// no check resolves; under one that names none it runs the write with no shared check.
 			name: "a push's remote",
 			write: func(t *testing.T) error {
 				guard := New(Options{Visibility: answers(Public, nil), Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker)})
@@ -579,8 +579,8 @@ var theChecker = strings.Repeat("5e", 32)
 // write for the check's absence: with no check named anywhere, a push, a text and a gh call each
 // pass the guard with no shared check run, and the deployment's private-name rules (here the
 // fixture rule file, withRules) still read each — the gh call's body on standard input among
-// them, which the guard reads itself (GhRequest.Sent) and hands back for gh. A broken setup is
-// refused whatever the deployment runs, naming the path it is broken at
+// them, which the guard reads itself (GhRequest.Sent) and hands back for gh. Under a broken setup
+// the guard refuses a write whatever the deployment runs, naming the path it is broken at
 // (BrokenAt): a check named and not there, a file of the check's name on PATH that is no
 // executable (a dangling link, no execute bit), and a pointer file that names nothing or cannot be
 // read as a file.
@@ -650,7 +650,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", message)
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			return noCheck(t, "PATH="+filepath.Dir(git)).Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 		}
@@ -771,15 +771,15 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
 				t.Fatalf("the text's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
 			}
-			// A push runs the check through bash, which would run a file the other shapes cannot:
-			// it is refused alike, before any record is read.
+			// A push the guard checks runs the check through bash, which would run a file the
+			// other shapes cannot: it is refused alike, before any record is read.
 			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
 			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", "a commit of nothing in particular")
 			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
 			err = guard.Push(bound(t), PushRequest{
-				Dir: repo, Remote: "origin", URL: "https://github.com/invented-org/invented-repo.git",
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {

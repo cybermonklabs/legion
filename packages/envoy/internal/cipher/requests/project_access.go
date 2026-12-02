@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -151,11 +151,11 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
-		person, projects, _ := m.Exchange.MappedProjects(exchange.AccountPrincipal(*e.Subject))
+		person, projects, _ := m.Exchange.MappedProjects(m.Subjects.PodPrincipal(*e.Subject))
 		return person, projects
 	case e.Kind == "session":
-		if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-			person, projects, _ := m.Exchange.MappedProjects(exchange.GooglePrincipal(read.Account))
+		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
+			person, projects, _ := m.Exchange.MappedProjects(read.Principal)
 			return person, projects
 		}
 	}
@@ -544,47 +544,53 @@ func privateProjects(secrets []SecretProject) []string {
 // JudgeDispatchBound is how long the model judge may wait on Dispatch at one point of a run: its
 // reads before the ask together — the policy check's (JudgePolicy), the project check's
 // (JudgeProject) and the issue read's two GETs, which package judge's Dispatch phase holds under
-// one JudgeDispatch — and, at the decision, the reads its approval makes before its transaction
-// (applyDecisionAttempt). The ask read the reason may cite has a bound of its own of the same
-// length (judge's dispatchBound), on the run's context. A read it cuts short hands the request to
-// its person.
+// one JudgeDispatchOn, on the judge's clock — and, at the decision, the reads its approval makes
+// before its transaction (applyDecisionAttempt). The ask read the reason may cite has a bound of
+// its own of the same length (judge's dispatchBound), on the run's context. A read it cuts short
+// hands the request to its person.
 const JudgeDispatchBound = 5 * time.Second
 
 // JudgeRowReserve is the part of a judge run's time no read of Dispatch may spend: JudgeDispatch
-// ends that long before the run does, so a read Dispatch is slow to answer fails while there is
-// still time to write the run's request.judged row (judge.Runner.write).
+// ends that long before its context does, and JudgeDispatchOn that long before the run's end, so
+// a read Dispatch is slow to answer fails while there is still time to write the run's
+// request.judged row (judge.Runner.write).
 const JudgeRowReserve = time.Second
 
-// judgeDispatchKey marks a context the judge's bound on Dispatch made (judgeDispatchOn).
+// judgeDispatchKey marks a context JudgeDispatchOn made.
 type judgeDispatchKey struct{}
 
 // JudgeDispatch is the one bound every read of Dispatch on the model judge's path runs under: ctx,
 // ended JudgeDispatchBound from now or JudgeRowReserve before ctx's own end, whichever comes first,
 // and marked so a test can tell each read of a run made under it (UnderJudgeDispatch) from one that
 // bypassed it. A context it already made is answered as it is, so a read inside the judge's phase
-// shares the phase's bound rather than starting one of its own.
-//
-// It runs on the wall clock (judgeDispatchOn on clock.Real()). The machine's own reads for the
-// judge run the same bound on Machine.Clock (Machine.judgeDispatch), which with a nil Clock is
-// this one.
+// shares the phase's bound rather than starting one of its own. It is JudgeDispatchOn on the wall
+// clock, for a run whose end is the deadline ctx reports. The machine's own reads for the judge
+// run the same bound on Machine.Clock (Machine.judgeDispatch), which with a nil Clock is this one.
 func JudgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
-	return judgeDispatchOn(clock.Real(), ctx)
+	end, _ := ctx.Deadline()
+	return JudgeDispatchOn(ctx, clock.Real(), end)
 }
 
-// judgeDispatch is JudgeDispatch's bound on the machine's clock (Machine.Clock), so a test that
-// hands the machine a clocktest.Fake moves the fake past the bound.
+// judgeDispatch is JudgeDispatch's bound on the machine's clock (Machine.Clock), for the run's end
+// judgeRunEnd reads, so a test that hands the machine a clocktest.Fake moves the fake past the
+// bound.
 func (m *Machine) judgeDispatch(ctx context.Context) (context.Context, context.CancelFunc) {
-	return judgeDispatchOn(m.clock(), ctx)
+	end, _ := judgeRunEnd(ctx)
+	return JudgeDispatchOn(ctx, m.clock(), end)
 }
 
-// judgeDispatchOn is JudgeDispatch's bound on any clock c, with the run's end read through
-// judgeRunEnd.
-func judgeDispatchOn(c clock.Clock, ctx context.Context) (context.Context, context.CancelFunc) {
+// JudgeDispatchOn is JudgeDispatch armed on c, for a run that ends at end on c: ctx, ended
+// JudgeDispatchBound from c's now or JudgeRowReserve before end, whichever comes first, and marked
+// as JudgeDispatch marks it; a zero end is a run with no end of its own. A context already under
+// the bound is answered as it is. The run's end is given rather than read from ctx, because a
+// context a clock other than the wall clock made need not report its deadline (a
+// clocktest.Fake's does not); the judge's Dispatch phase is made here, on the judge's clock.
+func JudgeDispatchOn(ctx context.Context, c clock.Clock, end time.Time) (context.Context, context.CancelFunc) {
 	if UnderJudgeDispatch(ctx) {
 		return ctx, func() {}
 	}
 	deadline := c.Now().Add(JudgeDispatchBound)
-	if end, ok := judgeRunEnd(ctx); ok && end.Add(-JudgeRowReserve).Before(deadline) {
+	if !end.IsZero() && end.Add(-JudgeRowReserve).Before(deadline) {
 		deadline = end.Add(-JudgeRowReserve)
 	}
 	bounded, cancel := c.WithDeadline(ctx, deadline)
@@ -592,15 +598,16 @@ func judgeDispatchOn(c clock.Clock, ctx context.Context) (context.Context, conte
 }
 
 // judgeRunEnd is the end of the judge's run ctx belongs to: ctx's deadline, which the run's caller
-// sets (package judge, on the wall clock). It is read from the context and not from the machine's
-// clock because a clock holds no end: the clock only measures how much of the run is left. A
-// clocktest.Fake's deadline context, too, reports its parent's deadline, never its own.
+// sets (package judge's Consider, on the run's clock, the wall clock in a broker). It is read from
+// the context and not from the machine's clock because a clock holds no end: the clock only
+// measures how much of the run is left. A clocktest.Fake's deadline context, too, reports its
+// parent's deadline, never its own.
 func judgeRunEnd(ctx context.Context) (time.Time, bool) {
 	return ctx.Deadline()
 }
 
-// UnderJudgeDispatch reports whether ctx is one JudgeDispatch, or the machine's judgeDispatch,
-// made, or derived from one.
+// UnderJudgeDispatch reports whether ctx is one JudgeDispatchOn made, JudgeDispatch's and the
+// machine's judgeDispatch included, or derived from one.
 func UnderJudgeDispatch(ctx context.Context) bool {
 	marked, _ := ctx.Value(judgeDispatchKey{}).(bool)
 	return marked
