@@ -812,10 +812,32 @@ endpoint_mismatch() {
   done
   return 1
 }
+# pane_agent_read PANE_PID sets pane_agent to the pane's agent (agent_descendant), and where the
+# pane's tree does not give one, appends why to $evidence/agent-reads-refused.txt, which
+# report_agent_reads_refused prints when the wait below runs out.
+pane_agent_read() {
+  pane_agent=$(agent_descendant "$1") && return 0
+  printf '%s pane %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$1" "$pane_agent" >>"$evidence/agent-reads-refused.txt"
+  return 1
+}
+report_agent_reads_refused() {
+  note "the last reads of the pane's agent that found none: $(tail -n 3 "$evidence/agent-reads-refused.txt" 2>/dev/null | tr '\n' ';')"
+}
+# assert_claim_endpoints ISSUE ROLE reads the agent of ROLE's pane and fails where its environment
+# names an endpoint outside the rig (endpoint_mismatch). A read of the pane's tree that finds no
+# agent is read again for up to 30 s: in an issue pod on 2026-12-02 the read found none about 3 s
+# after the pane watcher had checked that same pane's agent, as the implementer's first turn began.
+# Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
-  local issue=$1 role=$2 pane_pid agent found status=0
+  local issue=$1 role=$2 pane_pid agent found status=0 hook
   pane_pid=$(claim_pane_pid "$issue" "$role") || fail "$role pane on $issue has no process locator"
-  agent=$(agent_descendant "$pane_pid") || fail "$role pane on $issue (pid $pane_pid) has no agent process"
+  if ! pane_agent_read "$pane_pid"; then
+    hook=$timeout_hook
+    timeout_hook=report_agent_reads_refused
+    until_true 30 "the agent process of the $role pane on $issue (pid $pane_pid), which a read of its tree did not find" pane_agent_read "$pane_pid"
+    timeout_hook=$hook
+  fi
+  agent=$pane_agent
   found=$(endpoint_mismatch "$agent") || status=$?
   case $status in
     0) fail "ABORT: $role pane on $issue (agent pid $agent) has $found" ;;
