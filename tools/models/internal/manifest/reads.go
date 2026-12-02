@@ -12,11 +12,11 @@ import (
 
 // patchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
 func patchPaths(path string) (map[string]bool, error) {
-	data, err := readSource(path)
+	data, err := ReadSource(path)
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(data), "\n")
+	lines := slices.Collect(Lines(string(data)))
 	paths := make(map[string]bool)
 	for i := 0; i+2 < len(lines); i++ {
 		old, new := lines[i], lines[i+1]
@@ -103,7 +103,7 @@ func validationPaths(m object, root string) ([]readPath, error) {
 			continue
 		}
 		resolved, err := filepath.EvalSymlinks(full)
-		if err != nil || !within(root, resolved) {
+		if err != nil || !Within(root, resolved) {
 			return nil, errors.New("fault patch leaves the repository")
 		}
 		targets, err := patchPaths(full)

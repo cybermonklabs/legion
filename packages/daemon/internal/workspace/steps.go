@@ -47,7 +47,6 @@ func StepsOf(steps Steps) Steps {
 // volume (cmd/legion's provisionInputs).
 const firstStep = "inputs"
 
-// stepName is the shape of a step's name: lower-case words joined by hyphens.
 var stepName = regexp.MustCompile(`^[a-z]+(?:-[a-z]+)*$`)
 
 // IsStepName is whether name is a step's name. A caller that takes a step's name from outside its
