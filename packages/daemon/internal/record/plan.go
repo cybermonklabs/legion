@@ -329,17 +329,26 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	return phase.Admitted
 }
 
-// StepRoleAt is the one mapping of where a task stands to the role its plan names there: the role
-// of the step at place among steps, a task's steps by place from 1, and none where place is no
-// step steps hold, at the retro, the merge and no act, which no plan names. It is the role roleAt
-// reads beside PhaseAt's phase: Running reads both for a running task's act, and the workflow's
-// moveTask sets Issue.StepRole from it on the issue it moves, as pods.StepRoleSQL reads it from
-// the store.
-func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+// StepAt is the row of steps, a task's steps by place from 1, at place, and whether place is a
+// step steps hold: the retro, the merge and no act, which no plan names, hold none, and nor does a
+// step place past the task's steps. StepRoleAt reads the role the plan names there from it, and
+// the workflow's stepOfWalk the role and the type a step record names.
+func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 	if place.Kind != PlaceStep || place.Position < 1 || place.Position > len(steps) {
-		return ""
+		return PlanStep{}, false
 	}
-	return claim.Role(steps[place.Position-1].Role)
+	return steps[place.Position-1], true
+}
+
+// StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
+// no step there. It is the role roleAt reads beside PhaseAt's phase: Running reads both for a
+// running task's act, and the workflow's moveTask sets Issue.StepRole from it on the issue it
+// moves, as pods.StepRoleSQL reads it from the store.
+func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
+	if step, ok := StepAt(steps, place); ok {
+		return claim.Role(step.Role)
+	}
+	return ""
 }
 
 // Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order

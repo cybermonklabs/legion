@@ -303,9 +303,37 @@ func Line(steps []Step) []phase.Phase {
 // register_plan and a project's default_steps judge a plan against Legion's roles alone, so they
 // come with the piece that lets register_plan take a role of the deployment. The configuration
 // loader takes a hook's moves from this set alone (config's readHookMoves), so no hook names a move
-// that never fires.
+// that never fires, and refuses each other pair with the reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
+}
+
+// MoveBackRefusal is why from-to, a pair of phase.MovePairs, is no move back CanMoveBack takes, and
+// "" for a pair it takes. A pair of step is refused for its step while the set holds no pair of
+// step (movesBackOfStep), which is while no task this release takes holds a step that runs as
+// step; every other pair the set refuses is a move back of no line. The words stand here, beside
+// the set, so a release whose checks move the set moves them with it; the configuration loader
+// prints them when it refuses a hook that names the pair (config's readHookMoves).
+func MoveBackRefusal(from, to phase.Phase) string {
+	switch {
+	case CanMoveBack(from, to):
+		return ""
+	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
+		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
+	}
+	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+}
+
+// movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
+// release takes holds a step that runs as step, since the line of such a task puts that step
+// before its retro, and the move from the retro back to it is in the set.
+func movesBackOfStep() bool {
+	for _, p := range phase.Order {
+		if CanMoveBack(phase.Step, p) || CanMoveBack(p, phase.Step) {
+			return true
+		}
+	}
+	return false
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its

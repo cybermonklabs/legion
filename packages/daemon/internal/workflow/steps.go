@@ -38,7 +38,7 @@ type StepAgent struct {
 type stepRole string
 
 // stepOfWalk is the step w's task runs at place, a place of w's line (Walk.PlaceOf): the role and
-// the type the plan's rows record for the step (record.PlanStep), or the role that runs Legion's
+// the type the plan's rows record for the step (record.StepAt), or the role that runs Legion's
 // own retro or merge, which no plan names and which has no type. A step place the task's steps do
 // not hold, and a task at no act, run no step.
 func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, ok bool) {
@@ -48,8 +48,7 @@ func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, o
 	case record.PlaceMerge:
 		return "merger", "", true
 	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			named := w.Steps[place.Position-1]
+		if named, found := record.StepAt(w.Steps, place); found {
 			return stepRole(named.Role), named.Type, true
 		}
 	}

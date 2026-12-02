@@ -304,11 +304,9 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, issue record.Is
 // builds for a held testing that the implementer's completion raised opens with the held task,
 // since both are built over the implementer's handoff. The release of a hold (retryPhase) holds
 // the task the same way, built on the issue it has put back in the held phase. The notice it sends
-// carries what the one it replaces (noticeFor) would have carried, naming ended, the role whose
-// step the move ends, which transition reads on the issue before the move (record.Issue.RoleAt).
-// It tells no role that its phase ended: each move it holds is the completion or the move back of
-// the role it leaves, or the daemon's own move on a review it read, which leaves the reviewer that
-// has just made that review.
+// carries what the one it replaces (noticeFor) would have carried. It tells no role that its phase
+// ended: each move it holds is the completion or the move back of the role it leaves, or the
+// daemon's own move on a review it read, which leaves the reviewer that has just made that review.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
 ) error {
