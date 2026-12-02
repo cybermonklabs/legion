@@ -986,7 +986,7 @@ func (s *server) deliverMessageResuming(
 		// claim is re-checked first, in a statement scoped to it, as every try's renew is, and a
 		// claim no longer this sender's publishes nothing: the settle below reads the row as it
 		// stands and appends whatever receipt that row still owes.
-		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending)
+		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending, "")
 		if err != nil {
 			return model.MessageDelivery{}, err
 		}
@@ -1015,7 +1015,7 @@ func (s *server) renewMessageDeliveryClaim(
 	// lookups at mentionLookupTimeout, because it answers without them. A read cut short here
 	// would leave the attempt unanswered with no resolve error, and this sender settles it.
 	renewed.resolved = s.resolveMentionTarget(ctx, route, pending.resolved.Delivery, 0)
-	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed)
+	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed, "")
 }
 
 // holdMessageDeliveryClaim renews the claim pending holds on its attempt, pinning a row still
@@ -1026,21 +1026,31 @@ func (s *server) renewMessageDeliveryClaim(
 // the attempt was answered, taken or settled by its post's delete meanwhile, and the settle that
 // follows reads which. A sender about to queue its message passes pending as next: the row is
 // pinned already, and the statement only re-checks and renews the claim.
+//
+// intentID is the delivery intent whose relay this send is, and "" for every other sender: the
+// statement then mirrors the claim it writes onto that intent's row too, so the attempt's claim
+// and the intent's never differ (intentClaimMirrorSQL, dispatch://INFRA-7343's Decision 1).
 func (s *server) holdMessageDeliveryClaim(
-	ctx context.Context, message model.Message, pending, next pendingMessageDelivery,
+	ctx context.Context, message model.Message, pending, next pendingMessageDelivery, intentID string,
 ) (pendingMessageDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return pending, false, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `
+	const where = `message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3`
+	const setSession = `, session_id = coalesce(nullif(session_id, ''), $4)`
+	statement := `
 		update message_deliveries
-		set claimed_at = now(), session_id = coalesce(nullif(session_id, ''), $4)
-		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		returning claimed_at, session_id
-	`, message.ID, pending.attempt, pending.claimedAt, next.resolved.attemptSessionID,
-	).Scan(&next.claimedAt, &next.resolved.attemptSessionID)
+		set claimed_at = now()` + setSession + `
+		where ` + where + `
+		returning claimed_at, session_id`
+	args := []any{message.ID, pending.attempt, pending.claimedAt, next.resolved.attemptSessionID}
+	if intentID != "" {
+		statement = intentClaimMirrorSQL("message_deliveries", setSession, where, "claimed_at, session_id", "$5")
+		args = append(args, intentID)
+	}
+	err = tx.QueryRow(ctx, statement, args...).Scan(&next.claimedAt, &next.resolved.attemptSessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pending, false, nil
 	}

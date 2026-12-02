@@ -684,7 +684,10 @@ func (c *LeaseCallers) Complete() error {
 // statement at a time and closes each cursor before its next statement, and the hold's renewal
 // runs beside it on a goroutine of its own, so two connections are every connection it can use: a
 // renewal never waits behind a batch's statement, which may take up to the five seconds a batch's
-// record is allowed, five times the hold's one second between renewals.
+// record is allowed, five times the hold's one second between renewals. The delivery intents'
+// relay runs beside both - its pass and the renewal of the claims it holds
+// (outbox.Deps.IntentStore) - and reads and writes on the API's pool, where the relay settles
+// its attempt rows, so it is no third caller here.
 const outboxPoolSize = 2
 
 // registryPoolSize bounds the pool the registry of live server processes stamps this process's row
@@ -701,8 +704,9 @@ const registryPoolSize = 1
 // A process nobody streams from and no Delivery page is open on holds three of the five; the
 // count is what it may hold at once, which is why it is no longer named for permanence. The
 // outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
-// relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
-// inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
+// relay's are: the LISTEN starts and stops inside outbox.Outbox.Run, which cmd/dispatch runs
+// whether NATS is on or off - with NATS off it relays the delivery intents and publishes no
+// event - while the hub takes no registration once it runs. The test hooks'
 // fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
 // production never sets, so it is not counted here.
 const listenerConnections = 5

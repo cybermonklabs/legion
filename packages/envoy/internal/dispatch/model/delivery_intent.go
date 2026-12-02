@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
 // the write that makes the delivery commits in its own transaction and the outbox's relay sends
@@ -49,6 +52,12 @@ type DeliveryIntent struct {
 	// ClaimedAt is the claim on the attempt row that the relay keeps while it holds the intent:
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
+	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
+	// null and never again, and nil while no try has run. The listener take-over window is
+	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
+	// first try"), which an intent held behind an earlier event of its owner reaches long after
+	// its creation.
+	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
 	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
@@ -100,4 +109,24 @@ type IntentOutcome struct {
 	State   string
 	Retry   bool
 	Error   string
+}
+
+// intentSendAnsweredKey marks the context of a relay whose listener call has been answered.
+type intentSendAnsweredKey struct{}
+
+// WithIntentSendAnswered marks ctx as a relay's context after the listener has answered its send
+// and before the transaction that records the answer runs. The relay (api) marks it; the outbox's
+// fence, which that transaction calls, reads it with IntentSendAnswered and fires its
+// afterIntentSend seam only then, so a settle with no send - a deleted post, a mention an edit
+// removed, an attempt another sender finished - fires nothing (dispatch://INFRA-7343, Decision
+// 2's kill points). It is a mark on the context because the fence is the one thing the relay and
+// the outbox share while the relay runs.
+func WithIntentSendAnswered(ctx context.Context) context.Context {
+	return context.WithValue(ctx, intentSendAnsweredKey{}, true)
+}
+
+// IntentSendAnswered reports whether ctx carries WithIntentSendAnswered's mark.
+func IntentSendAnswered(ctx context.Context) bool {
+	answered, _ := ctx.Value(intentSendAnsweredKey{}).(bool)
+	return answered
 }

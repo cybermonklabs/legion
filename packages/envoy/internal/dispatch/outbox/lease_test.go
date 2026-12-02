@@ -1111,7 +1111,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 
 	ended := make(chan holdEnd, 1)
-	go func() { ended <- outbox.serve(ctx, hold) }()
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
 	testwait.Receive(t, "the disconnected holder entering its serve wait", waiting)
 	deadline := epoch.Add(natsLossGrace)
 	timers.AwaitArmedAt(t, "the end of the NATS loss grace", deadline)
@@ -1448,7 +1448,7 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	served := make(chan holdEnd, 1)
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	waitFor(t, fmt.Sprintf("all %d held copies published", copies), func() bool {
 		return publishedCopies(t, database, commentID) == copies
@@ -1552,7 +1552,7 @@ func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	served := make(chan holdEnd, 1)
 	fake := clocktest.New(time.Time{})
 	outbox.clock = fake
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	deadline := fake.Now().Add(retry.BaseDelay)
 	fake.AwaitArmedAt(t, "the back-off after the failed fallback claim", deadline)

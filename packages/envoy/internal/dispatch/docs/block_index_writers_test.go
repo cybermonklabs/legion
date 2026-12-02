@@ -547,6 +547,7 @@ var indexPasses = map[string]string{
 	"api/comment_delivery.go#completeCommentDelivery": "the delivery attempt the sender settles",
 	"api/message_delivery.go#completeMessageDelivery": "the delivery attempt the sender settles",
 	"api/relay_intent.go#settleRelayIntent":           "the delivery intent and attempt the relay settles",
+	// An answer that flips a stored attempt to sent records the session it reached and, where
 	// that flip is what makes the attempt a delivery, the delivered_to tuple, under the answer's
 	// own event. It reads the attempt row the answer flipped and no row of either side.
 	"api/comment_delivery.go#queueAnsweredDelivery": "the attempt the answer flipped and the answer's own event",

@@ -82,9 +82,12 @@ type destination struct {
 	intentHolder string
 	// postIntentComment is non-empty on a non-intent copy of a comment event that has delivery
 	// intents (D4): when this copy reaches its turn on the chain behind the intent, sendChains
-	// evaluates decidePostIntentCopy to skip it if a mention ended sent/queued for the session or
-	// key it under the failed mention's key.
+	// evaluates decidePostIntentCopy, which skips it where a mention of postIntentTargets - the
+	// mentions this event carries intents of - ended sent or queued for the session, keys it
+	// under the failed mention's key where the newest ended failed, and holds it where one is
+	// still pending.
 	postIntentComment string
+	postIntentTargets []string
 	// intentSkipped is set on a postIntentComment copy skipped because the mention landed.
 	intentSkipped bool
 }
@@ -385,7 +388,7 @@ func planChains(events []*batchEvent) []*chain {
 	blocked := map[string]map[string]blocker{}
 	unknown := map[string][]unknownSessions{}
 	for _, event := range events {
-		if event.failure != nil || (event.owner == "" && len(event.destinationsOf) == 0) {
+		if event.failure != nil || event.owner == "" {
 			continue
 		}
 		if byOwner[event.owner] == nil {
@@ -569,7 +572,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				sessionID = id
 			}
 			if sessionID != "" {
-				skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID)
+				skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
 				if err != nil {
 					send.answer = failedAnswer(err)
 					inflight = append(inflight, c)

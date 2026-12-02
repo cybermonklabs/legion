@@ -12,7 +12,8 @@
 -- event_owner and event_seq carry the ordering key of the post's event (nullable only for an
 -- attempt an older build left whose event the relay does not find). claimed_at mirrors the attempt
 -- row's claim while the relay holds it, keeping older builds' senders off the attempt during a
--- rolling update.
+-- rolling update, and first_tried_at dates the relay's first try of the intent, which the
+-- listener take-over window is counted from.
 --
 -- A statement trigger after insert notifies dispatch_delivery_intents so the outbox's holder wakes
 -- for an intent committed with no new event (a Retry, an adoption), as migration 0107 wakes it for
@@ -43,6 +44,7 @@ create table delivery_intents (
     attempt_count integer not null default 0,
     next_attempt_at timestamptz,
     claimed_at timestamptz,
+    first_tried_at timestamptz,
     last_error text,
     created_at timestamptz not null default now(),
     settled_at timestamptz

@@ -394,10 +394,12 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			stepListenerWaits(rig.clock, &rig.listener.calls)
 		}
 		// Advance any pending intent that has already been tried once past the 24-hour retry
-		// bound and make it due so transport and take-over retries settle to their final state.
+		// bound, and its first try past the listener take-over window, and make it due, so
+		// transport and take-over retries settle to their final state.
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			update delivery_intents
 			set created_at = created_at - interval '25 hours',
+			    first_tried_at = first_tried_at - interval '25 hours',
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[])
 			  and state = 'pending'
@@ -405,18 +407,6 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 			  and next_attempt_at is not null
 		`, allPosts); err != nil {
 			t.Fatalf("advance backed-off delivery intents: %v", err)
-		}
-		if rig.clock != nil {
-			// On a fake-clock rig (the receipt-timeout rig), also move the server's clock past
-			// the 24-hour bound once a try has recorded its failure, so relayNow sees it past
-			// the bound.
-			var backedOff int
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select count(*) from delivery_intents
-				where post_id = any($1::uuid[]) and state = 'pending' and attempt_count >= 1
-			`, allPosts).Scan(&backedOff); err == nil && backedOff > 0 {
-				rig.clock.Advance(25 * time.Hour)
-			}
 		}
 		outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
@@ -448,46 +438,46 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 	t.Helper()
 	wantStates := map[string][]string{
-		"a mention answered 200 connected":                                                                 {model.IntentSent},
-		"a role mention whose holder answered 200 connected":                                               {model.IntentSent},
-		"a mention answered 200 no_receiver":                                                               {model.IntentSent},
-		"a mention of a stopped session answered 200 stopped":                                              {model.IntentQueued},
-		"a mention answered 200 duplicate":                                                                 {model.IntentSent},
-		"a mention of a stopped session answered 200 duplicate":                                            {model.IntentQueued},
-		"a role mention answered 202 kept by the role-marked send":                                         {model.IntentKept},
-		"a mention of a session the listener has no record of, past the take-over window":                  {model.IntentFailed},
-		"a mention whose send the listener answered 404 no live session, past the take-over window":        {model.IntentFailed},
-		"a mention answered a listener outage 503, past the take-over window":                              {model.IntentFailed},
-		"a mention answered 503 maybe_stored, past the take-over window":                                   {model.IntentFailed},
-		"a mention answered 403 for its delivery mode":                                                     {model.IntentFailed},
-		"a mention of a session that does not advertise its delivery mode":                                 {model.IntentFailed},
-		"a mention answered 400 by the listener":                                                           {model.IntentFailed},
-		"a role mention answered 404 role_not_kept past the role holder wait":                              {model.IntentFailed},
-		"a mention whose comment was deleted before its send":                                              {model.IntentFailed},
-		"a mention's older attempt whose mention a Retry's attempt delivered":                              {model.IntentRefused, model.IntentSent},
-		"a direct message answered 200 connected":                                                          {model.IntentSent},
-		"a role message whose holder answered 200 connected":                                               {model.IntentSent},
-		"a direct message answered 200 no_receiver":                                                        {model.IntentSent},
-		"a direct message to a stopped session answered 200 stopped":                                       {model.IntentQueued},
-		"a direct message answered 200 duplicate":                                                          {model.IntentSent},
-		"a direct message to a stopped session answered 200 duplicate":                                     {model.IntentQueued},
-		"a role message answered 202 kept by the role-marked send":                                         {model.IntentKept},
-		"a direct message to a session the listener has no record of, queued by Dispatch itself":           {model.IntentQueued},
-		"a direct message whose send the listener answered 404 no live session, queued by Dispatch itself": {model.IntentQueued},
+		"a mention answered 200 connected":                                                                       {model.IntentSent},
+		"a role mention whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a mention answered 200 no_receiver":                                                                     {model.IntentSent},
+		"a mention of a stopped session answered 200 stopped":                                                    {model.IntentQueued},
+		"a mention answered 200 duplicate":                                                                       {model.IntentSent},
+		"a mention of a stopped session answered 200 duplicate":                                                  {model.IntentQueued},
+		"a role mention answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a mention of a session the listener has no record of, past the take-over window":                        {model.IntentFailed},
+		"a mention whose send the listener answered 404 no live session, past the take-over window":              {model.IntentFailed},
+		"a mention answered a listener outage 503, past the take-over window":                                    {model.IntentFailed},
+		"a mention answered 503 maybe_stored, past the take-over window":                                         {model.IntentFailed},
+		"a mention answered 403 for its delivery mode":                                                           {model.IntentFailed},
+		"a mention of a session that does not advertise its delivery mode":                                       {model.IntentFailed},
+		"a mention answered 400 by the listener":                                                                 {model.IntentFailed},
+		"a role mention answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
+		"a mention whose comment was deleted before its send":                                                    {model.IntentFailed},
+		"a mention's older attempt whose mention a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
+		"a direct message answered 200 connected":                                                                {model.IntentSent},
+		"a role message whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a direct message answered 200 no_receiver":                                                              {model.IntentSent},
+		"a direct message to a stopped session answered 200 stopped":                                             {model.IntentQueued},
+		"a direct message answered 200 duplicate":                                                                {model.IntentSent},
+		"a direct message to a stopped session answered 200 duplicate":                                           {model.IntentQueued},
+		"a role message answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a direct message to a session the listener has no record of, queued by Dispatch itself":                 {model.IntentQueued},
+		"a direct message whose send the listener answered 404 no live session, queued by Dispatch itself":       {model.IntentQueued},
 		"a direct message asking for a running session the listener has no record of, past the take-over window": {model.IntentFailed},
-		"a direct message answered a listener outage 503, past the take-over window":                       {model.IntentFailed},
-		"a direct message answered 503 maybe_stored, past the take-over window":                            {model.IntentFailed},
-		"a direct message answered 403 for its delivery mode":                                              {model.IntentFailed},
-		"a direct message to a session that does not advertise its delivery mode":                          {model.IntentFailed},
-		"a direct message asking for a running session answered 409 the session is stopped":                {model.IntentFailed},
-		"a direct message answered 400 by the listener":                                                    {model.IntentFailed},
-		"a role message answered 404 role_not_kept past the role holder wait":                              {model.IntentFailed},
-		"an issue message deleted before its send":                                                         {model.IntentFailed},
-		"a message's older attempt sent after a Retry's attempt of the same mode landed":                   {model.IntentSent, model.IntentSent},
-		"a direct message whose send the listener never answered, past the take-over window":               {model.IntentFailed},
-		"a mention whose send the listener never answered, past the take-over window":                      {model.IntentFailed},
-		"a mention on a server with no listener configured":                                                {model.IntentFailed},
-		"an issue message to a session on a server with no listener configured":                            {model.IntentFailed},
+		"a direct message answered a listener outage 503, past the take-over window":                             {model.IntentFailed},
+		"a direct message answered 503 maybe_stored, past the take-over window":                                  {model.IntentFailed},
+		"a direct message answered 403 for its delivery mode":                                                    {model.IntentFailed},
+		"a direct message to a session that does not advertise its delivery mode":                                {model.IntentFailed},
+		"a direct message asking for a running session answered 409 the session is stopped":                      {model.IntentFailed},
+		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
+		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
+		"an issue message deleted before its send":                                                               {model.IntentFailed},
+		"a message's older attempt sent after a Retry's attempt of the same mode landed":                         {model.IntentSent, model.IntentSent},
+		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
+		"a mention whose send the listener never answered, past the take-over window":                            {model.IntentFailed},
+		"a mention on a server with no listener configured":                                                      {model.IntentFailed},
+		"an issue message to a session on a server with no listener configured":                                  {model.IntentFailed},
 	}
 	for _, row := range rows {
 		want, ok := wantStates[row.name]
@@ -784,6 +774,7 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	issue := createInteractionIssue(t, handler, project, "Deliveries read as before", "before")
 	return &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key}
 }
+
 // mention posts a comment of body on the rig's issue mentioning target, and answers its id and
 // the create's answer.
 func (rig *readAsBeforeRig) mention(t *testing.T, body, target string) (string, *httptest.ResponseRecorder) {

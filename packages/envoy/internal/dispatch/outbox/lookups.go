@@ -137,12 +137,12 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks      map[string][]string
-	roots     map[string]json.RawMessage
-	messages  map[string]json.RawMessage
-	documents map[string][]string
-	threads   map[string][]threadRecipient
-	primaries map[string][]string
+	asks         map[string][]string
+	roots        map[string]json.RawMessage
+	messages     map[string]json.RawMessage
+	documents    map[string][]string
+	threads      map[string][]threadRecipient
+	primaries    map[string][]string
 	mentions     map[string]mentionDeliveries
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
@@ -282,7 +282,8 @@ type queryer interface {
 // holds, and the reading of a comment only an edit asked for is left out of the batch's readings
 // (editOnlyIDs, lookups.readings).
 //
-// A read of ask followers, thread root authors, message authors or mention deliveries that fails
+// A read of ask followers, thread root authors, message authors, mention deliveries or the
+// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
 // is run again

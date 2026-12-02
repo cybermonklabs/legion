@@ -1088,6 +1088,10 @@ func main() {
 			Sessions:   holders,
 			KeptLanes:  natsClient,
 			Intents:    intentRelay,
+			// The intent pass and its claim renewal run on the API's pool, where the relay
+			// writes: the outbox's own holds two connections, the publisher hold's renewal and
+			// the scan's one statement at a time (store.outboxPoolSize).
+			IntentStore: database,
 			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 				post := postSystemMessage.Load()
 				if post == nil {
@@ -1102,10 +1106,11 @@ func main() {
 		runningOutbox = outboxPublisher
 	} else {
 		runningOutbox = outbox.New(outbox.Deps{
-			Store:   &store.Store{Pool: outboxPool},
-			Broker:  broker,
-			Listen:  database.Pool.Listener,
-			Intents: intentRelay,
+			Store:       &store.Store{Pool: outboxPool},
+			Broker:      broker,
+			Listen:      database.Pool.Listener,
+			Intents:     intentRelay,
+			IntentStore: database,
 		})
 	}
 	outboxStopped = make(chan struct{})
@@ -1503,6 +1508,7 @@ func main() {
 	if background.RelayIntent != nil {
 		relayIntent.Store(&background.RelayIntent)
 	}
+	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on

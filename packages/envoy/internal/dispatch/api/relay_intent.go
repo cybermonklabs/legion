@@ -83,8 +83,10 @@ type relaySettleInput struct {
 	// receipt is the comment.delivery or message.delivery event to append when updateAttempt
 	// writes the attempt row.
 	receipt model.Event
-	// answeredReceipt builds the owed receipt when updateAttempt finds the attempt was answered
-	// by a session reply under this sender's claim (settleDeliveryAttempt's answered branch).
+	// The post the receipt is built from, its actor and, for a message, the resolution's title:
+	// what commentDeliveryReceipt and messageDeliveryReceipt take, and what the receipt owed for
+	// an attempt a session's reply answered under this sender's claim is built from too
+	// (settleDeliveryAttempt's answered branch).
 	answeredComment *model.Comment
 	answeredMessage *model.Message
 	answeredActor   model.Actor
@@ -272,14 +274,7 @@ func (s *server) settleRelayIntent(
 				}
 			}
 		}
-		b.Queue("settle delivery intent", `
-			update delivery_intents
-			set state = $2,
-			    last_error = $3,
-			    settled_at = now(),
-			    next_attempt_at = null
-			where id = $1 and state = 'pending'
-		`, in.intent.ID, intentState, lastError)
+		b.Queue("settle delivery intent", settleIntentSQL, in.intent.ID, intentState, lastError)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
 			model.DeliverySettledChannel, in.intent.ID)
 		return nil
@@ -295,15 +290,22 @@ func (s *server) settleRelayIntent(
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
-func markIntentSettledTx(ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string) error {
-	_, err := tx.Exec(ctx, `
+// settleIntentSQL settles one delivery intent: its state, its last error and its settle time,
+// with no further try, guarded on the intent still being pending. $1 is the intent's id, $2 its
+// state and $3 its last error. It is one statement because the settle runs it two ways - queued
+// on the batch that writes the attempt row and its receipt, and alone in the transaction of a
+// settle that writes no attempt row (settleRelayIntent).
+const settleIntentSQL = `
 		update delivery_intents
 		set state = $2,
 		    last_error = $3,
 		    settled_at = now(),
 		    next_attempt_at = null
-		where id = $1 and state = 'pending'
-	`, intentID, state, lastError)
+		where id = $1 and state = 'pending'`
+
+// markIntentSettledTx runs settleIntentSQL on tx, for the settle that writes no attempt row.
+func markIntentSettledTx(ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string) error {
+	_, err := tx.Exec(ctx, settleIntentSQL, intentID, state, lastError)
 	return err
 }
 
@@ -338,17 +340,22 @@ func intentStateForOutcome(outcome sendOutcome) string {
 	}
 }
 
-// intentRetryBound decides whether a failed relay try of intent should be retried on the outbox's
-// back-off rather than settled now, by the outcome table (plan v9 W4):
+// intentShouldRetry decides whether a failed relay try of intent should be retried on the
+// outbox's back-off rather than settled now, by the outcome table (plan v9 W4):
 //   - role_not_kept: retried while the attempt is within roleHolderWait (bus.KeptRoleWindow, 1 h)
 //     of attemptCreatedAt;
-//   - no live session: retried while the next try (at retry.Delay(nextAttemptCount)) still starts
-//     inside the listener take-over window (listenerTakeoverWindow or Deps.ListenerTakeoverWindow),
-//     counted from the intent's first try (intent.CreatedAt on the server's clock);
+//   - no live session: retried while the next try (at retry.Delay(intent.AttemptCount+1)) still
+//     starts inside the listener take-over window (listenerTakeoverWindow or
+//     Deps.ListenerTakeoverWindow), counted from the relay's first try of the intent
+//     (intent.FirstTriedAt, null on the first try itself, which starts the window now);
 //   - transport failure (unreachable / outage, receipt timeout, maybe_stored, account token):
-//     retried while the next try still starts within intentMaxRetryAge (24 h) of intent.CreatedAt;
+//     retried while the next try still starts within intentMaxRetryAge (24 h) of
+//     intent.CreatedAt, the intent's own commit;
 //   - any other failure (listener not configured, 403 mode refused, does not advertise, 409 stopped,
 //     400, etc.): settled at once.
+//
+// now is the relay's clock (relayNow): the database's, which wrote first_tried_at and created_at,
+// unless a test replaced the server's.
 func (s *server) intentShouldRetry(
 	intent model.DeliveryIntent, attemptCreatedAt time.Time, outcome sendOutcome, now time.Time,
 ) bool {
@@ -364,7 +371,11 @@ func (s *server) intentShouldRetry(
 	}
 	if strings.HasPrefix(outcome.failure, noLiveSessionPrefix) {
 		window := cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow)
-		return now.Sub(intent.CreatedAt)+nextDelay <= window
+		firstTried := now
+		if intent.FirstTriedAt != nil {
+			firstTried = *intent.FirstTriedAt
+		}
+		return now.Sub(firstTried)+nextDelay <= window
 	}
 	// Transport failure: unreachable/outage, receipt timeout, maybe_stored, account token.
 	return now.Sub(intent.CreatedAt)+nextDelay <= intentMaxRetryAge
@@ -373,6 +384,8 @@ func (s *server) intentShouldRetry(
 // recordIntentRetry records a retryable failure on delivery_intents (attempt_count, last_error,
 // next_attempt_at by retry.Delay) and returns a retryable IntentOutcome. The outbox's event batch
 // or intent pass sees Outcome.Retry == true and backs off its event or moves on to the next key.
+// It is fenced like every other write of the relay: a process past its hold writes no further
+// try, and its error comes back as the fence's (errIntentFenced in internal/dispatch/outbox).
 func (s *server) recordIntentRetry(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence func(context.Context, pgx.Tx) error,
 ) (model.IntentOutcome, error) {
@@ -504,13 +517,16 @@ func (s *server) relayCommentIntent(
 	}
 	wanted := commentExpectsReply(comment)
 	outcome := s.sendResolvedDelivery(ctx, target, target.Target, comment.Body, intent.DedupeID, nil, wanted, frame, false)
+	// The listener has answered: from here the outbox's fence fires its afterIntentSend seam
+	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
+	ctx = model.WithIntentSendAnswered(ctx)
 
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if s.intentShouldRetry(intent, recorded.CreatedAt, outcome, now) {
-		return s.recordIntentRetry(ctx, intent, outcome.failure, nil)
+		return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
 	}
 
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
@@ -529,14 +545,54 @@ func (s *server) relayCommentIntent(
 	}, fence)
 }
 
+// intentClaimMirrorSQL composes the one statement every re-take of a delivery intent's claim
+// runs (Decision 1): it writes now() on the attempt row of table under where - setMore is what
+// the caller writes beside the claim, "" for a claim alone - mirrors that same value onto the
+// intent (intentParam holds its id), stamps first_tried_at on the intent's first try, and
+// answers columns from the attempt row, claimed_at among them. A statement whose where matches
+// no row - the claim is another sender's now, or the attempt was settled meanwhile - answers no
+// row and writes neither, so the attempt's claim and the intent's never differ.
+func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
+	return `
+		with stamp as (select now() as at),
+		att as (
+			update ` + table + `
+			set claimed_at = (select at from stamp)` + setMore + `
+			where ` + where + `
+			returning ` + columns + `
+		),
+		upd as (
+			update delivery_intents
+			set claimed_at = (select claimed_at from att),
+			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))
+			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
+		)
+		select ` + columns + ` from att`
+}
+
+// intentClaimHeldHere is the claim condition of a relay's re-take (intentClaimMirrorSQL's where):
+// the attempt carries the claim the intent carries now - read in this very statement, so a
+// renewal (renewPendingIntentClaims in internal/dispatch/outbox) between the intent's load and
+// this try leaves it the relay's - or carries a claim no sender holds any longer
+// (model.DeliveryClaimFreeSQL): a claim another sender left behind when it died lapses like any
+// other, and the relay takes the attempt back on both rows rather than leaving the intent
+// pending for a sender that is gone. intentParam holds the intent's id.
+func intentClaimHeldHere(intentParam string) string {
+	return `(claimed_at is not distinct from (select claimed_at from delivery_intents where id = ` +
+		intentParam + `) or ` + model.DeliveryClaimFreeSQL + `)`
+}
+
 // inspectAndClaimCommentIntent checks the comment mention attempt row and re-takes the relay's
 // claim in one short transaction (Decision 1):
 //   - if the attempt is already settled, reports done with its state;
-//   - if another sender holds the claim (claimed_at != intent.ClaimedAt), reports heldByOther;
+//   - if the claim on it is another sender's and still live, reports heldByOther
+//     (intentClaimHeldHere);
 //   - if the comment was deleted, the mention removed, the document gone, or a later attempt
-//     delivered the mention, re-takes the claim and reports refuseReason;
+//     delivered the mention, re-takes the claim and reports refuseReason, in the order the
+//     delivery sweep settles those causes in (settleUndeliverableMention: the mention gone
+//     before the document gone);
 //   - otherwise renews claimed_at on both comment_deliveries and delivery_intents to the same
-//     now() value.
+//     now() value and stamps the intent's first try.
 func (s *server) inspectAndClaimCommentIntent(
 	ctx context.Context, intent model.DeliveryIntent, comment model.Comment,
 ) (relayAttemptState, model.CommentDelivery, error) {
@@ -546,26 +602,17 @@ func (s *server) inspectAndClaimCommentIntent(
 	}
 	defer tx.Rollback(ctx)
 
-	var claimedAt *time.Time
-	var deliveredLater, mentionExists, documentLive bool
-	var commentDeleted bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted bool
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		select `+commentDeliveryColumns+`,
-		       d.claimed_at,
 		       `+model.MentionAttemptDeliveredLaterSQL("d")+`,
-		       exists (select 1 from comment_mentions cm where cm.comment_id = d.comment_id and cm.target = d.target),
-		       exists (
-		           select 1 from comments c
-		           where c.id = d.comment_id and (
-		               c.issue_key is not null
-		               or exists (select 1 from artifacts a where a.id = c.artifact_id and a.issue_key is null)
-		           )
-		       ),
+		       `+commentAttemptMentionGone+`,
+		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &claimedAt, &deliveredLater, &mentionExists, &documentLive, &commentDeleted)
+	`, intent.PostID, intent.Target, intent.Attempt), &deliveredLater, &mentionGone, &documentGone, &commentDeleted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, model.CommentDelivery{}, nil
 	}
@@ -580,25 +627,13 @@ func (s *server) inspectAndClaimCommentIntent(
 		}, attempt, nil
 	}
 
-	if !sameClaim(claimedAt, intent.ClaimedAt) {
-		return relayAttemptState{heldByOther: true}, attempt, nil
-	}
-
+	// The attempt row is locked by the read above, so the claim this statement reads on the
+	// intent and the one it writes on both rows are one act.
 	var renewed time.Time
-	if err := tx.QueryRow(ctx, `
-		with stamp as (select now() as at),
-		att as (
-			update comment_deliveries set claimed_at = (select at from stamp)
-			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-			  and claimed_at is not distinct from $4
-			returning claimed_at
-		),
-		upd as (
-			update delivery_intents set claimed_at = (select claimed_at from att)
-			where id = $5 and state = 'pending' and exists (select 1 from att)
-		)
-		select claimed_at from att
-	`, intent.PostID, intent.Target, intent.Attempt, claimedAt, intent.ID).Scan(&renewed); err != nil {
+	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
+		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			  and `+intentClaimHeldHere("$4"), "claimed_at", "$4"),
+		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return relayAttemptState{heldByOther: true}, attempt, nil
 		}
@@ -612,10 +647,10 @@ func (s *server) inspectAndClaimCommentIntent(
 	switch {
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
-	case !documentLive:
-		state.refuseReason = undeliverableDocumentGone
-	case !mentionExists:
+	case mentionGone:
 		state.refuseReason = undeliverableMentionGone
+	case documentGone:
+		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
 		state.refuseReason = mentionSupersededError
 		state.superseded = true
@@ -640,24 +675,14 @@ func (s *server) recordCommentIntentResolution(
 	}
 	defer tx.Rollback(ctx)
 	renewed := claim
-	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		with stamp as (select now() as at),
-		att as (
-			update comment_deliveries
-			set claimed_at = (select at from stamp),
+	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
+		`,
 			    delivery = $5,
 			    session_id = coalesce(session_id, $6),
-			    resolve_error = $7
-			where comment_id = $1 and target = $2 and attempt = $3
-			  and state = 'pending' and claimed_at = $4
-			returning `+commentDeliveryColumns+`, claimed_at
-		),
-		upd as (
-			update delivery_intents set claimed_at = (select claimed_at from att)
-			where id = $8 and state = 'pending' and exists (select 1 from att)
-		)
-		select `+commentDeliveryColumns+`, claimed_at from att
-	`, comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError, intent.ID),
+			    resolve_error = $7`,
+		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4`,
+		commentDeliveryColumns+", claimed_at", "$8"),
+		comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError, intent.ID),
 		&renewed.claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
@@ -758,18 +783,22 @@ func (s *server) relayMessageIntent(
 		ctx, pending.resolved, messageTarget(message.Target), message.Body, intent.DedupeID,
 		pending.urgency, wanted, pending.frame, isConnectedOnly,
 	)
+	// The listener has answered: from here the outbox's fence fires its afterIntentSend seam
+	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
+	ctx = model.WithIntentSendAnswered(ctx)
 
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if s.intentShouldRetry(intent, attempt.CreatedAt, outcome, now) {
-		return s.recordIntentRetry(ctx, intent, outcome.failure, nil)
+		return s.recordIntentRetry(ctx, intent, outcome.failure, fence)
 	}
-	// take-over window is queued by Dispatch itself through Deps.AgentPublisher, after re-checking
-	// the claim (Decision 1, queueForUnknownSession).
+	// A message to a session the listener has no record of, past the listener's take-over
+	// window, is queued by Dispatch itself through Deps.AgentPublisher, after re-checking the
+	// claim (Decision 1, queueForUnknownSession).
 	if s.mayQueueForUnknownSession(message, pending, isConnectedOnly, outcome.failure) {
-		renewed, stillHeld, err := s.holdMessageIntentClaim(ctx, intent, message, pending)
+		renewed, stillHeld, err := s.holdMessageDeliveryClaim(ctx, message, pending, pending, intent.ID)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -796,6 +825,11 @@ func (s *server) relayMessageIntent(
 	}, fence)
 }
 
+// inspectAndClaimMessageIntent checks the message or broadcast copy's attempt row and re-takes
+// the relay's claim in one short transaction, as inspectAndClaimCommentIntent does for a mention
+// (Decision 1): a settled attempt is done, a claim another sender holds live leaves the attempt
+// to that sender (intentClaimHeldHere), a deleted message is refused, and otherwise both rows
+// carry the claim this try renewed.
 func (s *server) inspectAndClaimMessageIntent(
 	ctx context.Context, intent model.DeliveryIntent,
 ) (relayAttemptState, model.MessageDelivery, *string, bool, error) {
@@ -805,17 +839,16 @@ func (s *server) inspectAndClaimMessageIntent(
 	}
 	defer tx.Rollback(ctx)
 
-	var claimedAt *time.Time
 	var urgency *string
 	var connectedOnly, deleted bool
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
-		       d.claimed_at, d.urgency, `+model.ConnectedOnlySQL+`,
+		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true)
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &claimedAt, &urgency, &connectedOnly, &deleted)
+	`, intent.PostID, intent.Attempt), &urgency, &connectedOnly, &deleted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, model.MessageDelivery{}, nil, false, nil
 	}
@@ -830,25 +863,13 @@ func (s *server) inspectAndClaimMessageIntent(
 		}, attempt, urgency, connectedOnly, nil
 	}
 
-	if !sameClaim(claimedAt, intent.ClaimedAt) {
-		return relayAttemptState{heldByOther: true}, attempt, urgency, connectedOnly, nil
-	}
-
+	// The attempt row is locked by the read above, so the claim this statement reads on the
+	// intent and the one it writes on both rows are one act.
 	var renewed time.Time
-	if err := tx.QueryRow(ctx, `
-		with stamp as (select now() as at),
-		att as (
-			update message_deliveries set claimed_at = (select at from stamp)
-			where message_id = $1 and attempt = $2 and state = 'pending'
-			  and claimed_at is not distinct from $3
-			returning claimed_at
-		),
-		upd as (
-			update delivery_intents set claimed_at = (select claimed_at from att)
-			where id = $4 and state = 'pending' and exists (select 1 from att)
-		)
-		select claimed_at from att
-	`, intent.PostID, intent.Attempt, claimedAt, intent.ID).Scan(&renewed); err != nil {
+	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
+		`message_id = $1 and attempt = $2 and state = 'pending'
+			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
+		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return relayAttemptState{heldByOther: true}, attempt, urgency, connectedOnly, nil
 		}
@@ -901,22 +922,12 @@ func (s *server) prepareMessageIntentSend(
 		urgency:       urgency,
 		connectedOnly: connectedOnly,
 	}
-	err = tx.QueryRow(ctx, `
-		with stamp as (select now() as at),
-		att as (
-			update message_deliveries
-			set claimed_at = (select at from stamp),
-			    session_id = coalesce(nullif(session_id, ''), $4)
-			where message_id = $1 and attempt = $2
-			  and state = 'pending' and claimed_at = $3
-			returning claimed_at, session_id
-		),
-		upd as (
-			update delivery_intents set claimed_at = (select claimed_at from att)
-			where id = $5 and state = 'pending' and exists (select 1 from att)
-		)
-		select claimed_at, session_id from att
-	`, message.ID, claim.attempt, claim.claimedAt, resolved.attemptSessionID, intent.ID,
+	err = tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries",
+		`,
+			    session_id = coalesce(nullif(session_id, ''), $4)`,
+		`message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3`,
+		"claimed_at, session_id", "$5"),
+		message.ID, claim.attempt, claim.claimedAt, resolved.attemptSessionID, intent.ID,
 	).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pendingMessageDelivery{}, false, nil
@@ -928,55 +939,6 @@ func (s *server) prepareMessageIntentSend(
 		return pendingMessageDelivery{}, false, err
 	}
 	return pending, true, nil
-}
-
-// holdMessageIntentClaim re-checks and renews the claim on both message_deliveries and
-// delivery_intents immediately before queueForUnknownSession publishes a copy.
-func (s *server) holdMessageIntentClaim(
-	ctx context.Context, intent model.DeliveryIntent, message model.Message, pending pendingMessageDelivery,
-) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return pending, false, err
-	}
-	defer tx.Rollback(ctx)
-	renewed := pending
-	err = tx.QueryRow(ctx, `
-		with stamp as (select now() as at),
-		att as (
-			update message_deliveries
-			set claimed_at = (select at from stamp)
-			where message_id = $1 and attempt = $2
-			  and state = 'pending' and claimed_at = $3
-			returning claimed_at
-		),
-		upd as (
-			update delivery_intents set claimed_at = (select claimed_at from att)
-			where id = $4 and state = 'pending' and exists (select 1 from att)
-		)
-		select claimed_at from att
-	`, message.ID, pending.attempt, pending.claimedAt, intent.ID).Scan(&renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pending, false, nil
-	}
-	if err != nil {
-		return pending, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return pending, false, err
-	}
-	return renewed, true, nil
-}
-
-// sameClaim reports whether the attempt row's claimed_at matches the intent's claimed_at.
-func sameClaim(attemptClaim, intentClaim *time.Time) bool {
-	if attemptClaim == nil && intentClaim == nil {
-		return true
-	}
-	if attemptClaim == nil || intentClaim == nil {
-		return false
-	}
-	return attemptClaim.Equal(*intentClaim)
 }
 
 // relayNow returns the current time for judging intent age bounds (24 h, take-over window, role

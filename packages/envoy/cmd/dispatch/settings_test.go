@@ -1019,7 +1019,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if !boot.NATSDisabled {
 				t.Error("DISPATCH_NATS_DISABLED=1: NATS on")
 			}
-			// No outbox runs without NATS, so no mention's send waits on events nothing will send.
+			// The outbox there publishes no event - it relays the delivery intents alone - so no
+			// mention's send waits on events nothing will send.
 			if options := appContextOptions(boot, routes.AppContextOptions{}); options.OutboxPublishes {
 				t.Error("DISPATCH_NATS_DISABLED=1: the router is handed OutboxPublishes = true, want false")
 			}

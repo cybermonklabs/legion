@@ -124,6 +124,13 @@ type Deps struct {
 	// server's own (api.Background.RelayIntent): the one function that sends a mention, a direct
 	// message or a broadcast's copy and settles its attempt.
 	Intents IntentRelay
+	// IntentStore is the pool the intent pass and the claim renewal read and write on: the API's
+	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
+	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
+	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
+	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
+	// this package's tests do, whose two stores are one pool.
+	IntentStore *store.Store
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
@@ -137,13 +144,16 @@ type Deps struct {
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
-	// (Outbox.nextRetry), the NATS-loss grace (natsLossGrace), the standby's wait for the
+	// (Outbox.nextRetry), the one the intent pass beside it arms to the earliest back-off of a
+	// delivery intent it can take (Outbox.nextIntentRetry), the NATS-loss grace (natsLossGrace),
+	// the standby's wait for the
 	// current hold to lapse, and the kept lanes' probes: the bound of each read through
 	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
 	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
 	// it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
-	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
+	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
+	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
@@ -177,6 +187,20 @@ type Deps struct {
 	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
+	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
+	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
+	// frees for the pass). A batch run with none - one by itself, as this package's tests run
+	// it - wakes nothing.
+	wakeIntents func()
+}
+
+// intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
+// where no caller set one (Deps.IntentStore).
+func (d Deps) intentStore() *store.Store {
+	if d.IntentStore != nil {
+		return d.IntentStore
+	}
+	return d.Store
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -339,7 +363,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	lanesHeld := map[string]struct{}{}
 	for _, event := range events {
 		if event.owner == "" {
-			lanesHeld[""] = struct{}{}
 			continue
 		}
 		if _, ok := byOwner[event.owner]; !ok {
@@ -439,7 +462,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// the lanes go back with no wake: the scan stops after a blocked batch, and the wake an
 	// owner settled early gives would have it read the released events again at once.
 	settleOwner := func(owner string) {
-		if owner == "" || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		for _, event := range byOwner[owner] {
@@ -540,6 +563,15 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	done, err := settleAndRecord(rest, releaseUnacknowledged)
 	result.published += done.published
+	// The pass is woken by every batch that got as far as its record: the events this one
+	// recorded may be intents of its own the batch left to the pass (an event with no owner,
+	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
+	// and an event it published or whose owed keys it wrote may be the earlier event the copy
+	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
+	// neither costs it one indexed read of the intents now due (loadDuePassIntents).
+	if deps.wakeIntents != nil {
+		deps.wakeIntents()
+	}
 	if err != nil {
 		result.blocked = true
 		return result, err
@@ -1124,14 +1156,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	var resolvable []*batchEvent
 	want := newWanted()
 	for _, event := range events {
-		if event.failure != nil {
-			continue
-		}
-		if event.owner == "" {
-			if isTargetedMessageEvent(event.event) {
-				resolvable = append(resolvable, event)
-				_, _ = eventDestinations(ctx, deps, event, want)
-			}
+		if event.failure != nil || event.owner == "" {
 			continue
 		}
 		item, err := envelope(event.event, event.slug)
@@ -1148,6 +1173,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
+	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
 	if err := deps.lanes.statement(func() error {
@@ -1189,9 +1215,12 @@ type destinations struct {
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
-	// skip/dedupeKey in sendChains.
-	hasIntents bool
-	failed     []error
+	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents - the
+	// mentions this event carries - which that decision reads the attempts of, and no other
+	// mention of the comment (decidePostIntentCopy).
+	hasIntents    bool
+	intentTargets []string
+	failed        []error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1234,6 +1263,7 @@ func (d *destinations) addSession(sessionID, label, id string) {
 			label:             label,
 			id:                id,
 			postIntentComment: d.comment.id,
+			postIntentTargets: d.intentTargets,
 		})
 		return
 	}
@@ -1281,6 +1311,7 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 			label:             label,
 			id:                id,
 			postIntentComment: d.comment.id,
+			postIntentTargets: d.intentTargets,
 		})
 		return
 	}
@@ -1334,21 +1365,22 @@ func (d *destinations) err(cause error) error {
 // ctx and deps are what such a settle or hold runs on (mentionComment): the batch's context and
 // its store. A pass over a lookup that answers nothing (wanted) reads no attempt, so it makes
 // neither.
-func isTargetedMessageEvent(event model.Event) bool {
-	return (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
-}
-
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
-	targeted := isTargetedMessageEvent(event)
+	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
+		payloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
 	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
 	d.hasIntents = len(eventIntents) > 0
+	for _, ei := range eventIntents {
+		if !slices.Contains(d.intentTargets, ei.intent.Target) {
+			d.intentTargets = append(d.intentTargets, ei.intent.Target)
+		}
+	}
 	if (event.Type == "comment.created" || (event.Type == "comment.edited" && d.hasIntents)) && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
 		d.comment = mentionComment{ctx: ctx, deps: deps, event: event, id: commentID}
@@ -1360,9 +1392,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	}
 	ownerTopic := item.item.Topic
 	routing := item.routing
-	if ownerTopic != "" {
-		d.add(ownerTopic, "publish owner topic", ownerTopic)
-	}
+	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	// Add one destination per pending attempt-1 delivery intent of this event that is not
 	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
 	// session chain the intent goes first and other copies follow behind it (D4).
@@ -1377,9 +1407,6 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 			id:      intentCopy.ID,
 			intent:  &intentCopy,
 		})
-	}
-	if ownerTopic == "" {
-		return d, d.err(nil)
 	}
 	if event.Notify && !targeted {
 		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
@@ -1445,6 +1472,7 @@ func (d *destinations) addRole(role, label, id string) {
 	}
 	if d.hasIntents && d.comment.id != "" {
 		dest.postIntentComment = d.comment.id
+		dest.postIntentTargets = d.intentTargets
 	}
 	d.addDestination(dest)
 }
